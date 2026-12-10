@@ -301,8 +301,8 @@ pub struct MatrixLayout {
 ///   names label the axes, so `x_label` and `y_label` are not drawn.
 ///
 /// Output: one figure with a legend above the matrix that names the classes, the box, and the
-/// ring. A footer counts samples: all, those that some scatter panel shows, those with a
-/// nonfinite value, and those in no panel. `SvgPlot::plotted` and `SvgPlot::skipped` count marks
+/// ring. When a sample has a nonfinite value, a footer counts samples: all, those that some
+/// scatter panel shows, those with a nonfinite value, and those in no panel. `SvgPlot::plotted` and `SvgPlot::skipped` count marks
 /// over all panels, so a sample counts once per panel.
 ///
 /// # Errors
@@ -711,12 +711,21 @@ pub fn scatter_matrix_svg(
         )
     };
     // The footer holds the count note at the legend size, wrapped to the figure width: one line
-    // step per line and 6 pixels. The counts are known only after the panels are drawn, so the
-    // line count comes from the note with the largest counts, which is at least as wide. The
-    // height stays a number until it passes the size check, so a huge title or legend size gives
-    // the size error.
+    // step per line and 6 pixels. The note appears only when a sample has a nonfinite value (see
+    // `CountNote`). The shown counts are known only after the panels are drawn, so the line count
+    // comes from the note with the largest counts, which is at least as wide. The height stays a
+    // number until it passes the size check, so a huge title or legend size gives the size error.
+    let incomplete = samples
+        .rows()
+        .into_iter()
+        .filter(|row| row.iter().any(|v| !v.is_finite()))
+        .count();
     let most = samples.nrows();
-    let footer_lines = count_lines(&count_text(most, most, most), width as f64, text.legend).len();
+    let footer_lines = if incomplete > 0 {
+        count_lines(&count_text(most, most, most), width as f64, text.legend).len()
+    } else {
+        0
+    };
     let height = row_top(matrix_rows)
         + header.trunc()
         + (footer_lines as f64 * (text.legend + COUNT_LINE_GAP) + 6.0).round();
@@ -880,16 +889,14 @@ pub fn scatter_matrix_svg(
             );
         }
     }
+    // A sample in no panel has a nonfinite value, so the note covers every omission.
     let absent = shown.iter().filter(|&&v| !v).count();
-    let incomplete = samples
-        .rows()
-        .into_iter()
-        .filter(|row| row.iter().any(|v| !v.is_finite()))
-        .count();
-    let note = count_text(samples.nrows() - absent, incomplete, absent);
-    let lines = count_lines(&note, width as f64, text.legend);
-    debug_assert!(lines.len() <= footer_lines);
-    write_count_lines(&mut svg, &lines, width as f64, height as f64, text.legend);
+    if incomplete > 0 {
+        let note = count_text(samples.nrows() - absent, incomplete, absent);
+        let lines = count_lines(&note, width as f64, text.legend);
+        debug_assert!(lines.len() <= footer_lines);
+        write_count_lines(&mut svg, &lines, width as f64, height as f64, text.legend);
+    }
     svg.push_str("</g></svg>");
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
@@ -922,7 +929,8 @@ pub fn scatter_matrix_svg(
 /// margin. Up to ten boxes, lower bounds are circles and upper bounds squares, and a pair of equal
 /// bounds is a diamond. A bound pair with a nonfinite bound leaves a gap, marked by an open
 /// triangle below the axis, and is counted as skipped. A legend above the panels names the
-/// interval, the markers, and the unavailable pairs.
+/// interval, the markers, and the unavailable pairs. When a pair is unavailable, a footer counts
+/// the boxes, the variables, and the shown and omitted bound pairs.
 ///
 /// # Errors
 ///
@@ -1111,6 +1119,8 @@ pub fn box_history_svg(
             &panel_axes,
             &crate::diagnostic::DiagnosticExtras {
                 items: "records",
+                // The figure writes one count note for all panels.
+                count_note: crate::frame::CountNote::InFigure,
                 // A fixed width also keeps the two bounds free of sparse series markers.
                 line_width: Some(1.6),
                 // A variable whose bound pair is unavailable gets one open triangle below the axis.
@@ -1126,17 +1136,11 @@ pub fn box_history_svg(
                 ..crate::diagnostic::DiagnosticExtras::default()
             },
         )?;
-        let body = plot.svg.replace(
-            &crate::frame::count_note("records", plot.plotted, plot.skipped),
-            "",
-        );
+        let body = plot.svg;
         let end = body
             .find('>')
             .ok_or_else(|| invalid("panel has no SVG root"))?;
-        // The panel keeps the count-note line of a figure (the legend size and 6 pixels); the
-        // stacked panels drop it.
-        let panel_height =
-            dimension(&body[..end], "height")?.saturating_sub((text.legend + 6.0).round() as u32);
+        let panel_height = dimension(&body[..end], "height")?;
         Ok((body[end + 1..body.len() - 6].to_string(), panel_height))
     };
     // One legend above the panels names the interval, the bound markers, and the mark of an
@@ -1186,15 +1190,19 @@ pub fn box_history_svg(
     let header =
         title_band + crate::frame::legend_height(&legend, &legend_rows.rows, text.legend) + 8.0;
     // The footer holds the count note at the legend size, wrapped to the figure width: one line
-    // step per line and 10 pixels.
-    let count = count_lines(
-        &format!(
-            "{rows} boxes of {variables} variables; {}",
-            crate::frame::count_note("bound pairs", shown, omitted)
-        ),
-        width as f64,
-        text.legend,
-    );
+    // step per line and 10 pixels. The note appears only when a bound pair is unavailable.
+    let count = if omitted > 0 {
+        count_lines(
+            &format!(
+                "{rows} boxes of {variables} variables; {}",
+                crate::frame::count_note("bound pairs", shown, omitted)
+            ),
+            width as f64,
+            text.legend,
+        )
+    } else {
+        Vec::new()
+    };
     let footer = (count.len() as f64 * (text.legend + COUNT_LINE_GAP) + 10.0).round();
     // The panels fill `figure.height`. The axes bands of a panel do not change with its data
     // height, so one trial drawing measures them. The data areas then share the remaining room;
@@ -1254,7 +1262,6 @@ pub fn box_history_svg(
     svg.push_str("</g>");
     let mut top = header;
     for (j, (content, panel_height)) in panels.iter().enumerate() {
-        // The view box keeps the panel scale and cuts off the unused note line at its bottom.
         nest(
             &mut svg,
             content,
@@ -1274,6 +1281,52 @@ pub fn box_history_svg(
         skipped: omitted,
         hidden_back_faces: 0,
     })
+}
+
+/// Return `figure` with `note` (escaped markup) in a footer band below it: centered at the legend
+/// size `size` and wrapped to the figure width ([`count_lines`]). An empty note returns the
+/// figure unchanged.
+///
+/// A static figure composed of panels that write no count note
+/// ([`crate::frame::CountNote::InFigure`]) uses it for its one count note, which it writes only
+/// when a panel omits an item. The figure is then taller by the note lines, so it leaves its
+/// figure shape only when it reports an omission. Errors: an input error when `figure` is not a
+/// generated SVG document or the result exceeds 32768 pixels in height.
+pub(crate) fn with_footer_note(figure: SvgPlot, note: &str, size: f64) -> Result<SvgPlot> {
+    if note.is_empty() {
+        return Ok(figure);
+    }
+    let text = &figure.svg;
+    let end = text
+        .find('>')
+        .ok_or_else(|| invalid("panel has no SVG root"))?;
+    if !text.starts_with("<svg ") || !text.ends_with("</svg>") {
+        return Err(invalid("panel must be a generated SVG document"));
+    }
+    let root = &text[..end];
+    let (width, own) = (dimension(root, "width")?, dimension(root, "height")?);
+    let lines = count_lines(note, f64::from(width), size);
+    let height = f64::from(own) + crate::frame::count_band(lines.len(), size).ceil() + 4.0;
+    if height > 32768.0 {
+        return Err(invalid("figure exceeds 32768 pixels in height"));
+    }
+    let height = height as u32;
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>"
+    );
+    nest(
+        &mut svg,
+        &text[end + 1..text.len() - 6],
+        0,
+        0.0,
+        0.0,
+        (width, own),
+        (width, own),
+    );
+    write!(svg, "<g font-family=\"{FONT_FAMILY}\">").unwrap();
+    write_count_lines(&mut svg, &lines, f64::from(width), f64::from(height), size);
+    svg.push_str("</g></svg>");
+    Ok(SvgPlot { svg, ..figure })
 }
 
 /// Gap between two lines of a count note, in pixels; a line step is the legend size and this gap.
@@ -1417,10 +1470,8 @@ fn histogram_panel(
         )
         .unwrap();
     }
-    let plot = canvas.finish(values.len(), 0);
-    Ok(plot
-        .svg
-        .replace(&crate::frame::count_note("values", values.len(), 0), ""))
+    // The values are finite, so the panel writes no count note.
+    Ok(canvas.finish(values.len(), 0).svg)
 }
 
 /// Return the bins of a matrix histogram of finite `values`: the lowest and highest value, the bin
@@ -1506,8 +1557,10 @@ pub struct ComponentPlotOptions {
     pub titles: Vec<String>,
     /// Camera of three-coordinate panels and overlays. `None` uses `Camera3d::default()`. A tile
     /// panel names its axes after the variables of its component; an overlay names them after the
-    /// first component when names are given, else keeps the camera axis labels. A camera without a
-    /// three-coordinate component is an input error. Default: `None`.
+    /// first component when names are given, else keeps the camera axis labels. With
+    /// `normalize_axes`, a tile grid writes the note "each axis normalized separately" once below
+    /// the panels. A camera without a three-coordinate component is an input error. Default:
+    /// `None`.
     pub camera: Option<Camera3d>,
 }
 
@@ -1591,6 +1644,46 @@ fn component_title(style: &ComponentPlotOptions, index: usize) -> String {
         .get(index)
         .cloned()
         .unwrap_or_else(|| format!("component {}", index + 1))
+}
+
+/// Draw one 3-D panel of a component grid without the axis-scaling note of a normalized camera.
+/// Every 3-D panel of the grid has the same camera, so [`with_camera_note`] writes that note once.
+fn grid_scene(
+    scene: &crate::Scene3d,
+    camera: &Camera3d,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+) -> Result<SvgPlot> {
+    crate::scene::render_scene(
+        scene,
+        camera,
+        figure,
+        axes,
+        crate::scene::SceneRenderExtras {
+            camera_note: false,
+            ..crate::scene::SceneRenderExtras::default()
+        },
+    )
+}
+
+/// Return the component `grid` with the note "each axis normalized separately" once below it,
+/// when it has a 3-D panel (`scenes`) and the camera of `style` normalizes the axes.
+fn with_camera_note(
+    grid: SvgPlot,
+    style: &ComponentPlotOptions,
+    scenes: bool,
+    figure: &FigureOptions,
+) -> Result<SvgPlot> {
+    let normalized = style
+        .camera
+        .as_ref()
+        .is_some_and(|camera| camera.normalize_axes);
+    let note = if scenes && normalized {
+        "each axis normalized separately"
+    } else {
+        ""
+    };
+    with_footer_note(grid, note, figure.text().legend)
 }
 
 /// Return `style.camera`, or the default camera, with the three axis labels `names`.
@@ -1743,7 +1836,8 @@ pub fn component_boxes_svg(
             figure,
             axes,
             crate::scene::SceneRenderExtras {
-                count_note: Some(crate::frame::count_note("boxes", count, 0)),
+                // The overlay omits nothing, so it writes no count note.
+                count_note: Some(String::new()),
                 ..crate::scene::SceneRenderExtras::default()
             },
         )?;
@@ -1773,7 +1867,7 @@ pub fn component_boxes_svg(
                     &panel_axes,
                 ),
                 2 => box_outlines_svg(&[corners(indices)], &panel, &panel_axes),
-                _ => crate::scene3d_svg(
+                _ => grid_scene(
                     &box_edges(indices)?,
                     &named_camera(style, &names),
                     &panel,
@@ -1782,7 +1876,8 @@ pub fn component_boxes_svg(
             }
         })
         .collect::<Result<Vec<_>>>()?;
-    svg_grid(&panels, columns)
+    let scenes = component_indices.iter().any(|indices| indices.len() == 3);
+    with_camera_note(svg_grid(&panels, columns)?, style, scenes, figure)
 }
 
 /// Draw two-coordinate boxes as blue outlines (`BLUE`, 2 pixels, no fill) on one pair of axes.
@@ -1935,7 +2030,8 @@ pub fn component_regions_svg(
             figure,
             axes,
             crate::scene::SceneRenderExtras {
-                count_note: Some(crate::frame::count_note("triangles", triangles, 0)),
+                // The overlay omits nothing, so it writes no count note.
+                count_note: Some(String::new()),
                 ..crate::scene::SceneRenderExtras::default()
             },
         )?;
@@ -1962,11 +2058,12 @@ pub fn component_regions_svg(
                 crate::candidate_slice_svg(slice, slice_names, &panel, &panel_axes)
             } else {
                 let scene = crate::candidate_slice_scene(slice, 0.25)?;
-                crate::scene3d_svg(&scene, &named_camera(style, &names), &panel, &panel_axes)
+                grid_scene(&scene, &named_camera(style, &names), &panel, &panel_axes)
             }
         })
         .collect::<Result<Vec<_>>>()?;
-    svg_grid(&panels, columns)
+    let scenes = slices.iter().any(|slice| slice.dimensions.len() >= 3);
+    with_camera_note(svg_grid(&panels, columns)?, style, scenes, figure)
 }
 
 /// Draw the two-coordinate regions of several slices on one pair of axes.

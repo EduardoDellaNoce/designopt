@@ -1388,3 +1388,16 @@ def test_small_colorbar_ranges_pad_the_end_labels_to_the_tick_decimals(
         assert expected[1] in labels
     finally:
         plt.close(figure)
+
+
+def test_dashboard_counts_a_record_omitted_from_several_panels_once() -> None:
+    """On a logarithmic iteration axis, the start record leaves every history panel once."""
+    plot = plot_point_optimization_results(
+        two_step_result(quadratic_problem(2)), line_type="semilogx", show_contour=False
+    )
+    try:
+        note = plot.figure.get_supxlabel()
+        assert "records shown: 2;" in note
+        assert "omitted from at least one panel as nonpositive on a log axis: 1" in note
+    finally:
+        plt.close(plot.figure)

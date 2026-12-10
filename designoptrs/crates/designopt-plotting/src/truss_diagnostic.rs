@@ -20,9 +20,13 @@ const REFERENCE_WIDTH: f64 = 1.6;
 /// Radius, in pixels, of the open circle that [`TrussPlotOptions::mark_zero`] draws.
 const ZERO_MARKER_RADIUS: f64 = 3.5;
 
-/// Return the count note of a truss diagram. Members without a finite response are drawn as
-/// dotted lines, so the note counts them as "response unavailable", not as omitted.
+/// Return the count note of a truss diagram, or an empty note when every member has a response.
+/// Members without a finite response are drawn as dotted lines, so the note counts them as
+/// "response unavailable", not as omitted.
 fn member_note(members: usize, unavailable: usize) -> String {
+    if unavailable == 0 {
+        return String::new();
+    }
     format!("bars shown: {members}; response unavailable: {unavailable}")
 }
 

@@ -2072,6 +2072,7 @@ def test_evolution_renderer_failure_closes_owned_figures_and_preserves_caller() 
 
 def test_size_purity_callouts_keep_text_off_the_path_and_leaders_off_markers() -> None:
     """Callout text avoids the size-purity path and leaders avoid markers in a crowded corner."""
+    from matplotlib.patches import ConnectionPatch
     from matplotlib.text import Annotation, Text
 
     from designoptpy.sso.plotting import _label_iterations
@@ -2118,14 +2119,16 @@ def test_size_purity_callouts_keep_text_off_the_path_and_leaders_off_markers() -
         steps = np.linspace(0.0, 1.0, 400)[:, None]
         dense = np.concatenate([start + steps * (end - start) for start, end in pairwise(path)])
         callouts = [text for text in axis.texts if isinstance(text, Annotation)]
+        leaders = [patch for patch in axis.patches if isinstance(patch, ConnectionPatch)]
         assert len(callouts) == 4
+        assert len(leaders) == 4
         callout_indices = {
             "first, $k = 1$": 0,
             "largest, $k = 3$": 2,
             "end of exploration, $k = 14$": 13,
             "last, $k = 20$": 19,
         }
-        for callout in callouts:
+        for callout, leader in zip(callouts, leaders, strict=True):
             box = Text.get_window_extent(callout, renderer)
             inside = (
                 (dense[:, 0] > box.x0)
@@ -2135,8 +2138,6 @@ def test_size_purity_callouts_keep_text_off_the_path_and_leaders_off_markers() -
             )
             assert not inside.any(), callout.get_text()
             # The leader in display coordinates, and the markers it must not cross.
-            leader = callout.arrow_patch
-            assert leader is not None
             ends = leader.get_transform().transform_path(leader.get_path()).vertices
             start, end = ends[0], ends[-1]
             point = path[callout_indices[callout.get_text()]]

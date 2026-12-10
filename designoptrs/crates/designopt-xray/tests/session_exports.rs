@@ -191,7 +191,6 @@ fn styled_projection_export_applies_the_display_options() {
         outside_label: "Outside the design space".to_string(),
         legend_beside: true,
         grid: false,
-        count_note: false,
         ..designopt_plotting::ProjectionStyle::default()
     };
     assert_eq!(designopt_xray::projection_style(config).unwrap(), expected);

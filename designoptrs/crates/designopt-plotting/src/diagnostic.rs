@@ -176,6 +176,9 @@ pub(crate) struct DiagnosticExtras {
     pub(crate) labels: Vec<([f64; 2], String, [u8; 3])>,
     /// Plural noun of the counted records in the count note.
     pub(crate) items: &'static str,
+    /// Count-note rule of the canvas ([`crate::frame::CountNote`]). With a known note, the figure
+    /// writes that note in place of the record count, so a view can count its own items.
+    pub(crate) count_note: crate::frame::CountNote,
     /// Mark records with a finite x and a nonfinite y below the axis ("value unavailable").
     pub(crate) gap_marks: bool,
     /// Name the gap marks in the legend (false when the figure explains them elsewhere).
@@ -205,6 +208,7 @@ impl Default for DiagnosticExtras {
             line_width: None,
             labels: Vec::new(),
             items: "data points",
+            count_note: crate::frame::CountNote::Drawn,
             gap_marks: true,
             gap_legend: true,
             missing_cells: Vec::new(),
@@ -504,6 +508,7 @@ pub(crate) fn diagnostic_layout(
         legend,
         equal_aspect: extras.equal_aspect,
         items: extras.items,
+        count_note: extras.count_note.clone(),
         left_margin: extras.left_margin,
         max_data_height: extras.max_data_height,
         integer_x: extras.integer_x,
@@ -816,6 +821,9 @@ pub(crate) fn diagnostic_layout(
             }
         }
         canvas.svg.push_str("<g>");
+    }
+    if let crate::frame::CountNote::Known(note) = &extras.count_note {
+        return Ok(canvas.finish_with_note(note, plotted, count - plotted));
     }
     Ok(canvas.finish_scaled(plotted, count - plotted - nonpositive, nonpositive))
 }

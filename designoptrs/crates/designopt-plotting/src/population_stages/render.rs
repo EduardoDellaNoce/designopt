@@ -1493,6 +1493,8 @@ fn draw_panel(
         pad: false,
         grid: options.show_grid,
         items: "design markers",
+        // The view writes one count note below all panels.
+        count_note: crate::frame::CountNote::InFigure,
         // About three ticks on zoomed axes, whose long numbers need room, and five on the bounds,
         // so no axis gets minor-looking steps of half a unit.
         tick_count: Some(if panel.zoomed { 3 } else { 5 }),

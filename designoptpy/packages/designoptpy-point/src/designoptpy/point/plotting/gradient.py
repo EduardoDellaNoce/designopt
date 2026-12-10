@@ -51,7 +51,7 @@ from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.arrays import as_float_array
-from designoptpy.core.plotting.figures import ExactDecimalFormatter
+from designoptpy.core.plotting.figures import ExactDecimalFormatter, ItemCount, set_omission_note
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOLDEN_RATIO,
@@ -250,7 +250,9 @@ def plot_line_search(
     Returns
     -------
     PlotResult
-        Figure and the axes of the plot.
+        Figure and the axes of the plot. A created figure has an omission note below the panel
+        that counts the trials without a finite objective value
+        (:func:`~designoptpy.core.plotting.figures.set_omission_note`).
 
     Raises
     ------
@@ -371,6 +373,10 @@ def plot_line_search(
             )
             if optimization_method:
                 figure.suptitle(optimization_method)
+            set_omission_note(
+                figure,
+                [ItemCount.of("trials", ~(np.isfinite(trial_steps) & np.isfinite(trial_values)))],
+            )
     if ax is None:
         _finish_owned_figure(figure)
     elif figure.get_layout_engine() is None:
@@ -1449,7 +1455,9 @@ def plot_point_line_search_progress(
     Returns
     -------
     PlotResult | AnimationController
-        The static plot, or a controller with one frame per trial.
+        The static plot, or a controller with one frame per trial. A created figure has an
+        omission note below the panel that counts the shown trials without a finite objective
+        value (:func:`~designoptpy.core.plotting.figures.set_omission_note`).
 
     Raises
     ------
@@ -1733,6 +1741,12 @@ def plot_point_line_search_progress(
             handles.insert(target, handles.pop(position))
             labels.insert(target, labels.pop(position))
         _legend_above(axis, handles, labels, title=title, max_columns=3)
+        # A trial without a finite objective value has no marker. The shown trials only grow
+        # with the frame, so the whole trace bounds the note of an animation.
+        trial_missing = ~(np.isfinite(step_sizes) & np.isfinite(objectives))
+        bound = [ItemCount.of("trials", trial_missing)]
+        if ax is None:
+            set_omission_note(figure, bound, bound=bound if animate else None)
     if ax is None:
         _finish_owned_figure(figure)
     elif figure.get_layout_engine() is None:
@@ -1765,6 +1779,10 @@ def plot_point_line_search_progress(
         )
         for index, line in enumerate(evaluation_lines):
             line.set_visible(index <= frame)
+        if ax is None:
+            set_omission_note(
+                figure, [ItemCount.of("trials", trial_missing[: frame + 1])], bound=bound
+            )
         if current_ring is not None:
             newest = np.array([[step_sizes[frame], objectives[frame]]])
             _set_marker_offsets(

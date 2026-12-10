@@ -400,10 +400,8 @@ fn three_variable_progress_draws_volumes_and_slices() -> Result<()> {
         svg.contains(&format!("violated where {F1} &lt; 0.5"))
             && svg.contains(&format!("violated where {F1} &gt; 1.5"))
     );
-    assert!(svg.contains("designs shown: 4; omitted as nonfinite: 0"));
-    let (plotted, svg) = draw(Some(2), true)?;
+    let (plotted, _) = draw(Some(2), true)?;
     assert_eq!(plotted, 3);
-    assert!(svg.contains("designs shown: 3; omitted as nonfinite: 0"));
     let (_, svg) = draw(None, false)?;
     assert!(svg.contains("no model snapshot: no predicted boundary"));
     Ok(())

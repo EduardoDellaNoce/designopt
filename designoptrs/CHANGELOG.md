@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The title of the population progress view (`population_progress_svg`) wraps to the figure
+  width. A narrow figure no longer clips it at both edges. Animation frames reserve the most
+  title lines of any frame, so they keep one size.
 - The vertical label of an axis with an axis-break strip, in the SSO batch and comparison views,
   is centered on the strip and the main panel together, as in DesignOptPy, not on the main panel.
 - A panel grid with one shared color key reserves the key band in every panel, so all panels keep
@@ -27,6 +30,32 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   shared histogram range on one histogram, with room for its labels at every tick-label size, and
   a note names it; the per-histogram captions and the "count" name are removed. In the full
   matrix, the first row has no vertical tick labels.
+- A count note ("records shown: N; omitted as nonfinite: M") appears only when a figure omits an
+  item, and a figure of several panels writes at most one, centered at the legend size below
+  them. It counts each source item once, also when several panels draw it ("omitted from at
+  least one panel"), and wraps to the figure width; an animation reserves the lines of its
+  longest note. The dashboard surface counts its grid values in a clause of that note, and an
+  undrawn surface design counts as omitted. The panels no longer repeat a note with M = 0, and the
+  panels of a population stage view keep no empty note line, so their data areas grow.
+  Truss structure figures omit nothing and have no count note.
+- Removed `ProjectionStyle::count_note` and the Python `count_note` style key: the note follows
+  the rule above in every view.
+- SSO callout leaders lie below the markers and the callout texts above them, so a leader never
+  cuts a marker.
+- An open marker (`GlyphPaint` without a fill) has no face, so two close rings both stay
+  visible. A marker that needs a white face sets it explicitly.
+- The population-progress figure writes its contour note as a footnote below the panels, in the
+  note color and wrapped to the figure width, not as a second title line.
+- The zoom caption of a static population-progress figure uses the text interpreter of the
+  figure, so variable names such as `$x_{1}$` draw as math, and it wraps at spaces to the figure
+  width. Before, it showed the raw TeX and could clip at both edges of a narrow figure.
+- A 3-D scene wraps its count note to the figure width and reserves its lines, so the note no
+  longer clips in a single-column figure with large legend text.
+- A tile grid of 3-D component panels with a normalized camera writes "each axis normalized
+  separately" once below the panels, not under each panel title.
+- SSO callout leaders (`place_callouts`) weigh each marker that they cross or graze, without the
+  cap of 3, and coincident markers count once. A leader through a dense marker cluster now ranks
+  below a leader past one marker.
 - `designopt-plotting` bundles CMU Serif Roman and Italic (Computer Modern Unicode, SIL Open Font
   License 1.1). PNG and GIF copies draw their text in it on every machine. Layout measures text
   with the glyph widths of these faces instead of a per-character estimate that was about 10 %

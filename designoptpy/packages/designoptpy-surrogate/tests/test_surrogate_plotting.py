@@ -1882,3 +1882,15 @@ def test_classifier_slices_legend_lists_the_boundary_when_the_first_slice_has_no
         )
     finally:
         plt.close(figure)
+
+
+def test_scatter_matrix_counts_a_sample_with_a_missing_measure_once() -> None:
+    """A NaN measure hides one sample from several panels, and the note counts it once."""
+    figure = plot_data_scatter_full(
+        np.array([[0.0, 1.0], [1.0, 0.0], [0.5, 0.5]]), np.array([2.0, np.nan, 3.0])
+    )
+    try:
+        footer = figure.get_supxlabel()
+        assert "samples shown: 2; omitted from at least one panel as nonfinite: 1" in footer
+    finally:
+        plt.close(figure)

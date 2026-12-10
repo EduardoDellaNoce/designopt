@@ -527,12 +527,12 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// # Counts
 ///
 /// `plotted` counts every finite primitive, written or culled; [`SvgPlot::hidden_back_faces`]
-/// counts the culled faces. Each nonfinite primitive is counted once as skipped. The count note
-/// at the bottom counts designs, the points with [`PointRole::Design`]: "designs shown: 150;
-/// omitted as nonfinite: 0". Marks, segments, faces, and labels are drawing details, not designs,
-/// so the note leaves them out. When a primitive other than a design is not finite, the note adds
-/// "other items omitted as nonfinite: N". A scene without designs and without nonfinite
-/// primitives has no count note.
+/// counts the culled faces. Each nonfinite primitive is counted once as skipped. A count note at
+/// the bottom appears only when a primitive is not finite. It counts designs, the points with
+/// [`PointRole::Design`]: "designs shown: 150; omitted as nonfinite: 2". Marks, segments, faces,
+/// and labels are drawing details, not designs, so the note leaves them out. When a primitive
+/// other than a design is not finite, the note adds "other items omitted as nonfinite: N". The
+/// note wraps to the figure width, and the scene reserves exactly its lines.
 ///
 /// # Errors
 ///
@@ -885,8 +885,13 @@ pub(crate) struct SceneRenderExtras {
     /// Escaped note below the title, after the axis-scaling note of a normalized camera. Default:
     /// empty, which adds nothing.
     pub(crate) extra_note: String,
-    /// Count note that replaces the design count of the scene. Default: none, which keeps the
-    /// design count.
+    /// Write the axis-scaling note of a normalized camera below the title. A figure of several
+    /// scenes with one camera sets it to false and writes the note once. Default: true.
+    pub(crate) camera_note: bool,
+    /// Escaped count note that replaces the design count of the scene. The caller follows the
+    /// rule of [`crate::frame::CountNote`]: the note is empty unless an item is omitted, and empty
+    /// in a panel whose figure writes one count note for all panels. Default: none, which keeps
+    /// the design count, written only when a design or another primitive is not finite.
     pub(crate) count_note: Option<String>,
     /// Font size of the scene labels in pixels, finite within (0,64]. The label overlap test
     /// uses it. Default: `None`, which is [`FigureOptions::text_font_size`], the size of annotation
@@ -954,6 +959,7 @@ impl Default for SceneRenderExtras {
             legend: Vec::new(),
             colorbar: None,
             extra_note: String::new(),
+            camera_note: true,
             count_note: None,
             label_font_size: None,
             label_color: crate::style::NEUTRAL_COLOR,
@@ -984,6 +990,7 @@ pub(crate) fn render_scene(
         legend,
         colorbar,
         extra_note,
+        camera_note,
         count_note,
         label_font_size,
         label_color,
@@ -1277,9 +1284,43 @@ pub(crate) fn render_scene(
             high: y.high + margin,
         };
     }
+    // A surface group holds many triangles, so the count uses the finite primitives, not the
+    // entries of the drawing list.
+    let finite_count = scene.points.iter().filter(|p| finite(&p.position)).count()
+        + scene
+            .lines
+            .iter()
+            .filter(|l| l.points.iter().all(finite))
+            .count()
+        + scene
+            .triangles
+            .iter()
+            .filter(|t| t.points.iter().all(finite))
+            .count()
+        + scene.labels.iter().filter(|l| finite(&l.position)).count();
+    // The count note counts designs; marks, segments, faces, and labels are drawing details. A
+    // nonfinite primitive of another kind is still reported, so no omission goes unnoticed. The
+    // note is known before the layout, so the figure reserves exactly its wrapped lines.
+    let count_text = count_note.unwrap_or_else(|| {
+        let designs = scene.points.iter().filter(|p| p.role == PointRole::Design);
+        let shown = designs.clone().filter(|p| finite(&p.position)).count();
+        let omitted = designs.count() - shown;
+        let others = count - finite_count - omitted;
+        if omitted + others == 0 {
+            return String::new();
+        }
+        let mut parts = Vec::new();
+        if shown + omitted > 0 {
+            parts.push(crate::frame::count_note("designs", shown, omitted));
+        }
+        if others > 0 {
+            parts.push(format!("other items omitted as nonfinite: {others}"));
+        }
+        parts.join("; ")
+    });
     // Only a normalized view changes how the box reads: its proportions are then not physical.
     // An extra note that starts with a line break begins a new line instead of a "; " part.
-    let mut note = if camera.normalize_axes {
+    let mut note = if camera.normalize_axes && camera_note {
         "each axis normalized separately".to_string()
     } else {
         String::new()
@@ -1326,6 +1367,7 @@ pub(crate) fn render_scene(
             0 => None,
             labels => Some(left_out_note(labels)),
         },
+        count_note: crate::frame::CountNote::Known(count_text.clone()),
         ..Decor::default()
     };
     let shared_label = SceneLabelStyle {
@@ -1901,33 +1943,8 @@ pub(crate) fn render_scene(
     if hidden > 0 {
         canvas.note_above_count(&left_out_note(hidden));
     }
-    // A surface group holds many triangles, so the count uses the finite primitives, not the
-    // entries of the drawing list.
-    let finite_count = scene.points.iter().filter(|p| finite(&p.position)).count()
-        + scene
-            .lines
-            .iter()
-            .filter(|l| l.points.iter().all(finite))
-            .count()
-        + projected.iter().flatten().count()
-        + scene.labels.iter().filter(|l| finite(&l.position)).count();
-    // The count note counts designs; marks, segments, faces, and labels are drawing details. A
-    // nonfinite primitive of another kind is still reported, so no omission goes unnoticed.
-    let note = count_note.unwrap_or_else(|| {
-        let designs = scene.points.iter().filter(|p| p.role == PointRole::Design);
-        let shown = designs.clone().filter(|p| finite(&p.position)).count();
-        let omitted = designs.count() - shown;
-        let others = count - finite_count - omitted;
-        let mut parts = Vec::new();
-        if shown + omitted > 0 {
-            parts.push(crate::frame::count_note("designs", shown, omitted));
-        }
-        if others > 0 {
-            parts.push(format!("other items omitted as nonfinite: {others}"));
-        }
-        parts.join("; ")
-    });
-    let mut plot = canvas.finish_with_note(&note, finite_count - hidden, count - finite_count);
+    let mut plot =
+        canvas.finish_with_note(&count_text, finite_count - hidden, count - finite_count);
     plot.hidden_back_faces = hidden_back_faces;
     Ok(plot)
 }
@@ -1955,7 +1972,7 @@ const PANE_FILLS: [&str; 3] = ["#f9f9f9", "#f2f2f2", "#f5f5f5"];
 const GRID_WIDTH: f64 = 0.6;
 
 /// Least distance between the figure edge and the box tick labels and axis names of a scene
-/// view, in pixels. The count note also starts 8 pixels from the left figure edge.
+/// view, in pixels.
 const TEXT_EDGE: f64 = 8.0;
 
 /// Distance between the two lines of an axis name that a scene view breaks at its last space, in

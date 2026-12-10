@@ -423,8 +423,8 @@ impl Default for TrussStructureOptions {
 ///
 /// In the returned [`SvgPlot`], `plotted` counts the member segments of the displayed layers of
 /// all drawn trusses, and `skipped` is 0. References, wall, arrows, supports, markers, and labels
-/// are not counted. The count note reads "trusses shown: k; bars per truss: m". A legend-only
-/// figure counts nothing.
+/// are not counted. The figure omits nothing, so it has no count note. A legend-only figure
+/// counts nothing.
 ///
 /// # Errors
 ///
@@ -518,8 +518,7 @@ pub fn truss_structure_svg(
 /// entry per layer with a nonempty label, in layer order: a patch in the layer color and opacity
 /// for a layer with slices (in 3D, in the tones of the scene surface key), and an outlined
 /// rectangle in the layer color for a layer with boxes only. `plotted` adds one per slice triangle (2D) or slice face (3D) and one per box to the
-/// count of [`truss_structure_svg`]. With at least one layer, the count note ends with
-/// `"; solution space layers: k"`, where `k` is the number of layers.
+/// count of [`truss_structure_svg`].
 ///
 /// # Errors
 ///
@@ -1514,20 +1513,11 @@ fn legend_panel(legend: &[LegendEntry], figure: &FigureOptions) -> SvgPlot {
     }
 }
 
-/// Return the count note and the count of displayed items: the member segments of the displayed
-/// layers, plus one per region triangle (2D) or face (3D) and one per box outline. With at least
-/// one region layer, the note ends with `"; solution space layers: k"`; without one, it is the
-/// note of the figure without layers.
-fn structure_counts(
-    plan: &StructurePlan<'_>,
-    members: usize,
-    layers: &[TrussRegionLayer],
-) -> (String, usize) {
-    let trusses = plan.trusses.len();
-    let mut note = format!("trusses shown: {trusses}; bars per truss: {members}");
-    let mut plotted = trusses * members;
+/// Return the count of displayed items: the member segments of the displayed layers, plus one per
+/// region triangle (2D) or face (3D) and one per box outline.
+fn structure_count(plan: &StructurePlan<'_>, members: usize, layers: &[TrussRegionLayer]) -> usize {
+    let mut plotted = plan.trusses.len() * members;
     if !layers.is_empty() {
-        write!(note, "; solution space layers: {}", layers.len()).unwrap();
         for layer in layers {
             let triangles: usize = layer
                 .slices
@@ -1543,7 +1533,7 @@ fn structure_counts(
             plotted += triangles + layer.boxes.len();
         }
     }
-    (note, plotted)
+    plotted
 }
 
 /// Return the legend entries of the labeled region layers, in layer order: a patch in the layer
@@ -1751,8 +1741,8 @@ fn draw_plane(
             }
         }
     }
-    let (note, plotted) = structure_counts(plan, members, regions);
-    Ok(canvas.finish_with_note(&note, plotted, 0))
+    // A structure figure omits nothing, so it writes no count note.
+    Ok(canvas.finish(structure_count(plan, members, regions), 0))
 }
 
 /// Return the automatic or explicit 2D ranges of the drawn points.
@@ -2064,7 +2054,7 @@ fn draw_spatial(
     } else {
         Vec::new()
     };
-    let (note, plotted) = structure_counts(plan, members, regions);
+    let plotted = structure_count(plan, members, regions);
     let camera = style.camera.clone().unwrap_or_default();
     let mut plot = render_scene(
         &scene,
@@ -2073,7 +2063,8 @@ fn draw_spatial(
         axes,
         SceneRenderExtras {
             legend,
-            count_note: Some(note),
+            // A structure figure omits nothing, so it writes no count note.
+            count_note: Some(String::new()),
             supports,
             box_axes: style.show_axes,
             label_styles,

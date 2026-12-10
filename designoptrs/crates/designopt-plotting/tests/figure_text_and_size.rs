@@ -673,7 +673,8 @@ fn histogram_count_scale_takes_the_tick_label_size() {
 /// Matrix box and count notes wider than the figure wrap at a large legend size.
 #[test]
 fn matrix_notes_wrap_at_a_large_legend_size() {
-    let samples = array![[0.0, 1.0], [1.0, 0.5], [2.0, 2.0], [0.5, 1.5]];
+    // The nonfinite sample makes the count note appear.
+    let samples = array![[0.0, 1.0], [1.0, 0.5], [2.0, 2.0], [0.5, f64::NAN]];
     let names = ["a".to_string(), "b".to_string()];
     let figure = FigureOptions {
         legend_font_size: 18.0,
@@ -703,7 +704,7 @@ fn matrix_notes_wrap_at_a_large_legend_size() {
         "{:?}",
         drawn[first]
     );
-    assert!(line("with a nonfinite value: 0") > first);
+    assert!(line("with a nonfinite value: 1") > first);
     let box_note = line("a box projection also contains");
     assert!(
         !drawn[box_note].text.ends_with("variable"),
@@ -883,13 +884,22 @@ fn bayesian_history_text_follows_the_size_options() {
     };
     let history = BayesianHistory {
         initial_objective_value: Some(0.8),
-        records: vec![BayesianHistoryRecord {
-            iteration: 1,
-            objective_value: 0.5,
-            predicted_improvement: vec![0.3, 0.2],
-            acquisition_kind: designopt_plotting::BayesianScoreKind::Acquisition,
-        }],
-        n_iterations: 1,
+        // The nonfinite objective value makes the count note appear.
+        records: vec![
+            BayesianHistoryRecord {
+                iteration: 1,
+                objective_value: 0.5,
+                predicted_improvement: vec![0.3, 0.2],
+                acquisition_kind: designopt_plotting::BayesianScoreKind::Acquisition,
+            },
+            BayesianHistoryRecord {
+                iteration: 2,
+                objective_value: f64::NAN,
+                predicted_improvement: vec![0.3, 0.2],
+                acquisition_kind: designopt_plotting::BayesianScoreKind::Acquisition,
+            },
+        ],
+        n_iterations: 2,
     };
     let options = BayesianFigureOptions {
         include_legend: false,

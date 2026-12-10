@@ -2834,6 +2834,40 @@ def _plot_history(
     return tuple(artists)
 
 
+def _history_omissions(
+    x_values: ArrayLike, y_values: ArrayLike, line_type: HistoryRenderer
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the rows that :func:`_plot_history` omits from at least one of its series.
+
+    Matplotlib leaves out a point with a nonfinite coordinate, and a logarithmic axis leaves out
+    a coordinate at or below zero. A row omitted for both reasons counts as nonfinite.
+
+    Parameters
+    ----------
+    x_values : array_like
+        Iteration numbers, shape (n_points,).
+    y_values : array_like
+        One history, shape (n_points,), or several, shape (n_points, n_series).
+    line_type : HistoryRenderer
+        Canonical renderer name; it sets the logarithmic axes.
+
+    Returns
+    -------
+    tuple[np.ndarray, np.ndarray]
+        Boolean masks of shape (n_points,): rows with a nonfinite value, and the other rows with
+        a value that a logarithmic axis cannot show.
+    """
+    x = np.asarray(x_values, dtype=np.float64).reshape(-1)
+    y = np.asarray(y_values, dtype=np.float64)
+    if y.ndim == 1:
+        y = y[:, np.newaxis]
+    nonfinite = ~(np.isfinite(x) & np.isfinite(y).all(axis=1))
+    with np.errstate(invalid="ignore"):
+        nonpositive = (line_type in {"semilogx", "loglog"}) & (x <= 0.0)
+        nonpositive = nonpositive | ((line_type in {"semilogy", "loglog"}) & (y <= 0.0).any(axis=1))
+    return nonfinite, nonpositive & ~nonfinite
+
+
 def _style_stem(container: StemContainer, options: Mapping[str, object]) -> None:
     """Style the markers and the stems of a Matplotlib stem container, in place.
 

@@ -820,17 +820,13 @@ pub(crate) struct FigureSpec {
 }
 
 /// Layout choices of a [`FigureSpec`]. The default draws the legend as a centered grid above the
-/// panels (see [`legend_grids`]), the count note, and caller texts with the markup of the
-/// interpreter only.
+/// panels (see [`legend_grids`]) and caller texts with the markup of the interpreter only.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct FrameOptions {
     /// Draw the legend as one left-aligned column at the right of the panels, centered on them,
     /// instead of rows above them. The caller breaks long entry texts into lines, because the
     /// column is as wide as its widest entry.
     pub(crate) legend_beside: bool,
-    /// Leave out the count note when no record is omitted as nonfinite, for a view whose title
-    /// or notes state the count.
-    pub(crate) quiet_count: bool,
     /// Column count of each legend grid, whose columns are groups; a grid wider than the figure
     /// lists its groups one after the other (see [`legend_grids`]). `None` takes the most columns
     /// that fit the width.
@@ -853,9 +849,10 @@ impl FigureSpec {
         widest + 16.0
     }
 
-    /// Return whether the count note is drawn; see [`FrameOptions::quiet_count`].
+    /// Return whether the count note is drawn: only when a record is omitted as nonfinite (see
+    /// [`crate::frame::CountNote`]), and never for a figure without counted items.
     fn count_note_shown(&self) -> bool {
-        !self.items.is_empty() && (!self.options.quiet_count || self.skipped > 0)
+        !self.items.is_empty() && self.skipped > 0
     }
 
     /// Return the legend grids: one column for a legend beside the panels, else the grids of
@@ -1585,8 +1582,8 @@ fn note_line_height(line: &str, text: FrameText) -> f64 {
 ///
 /// Input: a figure description; every axis has finite ordered limits (logarithmic ones positive).
 /// Its `text` gives the text sizes (see [`FrameText`]) and the markup rule of the caller's texts.
-/// Output: the SVG document with the counts of the description and the count note
-/// `"{items} shown: N; omitted as nonfinite: M"`.
+/// Output: the SVG document with the counts of the description. The count note
+/// `"{items} shown: N; omitted as nonfinite: M"` appears only when M is not zero.
 ///
 /// Errors (`InvalidInput`, before any SVG is written): "figure is too small for its text sizes:
 /// increase the width or reduce the text sizes" when the text bands and margins leave a data area
@@ -2031,10 +2028,12 @@ fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) ->
 /// text box stays inside the axes, then by their weighted violations, then by their clearance.
 /// Text on a path segment, on another callout or leader, or on a marker weighs 3, because it
 /// hides words. A leader that crosses a segment not ending at its point, or another leader,
-/// weighs 2, because it can point to the wrong place. A leader that touches markers weighs 1 per
-/// marker, at most 3. Among positions of equal weight, the callout takes the one whose box lies
-/// farthest from the path and the placed callouts, with a small preference for short leaders off
-/// the major grid lines.
+/// weighs 2, because it can point to the wrong place. A leader that passes through a marker
+/// weighs 3 per marker, and one that only grazes a marker weighs 1 per marker, without a cap, so
+/// a leader through a dense cluster costs more than a leader past one marker. Markers under the
+/// ring of the callout point do not count, and coincident markers count once. Among positions of
+/// equal weight, the callout takes the one whose box lies farthest from the path and the placed
+/// callouts, with a small preference for short leaders off the major grid lines.
 fn place_callouts(
     items: &[(usize, String)],
     path: &[Option<(f64, f64)>],
@@ -2103,11 +2102,20 @@ fn place_callouts(
             .filter_map(|(_, p)| *p)
             .collect();
         // A leader starts at the ring edge; markers under the ring do not count against it.
-        let outside_ring: Vec<(f64, f64)> = others
+        // Coincident markers draw as one, so they count once.
+        let mut outside_ring: Vec<(f64, f64)> = Vec::new();
+        for p in others
             .iter()
             .copied()
             .filter(|p| (p.0 - anchor.0).hypot(p.1 - anchor.1) > style.ring + marker)
-            .collect();
+        {
+            if !outside_ring
+                .iter()
+                .any(|q| (p.0 - q.0).hypot(p.1 - q.1) < 0.5)
+            {
+                outside_ring.push(p);
+            }
+        }
         let mut best: Option<((bool, i32, f64), PlacedCallout)> = None;
         for reach in [36.0, 58.0, 80.0, 102.0, 125.0, 152.0] {
             for (step_x, step_y, sides, vertical) in directions {
@@ -2220,7 +2228,7 @@ fn place_callouts(
                     } else if leader_clearance < 2.8 && touched == 0 {
                         violations += 1;
                     }
-                    violations += touched.min(3);
+                    violations += touched;
                     clearance = clearance.min(leader_clearance).min(14.0) - 0.05 * (length - 36.0);
                     // A leader on a major grid line looks like a highlighted grid line.
                     let on_grid = (offset_x == 0.0
@@ -2263,15 +2271,10 @@ fn place_callouts(
     placed
 }
 
-/// Draw one placed callout: a thin leader with a white edge, so a crossing that no position
-/// avoids reads as one line over the other, and the text with a white halo.
-fn draw_callout(
-    svg: &mut String,
-    callout: &PlacedCallout,
-    size: f64,
-    color: [u8; 3],
-    text: FrameText,
-) {
+/// Draw the leader of one placed callout: a thin line with a white edge, so a crossing that no
+/// position avoids reads as one line over the other. [`draw_panel`] draws every leader below the
+/// markers, so a leader never cuts a marker.
+fn draw_leader(svg: &mut String, callout: &PlacedCallout) {
     let (start, end) = (callout.start, callout.end);
     let length = (end.0 - start.0).hypot(end.1 - start.1);
     // The leader stops 1.5 pixels short of the text.
@@ -2289,6 +2292,16 @@ fn draw_callout(
         start.0, start.1, stop.0, stop.1, start.0, start.1, stop.0, stop.1
     )
     .unwrap();
+}
+
+/// Draw the text of one placed callout with a white halo, above the markers.
+fn draw_callout_text(
+    svg: &mut String,
+    callout: &PlacedCallout,
+    size: f64,
+    color: [u8; 3],
+    text: FrameText,
+) {
     let anchor = match callout.side {
         CalloutSide::Left => Anchor::Start,
         CalloutSide::Center => Anchor::Middle,
@@ -2469,7 +2482,57 @@ fn draw_panel(
     )
     .unwrap();
     let mut outside = String::new();
+    // Callouts are placed before any mark is drawn. Their leaders lie below the markers, from
+    // the first glyph mark on, so a leader never cuts a marker; their texts and rings lie above.
+    let callout_grid = (
+        x_ticks
+            .iter()
+            .filter_map(|(v, _)| px(*v))
+            .collect::<Vec<f64>>(),
+        y_ticks
+            .iter()
+            .filter_map(|(v, _)| py(*v))
+            .collect::<Vec<f64>>(),
+    );
+    let mut placed_callouts: Vec<Vec<PlacedCallout>> = Vec::new();
     for mark in &panel.marks {
+        if let Mark::Callouts {
+            items,
+            path,
+            ring,
+            marker,
+            size,
+            ..
+        } = mark
+        {
+            let screen: Vec<Option<(f64, f64)>> = path.iter().map(|p| point(*p)).collect();
+            let style = CalloutStyle {
+                ring: *ring,
+                marker: *marker,
+                size: *size,
+            };
+            placed_callouts.push(place_callouts(
+                items,
+                &screen,
+                rect,
+                &callout_grid,
+                style,
+                text,
+            ));
+        }
+    }
+    let mut leaders = !placed_callouts.is_empty();
+    let mut callout_index = 0;
+    for mark in &panel.marks {
+        // The leaders keep the clipping of the callouts: they lie outside the clipped group.
+        if leaders && matches!(mark, Mark::Glyphs { .. } | Mark::Callouts { .. }) {
+            svg.push_str("</g>");
+            for callout in placed_callouts.iter().flatten() {
+                draw_leader(svg, callout);
+            }
+            write!(svg, "<g clip-path=\"url(#panel-{clip})\">").unwrap();
+            leaders = false;
+        }
         match mark {
             Mark::Line { points, stroke } => {
                 let mut d = String::new();
@@ -2632,33 +2695,11 @@ fn draw_panel(
                     }
                 }
             }
-            Mark::Callouts {
-                items,
-                path,
-                ring,
-                marker,
-                size,
-                color,
-            } => {
-                let screen: Vec<Option<(f64, f64)>> = path.iter().map(|p| point(*p)).collect();
-                let grid = (
-                    x_ticks
-                        .iter()
-                        .filter_map(|(v, _)| px(*v))
-                        .collect::<Vec<f64>>(),
-                    y_ticks
-                        .iter()
-                        .filter_map(|(v, _)| py(*v))
-                        .collect::<Vec<f64>>(),
-                );
-                let callouts = CalloutStyle {
-                    ring: *ring,
-                    marker: *marker,
-                    size: *size,
-                };
-                for placed in place_callouts(items, &screen, rect, &grid, callouts, text) {
-                    draw_callout(&mut outside, &placed, *size, *color, text);
+            Mark::Callouts { size, color, .. } => {
+                for placed in &placed_callouts[callout_index] {
+                    draw_callout_text(&mut outside, placed, *size, *color, text);
                 }
+                callout_index += 1;
             }
             Mark::Ring {
                 point: p,
@@ -2953,3 +2994,7 @@ fn draw_panel(
         .unwrap();
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/private/sso_callout_density.rs"]
+mod callout_density_tests;

@@ -1156,6 +1156,68 @@ fn population_progress_rejects_selection_beyond_the_panel_bound() {
     );
 }
 
+/// A narrow population figure wraps its count note, so the omitted count stays inside it.
+#[test]
+fn narrow_population_figure_wraps_its_count_note() {
+    let current = array![[0.2, 0.3], [f64::NAN, 0.4]];
+    let next = array![[0.5, 0.6]];
+    let frames = [PopulationFrame {
+        iteration: 1,
+        current: current.view(),
+        next: next.view(),
+    }];
+    let initial = array![[0.2, 0.3], [0.4, 0.5]];
+    let (lower, upper) = (array![0.0, 0.0], array![1.0, 1.0]);
+    let data = PopulationProgressData {
+        frames: &frames,
+        initial_population: initial.view(),
+        lower: lower.view(),
+        upper: upper.view(),
+        method: "Population",
+        contour: None,
+    };
+    // A large note size makes the one-line note wider than the figure.
+    let figure = FigureOptions {
+        width: 340,
+        height: 350,
+        legend_font_size: 24.0,
+        ..FigureOptions::default()
+    };
+    let plot = population_progress_svg(&data, None, &PopulationProgressOptions::default(), &figure)
+        .unwrap();
+    let root = parse(&plot);
+    let mut texts = Vec::new();
+    root.elements("text", &mut texts);
+    // The note lines are the texts at the note size in the note color.
+    let lines: Vec<&Node> = texts
+        .into_iter()
+        .filter(|text| {
+            text.attribute("font-size")
+                .and_then(|size| size.parse::<f64>().ok())
+                == Some(24.0)
+                && text
+                    .attribute("fill")
+                    .is_some_and(|fill| fill.eq_ignore_ascii_case("#444444"))
+        })
+        .collect();
+    assert!(lines.len() >= 2, "the count note does not wrap");
+    let note: Vec<String> = lines.iter().map(|line| line.all_text()).collect();
+    assert!(
+        note.join(" ")
+            .starts_with("current and next members shown: 2;")
+    );
+    assert!(note.last().unwrap().ends_with("nonfinite: 1"));
+    let height: f64 = root.attribute("height").unwrap().parse().unwrap();
+    let last: f64 = lines
+        .last()
+        .unwrap()
+        .attribute("y")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(last < height, "the last note line lies outside the figure");
+}
+
 /// Return the root width and the `(x, y)` corner of each panel of a composed figure.
 fn panel_corners(plot: &SvgPlot) -> (f64, Vec<(f64, f64)>) {
     let root = parse(plot);

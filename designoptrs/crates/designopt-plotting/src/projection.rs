@@ -23,10 +23,11 @@ pub struct MarkerOptions {
     pub color: Option<[u8; 3]>,
     /// Marker shape.
     pub shape: Option<MarkerShape>,
-    /// `Some(false)` draws an open shape (white inside), `Some(true)` a filled one. A stroke shape
-    /// (plus, cross) has no face area: with `Some(false)` it draws nothing, in the plot and in the
-    /// legend key, whatever the other fields hold; otherwise it draws its strokes in the layer
-    /// color. The legend text and the row counts stay.
+    /// `Some(false)` draws an open shape (an outline with no face, so close marks stay visible),
+    /// `Some(true)` a filled one. A stroke shape (plus, cross) has no face area: with
+    /// `Some(false)` it draws nothing, in the plot and in the legend key, whatever the other fields
+    /// hold; otherwise it draws its strokes in the layer color. The legend text and the row counts
+    /// stay.
     pub filled: Option<bool>,
     /// Outline of a fillable shape. `Some(false)` draws no outline for any `edge_width`, so an open
     /// shape then draws nothing. `Some(true)` draws an outline in the layer color, of `edge_width`
@@ -148,8 +149,8 @@ pub struct ProjectionStyle {
     pub interval_label: String,
     /// Legend text of the solution box. Default: `"solution box"`.
     pub box_label: String,
-    /// Plural noun of the rows in the count note below the plot, such as `"samples"`. Default:
-    /// `"rows"`.
+    /// Plural noun of the rows in the count note below the plot, such as `"samples"`. The note
+    /// appears only when a row is omitted as nonfinite. Default: `"rows"`.
     pub items: &'static str,
     /// Caption notes below the plot, one paragraph each, with the markup of the figure
     /// interpreter. Default: empty.
@@ -165,10 +166,6 @@ pub struct ProjectionStyle {
     pub legend_beside: bool,
     /// Draw vertical grid lines at the horizontal ticks. Default: `true`.
     pub grid: bool,
-    /// Draw the count note below the notes (`"{items} shown: N; omitted as nonfinite: M"`).
-    /// `false` leaves it out while no row is omitted, for a figure whose title or notes state the
-    /// count. Default: `true`.
-    pub count_note: bool,
     /// Header of a list, after the legend entries, of the share of each class among the rows
     /// inside the solution box in the two plotted coordinates. The header takes the row count,
     /// such as "inside the solution box: 1,589 rows", and each class entry its share, such as
@@ -206,7 +203,6 @@ impl Default for ProjectionStyle {
             outside_label: "outside the design space".into(),
             legend_beside: false,
             grid: true,
-            count_note: true,
             box_shares: None,
         }
     }
@@ -503,7 +499,6 @@ pub fn projection_svg(
         text,
         options: FrameOptions {
             legend_beside: style.legend_beside,
-            quiet_count: !style.count_note,
             legend_columns: None,
         },
     };
@@ -512,7 +507,7 @@ pub fn projection_svg(
 
 impl ProjectionData<'_> {
     /// Draw several projection pairs as one figure: rows of `columns` square panels below one
-    /// legend and one header note, with one count note.
+    /// legend and one header note, with at most one count note.
     ///
     /// Each panel is drawn as [`projection_svg`] draws it over the design-space bounds of its
     /// pair, in a square data area, so two variables with equal ranges get one screen scale. The
@@ -646,7 +641,6 @@ impl ProjectionData<'_> {
             text: legend_text(style, figure),
             options: FrameOptions {
                 legend_beside: false,
-                quiet_count: !style.count_note,
                 legend_columns: None,
             },
         };

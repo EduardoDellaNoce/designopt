@@ -31,10 +31,6 @@ fn convex_hull_svg_draws_one_segment_per_edge() {
     .unwrap();
     assert_eq!((plot.plotted, plot.skipped), (4, 0));
     parse(&plot.svg);
-    assert!(
-        plot.svg
-            .contains("facets shown: 4; omitted as nonfinite: 0")
-    );
     let hull_path = plot
         .svg
         .split("<path d=\"")

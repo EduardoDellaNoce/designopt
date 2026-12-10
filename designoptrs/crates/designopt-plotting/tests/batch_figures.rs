@@ -391,32 +391,41 @@ fn cost_view_names_keep_clear_of_the_front_rings() {
             &BatchViewOptions::default(),
         )
         .unwrap();
-        let svg = parsed(&views[1].plot.svg);
-        let number = |tag: &str, name: &str| -> f64 {
-            let value = tag.split(&format!(" {name}=\"")).nth(1).expect(name);
-            value.split('"').next().unwrap().parse().expect(name)
-        };
-        let rings: Vec<(f64, f64)> = svg
-            .split("<circle")
-            .skip(1)
-            .filter(|tag| tag.contains("r=\"8.00\" fill=\"none\""))
-            .map(|tag| (number(tag, "cx"), number(tag, "cy")))
+        let elements = svg_elements::elements(&views[1].plot.svg);
+        // The legend key copies the ring, so only the rings inside the panel rectangle count.
+        let clip = elements
+            .iter()
+            .position(|e| e.name == "clipPath")
+            .expect("panel clip path");
+        let panel = elements
+            .iter()
+            .find(|e| e.parent == Some(clip) && e.name == "rect")
+            .expect("panel rectangle");
+        let (x0, y0) = (panel.number("x"), panel.number("y"));
+        let (x1, y1) = (x0 + panel.number("width"), y0 + panel.number("height"));
+        let rings: Vec<(f64, f64)> = elements
+            .iter()
+            .filter(|e| {
+                e.name == "circle"
+                    && (e.number("r") - 8.0).abs() < 0.01
+                    && e.attributes.get("fill").is_some_and(|fill| fill == "none")
+            })
+            .map(|e| (e.number("cx"), e.number("cy")))
+            .filter(|&(cx, cy)| (x0..=x1).contains(&cx) && (y0..=y1).contains(&cy))
             .collect();
         assert_eq!(rings.len(), 2, "two rings");
         for &(name, width) in labels {
-            let tag = svg
-                .split("<text")
-                .find(|tag| tag.contains(&format!(">{name}</text>")))
+            let text = elements
+                .iter()
+                .find(|e| e.name == "text" && e.markup == *name)
                 .expect(name);
             // The box of one letter at 12 pixels: `width` pixels wide (5 for a small letter, 8
             // for a capital), 9 above and 3 below the baseline, on the side that the anchor sets.
-            let (x, y) = (number(tag, "x"), number(tag, "y"));
-            let (left, right) = if tag.contains("text-anchor=\"end\"") {
-                (x - width, x)
-            } else if tag.contains("text-anchor=\"middle\"") {
-                (x - 0.5 * width, x + 0.5 * width)
-            } else {
-                (x, x + width)
+            let (x, y) = (text.number("x"), text.number("y"));
+            let (left, right) = match text.attributes.get("text-anchor").map(String::as_str) {
+                Some("end") => (x - width, x),
+                Some("middle") => (x - 0.5 * width, x + 0.5 * width),
+                _ => (x, x + width),
             };
             let gap = rings
                 .iter()

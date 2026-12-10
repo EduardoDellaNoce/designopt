@@ -26,6 +26,14 @@ from point_plot_fixtures import (
 )
 
 from designoptpy.core.arrays import FloatArray
+from designoptpy.core.plotting.figures import ItemCount, omission_note
+from designoptpy.point import (
+    DifferentialEvolutionOptions,
+    EvaluationOptions,
+    NonlinearConstraints,
+    differential_evolution,
+    logarithmic_barrier,
+)
 from designoptpy.point.plotting import (
     AnimationController,
     PlotOptions,
@@ -406,6 +414,36 @@ def test_population_fallback_styles_identify_both_populations_and_history(dimens
         plotted.axes[0].get_legend_handles_labels()[1]
     )
     assert_xy_data((plotted.axes[1],), "best-values", [[0.0, 0.25 if dimension == 1 else 0.3125]])
+
+
+def test_population_summary_counts_infinite_barrier_objectives() -> None:
+    """A barrier run with only +inf best objectives gets a note that counts both records."""
+    problem = OptimizationProblem.from_bounds(
+        lambda points: np.sum(points**2, axis=1),
+        [0.5, 0.5],
+        [0.0, 0.0],
+        [1.0, 1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: np.ones(points.shape[0])),
+    )
+    result = differential_evolution(
+        problem,
+        options=DifferentialEvolutionOptions(
+            population_size=6,
+            max_iterations=1,
+            rng=0,
+            constraint_selection="scalar-merit",
+            evaluation=EvaluationOptions(
+                penalty_constant=1.0, inequality_barrier=logarithmic_barrier
+            ),
+        ),
+    )
+    assert np.isposinf(result.objective_history).all()
+    plotted = plot_population(result)
+    try:
+        expected = omission_note([ItemCount.of("records", [True] * result.objective_history.size)])
+        assert " ".join(plotted.figure.get_supxlabel().split()) == expected
+    finally:
+        plt.close(plotted.figure)
 
 
 def test_simple_population_history_uses_retained_iteration_numbers() -> None:

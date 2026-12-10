@@ -38,6 +38,7 @@ import locale
 import pickle
 import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from math import atan2, ceil, degrees, hypot
 from pathlib import Path
 from types import MappingProxyType
@@ -54,11 +55,19 @@ from matplotlib.legend import Legend
 from matplotlib.text import Text
 from matplotlib.ticker import ScalarFormatter
 from mpl_toolkits.mplot3d.axes3d import Axes3D
+from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.choices import choice_key, parse_choice
 from designoptpy.core.io.outputs import staged_output_files
-from designoptpy.core.plotting.style import FONT_SIZE, RASTER_DPI, RASTER_MAX_SIDE, figure_style
+from designoptpy.core.plotting.style import (
+    FONT_SIZE,
+    NEUTRAL_COLOR,
+    RASTER_DPI,
+    RASTER_MAX_SIDE,
+    figure_style,
+    text_size,
+)
 
 if TYPE_CHECKING:
     from matplotlib.transforms import Bbox
@@ -69,6 +78,225 @@ FIGURE_FILE_SUFFIX: Final = ".pickle.gz"
 
 _FIGURE_FILE_WARNING: Final = "Figure file not written"
 """Start of the warning when a figure cannot be pickled; a warning filter can match it."""
+
+
+@dataclass(frozen=True)
+class ItemCount:
+    """Counts of the distinct source items of one kind in a figure, for its omission note.
+
+    A source item is one input value or row, such as one record of a history. It counts once,
+    also when several panels draw it, and it counts as omitted when at least one panel omits it.
+    An item omitted for both reasons counts as nonfinite.
+
+    Attributes
+    ----------
+    items : str
+        Plural noun of the items, such as ``"records"``.
+    shown : int
+        Nonnegative number of items that every panel draws.
+    nonfinite : int, default=0
+        Nonnegative number of items omitted because a required value is not finite.
+    nonpositive : int, default=0
+        Nonnegative number of finite items omitted because a logarithmic axis cannot show a
+        zero or negative value.
+    shared : bool, default=False
+        Whether several panels draw these items. The note then says "omitted from at least one
+        panel".
+    """
+
+    items: str
+    shown: int
+    nonfinite: int = 0
+    nonpositive: int = 0
+    shared: bool = False
+
+    @classmethod
+    def of(
+        cls,
+        items: str,
+        nonfinite: ArrayLike,
+        nonpositive: ArrayLike | None = None,
+        *,
+        shared: bool = False,
+    ) -> ItemCount:
+        """Return the counts of boolean masks with one entry per source item.
+
+        Parameters
+        ----------
+        items : str
+            Plural noun of the items.
+        nonfinite : array_like of bool
+            True for an item that a panel omits because a required value is not finite.
+        nonpositive : array_like of bool or None, default=None
+            True for an item that a panel omits because a logarithmic axis cannot show its
+            value. None means no such item.
+        shared : bool, default=False
+            Whether several panels draw these items.
+
+        Returns
+        -------
+        ItemCount
+            The counts.
+
+        Raises
+        ------
+        ValueError
+            If the two masks have different shapes.
+        """
+        missing = np.asarray(nonfinite, dtype=bool).reshape(-1)
+        unplaced = (
+            np.zeros_like(missing)
+            if nonpositive is None
+            else np.asarray(nonpositive, dtype=bool).reshape(-1)
+        )
+        if unplaced.shape != missing.shape:
+            raise ValueError("the omission masks must have one entry per source item")
+        unplaced = unplaced & ~missing
+        return cls(
+            items,
+            int(np.count_nonzero(~(missing | unplaced))),
+            int(np.count_nonzero(missing)),
+            int(np.count_nonzero(unplaced)),
+            shared,
+        )
+
+    def largest(self, other: ItemCount) -> ItemCount:
+        """Return the counts with each number at the larger value of ``self`` and ``other``.
+
+        The note of the result is at least as long as the note of either, so it bounds the
+        footer of an animation.
+        """
+        return ItemCount(
+            self.items,
+            max(self.shown, other.shown),
+            max(self.nonfinite, other.nonfinite),
+            max(self.nonpositive, other.nonpositive),
+            self.shared,
+        )
+
+
+def omission_note(counts: Sequence[ItemCount]) -> str:
+    """Return the omission note of a figure, or ``""`` when no item is omitted.
+
+    Each kind of item with an omission gives one clause, such as ``"records shown: 2; omitted
+    from at least one panel as nonfinite: 1; as nonpositive on a log axis: 1"``. A reason with a
+    zero count is left out.
+
+    Parameters
+    ----------
+    counts : Sequence[ItemCount]
+        Counts of each kind of source item in the figure.
+
+    Returns
+    -------
+    str
+        Clauses separated by ``"; "``.
+    """
+    clauses: list[str] = []
+    for count in counts:
+        if count.nonfinite + count.nonpositive == 0:
+            continue
+        place = " from at least one panel" if count.shared else ""
+        clauses.append(f"{count.items} shown: {count.shown}")
+        # The first reason says where the items are omitted; a second one only names itself.
+        lead = f"omitted{place} "
+        for number, reason in (
+            (count.nonfinite, "nonfinite"),
+            (count.nonpositive, "nonpositive on a log axis"),
+        ):
+            if number:
+                clauses.append(f"{lead}as {reason}: {number}")
+                lead = ""
+    return "; ".join(clauses)
+
+
+def _wrapped_note(note: str, label: Text, width: float) -> list[str]:
+    """Return the lines of ``note`` that fit ``width`` pixels when ``label`` draws them.
+
+    A line breaks after a ``"; "`` separator when it can, so each clause stays whole. A clause
+    wider than the line breaks at spaces; only a single word wider than the line can exceed it.
+    The renderer of the figure measures each candidate line as ``label``, so the font, the text
+    engine, and the resolution are the ones that draw the note. The text of ``label`` changes.
+    """
+    if not note:
+        return []
+    label.set_visible(True)
+
+    def measured(text: str) -> float:
+        """Return the drawn width of ``text`` in pixels."""
+        label.set_text(text)
+        return float(label.get_window_extent().width)
+
+    clauses = note.split("; ")
+    # Each clause keeps its separator, so a line that ends after it still shows the ";".
+    pieces = [f"{clause};" for clause in clauses[:-1]] + [clauses[-1]]
+    lines: list[str] = []
+    for piece in pieces:
+        if lines and measured(f"{lines[-1]} {piece}") <= width:
+            lines[-1] = f"{lines[-1]} {piece}"
+            continue
+        line = ""
+        for word in piece.split(" "):
+            joined = f"{line} {word}" if line else word
+            if line and measured(joined) > width:
+                lines.append(line)
+                line = word
+            else:
+                line = joined
+        lines.append(line)
+    return lines
+
+
+def set_omission_note(
+    figure: Figure,
+    counts: Sequence[ItemCount],
+    *,
+    bound: Sequence[ItemCount] | None = None,
+    footer: str = "",
+) -> Text | None:
+    """Write the one omission note of a figure below its panels, or remove it.
+
+    The note (:func:`omission_note`) is the figure footer label (``Figure.supxlabel``):
+    centered, dark grey (:data:`~designoptpy.core.plotting.style.NEUTRAL_COLOR`), at the legend
+    size, and wrapped to the figure width. The constrained layout reserves its room. A second
+    call replaces the text of the same label, so an animation updates one note per frame.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure of the panels.
+    counts : Sequence[ItemCount]
+        Counts of the shown frame.
+    bound : Sequence[ItemCount] | None, default=None
+        Largest counts of any frame of an animation (:meth:`ItemCount.largest`). The footer
+        then always holds the lines of their note, so every frame keeps one layout. None
+        reserves only the lines of ``counts``.
+    footer : str, default=""
+        Lines of the figure's own footer, written above the note.
+
+    Returns
+    -------
+    Text | None
+        The footer label, or None when there is no footer, no omission, and no reserved line.
+    """
+    label = figure.supxlabel(
+        footer or " ", fontsize=text_size("legend"), color=NEUTRAL_COLOR, ha="center"
+    )
+    # A margin of 16 points keeps the widest line off the figure edges.
+    width = figure.bbox.width - 16.0 * figure.dpi / 72.0
+    lines = _wrapped_note(omission_note(counts), label, width)
+    reserved = len(_wrapped_note(omission_note(bound or ()), label, width))
+    lines.extend([" "] * max(0, reserved - len(lines)))
+    text = "\n".join([*([footer] if footer else []), *lines])
+    if not text:
+        label.set_text("")
+        label.set_visible(False)
+        label.set_in_layout(False)
+        return None
+    label.set_text(text)
+    label.set_visible(True)
+    label.set_in_layout(True)
+    return label
 
 
 def style_axes(axes: Axes, *, font_size: float = FONT_SIZE, grid: bool = True) -> Axes:

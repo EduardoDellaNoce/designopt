@@ -4,14 +4,16 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, Placed, arrow_svg, at_end, bottom_aligned, check_background, check_records,
-    compose, coordinate_limits, draw_bounds_outline, end_result, entry, fitted_canvas, group,
-    pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame, snapped_cell,
-    unavailable_entry, variable_names,
+    ARROW_HEAD, Captions, Placed, arrow_svg, at_end, bottom_aligned, check_background,
+    check_records, compose, coordinate_limits, draw_bounds_outline, end_result, entry,
+    fitted_canvas, group, pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame,
+    snapped_cell, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::{FieldLimits, contours_2d};
-use crate::frame::{Handle, LegendEntry, OpenShape, Shape, marker_svg, number, open_shape_svg};
+use crate::frame::{
+    Handle, ItemCount, LegendEntry, Omission, OpenShape, Shape, marker_svg, number, open_shape_svg,
+};
 use crate::landscape::ObjectiveBackground;
 use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, NEUTRAL_COLOR, hex, item_color};
 use crate::{AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, Result, SvgPlot, invalid};
@@ -599,8 +601,23 @@ pub fn constraint_progress_svg(
         };
         let objective = history_objective_panel(data, options, figure, size)?;
         let violation = violation_panel(data, options, &axis, figure, size, None, None, true)?;
+        // The history panels draw the start and the rows of the constraint records.
+        let rows: Vec<usize> = std::iter::once(0)
+            .chain(
+                data.records
+                    .iter()
+                    .map(|r| r.path_row)
+                    .filter(|&row| row > 0),
+            )
+            .collect();
+        let counts = [record_count(data, &rows)];
         return compose(
-            &title,
+            std::slice::from_ref(&title),
+            Captions {
+                counts: &counts,
+                bound: &counts,
+                ..Captions::default()
+            },
             figure.text(),
             size,
             1,
@@ -656,8 +673,16 @@ pub fn constraint_progress_svg(
         Some(iteration_axis),
         false,
     )?;
+    // The records only grow with the frame, so the last frame has the most.
+    let counts = [record_count(data, &(0..=k).collect::<Vec<_>>())];
+    let bound = [record_count(data, &(0..rows).collect::<Vec<_>>())];
     compose(
-        &title,
+        std::slice::from_ref(&title),
+        Captions {
+            counts: &counts,
+            bound: &bound,
+            ..Captions::default()
+        },
         figure.text(),
         size,
         2,
@@ -680,6 +705,24 @@ pub fn constraint_progress_svg(
             },
         ],
     )
+}
+
+/// Return the count of the records of the path `rows` that the figure draws, for its count note.
+/// The objective panel omits a record whose objective is not finite; the violation panel omits a
+/// constraint record whose violation is not finite.
+fn record_count(data: &ConstraintProgressData<'_>, rows: &[usize]) -> ItemCount {
+    let mut nonfinite_violation = vec![false; data.path.nrows()];
+    for record in data.records {
+        nonfinite_violation[record.path_row] |= !record.violation.is_finite();
+    }
+    let reasons: Vec<Option<Omission>> = rows
+        .iter()
+        .map(|&row| {
+            (!data.objective[row].is_finite() || nonfinite_violation[row])
+                .then_some(Omission::Nonfinite)
+        })
+        .collect();
+    ItemCount::of("records", &reasons, true)
 }
 
 /// Check the shapes, orders, and domains of the data of the constraint view.
@@ -961,6 +1004,8 @@ fn design_panel(
         equal_aspect: equal,
         note: note.join("\n"),
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         ..Decor::default()
     };
     // The legend sits directly above the square plot; the caller aligns the panel at the bottom.
@@ -1232,6 +1277,8 @@ fn objective_panel(
         legend,
         integer_x: true,
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         axis_scales: true,
         ..Decor::default()
     };
@@ -1352,6 +1399,8 @@ fn violation_panel(
         integer_x: true,
         note: note.join("\n"),
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         axis_scales: true,
         ..Decor::default()
     };
@@ -1503,6 +1552,8 @@ fn history_objective_panel(
         legend,
         integer_x: true,
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         axis_scales: true,
         ..Decor::default()
     };

@@ -115,7 +115,7 @@ from matplotlib.legend_handler import HandlerBase, HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.offsetbox import HPacker, VPacker
-from matplotlib.patches import Patch
+from matplotlib.patches import ConnectionPatch, Patch
 from matplotlib.path import Path as MplPath
 from matplotlib.ticker import (
     FixedLocator,
@@ -4173,13 +4173,15 @@ def _label_iterations(
     points. Positions rank first by their weighted hard violations. Text on a path segment, on
     another label or leader, or on a marker weighs 3, because it hides words. A leader that
     crosses a segment not ending at its point, or another leader, weighs 2, because it can point
-    to the wrong place. A leader that touches markers weighs 1 per marker, at most 3, and text
-    that only touches a marker weighs 1. Among positions of equal weight, the label takes the
-    one whose box lies farthest from the path and from the placed labels. A callout also prefers
-    a short leader that is not on a major gridline. A position whose box leaves the axes is
-    chosen only when no position fits inside. Distances are estimated in points from the axes
-    size, so the choice does not need a drawn canvas. Each label has a white halo, and a leader
-    has a white edge, so a crossing that no position avoids reads as one line over the other.
+    to the wrong place. A leader through a marker weighs 3 per marker and a leader that only
+    touches a marker weighs 1 per marker, without a cap, so a leader through a dense cluster
+    weighs more than a leader past one marker. Coincident markers count once. Text that only
+    touches a marker weighs 1. Among positions of equal weight, the label takes the one whose
+    box lies farthest from the path and from the placed labels. A callout also prefers a short
+    leader that is not on a major gridline. A position whose box leaves the axes is chosen only
+    when no position fits inside. Distances are estimated in points from the axes size, so the
+    choice does not need a drawn canvas. Each label has a white halo, and a leader has a white
+    edge, so a crossing that no position avoids reads as one line over the other.
     """
     width, height = _axes_points(axis) if axes_size is None else axes_size
     size = text_size("text")
@@ -4248,6 +4250,14 @@ def _label_iterations(
         outside_ring = others & (
             np.hypot(points_x - float(anchor_x), points_y - float(anchor_y)) > ring_radius + 3.5
         )
+        # Coincident markers draw as one, so they count once.
+        for later in np.flatnonzero(outside_ring):
+            earlier = np.flatnonzero(outside_ring[:later])
+            gaps = np.hypot(
+                points_x[earlier] - points_x[later], points_y[earlier] - points_y[later]
+            )
+            if np.any(gaps < 0.5):
+                outside_ring[later] = False
         # Score of the best position: (outside the axes, weighted hard violations, minus the
         # clearance). Tuples compare in order, so a position with a smaller violation weight
         # always wins, and the clearance only decides between equal weights. The weights
@@ -4372,9 +4382,9 @@ def _label_iterations(
                 elif leader_clearance < 2.0 and touched == 0:
                     # Close to a segment without crossing it.
                     violations += 1
-                # A near miss weighs 1 per marker. A leader through a marker, or past a
-                # cluster of markers, weighs as much as a line through text.
-                violations += min(touched, 3)
+                # A near miss weighs 1 per marker and a leader through a marker weighs 3 per
+                # marker, so a leader through a cluster weighs more than one past a marker.
+                violations += touched
                 # Beyond 10 points, more room does not help a callout; a longer leader then
                 # loses a little, so the shortest clear one wins.
                 clearance = min(clearance, leader_clearance, 10.0) - 0.05 * (length - 26.0)
@@ -4393,9 +4403,11 @@ def _label_iterations(
                 best = (score, offset_x, offset_y, horizontal, vertical, center_x, center_y)
         assert best is not None
         _, offset_x, offset_y, horizontal, vertical, center_x, center_y = best
-        label = axis.annotate(
+        point = (float(x[index]), float(y[index]))
+        # A white halo keeps the label readable where it meets a line.
+        axis.annotate(
             text,
-            xy=(float(x[index]), float(y[index])),
+            xy=point,
             xytext=(offset_x, offset_y),
             textcoords="offset points",
             ha=horizontal,
@@ -4403,34 +4415,40 @@ def _label_iterations(
             fontsize=size,
             color="#222222",
             zorder=5,
-            # A white halo keeps the label readable where it meets a line.
             path_effects=[patheffects.withStroke(linewidth=3.0, foreground="white")],
-            # The leader starts at the text anchor and ends near the marker edge, about 3
-            # points from its center.
-            arrowprops=(
-                {
-                    "relpos": (
-                        {"left": 0.0, "right": 1.0}.get(horizontal, 0.5),
-                        {"bottom": 0.0, "top": 1.0}.get(vertical, 0.5),
-                    ),
-                    "arrowstyle": "-",
-                    "color": "#555555",
-                    "linewidth": 0.7,
-                    "shrinkA": 1.0,
-                    # The leader ends at the ring.
-                    "shrinkB": ring_radius,
-                }
-                if leader
-                else None
-            ),
         )
-        if label.arrow_patch is not None:
+        if leader:
+            # The leader is a separate patch at zorder 2: above the path (zorder 1) and below
+            # the markers (zorder 3), so a leader never cuts a marker. It starts at the text
+            # anchor, the point offset by the text offset, and ends at the ring around its point.
+            text_anchor = offset_copy(
+                axis.transData,
+                fig=cast(Figure, axis.get_figure(root=True)),
+                x=offset_x,
+                y=offset_y,
+                units="points",
+            )
+            leader_patch = ConnectionPatch(
+                xyA=point,
+                coordsA=text_anchor,
+                xyB=point,
+                coordsB=axis.transData,
+                arrowstyle="-",
+                color="#555555",
+                linewidth=0.7,
+                shrinkA=1.0,
+                shrinkB=ring_radius,
+                zorder=2,
+                clip_on=False,
+            )
             # Where no position is free of crossings (a point in a corner of the path), the
             # leader passes over the path. A white edge then breaks the path at the crossing,
             # so the leader reads as lying on top, not as a junction of two lines.
-            label.arrow_patch.set_path_effects(
+            leader_patch.set_path_effects(
                 [patheffects.withStroke(linewidth=1.8, foreground="white")]
             )
+            leader_patch.set_in_layout(False)
+            axis.add_artist(leader_patch)
         placed.append((center_x, center_y, half_width, half_height))
         if leader:
             placed_leaders.append(

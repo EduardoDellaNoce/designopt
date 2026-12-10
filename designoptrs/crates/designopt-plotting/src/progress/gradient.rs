@@ -4,13 +4,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, DENSE_POINTS, GRADIENT_SHAFT_DASH, LANDMARK_COUNT, Placed, arrow_svg, at_end,
-    bottom_aligned, box_edges_3d, check_background, check_records, compose, coordinate_limits,
-    draw_bounds_outline, entry, fitted_canvas, group, pair_panel_limits, panel_options,
-    push_arrow_3d, shaped_cell, shown_frame, variable_names,
+    ARROW_HEAD, Captions, DENSE_POINTS, GRADIENT_SHAFT_DASH, LANDMARK_COUNT, Placed, arrow_svg,
+    at_end, bottom_aligned, box_edges_3d, check_background, check_records, compose,
+    coordinate_limits, draw_bounds_outline, entry, fitted_canvas, group, pair_panel_limits,
+    panel_options, push_arrow_3d, shaped_cell, shown_frame, variable_names,
 };
 use crate::diagnostic::{halo_text, label_check};
-use crate::frame::{Handle, OpenShape, Shape, count_note, marker_svg, number, open_shape_svg};
+use crate::frame::{
+    Handle, ItemCount, Omission, OpenShape, Shape, marker_svg, number, open_shape_svg,
+};
 use crate::landscape::ObjectiveBackground;
 use crate::style::{
     BLUE, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, fitted_columns, hex, item_color,
@@ -436,9 +438,29 @@ pub fn gradient_progress_svg(
             whole_scene(data, &names, &full, k, animated, figure, size)?,
         )
     };
+    // The local panel omits an arrow of the shown step whose vector or tip is not finite.
+    let arrows = |geometry: &FrameGeometry| {
+        let reasons: Vec<Option<Omission>> = geometry
+            .tips
+            .iter()
+            .map(|tip| tip.is_none().then_some(Omission::Nonfinite))
+            .collect();
+        ItemCount::of("step arrows", &reasons, false)
+    };
+    let counts = [arrows(geometry)];
+    let bound = [geometries
+        .iter()
+        .map(arrows)
+        .reduce(ItemCount::max)
+        .expect("checked: at least one step")];
     // The whole-space panel stands right of the local panel, or below it in one column.
     compose(
-        &title,
+        std::slice::from_ref(&title),
+        Captions {
+            counts: &counts,
+            bound: &bound,
+            ..Captions::default()
+        },
         figure.text(),
         size,
         3 - columns,
@@ -591,6 +613,8 @@ fn local_panel(
         equal_aspect: true,
         note: note.into(),
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         ..Decor::default()
     };
     let x = Axis {
@@ -849,6 +873,8 @@ fn whole_panel(
             String::new()
         },
         items: "records",
+        // The figure writes one count note for all panels.
+        count_note: crate::frame::CountNote::InFigure,
         ..Decor::default()
     };
     let axis = |(low, high): (f64, f64)| Axis { low, high };
@@ -1434,7 +1460,8 @@ fn render(
         crate::scene::SceneRenderExtras {
             legend,
             extra_note: note.to_string(),
-            count_note: Some(count_note("records", plotted, skipped)),
+            // The figure writes one count note for all panels.
+            count_note: Some(String::new()),
             label_styles,
             line_dashes,
             ..crate::scene::SceneRenderExtras::default()

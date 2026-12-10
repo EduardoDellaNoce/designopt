@@ -41,7 +41,7 @@ fn draw(scene: &Scene3d, normalize_axes: bool) -> String {
     .svg
 }
 
-/// The note of labels left out for overlap wraps on its own lines above the count note.
+/// The left-out label note and the count note wrap on their own lines inside the figure.
 #[test]
 fn left_out_label_note_does_not_cross_the_count_note() {
     let mut scene = Scene3d {
@@ -58,6 +58,12 @@ fn left_out_label_note_does_not_cross_the_count_note() {
             text: format!("design {k}"),
         });
     }
+    scene.points.push(point(
+        [f64::NAN, 5.0, 5.0],
+        BLUE,
+        SceneMarker::Disc,
+        PointRole::Design,
+    ));
     let default = FigureOptions::default();
     let narrow = FigureOptions {
         width: 340,
@@ -84,8 +90,17 @@ fn left_out_label_note_does_not_cross_the_count_note() {
                 Some((rest[..rest.find('"')?].parse().ok()?, content))
             })
             .collect();
-        let count = texts.len() - 1;
-        assert_eq!(texts[count].1, "designs shown: 5; omitted as nonfinite: 0");
+        let count = texts
+            .iter()
+            .position(|(_, content)| content.starts_with("designs shown"))
+            .expect("the count note");
+        let lines: Vec<&str> = texts[count..].iter().map(|(_, line)| *line).collect();
+        assert_eq!(lines.join(" "), "designs shown: 5; omitted as nonfinite: 1");
+        let bottom = texts.last().expect("a text").0;
+        assert!(
+            bottom <= f64::from(figure.height),
+            "{bottom} below the figure"
+        );
         let first = texts
             .iter()
             .position(|(_, content)| content.starts_with("labels left out"))
@@ -111,6 +126,13 @@ fn footer_counts_designs_not_marks() {
     scene
         .points
         .extend((0..150).map(|k| point(position(k), BLUE, SceneMarker::Disc, PointRole::Design)));
+    // One nonfinite design makes the count note appear.
+    scene.points.push(point(
+        [f64::NAN, 0.0, 0.0],
+        BLUE,
+        SceneMarker::Disc,
+        PointRole::Design,
+    ));
     scene.points.extend((0..84).map(|k| {
         point(
             position(k),
@@ -134,7 +156,7 @@ fn footer_counts_designs_not_marks() {
         },
     ];
     let svg = draw(&scene, false);
-    assert!(svg.contains("designs shown: 150; omitted as nonfinite: 0"));
+    assert!(svg.contains("designs shown: 150; omitted as nonfinite: 1"));
     assert!(svg.contains(">accepted (150)<"));
     assert!(svg.contains(">support vector (84)<"));
 

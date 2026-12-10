@@ -669,3 +669,31 @@ def test_cost_view_names_keep_clear_of_the_front_rings() -> None:
             # Distance from the ring center to the nearest point of the text box.
             nearest = np.clip(center, [extent.x0, extent.y0], [extent.x1, extent.y1])
             assert float(np.hypot(*(nearest - center))) >= radius + 2.0 * scale
+
+
+def test_batch_comparison_views_count_the_records_and_runs_that_they_omit() -> None:
+    """A NaN value adds an omission note; a complete batch has none."""
+    cases, box, _ = _metric_fixture()
+    complete = plot_batch_box_metrics(cases, (box, box), plot_families=("comparison",))
+    assert not any("shown:" in _caption_text(figure) for figure in complete)
+    missing = replace(box, purity=np.array([0.5, np.nan]))
+    history, final = plot_batch_box_metrics(cases, (box, missing), plot_families=("comparison",))
+    assert "records shown: 3; omitted from at least one panel as nonfinite: 1" in " ".join(
+        _caption_text(history).split()
+    )
+    assert "runs shown: 1; omitted from at least one panel as nonfinite: 1" in " ".join(
+        _caption_text(final).split()
+    )
+
+
+def test_box_component_views_count_a_missing_measure_but_no_consolidation_growth_rate() -> None:
+    """A NaN measure is an omitted record; consolidation records no growth rate by definition."""
+    _, box, _ = _metric_fixture()
+    missing = replace(
+        box, measure_before_trim=np.array([1.0, np.nan]), growth_rate=np.array([0.1, np.nan])
+    )
+    measure_view, _, growth_view, *_ = plot_sso_comparison_box_component_metrics((box, missing), ())
+    assert "records shown: 3; omitted as nonfinite: 1" in " ".join(
+        _caption_text(measure_view).split()
+    )
+    assert "shown:" not in _caption_text(growth_view)
