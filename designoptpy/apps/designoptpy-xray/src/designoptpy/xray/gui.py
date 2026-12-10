@@ -5704,8 +5704,8 @@ class XRayController:
             )
             box = "solution box" if self._single_box else "solid box"
             note += (
-                f" The {shown:,} {noun}s overlap at this density; the legend lists the share of each"
-                f" class inside the {box}."
+                f" The {shown:,} {noun}s overlap at this density; the legend lists the share of"
+                f" each class inside the {box}."
             )
         elif not cells and any(
             len(
