@@ -4,6 +4,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- New `column` option of `plot_point_optimization_results` and
+  `plot_objective_value_progress_nd`. `column="single"` stacks the panels in one 3.4-inch
+  column with the single-column text sizes, as DesignOptRs does. The default
+  `subplot_structure` of the dashboard is now None: "grid" at the full width, "vertical" at the
+  single width.
 - New `designoptpy.core.plotting.figures.tick_locator` places ticks at 1, 2, 2.5, or 5 times a
   power of ten. The point and surrogate views use it, so no axis steps by 3, 4, 0.4, or 1.5.
   `ExactDecimalFormatter` gives every label of an axis the same decimal count: "0.0, 0.5,

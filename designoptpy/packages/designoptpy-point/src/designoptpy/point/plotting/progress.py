@@ -47,12 +47,15 @@ from matplotlib.lines import Line2D
 from matplotlib.patheffects import withStroke
 from matplotlib.ticker import FixedLocator
 
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import ExactDecimalFormatter, ItemCount, set_omission_note
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
+    COLUMN_LAYOUTS,
     GOOD_COLOR,
     ISO_RATIO,
     NEUTRAL_COLOR,
+    FigureColumn,
     darker_color,
     item_color,
     nearest_shape_size,
@@ -223,6 +226,7 @@ def plot_objective_value_progress_nd(
     plot_options: PlotOptions | None = None,
     selected_pairs: Sequence[tuple[int, int]] | None = None,
     panel_budget: int | None = None,
+    column: FigureColumn = "full",
 ) -> PlotResult | AnimationController:
     """Plot projections of the recorded design path beside the objective history.
 
@@ -287,6 +291,10 @@ def plot_objective_value_progress_nd(
     panel_budget : int | None
         Positive largest number of panels, the objective history included, or None for no
         limit. Extra pairs are left out, and the title names how many pairs the figure shows.
+    column : {"full", "single"}
+        Print width (:data:`~designoptpy.core.plotting.style.COLUMN_LAYOUTS`). ``"single"``
+        stacks the panels in one column of 3.4 inches, with the text sizes of that width, as
+        DesignOptRs does: two panels take a 1:2 portrait, and more panels a taller figure.
 
     Returns
     -------
@@ -302,7 +310,7 @@ def plot_objective_value_progress_nd(
     ValueError
         ``arrow_scale`` is negative or not finite; ``panel_budget`` is not a positive integer;
         ``selected_pairs`` holds a pair that is not two distinct valid zero-based indices;
-        ``line_type`` is not a listed renderer; the landscapes need more grid points than
+        ``line_type`` or ``column`` is not a listed name; the landscapes need more grid points than
         ``max_landscape_evaluations``; or a landscape value is NaN or ``-inf``, or no value is
         finite.
     """
@@ -310,6 +318,7 @@ def plot_objective_value_progress_nd(
     dimension = result.problem.bounds.dimension
     names = _variable_names(dimension, variable_names)
     renderer = _history_renderer(line_type)
+    column = parse_choice(column, ("full", "single"), name="column")
     landscape = _landscape_settings(
         contour_resolution, max_landscape_evaluations, landscape_batch_size
     )
@@ -406,12 +415,13 @@ def plot_objective_value_progress_nd(
     # shares one variable across and each row one variable up. The objective history fills
     # the empty upper-right corner.
     triangle = (
-        selected_pairs is None
+        column == "full"
+        and selected_pairs is None
         and pair_count == available_pairs
         and 3 <= dimension <= MAX_TRIANGLE_VARIABLES
     )
     corner_grid: GridSpecFromSubplotSpec | None = None
-    with _figure_context(True):
+    with _figure_context(True, column):
         if triangle:
             cells = dimension - 1
             corner = max(1, cells // 2)
@@ -441,13 +451,28 @@ def plot_objective_value_progress_nd(
                 figure.add_subplot(corner_grid[1, 1] if corner_grid is not None else corner_cell),
             )
         else:
-            rows, columns = _panel_grid(panel_count)
-            # The legend above the first row takes about 1.3 inches; the panels keep the rest.
-            figure = plt.figure(
-                figsize=nearest_shape_size(
-                    4.3 * columns, 4.1 * rows + 1.3 + (0.4 if title else 0.0)
+            if column == "single":
+                # One panel per row. A panel takes about 0.85 of the width in height and its
+                # legend about 0.9 inches; two panels fit a 1:2 portrait, more panels make the
+                # figure taller.
+                rows, columns = panel_count, 1
+                width = COLUMN_LAYOUTS["single"].width
+                figure = plt.figure(
+                    figsize=nearest_shape_size(
+                        width,
+                        rows * (0.85 * width + 0.9) + (0.3 if title else 0.0),
+                        minimum_height=rows * (0.6 * width + 0.9),
+                    )
                 )
-            )
+            else:
+                rows, columns = _panel_grid(panel_count)
+                # The legend above the first row takes about 1.3 inches; the panels keep the
+                # rest.
+                figure = plt.figure(
+                    figsize=nearest_shape_size(
+                        4.3 * columns, 4.1 * rows + 1.3 + (0.4 if title else 0.0)
+                    )
+                )
             grid = figure.add_gridspec(rows, columns)
             # The objective history takes the rest of the last row, so no cell stays empty.
             last = pair_count % columns if rows > 1 else pair_count

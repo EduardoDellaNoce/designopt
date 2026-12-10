@@ -444,6 +444,22 @@ def test_result_dashboard_rejects_unknown_renderer_and_layout(keyword: str, valu
         )
 
 
+def test_single_column_dashboard_stacks_its_panels_at_the_column_width() -> None:
+    """A single-column dashboard is 3.4 inches wide, one panel per row; a grid is rejected."""
+    plotted = plot_point_optimization_results(
+        gradient_trace_result(), column="single", contour_resolution=8
+    )
+    try:
+        assert plotted.figure.get_size_inches()[0] == pytest.approx(3.4)
+        assert all(axis.get_subplotspec().get_geometry()[1] == 1 for axis in plotted.axes)
+    finally:
+        plt.close(plotted.figure)
+    with pytest.raises(ValueError, match="subplot_structure"):
+        plot_point_optimization_results(
+            gradient_trace_result(), column="single", subplot_structure="grid"
+        )
+
+
 def test_default_dashboard_respects_fixed_design_coordinates() -> None:
     """Contour and gradient-arrow sampling keep a fixed coordinate inside its domain."""
 

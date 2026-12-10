@@ -359,6 +359,20 @@ def test_objective_progress_accepts_11_variables() -> None:
     plt.close(plotted.figure)
 
 
+def test_single_column_objective_progress_stacks_its_panels() -> None:
+    """A single-column objective progress is 3.4 inches wide with the history below the path."""
+    plotted = plot_objective_value_progress_nd(
+        gradient_trace_result(), column="single", contour_resolution=5
+    )
+    assert not isinstance(plotted, AnimationController)
+    try:
+        assert plotted.figure.get_size_inches()[0] == pytest.approx(3.4)
+        path_box, history_box = (axis.get_position() for axis in plotted.axes)
+        assert history_box.y1 < path_box.y0
+    finally:
+        plt.close(plotted.figure)
+
+
 def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies() -> None:
     """Style, arrow, and animation options keep trajectory data and hide disabled arrows."""
 

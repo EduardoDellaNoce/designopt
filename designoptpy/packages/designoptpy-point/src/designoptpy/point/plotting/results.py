@@ -75,9 +75,12 @@ from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_a
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import ItemCount, set_omission_note, tick_locator
 from designoptpy.core.plotting.style import (
+    COLUMN_LAYOUTS,
     ISO_RATIO,
     NEUTRAL_COLOR,
     PHASE_COLOR,
+    PORTRAIT_HEIGHT_LIMIT,
+    FigureColumn,
     darker_color,
     figure_size,
     item_color,
@@ -172,6 +175,9 @@ SURFACE_ZOOM = 1.1
 
 SPATIAL_ROW_HEIGHT = 1.6
 """Height of a dashboard grid row with a spatial panel, relative to a row of histories."""
+
+SINGLE_ROW_HEIGHT = 1.6
+"""Height in inches of a history row of the single-column dashboard."""
 
 SURFACE_BOX_COLOR = "#BBBBBB"
 """Color of the wire box around the three-dimensional surface."""
@@ -428,7 +434,8 @@ def plot_point_optimization_results(
     landscape_grid: LandscapeGrid | None = None,
     use_design_space_as_axis_limits: bool = True,
     line_type: HistoryRenderer = "line",
-    subplot_structure: Literal["horizontal", "vertical", "grid"] = "grid",
+    subplot_structure: Literal["horizontal", "vertical", "grid"] | None = None,
+    column: FigureColumn = "full",
     gradient_arrow_scale: float = 0.25,
     gradient_policy: Literal["retained", "reference", "none"] = "reference",
     gradient_options: ReferenceGradientOptions | None = None,
@@ -498,10 +505,14 @@ def plot_point_optimization_results(
         bound, and does not change the problem. False uses the observed data.
     line_type : HistoryRenderer
         Renderer of the history panels.
-    subplot_structure : {"horizontal", "vertical", "grid"}
+    subplot_structure : {"horizontal", "vertical", "grid"} | None
         Panels in one row, in one column, or in a two-column grid. The grid keeps every panel
         readable at one-page width; a row of four or more panels shrinks the equal-scale design
-        slice.
+        slice. None gives ``"grid"`` at the full width and ``"vertical"`` at the single width.
+    column : {"full", "single"}
+        Print width (:data:`~designoptpy.core.plotting.style.COLUMN_LAYOUTS`). ``"single"``
+        stacks the panels in one column of 3.4 inches, with the text sizes of that width. The
+        figure grows with the panel count and can be taller than a 1:2 portrait.
     gradient_arrow_scale : float
         Finite nonnegative scale of the schematic gradient arrow. The arrow is shortened when its
         head would leave the grid; when less than half of it fits, it ends at the start design
@@ -567,7 +578,8 @@ def plot_point_optimization_results(
         the wrong type.
     ValueError
         ``gradient_arrow_scale`` is negative or not finite; ``gradient_policy``, ``line_type``,
-        or ``subplot_structure`` is not a listed name; ``gradient_options`` comes without the
+        ``subplot_structure``, or ``column`` is not a listed name; ``column="single"`` comes with
+        a ``subplot_structure`` other than ``"vertical"``; ``gradient_options`` comes without the
         reference policy; ``selected_pairs`` comes without ``pairwise_projections``, is empty, or
         holds a pair that is not two distinct valid zero-based indices; ``pairwise_projections``
         has fewer than two design variables; ``maximum_history_ticks`` is below two;
@@ -608,9 +620,15 @@ def plot_point_optimization_results(
     history = result.point_history
     names = _variable_names(dimension, design_variable_names)
     renderer = _history_renderer(line_type)
+    column = parse_choice(column, ("full", "single"), name="column")
     normalized_structure = parse_choice(
-        subplot_structure, ("horizontal", "vertical", "grid"), name="subplot_structure"
+        subplot_structure or ("vertical" if column == "single" else "grid"),
+        ("horizontal", "vertical", "grid"),
+        name="subplot_structure",
     )
+    if column == "single" and normalized_structure != "vertical":
+        # A row of panels at 3.4 inches leaves each panel too narrow to read.
+        raise ValueError("column='single' needs subplot_structure='vertical'.")
     styles = style_options or ProgressStyleOptions()
 
     # Choose the panels first; the figure layout depends on their number. The number of a panel
@@ -697,9 +715,18 @@ def plot_point_optimization_results(
         else 1.0
         for row in range(rows)
     ]
-    with _figure_context(True):
-        # ISO 216 (sqrt 2) cells, so a 2 x 2 dashboard is an ISO 216 figure too.
-        figure = plt.figure(figsize=nearest_shape_size(4.6 * columns, 4.6 / ISO_RATIO * rows))
+    with _figure_context(True, column):
+        if column == "single":
+            # A history row of SINGLE_ROW_HEIGHT holds its legend, axis, and labels at the
+            # single-column text size. The height follows the rows, up to the page height, and
+            # takes a figure shape when one is high enough.
+            width = COLUMN_LAYOUTS["single"].width
+            natural = min(SINGLE_ROW_HEIGHT * sum(row_heights), PORTRAIT_HEIGHT_LIMIT)
+            size = nearest_shape_size(width, natural, minimum_height=natural)
+        else:
+            # ISO 216 (sqrt 2) cells, so a 2 x 2 dashboard is an ISO 216 figure too.
+            size = nearest_shape_size(4.6 * columns, 4.6 / ISO_RATIO * rows)
+        figure = plt.figure(figsize=size)
         grid = figure.add_gridspec(rows, columns, height_ratios=row_heights)
         axes_list: list[Axes] = []
         error_axis: Axes | None = None
@@ -996,15 +1023,18 @@ def plot_point_optimization_results(
                             styles.surface_scatter,
                         ),
                     )
-                # Extra padding keeps each axis label clear of its tick labels.
-                axis.set_xlabel(names[0], labelpad=6.0)
-                axis.set_ylabel(names[1], labelpad=6.0)
-                axis.set_zlabel(scalar, labelpad=14.0)
+                # Extra padding keeps each axis label clear of its tick labels. The layout does
+                # not reserve room for the labels of a 3D box, so the smaller single-column
+                # box keeps its labels nearer, inside the figure.
+                pad = 6.0 if column == "full" else 1.0
+                axis.set_xlabel(names[0], labelpad=pad)
+                axis.set_ylabel(names[1], labelpad=pad)
+                axis.set_zlabel(scalar, labelpad=14.0 if column == "full" else 8.0)
                 # The view of DesignOptRs: orthographic, so the axes keep their scale in depth,
                 # and a cube box: each axis range takes one length.
                 axis.set_proj_type("ortho")
                 axis.view_init(elev=SURFACE_VIEW[1], azim=SURFACE_VIEW[0])
-                axis.set_box_aspect((1.0, 1.0, 1.0), zoom=SURFACE_ZOOM)
+                axis.set_box_aspect((1.0, 1.0, 1.0), zoom=SURFACE_ZOOM if column == "full" else 0.8)
                 # A wire box without panes or pane grids, and horizontal axis names, as in
                 # DesignOptRs.
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
