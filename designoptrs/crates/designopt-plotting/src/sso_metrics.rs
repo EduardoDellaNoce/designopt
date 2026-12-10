@@ -83,6 +83,10 @@ const LINE: f64 = 1.8;
 const MARKER: f64 = 3.3;
 /// Radius in pixels of the ring around the last-iteration point of `TotalMeasure`.
 const RING_RADIUS: f64 = 5.5;
+/// Color of the result values written in a plot (callouts, intervals, times): the text color,
+/// as in DesignOptPy. The muted gray is for notes.
+const VALUE_COLOR: [u8; 3] = [0x00; 3];
+
 /// Primary radius of the diamond of the returned measure (scaled as [`MARKER`]).
 const RETURNED_MARKER: f64 = 4.2;
 /// Natural data-area height of a single-axes view at full width, in pixels. Every view is then
@@ -1162,11 +1166,13 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
         });
     }
     // The last iteration has a ring, and a returned measure that differs from it (after the final
-    // leanness, or measured with useful fraction 1) has a diamond: each mark has a legend key.
+    // leanness, or without the useful-fraction weight) has a diamond: each mark has a legend key.
     let last = run.after[run.n - 1];
     let mut final_keys = Vec::new();
+    let returned_differs =
+        last.is_finite() && returned.is_some_and(|r| math_number(r) != math_number(last));
     if last.is_finite() {
-        let differs = returned.is_some_and(|r| math_number(r) != math_number(last));
+        let differs = returned_differs;
         let final_value = if differs {
             returned.unwrap_or(last)
         } else {
@@ -1245,8 +1251,12 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
             run.marker_radius(MARKER),
         )),
     });
+    // The marks of the last iteration and the returned box follow the series, as in DesignOptPy.
+    figure.legend.extend(final_keys);
+    // A box run weights V by a sampled useful fraction, so the band is the decrease in V by each
+    // trim, not the removed volume.
     figure.legend.push(Key::Patch {
-        text: "trimmed away".into(),
+        text: "decrease in $V$ by trimming".into(),
         fill: Fill::plain(BLUE, 0.22),
     });
     if let Some(r) = reference {
@@ -1259,18 +1269,20 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
     if let Some(key) = run.phase_key("consolidation phase") {
         figure.legend.push(key);
     }
-    figure.legend.extend(final_keys);
-    if run.history.is_using_requirement_spaces {
-        // The configured measure receives the useful fraction of the sample, and the returned
-        // measure receives 1. So V can rise in a trim, and the returned V can lie above every
-        // iteration value.
-        let mut note =
-            "$V$ of an iteration uses the useful fraction of its samples, so trimming can raise it"
-                .to_string();
-        if returned.is_some() {
-            note.push_str("; returned $V$ uses useful fraction 1");
-        }
-        figure.notes.push(note);
+    // The notes first say what V means, then define the symbols and count the values off the axis.
+    // A box run gives the configured measure the useful fraction of the sample, so V can rise in a
+    // trim. Component measures have no such weight.
+    if run.history.kind == SsoRunKind::Box && run.history.is_using_requirement_spaces {
+        figure.notes.push(
+            "iteration $V$: weighted by the sampled useful fraction, so trimming can raise it"
+                .into(),
+        );
+    }
+    if returned_differs {
+        figure.notes.push(match run.history.kind {
+            SsoRunKind::Box => "returned $V$: unweighted measure of the returned box".into(),
+            SsoRunKind::Component => "returned $V$: product of the returned region measures".into(),
+        });
     }
     if run.scale.is_some() {
         figure
@@ -1436,10 +1448,12 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     stroke,
                 });
                 if !run.dense {
+                    // A larger open marker than the filled one after trimming: where the two
+                    // values coincide, the open marker stays a ring around the filled one.
                     panel.marks.push(Mark::Glyphs {
                         points: run.points(values),
                         shape,
-                        radius: run.marker_radius(MARKER * 0.95),
+                        radius: run.marker_radius(MARKER * 1.4),
                         paint: open(color),
                     });
                 }
@@ -1677,7 +1691,9 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
     }
     let shown = variables.min(MAX_BOUND_PANELS);
     let mut figure = figure(run.width, run.text);
-    let height = 84.0 * run.height_scale;
+    // About 1.4 inches per panel at full width, as in DesignOptPy, so the bounds of one
+    // variable are not flattened; the figure takes the nearest shape that holds the panels.
+    let height = 140.0 * run.height_scale;
     let mut missing = vec![0.0; run.n];
     for j in 0..shown {
         let color = item_color(j);
@@ -1711,7 +1727,7 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
             });
         }
         // The part that trimming removed, between the bounds before and after trimming, in a
-        // lighter tint of the same color (the "trimmed away" band of TotalMeasure).
+        // lighter tint of the same color.
         for polygon in band_where_above(&run.steps, &upper_after, &upper_before)
             .into_iter()
             .chain(band_where_above(&run.steps, &lower_before, &lower_after))
@@ -1736,7 +1752,12 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
                     points: run.points(values),
                     shape: MarkerShape::Circle,
                     radius: run.marker_radius(2.2),
-                    paint: filled(color),
+                    // Solid in the line color for every variable, as in DesignOptPy.
+                    paint: GlyphPaint {
+                        fill: Some(line_color),
+                        edge: None,
+                        opacity: 1.0,
+                    },
                 });
             }
         }
@@ -1758,7 +1779,8 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
         let (low, high) = (lower_after[run.n - 1], upper_after[run.n - 1]);
         if low.is_finite() && high.is_finite() {
             panel.title_right = vec![format!("last iteration [{low:.2}, {high:.2}]")];
-            panel.title_right_color = NEUTRAL_COLOR;
+            // A result value, not a note: in the text color, as in DesignOptPy.
+            panel.title_right_color = VALUE_COLOR;
             panel.title_right_size = Some(run.text.text);
         }
         figure.rows.push(PanelRow {
@@ -2396,7 +2418,17 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         AxisSpec::log(range.limits[0], range.limits[1], label)
             .with_ticks(TickSpec::Fixed(range.ticks))
     } else {
-        AxisSpec::linear(0.0, top_from(values.iter().copied()), label)
+        let top = top_from(values.iter().copied());
+        // A point near zero carries a milestone ring (radius 6.5 pixels): the axis starts 10
+        // pixels below zero, so the ring stays whole above the axis line, as the detached axis
+        // of DesignOptPy keeps it.
+        let pad = 10.0 * top / run.axes_height();
+        let low = if finite.iter().any(|v| *v < pad) {
+            -pad
+        } else {
+            0.0
+        };
+        AxisSpec::linear(low, top, label)
     };
     // The purity axis fits the purities with 8 % of their range on each side, so the points
     // fill the width; a range under 0.1 is widened to 0.1 around its middle.
@@ -2595,7 +2627,8 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         ring: 6.5,
         marker: radius,
         size: run.text.text,
-        color: NEUTRAL_COLOR,
+        // Result values, not notes: in the text color, as in DesignOptPy.
+        color: VALUE_COLOR,
     });
     figure.legend.push(Key::Arrow {
         text: if run.dense {
@@ -3477,7 +3510,7 @@ fn time_panel(rows: &[TimeRow], run_time: f64, data_width: f64, sizes: FigureTex
             dy: 4.5,
             text,
             anchor: Anchor::Start,
-            color: [0x22; 3],
+            color: VALUE_COLOR,
             size: sizes.text,
             clip: false,
         });
@@ -3499,6 +3532,8 @@ fn total_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
         return None;
     }
     let mut figure = figure(run.width, run.text);
+    // The first panel title is the note of the minor stages, not a name of the figure.
+    figure.options.description = "total time per stage over the run";
     let rows = time_rows(timing);
     let row_height = 30.0 * run.height_scale.max(0.8);
     let labels = label_width(&rows.top, run.text).max(

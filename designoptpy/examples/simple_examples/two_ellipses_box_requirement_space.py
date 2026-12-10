@@ -72,7 +72,7 @@ import time
 from contextlib import nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Final, Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -98,6 +98,7 @@ else:
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
     from matplotlib.figure import Figure
+    from matplotlib.lines import Line2D
 
 #: Words of each requirement-space rule: the designs that the search accepts, then the
 #: designs that it counts as useful.
@@ -206,7 +207,7 @@ def checked_two_ellipse_problem(
     return np.vstack(rows), Box(lower, upper), initial
 
 
-def plot_two_ellipses(axes: Axes, ellipses: FloatArray) -> None:
+def plot_two_ellipses(axes: Axes, ellipses: FloatArray) -> list[Line2D]:
     """Add the outlines of the performance and the physical feasibility ellipse to ``axes``.
 
     Parameters
@@ -217,18 +218,24 @@ def plot_two_ellipses(axes: Axes, ellipses: FloatArray) -> None:
         Performance row, then physical feasibility row (see
         :func:`checked_two_ellipse_problem`).
 
+    Returns
+    -------
+    list[matplotlib.lines.Line2D]
+        Legend keys of the two outlines, in drawing order.
+
     Notes
     -----
     Both outlines take the neutral reference color, solid for performance and dashed for
     physical feasibility. Green and red mean good and bad designs only, so the outlines do
-    not use them.
+    not use them. A line keys each outline: a rectangle key reads as a filled region or a box.
     """
     from designoptpy.core.plotting.geometry import plot_ellipse_2d
     from designoptpy.core.plotting.style import NEUTRAL_COLOR
 
-    for row, linestyle, label in (
-        (ellipses[0], "-", "performance ellipse (good inside)"),
-        (ellipses[1], "--", "physical feasibility ellipse (physically feasible inside)"),
+    keys = []
+    for row, dashed, label in (
+        (ellipses[0], False, "performance ellipse (good inside)"),
+        (ellipses[1], True, "physical feasibility ellipse (physically feasible inside)"),
     ):
         plot_ellipse_2d(
             axes,
@@ -237,10 +244,109 @@ def plot_two_ellipses(axes: Axes, ellipses: FloatArray) -> None:
             float(row[4]),
             fill=False,
             edgecolor=NEUTRAL_COLOR,
-            linestyle=linestyle,
+            linestyle="--" if dashed else "-",
             linewidth=1.4,
-            label=label,
         )
+        keys.append(line_key(NEUTRAL_COLOR, 1.4, label, dashed=dashed))
+    return keys
+
+
+def line_key(color: str, width: float, label: str, *, dashed: bool = False) -> Line2D:
+    """Return a legend key line; a dashed key shows three whole dashes at the key length.
+
+    Parameters
+    ----------
+    color : str
+        Matplotlib color of the line.
+    width : float
+        Line width in points, positive.
+    label : str
+        Legend text.
+    dashed : bool, default=False
+        Whether the key is dashed. The default dash pattern would leave a short last dash.
+
+    Returns
+    -------
+    matplotlib.lines.Line2D
+        The key, not drawn in any axes.
+    """
+    import matplotlib.pyplot as plt
+    from matplotlib.font_manager import FontProperties
+    from matplotlib.lines import Line2D
+
+    linestyle: Literal["-"] | tuple[float, tuple[float, float]] = "-"
+    if dashed:
+        # Three dashes and two gaps in the ratio 3.7 to 1.6 fill the key length.
+        length = (
+            float(plt.rcParams["legend.handlelength"])
+            * FontProperties(size=plt.rcParams["legend.fontsize"]).get_size_in_points()
+        )
+        unit = length / (width * (3 * 3.7 + 2 * 1.6))
+        linestyle = (0, (3.7 * unit, 1.6 * unit))
+    return Line2D([], [], color=color, linewidth=width, linestyle=linestyle, label=label)
+
+
+def finish_design_axes(axes: Axes, design_space: Box) -> None:
+    """Show the design space of the lesson with one screen scale and one tick step on both axes.
+
+    One scale keeps the true shape and rotation of the ellipses. One tick step keeps the grid
+    cells square, so equal distances look equal. The step is the finer of the two automatic
+    steps.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Axes of the ellipse figure.
+    design_space : Box
+        Two-dimensional design space; it gives the axis limits.
+    """
+    from matplotlib.ticker import MultipleLocator
+
+    axes.set_xlim(design_space.lower[0], design_space.upper[0])
+    axes.set_ylim(design_space.lower[1], design_space.upper[1])
+    axes.set_aspect("equal")
+    axes.set_xlabel("$x_1$")
+    axes.set_ylabel("$x_2$")
+    axes.grid(True)
+    steps = [
+        float(np.diff(axis.get_major_locator().tick_values(*limits)).min())
+        for axis, limits in ((axes.xaxis, axes.get_xlim()), (axes.yaxis, axes.get_ylim()))
+    ]
+    for axis in (axes.xaxis, axes.yaxis):
+        axis.set_major_locator(MultipleLocator(min(steps)))
+
+
+def fit_figure_height(figure: Figure, axes: Axes) -> None:
+    """Lower ``figure`` by the empty band that one scale on both axes leaves around ``axes``.
+
+    The layout gives the axes a box that the equal scale does not fill. The axes move to the
+    top of that box, under the legend, and the figure loses the unused height. The vertical
+    layout padding is also smaller: the constrained layout adds it three times between a figure
+    legend and the axes.
+
+    Parameters
+    ----------
+    figure : matplotlib.figure.Figure
+        Figure with a layout engine, such as constrained layout.
+    axes : matplotlib.axes.Axes
+        Axes with one screen scale on both axes.
+    """
+    from matplotlib.layout_engine import ConstrainedLayoutEngine
+
+    engine = figure.get_layout_engine()
+    if engine is None:
+        return
+    if isinstance(engine, ConstrainedLayoutEngine):
+        engine.set(h_pad=0.03)
+    axes.set_anchor("N")
+    for _ in range(2):
+        engine.execute(figure)
+        axes.apply_aspect()
+        unused = (
+            axes.get_position(original=True).height - axes.get_position(original=False).height
+        ) * figure.get_figheight()
+        if unused > 0.01:
+            figure.set_figheight(figure.get_figheight() - unused)
 
 
 def run(
@@ -411,46 +517,43 @@ def run(
                 figures.append(figure)
                 try:
                     axes = figure.subplots()
-                    plot_two_ellipses(axes, ellipses)
-                    plot_box(
-                        axes,
-                        box,
-                        color=ITEM_COLORS[0],
-                        line_width=1.8,
-                        label="box requirement space",
-                    )
-                    axes.plot(
+                    keys = plot_two_ellipses(axes, ellipses)
+                    plot_box(axes, box, color=ITEM_COLORS[0], line_width=1.8)
+                    keys.append(line_key(ITEM_COLORS[0], 1.8, "box requirement space"))
+                    (cross,) = axes.plot(
                         *initial,
                         linestyle="none",
                         marker="x",
-                        markersize=9,
+                        markersize=5,
                         color=NEUTRAL_COLOR,
                         label="initial design",
                         # Above the box outline, so the box does not hide an arm of the cross.
-                        zorder=3,
+                        zorder=4,
                     )
-                    axes.set_xlim(design_space.lower[0], design_space.upper[0])
-                    axes.set_ylim(design_space.lower[1], design_space.upper[1])
-                    # One scale on both axes keeps the true shape and rotation of the ellipses.
-                    axes.set_aspect("equal")
-                    axes.set_xlabel("$x_1$")
-                    axes.set_ylabel("$x_2$")
-                    axes.grid(True)
+                    keys.append(cross)
+                    finish_design_axes(axes, design_space)
                     # An "outside" legend location needs a figure legend with constrained layout.
                     # The title is the legend title, so it stands above the centered legend.
                     figure.legend(
+                        handles=keys,
                         loc="outside upper center",
                         ncols=1,
                         frameon=False,
                         title=f"{rule.value}: box requirement space",
-                        title_fontsize=text_size("panel_title"),
+                        title_fontsize=text_size("figure_title"),
                     )
                     # The rule decides whether the box can leave the physical feasibility
-                    # ellipse; the note says so below the plot.
-                    note = f"{rule.value}: accepted: {accepted}; useful: {useful}"
+                    # ellipse; the note says so below the plot, one clause per line (a figure
+                    # footer is not wrapped).
+                    note = f"{rule.value} accepts {accepted} designs;\nit counts " + (
+                        "every design as useful"
+                        if useful == "every design"
+                        else f"only {useful} designs as useful"
+                    )
                     if rule is not RequirementSpace.OMEGA_1:
-                        note += "\nso the box can hold physically infeasible designs"
+                        note += ",\nso the box can hold physically infeasible designs"
                     set_omission_note(figure, (), footer=note)
+                    fit_figure_height(figure, axes)
                     if run_folder is not None:
                         save_figure(figure, run_folder / "ellipses_and_box.png")
                     # The usual SSO metric views: one figure per metric over the iterations.

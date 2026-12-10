@@ -104,6 +104,7 @@ pub use contour_overlay::{ContourLayer, contour_overlay_svg};
 pub use designopt_core::{DesignOptError, Result};
 pub use diagnostic::{
     Band2d, CoordinateOrder, ReferenceLine, Series2d, SeriesStyle, diagnostic_svg,
+    diagnostic_svg_with_note,
 };
 pub use engineering::{
     population_svg, surrogate_calibration_svg, surrogate_residual_svg, surrogate_svg,

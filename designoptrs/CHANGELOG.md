@@ -99,18 +99,35 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The programming-solver dashboards mark each feasible record of the path.
 - `TotalMeasure` of the SSO metric views marks the returned measure with a diamond when it
   differs from the last iteration, and keys the ring ("last iteration") and the diamond
-  ("returned box"). With requirement spaces in use, a note states that the measure of an
-  iteration uses the sampled useful fraction, so trimming can raise it, and that the returned
-  measure uses useful fraction 1. Equal values read "returned V = ... (= last iteration)", not
-  "final", as in DesignOptPy.
-- `IntervalBounds` writes "last iteration [a, b]", not "final [a, b]", at the annotation size.
+  ("returned box"). With requirement spaces in use, a box run notes that the measure of an
+  iteration is weighted by the sampled useful fraction, so trimming can raise it. A note states
+  what the returned V is when it differs: the unweighted box measure, or the product of the
+  returned region measures of a component run. The band between the two lines reads "decrease
+  in V by trimming", not "trimmed away". Equal values read "returned V = ... (= last
+  iteration)", not "final", as in DesignOptPy.
+- `IntervalBounds` writes "last iteration [a, b]", not "final [a, b]", in the text color. Its
+  panels are about twice as high, and every marker is solid in its line color, as in
+  DesignOptPy.
+- The open "before trimming" marker of the item views is larger than the filled marker, so it
+  stays a ring where both values are equal. The size-purity path keeps its first ring above the
+  bottom axis. The zero line of `PaddingRatio` draws over the bottom axis. Callouts avoid text
+  that a grid line crosses. Value labels of `NormalizedMeasureSample` and `TotalTimeElapsed` use
+  the text color. The SVG title of `TotalTimeElapsed` names the figure, not the note of its
+  lower panel.
 - The item views (`ComponentMeasures`, `IntervalSizeNormalized`) draw a light item, such as
   component 2, as a dark casing under a core in the exact item color, also for the dashed line
   before trimming, so its hue differs from item 1.
 - The option sensitivity view names the equal total of the joined runs "joined runs: N", not
   "all: N", as in DesignOptPy. A "+n" note over hidden runs whose values differ from the reference gives their
-  range, such as "+4: 0.848 to 0.920". The "other runs" key copies the drawn (open) state, and
-  open context markers have a wider edge.
+  range, such as "+4: 0.848 to 0.920". A "+n" count stands beside every marker that fully
+  covers other runs, not only the reference marker, as in DesignOptPy. The "+" has the weight
+  of the digits (it was a hairline). The "other runs" key copies the drawn (open) state, and
+  open context markers have a wider, darker edge.
+- The batch cost view (`batch_comparison_svgs`) names the non-dominated runs in its note. Overlapping
+  points with few runs share one label that lists the names from top to bottom, as in
+  DesignOptPy; cluster letters remain for many runs. At full width the cost plot is a golden
+  landscape (was 640 × 640); at one column it keeps the height of a history plot (was 83 pixels).
+  An axis limit near a nice tick moves onto that tick, so no grid line stands beside the axis.
 - `PerformanceComparisonFinal` gives its three panels equal data widths; the run names no
   longer narrow the first panel.
 - The SSO batch and comparison views write the measure symbol in italics ("measure $V$").
@@ -120,8 +137,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   of a "scatter" series). The ellipse examples draw plain ellipses and the initial design as a
   cross above the box, as in DesignOptPy.
 - A square panel of a fixed-height SSO-frame figure grows to the width of its cell, and a legend
-  beside square panels stands next to them, with the block centered. The X-Ray projection export
-  draws its scatter about twice as large, without the wide gap before the legend.
+  beside square panels stands next to them, with the block centered. The figure title then
+  stands centered over the panels, not over the panels and the legend. The X-Ray projection
+  export draws its scatter about twice as large, without the wide gap before the legend.
+- A panel title of an SSO-frame figure wraps within the side of a square panel, not the width
+  of its cell. When one title of a panel column wraps, every title of that column wraps, so the
+  titles of one column have one form.
 - Projection views (`projection_svg`, `grid_svg`) draw the dashed box-interval lines below the
   marks, without a white under-stroke, so the lines no longer cut the marks.
 - The band outside the design space of a projection view has a gray outline on the top and right
@@ -147,8 +168,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   movable-node truss figures use it, so they have no blank bands above and below the truss.
 - Examples: the ellipse figures label their axes $x_1$ and $x_2$ in math italics; the component
   ellipse figure draws each one-variable component interval as a bar beside its axis in the
-  component color and the "product of the component sampling boxes" in purple, as in
-  DesignOptPy. `sso_figures::variable_name` returns TeX markup (`$x_{1}$`). The truss case
+  component color and the product of the component requirement spaces in purple, as in
+  DesignOptPy. The box ellipse figure notes which designs the requirement-space rule accepts
+  and counts as useful, through the new `diagnostic_svg_with_note`. `sso_figures::variable_name` returns TeX markup (`$x_{1}$`). The truss case
   panels take the axis-label size for their titles. The candidate-region figures write their
   label rules as notes below the panels; the growth note states the design-space bounds, and the
   trim-grow-trim note says why a not acceptable sample can lie inside the drawn region. The
