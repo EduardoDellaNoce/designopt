@@ -94,6 +94,14 @@ pub(crate) enum Handle {
     Marker { color: [u8; 3], shape: Shape },
     /// A marker with a darker outline of its own color, whatever its lightness.
     OutlinedMarker { color: [u8; 3], shape: Shape },
+    /// A translucent marker: a face of `color` at `opacity` with a 1-pixel `edge`, for a marker
+    /// that lets the marks under it show, such as the new design of a Bayesian frame.
+    TintedMarker {
+        color: [u8; 3],
+        opacity: f64,
+        edge: [u8; 3],
+        shape: Shape,
+    },
     /// An open marker: a colored outline of `width` pixels around an empty center, as
     /// [`open_marker_svg`] draws it.
     OpenMarker {
@@ -565,6 +573,10 @@ pub(crate) struct Decor {
     /// and not over the room of its axis names and color key, as a Matplotlib axes title does.
     /// `None` centers the title on the figure.
     pub(crate) title_center: Option<f64>,
+    /// Center the title and the legend over the data area, as far as the figure edges allow,
+    /// not over the figure. A panel with a wide left gutter then keeps its title and legend over
+    /// its axes, as a Matplotlib axes title and an axes-centered legend do.
+    pub(crate) center_over_data: bool,
     /// Upper bound of the color-key height in pixels; a shorter key is centered beside the data
     /// area. For 3D scenes, whose data area is much taller than the drawn structure.
     pub(crate) colorbar_max_height: Option<f64>,
@@ -624,6 +636,7 @@ impl Default for Decor {
             reserve_title: false,
             center_under_title: false,
             title_center: None,
+            center_over_data: false,
             colorbar_max_height: None,
             grid: true,
             axis_scales: false,
@@ -1380,6 +1393,11 @@ impl Canvas {
                     let edge = (crate::scene::TEXT_EDGE + half).min(figure_width / 2.0);
                     (left + width * x.fraction(value)).clamp(edge, figure_width - edge)
                 }
+                None if decor.center_over_data => {
+                    let half = crate::fonts::text_width(&markup, text.title) / 2.0;
+                    let edge = (crate::scene::TEXT_EDGE + half).min(figure_width / 2.0);
+                    (left + width / 2.0).clamp(edge, figure_width - edge)
+                }
                 None => figure_width / 2.0,
             };
             write!(
@@ -1397,6 +1415,17 @@ impl Canvas {
             )
             .unwrap();
         }
+        // A legend over the data area moves by the offset of the data center from the figure
+        // center, as far as the figure edges allow.
+        let legend_shift = if decor.center_over_data {
+            let room = ((figure_width - rows.width) / 2.0).max(0.0);
+            (left + width / 2.0 - figure_width / 2.0).clamp(-room, room)
+        } else {
+            0.0
+        };
+        if legend_shift != 0.0 {
+            write!(svg, "<g transform=\"translate({legend_shift:.2},0)\">").unwrap();
+        }
         draw_legend(
             &mut svg,
             &decor.legend,
@@ -1406,6 +1435,9 @@ impl Canvas {
             decor.legend_marker,
             text.legend,
         );
+        if legend_shift != 0.0 {
+            svg.push_str("</g>");
+        }
         write!(
             svg,
             "<defs><clipPath id=\"data\"><rect x=\"{left:.3}\" y=\"{top:.3}\" width=\"{width:.3}\" height=\"{height:.3}\"/></clipPath></defs>"
@@ -2627,6 +2659,21 @@ fn draw_handle(
         Handle::OutlinedMarker { color, shape } => {
             let edge = Some(crate::style::darker_color(*color, 0.6));
             marker_with_edge(svg, *shape, center, middle, radius, *color, alpha, edge);
+        }
+        Handle::TintedMarker {
+            color,
+            opacity,
+            edge,
+            shape,
+        } => {
+            write!(
+                svg,
+                "<path d=\"{}\" fill=\"{}\" fill-opacity=\"{opacity:.2}\" stroke=\"{}\" stroke-width=\"1.0\"/>",
+                polygon_path(*shape, center, middle, radius),
+                hex(*color),
+                hex(*edge)
+            )
+            .unwrap();
         }
         Handle::OpenMarker {
             color,

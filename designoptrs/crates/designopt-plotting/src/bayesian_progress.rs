@@ -18,9 +18,11 @@ const BAND_FACTOR: f64 = 1.96;
 /// An acquisition at most this fraction of the zero-test scale counts as zero.
 const NUMERICALLY_ZERO: f64 = 1e-12;
 /// Legend text of the band.
-const BAND_LABEL: &str = "95 % interval, mean ± 1.96 σ";
+const BAND_LABEL: &str = "95 % interval, mean ±1.96 σ";
 /// Legend text of the new designs.
 const NEW_LABEL: &str = "new design";
+/// Face opacity of a new-design diamond and its key, so an earlier design under it shows.
+const NEW_OPACITY: f64 = 0.3;
 /// Lines reserved for the acquisition panel title in every frame: the two lines of an iteration
 /// frame. The initial frame uses one of them.
 const TITLE_LINES: usize = 2;
@@ -349,7 +351,7 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 /// `figure.label_font_size`.
 ///
 /// The legend (with `include_legend`) lists the prediction panel only: `mean_label`,
-/// `earlier_label`, `new design` (left out without new designs), `95 % interval, mean ± 1.96 σ`,
+/// `earlier_label`, `new design` (left out without new designs), `95 % interval, mean ±1.96 σ`,
 /// and the objective label. An empty objective label, `mean_label`, or `earlier_label` gives no
 /// legend entry; the curve or designs stay drawn. The vertical labels are `objective` and the
 /// acquisition name with its last space as a line break (`expected` / `improvement`); the
@@ -505,8 +507,11 @@ pub fn bayesian_frame_svg(
         if !frame.new_designs.is_empty() {
             legend.push(LegendEntry {
                 text: escape(NEW_LABEL),
-                handle: Handle::Marker {
+                // The face opacity and the edge of the drawn diamond.
+                handle: Handle::TintedMarker {
                     color: item_color(2),
+                    opacity: NEW_OPACITY,
+                    edge: NEUTRAL_COLOR,
                     shape: Shape::Diamond,
                 },
             });
@@ -580,6 +585,7 @@ pub fn bayesian_frame_svg(
         x_tick_labels: false,
         left_margin: Some(left),
         items: "points",
+        center_over_data: true,
         ..Decor::default()
     };
     let mut upper = Canvas::new(
@@ -654,7 +660,7 @@ pub fn bayesian_frame_svg(
                 let half = 8.5;
                 write!(
                     upper.svg,
-                    "<path d=\"M{x:.2},{:.2}L{:.2},{y:.2}L{x:.2},{:.2}L{:.2},{y:.2}Z\" fill=\"{}\" fill-opacity=\"0.3\" stroke=\"{}\" stroke-width=\"1.0\"/>",
+                    "<path d=\"M{x:.2},{:.2}L{:.2},{y:.2}L{x:.2},{:.2}L{:.2},{y:.2}Z\" fill=\"{}\" fill-opacity=\"{NEW_OPACITY}\" stroke=\"{}\" stroke-width=\"1.0\"/>",
                     y - half,
                     x + half,
                     y + half,
@@ -1393,6 +1399,7 @@ pub fn bayesian_history_svg(
         items: "points",
         axis_scales: true,
         tick_count: Some(HISTORY_VALUE_TICKS),
+        center_over_data: true,
         ..Decor::default()
     };
     // `ticks` gives the iteration ticks; `None` keeps the automatic ones.
