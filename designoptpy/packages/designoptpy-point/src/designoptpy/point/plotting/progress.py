@@ -79,6 +79,7 @@ from .base import (
     ProgressStyleOptions,
     _add_legend_entry,
     _artist_options,
+    _background_note,
     _check_landscape_budget,
     _close_new_figures_on_error,
     _current_ring,
@@ -579,8 +580,10 @@ def plot_objective_value_progress_nd(
                 background = None
                 if show_contour:
                     background = (
-                        f"background: {_scalar_name(result)}"
-                        + (", slice through the initial design" if dimension > 2 else "")
+                        _background_note(
+                            _scalar_name(result),
+                            ", slice through the initial design" if dimension > 2 else "",
+                        )
                         + "\npoint color: iteration (light early, dark late)"
                     )
                 elif triangle:
@@ -643,6 +646,10 @@ def plot_objective_value_progress_nd(
                 title=background,
                 max_columns=3,
                 heading=False,
+                # The legend chooses its columns before the layout pass, when the history is
+                # narrower than its final width. A wider limit keeps two columns, so the key does
+                # not push the first row of pair panels down.
+                width_factor=1.4,
             )
         elif include_legend:
             _legend_above(objective_axis)
@@ -1347,7 +1354,7 @@ def plot_constraint_optimization_progress(
             _legend_above(
                 spatial_axis,
                 legend_handles,
-                title=(f"background: {_scalar_name(result)}\n" if show_contour else "")
+                title=(f"{_background_note(_scalar_name(result))}\n" if show_contour else "")
                 + _feasibility_note(tolerance),
                 max_columns=3,
                 heading=False,

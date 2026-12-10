@@ -45,13 +45,18 @@ from matplotlib.patches import FancyArrowPatch, Rectangle
 from matplotlib.path import Path
 from matplotlib.patheffects import withStroke
 from matplotlib.text import Annotation
-from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
+from matplotlib.ticker import FixedLocator, FuncFormatter
 from matplotlib.transforms import Transform
 from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.arrays import as_float_array
-from designoptpy.core.plotting.figures import ExactDecimalFormatter, ItemCount, set_omission_note
+from designoptpy.core.plotting.figures import (
+    ExactDecimalFormatter,
+    ItemCount,
+    set_omission_note,
+    tick_locator,
+)
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOLDEN_RATIO,
@@ -76,6 +81,7 @@ from .base import (
     PlotResult,
     ProgressStyleOptions,
     _artist_options,
+    _background_note,
     _check_landscape_budget,
     _close_new_figures_on_error,
     _design_limits,
@@ -940,7 +946,7 @@ def plot_point_gradient_progress(
                 # longest tick labels, so it takes three ticks per axis.
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
                     coordinate_axis.set_major_locator(
-                        MaxNLocator(3 if axis is iteration_axis else 4)
+                        tick_locator(3 if axis is iteration_axis else 4)
                     )
                     coordinate_axis.labelpad = 10.0
                     # Matplotlib strokes a pane as an open polygon, so the outer edge of the side
@@ -1098,7 +1104,7 @@ def plot_point_gradient_progress(
             iteration_axis.set_aspect("equal", adjustable="box")
             # Few ticks: the local view can be narrow, with long tick labels.
             for coordinate_axis in (iteration_axis.xaxis, iteration_axis.yaxis):
-                coordinate_axis.set_major_locator(MaxNLocator(4))
+                coordinate_axis.set_major_locator(tick_locator(4))
             # The whole-space panel outlines the window of the local view.
             local_window = Rectangle(
                 (0.0, 0.0),
@@ -1162,7 +1168,11 @@ def plot_point_gradient_progress(
                 progress_final,
                 *_unavailable_symbols((progress_axis,)),
             ],
-            title="whole design space" if show_contour else None,
+            title=(
+                f"whole design space; {_background_note('objective')}"
+                if show_contour
+                else "whole design space"
+            ),
             heading=False,
         )
 
@@ -1553,12 +1563,14 @@ def plot_point_line_search_progress(
     elif not line_search.converged:
         selection_label = f"accepted trial{accepted_phase} (criterion unmet)"
         reference_label = f"selected step, {_number(selected_step, trailing_zeros=False)}"
+        # Open rings: the trial markers under and beside the selected trial stay visible.
         selection_style = {
             "marker": "o",
-            "s": 90.0,
-            "facecolor": "white",
+            "s": 150.0,
+            "facecolor": "none",
             "edgecolor": GOOD_COLOR,
-            "linewidths": 2.0,
+            "linewidths": 1.6,
+            "linestyle": "--",
         }
         reference_color = NEUTRAL_COLOR
     else:
@@ -1566,10 +1578,10 @@ def plot_point_line_search_progress(
         reference_label = f"accepted step, {_number(selected_step, trailing_zeros=False)}"
         selection_style = {
             "marker": "o",
-            "s": 90.0,
-            "color": GOOD_COLOR,
-            "edgecolor": "white",
-            "linewidths": 1.0,
+            "s": 150.0,
+            "facecolor": "none",
+            "edgecolor": GOOD_COLOR,
+            "linewidths": 2.0,
         }
         reference_color = GOOD_COLOR
 
@@ -1595,7 +1607,7 @@ def plot_point_line_search_progress(
             formatter = ExactDecimalFormatter(useMathText=True)
             formatter.set_powerlimits((-2, 4))
             axis.xaxis.set_major_formatter(formatter)
-            axis.xaxis.set_major_locator(MaxNLocator(nbins=5))
+            axis.xaxis.set_major_locator(tick_locator(5))
         # Two percent of the shown span on each side keeps the markers at zero and at the
         # largest step whole.
         display = axis.xaxis.get_transform()

@@ -87,7 +87,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import save_figure, use_exact_decimal_ticks
+from designoptpy.core.plotting.figures import save_figure, tick_locator, use_exact_decimal_ticks
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
@@ -1786,6 +1786,27 @@ def _field_colorbar(
     colorbar.ax.yaxis.set_major_formatter(FuncFormatter(_tick_number))
 
 
+def _background_note(name: str, detail: str = "") -> str:
+    """Return the key of an objective background that states which shade is low.
+
+    The field always uses :data:`FIELD_COLORMAP` (white is low), also with a caller line ``cmap``,
+    so the key states which shade is low.
+
+    Parameters
+    ----------
+    name : str
+        Name of the plotted scalar (:func:`_scalar_name`).
+    detail : str
+        Text after the name, such as ``", slice through the initial design"``.
+
+    Returns
+    -------
+    str
+        The key.
+    """
+    return f"background: {name}{detail} (lighter = lower)"
+
+
 def _scalar_name(result: OptimizationResult) -> str:
     """Return the name of the plotted scalar: ``"merit"`` or ``"objective"``.
 
@@ -2374,7 +2395,7 @@ def _iteration_axis(
     axis.set_xlabel("iteration")
     if maximum_ticks is None or iterations is None:
         # At most six whole-number ticks, so long histories do not crowd the axis.
-        axis.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
+        axis.xaxis.set_major_locator(tick_locator(6, integer=True))
         return
     # Explicit ticks change the axis decoration only; every retained sample stays drawn.
     axis.xaxis.set_major_locator(FixedLocator(_history_ticks(iterations, maximum_ticks).tolist()))
@@ -3232,12 +3253,13 @@ def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathColl
     """Mark the recorded designs on an objective history as feasible or infeasible.
 
     Each ``ConstrainedIteration`` record is judged with its own constraint values and source
-    tolerances (``ConstraintValues.feasible``). Feasible records get green circles labeled
-    "feasible design", as in the constraint-progress views; infeasible records get red crosses
-    labeled "infeasible design". When the first record is not iteration 0 and the problem has
+    tolerances (``ConstraintValues.feasible``). Feasible records get green rings around their
+    history markers, labeled "feasible design"; infeasible records get red crosses labeled
+    "infeasible design". The ring differs from the history marker in shape, so the status does
+    not rest on color alone. When the first record is not iteration 0 and the problem has
     constraints, the initial design is evaluated once with ``evaluate_constraints`` and gets a
-    cross when it is infeasible. This call runs the constraint callbacks again (see Plot
-    evaluations in the module docstring).
+    ring or a cross. This call runs the constraint callbacks again (see Plot evaluations in the
+    module docstring).
 
     Parameters
     ----------
@@ -3262,26 +3284,30 @@ def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathColl
         for item in records
         if not bool(np.asarray(item.constraints.feasible()).reshape(-1)[0])
     ]
-    if records and records[0].iteration != 0 and result.problem.has_constraints:
-        start = result.problem.evaluate_constraints(result.initial_point)
-        if not bool(np.asarray(start.feasible()).reshape(-1)[0]):
-            bad.insert(0, (0.0, float(np.asarray(result.objective_history)[0])))
     good = [
         (float(item.iteration), float(item.objective_value))
         for item in records
         if bool(np.asarray(item.constraints.feasible()).reshape(-1)[0])
     ]
+    if records and records[0].iteration != 0 and result.problem.has_constraints:
+        start = result.problem.evaluate_constraints(result.initial_point)
+        initial = (0.0, float(np.asarray(result.objective_history)[0]))
+        if bool(np.asarray(start.feasible()).reshape(-1)[0]):
+            good.insert(0, initial)
+        else:
+            bad.insert(0, initial)
     if good:
-        # Feasible records are green circles, as in the constraint-progress views.
+        # A green ring around the history marker: its shape, not only its color, tells it from
+        # the marker of an unclassified record.
         good_points = np.asarray(good)
         axis.scatter(
             good_points[:, 0],
             good_points[:, 1],
             marker="o",
-            s=34.0,
-            color=GOOD_COLOR,
-            edgecolors="white",
-            linewidths=0.5,
+            s=90.0,
+            facecolors="none",
+            edgecolors=GOOD_COLOR,
+            linewidths=1.6,
             zorder=3.3,
             clip_on=False,
             label="feasible design",
