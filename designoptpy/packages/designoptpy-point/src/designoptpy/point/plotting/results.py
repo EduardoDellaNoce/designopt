@@ -110,6 +110,7 @@ from .base import (
     PlotResult,
     ProgressStyleOptions,
     _artist_options,
+    _background_note,
     _batch_values,
     _check_landscape_budget,
     _check_landscape_values,
@@ -402,7 +403,7 @@ def plot_results(
             _legend_above(
                 axis,
                 [*path_artists, *symbols, *_unavailable_symbols((axis,))],
-                title=f"background: {_scalar_name(result)}",
+                title=_background_note(_scalar_name(result)),
                 max_columns=3,
                 heading=False,
                 width_factor=1.6,
@@ -506,8 +507,9 @@ def plot_point_optimization_results(
         slice.
     gradient_arrow_scale : float
         Finite nonnegative scale of the schematic gradient arrow. The arrow is shortened when its
-        head would leave the grid. Zero computes no gradient: the reference arrow then has zero
-        length, and the retained policy draws none.
+        head would leave the grid; when less than half of it fits, it ends at the start design
+        and comes from inside the grid instead. Zero computes no gradient: the reference arrow
+        then has zero length, and the retained policy draws none.
     gradient_policy : {"reference", "retained", "none"}
         Source of the arrow on the contour panel of a two-variable result (exact spelling).
         ``"reference"`` differentiates the plotted scalar by finite differences at the start
@@ -900,12 +902,12 @@ def plot_point_optimization_results(
                         )
                 arrow_symbols: list[Artist] = []
                 if origin is not None:
-                    delta = _arrow_displacement(
+                    tail, delta = _arrow_placement(
                         origin, gradient, grid_low, span, gradient_arrow_scale
                     )
                     arrow = axis.quiver(
-                        origin[0],
-                        origin[1],
+                        tail[0],
+                        tail[1],
                         delta[0],
                         delta[1],
                         angles="xy",
@@ -958,7 +960,7 @@ def plot_point_optimization_results(
                 _legend_above(
                     axis,
                     [*path_artists, *arrow_symbols, *symbols, *_unavailable_symbols((axis,))],
-                    title=f"background: {scalar}" if show_contour else None,
+                    title=_background_note(scalar) if show_contour else None,
                     max_columns=3,
                     heading=False,
                     width_factor=1.6,
@@ -1397,14 +1399,25 @@ def _retained_gradient(
     return None
 
 
-def _arrow_displacement(
+ARROW_GAP = 0.035
+"""Gap between the head of an incoming gradient arrow and its origin, as a fraction of the grid.
+
+The gap keeps the head outside the start ring, so the arrow does not read as a pin."""
+
+
+def _arrow_placement(
     origin: FloatArray,
     gradient: FloatArray,
     low: FloatArray,
     span: FloatArray,
     scale: float,
-) -> FloatArray:
-    """Return the displacement of the schematic gradient arrow, shortened to stay in the grid.
+) -> tuple[FloatArray, FloatArray]:
+    """Return the tail and displacement of the schematic gradient arrow inside the grid box.
+
+    The arrow points in the gradient direction. It starts at ``origin`` when at least half of
+    its length fits in the grid box. Otherwise, such as at a start in a corner where the ascent
+    leaves the box, it ends just before ``origin`` and comes from inside the box, so the arrow
+    stays visible and still points in the gradient direction.
 
     Parameters
     ----------
@@ -1419,9 +1432,11 @@ def _arrow_displacement(
 
     Returns
     -------
-    FloatArray
+    tail : FloatArray
+        Start of the arrow, shape (2,).
+    displacement : FloatArray
         ``t * scale * span * gradient / ||gradient||``, shape (2,), with the largest ``t`` in
-        ``[0, 1]`` that keeps ``origin + displacement`` inside the grid box.
+        ``[0, 1]`` that keeps the arrow inside the grid box.
 
     Notes
     -----
@@ -1434,11 +1449,23 @@ def _arrow_displacement(
     norm = float(np.linalg.norm(scaled))
     direction = np.zeros(2) if norm == 0.0 else scaled / norm
     delta = scale * span * direction
-    end = origin + delta
-    inside = np.clip(end, low, low + span)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        ratios = np.where(delta != 0.0, (inside - origin) / delta, 1.0)
-    return float(np.clip(np.min(ratios), 0.0, 1.0)) * delta
+
+    def fraction(start: FloatArray, step: FloatArray) -> float:
+        """Return the largest ``t`` in [0, 1] that keeps ``start + t * step`` in the box."""
+        inside = np.clip(start + step, low, low + span)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            ratios = np.where(step != 0.0, (inside - start) / step, 1.0)
+        return float(np.clip(np.min(ratios), 0.0, 1.0))
+
+    forward = fraction(origin, delta)
+    if forward >= 0.5:
+        return origin, forward * delta
+    # The incoming arrow ends a small gap before the origin, outside its start marker.
+    head = np.clip(origin - ARROW_GAP * span * direction, low, low + span)
+    backward = fraction(head, -delta)
+    if backward <= forward:
+        return origin, forward * delta
+    return head - backward * delta, backward * delta
 
 
 def _projection_pairs(
@@ -2562,6 +2589,34 @@ def _scalarized_value_ticks(*, integer: bool = False) -> MaxNLocator:
     return MaxNLocator(nbins=SCALARIZED_TICKS, steps=[1, 2, 5, 10], integer=integer)
 
 
+def _reveal_coincident_lines(axis: Axes) -> None:
+    """Draw a history that covers an earlier one dashed with open markers, so both stay visible.
+
+    Normalized objectives often share their end values (1 and 0), and two objectives that change
+    in proportion share the whole line. The later line would then hide the earlier one.
+
+    Parameters
+    ----------
+    axis : Axes
+        Panel whose history lines are drawn; other lines (reference lines) do not count.
+    """
+    lines = [line for line in axis.get_lines() if not str(line.get_label()).startswith("_")]
+    for later_index, later in enumerate(lines):
+        later_x = np.asarray(later.get_xdata(), dtype=np.float64)
+        later_y = np.asarray(later.get_ydata(), dtype=np.float64)
+        for earlier in lines[:later_index]:
+            earlier_x = np.asarray(earlier.get_xdata(), dtype=np.float64)
+            earlier_y = np.asarray(earlier.get_ydata(), dtype=np.float64)
+            if (
+                earlier_x.shape == later_x.shape
+                and np.array_equal(earlier_x, later_x, equal_nan=True)
+                and np.allclose(earlier_y, later_y, rtol=1e-9, atol=1e-12, equal_nan=True)
+            ):
+                later.set_linestyle((0.0, (4.0, 3.0)))
+                later.set_markerfacecolor("none")
+                break
+
+
 def _scalarized_iteration_axis(axis: Axes) -> None:
     """Label an iteration axis of the scalarized view and set the tick rule of both axes."""
     _iteration_axis(axis)
@@ -2824,8 +2879,9 @@ def plot_point_scalarized_objective_results(
     PlotResult
         Figure of ``max(n_objectives, 2)`` columns in row groups; each group starts a new row.
         The axes are, in order: the ``n_objectives`` history panels, the pair panels, the
-        ``n_objectives`` difference panels, the normalized panel, and the normalized-difference
-        panel. Colorbar axes are not included.
+        scalar panel when the pair rows have a free cell, the ``n_objectives`` difference
+        panels, the normalized panel, and the normalized-difference panel. Colorbar axes are not
+        included.
         An omission note below the panels counts the records that a panel leaves out
         (:func:`~designoptpy.core.plotting.figures.set_omission_note`).
 
@@ -2842,6 +2898,8 @@ def plot_point_scalarized_objective_results(
           projections draw no markers and the figure has no colorbar. When earlier records lie
           within one marker diameter of the final design on the page, a note with a leader
           counts them: ``"final + 3 earlier records here"`` (``"scalarized-final-stack"``).
+          The first free cell of the pair rows shows the recorded scalar against the iteration,
+          in the same colors (``"scalarized-scalar-history"``).
         - Difference row: ``f_i(final) - f_i`` per objective with a dotted zero line
           (identifier ``"scalarized-difference"``). A panel whose final value is unavailable
           draws no curve and says "final value unavailable".
@@ -2849,7 +2907,8 @@ def plot_point_scalarized_objective_results(
           (``"scalarized-normalized"``), with :data:`NORMALIZED_OBJECTIVES_NOTE` above the
           legend, and the normalized final minus current values with a
           dotted zero line (``"scalarized-normalized-difference"``); a column whose final value
-          is unavailable draws no curve there.
+          is unavailable draws no curve there. A line that covers an earlier line of its panel is
+          dashed with open markers, so both stay visible.
 
     Raises
     ------
@@ -3027,14 +3086,47 @@ def plot_point_scalarized_objective_results(
                 if scale is not None:
                     _mid_ramp_swatch(axis.get_legend(), "recorded design")
             _set_grid(axis, show_grid)
+        scalar_label = (
+            "recorded merit" if _scalar_name(result) == "merit" else "recorded scalar objective"
+        )
+        scalar_axes: list[Axes] = []
+        if scale is not None and len(pairs) < pair_rows * columns:
+            # The first free cell of the projection rows shows the recorded scalar against the
+            # iteration, in the colors of the projections, so the colorbar beside it reads with
+            # a panel that uses it and the row has no empty cell.
+            cell = len(pairs)
+            scalar_axis = figure.add_subplot(grid[1 + cell // columns, cell % columns])
+            scalar_axes.append(scalar_axis)
+            scalar_axis.plot(
+                iterations[finite_scalars],
+                scalars[finite_scalars],
+                color=PHASE_COLOR,
+                linewidth=0.8,
+                zorder=2.0,
+            )
+            scalar_axis.scatter(
+                iterations[finite_scalars],
+                scalars[finite_scalars],
+                c=scalars[finite_scalars],
+                cmap=ORDER_COLORMAP,
+                norm=scale.norm,
+                s=10.0 if dense else 26.0,
+                edgecolors=ORDER_EDGE_COLOR,
+                linewidths=0.5,
+                zorder=3.0,
+                gid="scalarized-scalar-history",
+            )
+            if isinstance(scale.norm, LogNorm):
+                scalar_axis.set_yscale("log")
+            scalar_axis.set_ylabel(scalar_label)
+            _scalarized_iteration_axis(scalar_axis)
+            _set_grid(scalar_axis, show_grid)
         if mappable is not None and scale is not None:
             _shared_value_colorbar(
                 figure,
-                projection_axes,
+                [*projection_axes, *scalar_axes],
                 mappable,
-                "recorded merit"
-                if _scalar_name(result) == "merit"
-                else "recorded scalar objective",
+                scalar_label,
                 scale,
                 cax=figure.add_subplot(grid[1 : 1 + pair_rows, columns]),
             )
@@ -3081,6 +3173,7 @@ def plot_point_scalarized_objective_results(
             line_type=renderer,
             options=_artist_options({"gid": "scalarized-normalized"}, styles.objective_line),
         )
+        _reveal_coincident_lines(normalized_axis)
         # A margin below zero keeps the markers at zero whole.
         normalized_axis.set_ylim(-0.05, 1.05)
         normalized_axis.set_ylabel("normalized objective")
@@ -3109,6 +3202,7 @@ def plot_point_scalarized_objective_results(
                 ),
                 variables=available,
             )
+            _reveal_coincident_lines(normalized_difference_axis)
         normalized_difference_axis.axhline(
             0.0, color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0, zorder=1.0
         )
@@ -3140,6 +3234,7 @@ def plot_point_scalarized_objective_results(
         axes = (
             *history_axes,
             *projection_axes,
+            *scalar_axes,
             *difference_axes,
             normalized_axis,
             normalized_difference_axis,

@@ -44,6 +44,7 @@ from typing import Any, Literal, cast
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
+from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FuncFormatter, MaxNLocator
@@ -51,6 +52,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array
 from designoptpy.core.choices import parse_choice
+from designoptpy.core.plotting.figures import tick_locator
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_size, item_color, text_size
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.methods.bayesian_optimization import (
@@ -102,13 +104,14 @@ _NEW_POINT: dict[str, object] = {
     "marker": "D",
     # The diagonal is about 1.5 times the circle diameter of an earlier design, as in DesignOptRs.
     "markersize": 6.4,
-    "markerfacecolor": item_color(2),
+    # A translucent face: an earlier design at nearly the same place shows through the diamond.
+    "markerfacecolor": to_rgba(item_color(2), 0.6),
     "markeredgecolor": NEUTRAL_COLOR,
     "markeredgewidth": 1.0,
     "zorder": 4.0,
     "clip_on": False,
 }
-"""Marker of a newly evaluated design: a yellow diamond with a dark edge."""
+"""Marker of a newly evaluated design: a translucent yellow diamond with a dark edge."""
 
 _OLD_POINT: dict[str, object] = {
     "linestyle": "None",
@@ -1107,7 +1110,7 @@ def plot_bayesian_progress_1d(
                 )
                 acquisition_axis.set_ylim(0.0, 1.0)
                 # Tick marks without labels, as in DesignOptRs: the values carry no information.
-                acquisition_axis.yaxis.set_major_locator(MaxNLocator(2))
+                acquisition_axis.yaxis.set_major_locator(tick_locator(2))
                 acquisition_axis.tick_params(labelleft=False)
             else:
                 acquisition_axis.fill_between(
@@ -1124,7 +1127,7 @@ def plot_bayesian_progress_1d(
                 # A supplied acquisition without a zero test can be zero everywhere.
                 acquisition_axis.set_ylim(0.0, 1.05 * top or 1.0)
                 # Tick labels in the number form of the figure, without an offset text.
-                acquisition_axis.yaxis.set_major_locator(MaxNLocator(3))
+                acquisition_axis.yaxis.set_major_locator(tick_locator(3))
                 acquisition_axis.yaxis.set_major_formatter(FuncFormatter(_tick_number))
             finish(figure, axis, f"Iteration-{record.iteration:0{digits}d}.png")
     return tuple(plots)
