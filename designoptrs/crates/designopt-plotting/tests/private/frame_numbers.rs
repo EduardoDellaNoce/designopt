@@ -15,9 +15,9 @@ fn number_rounds_to_three_significant_digits_before_choosing_its_form() {
     assert!(number(99960.0).starts_with("1×10<tspan"));
 }
 
-/// Automatic ticks label every tick with one decimal count; whole numbers have no decimals.
+/// Automatic ticks label every tick, whole numbers included, with the decimal count of the step.
 #[test]
-fn tick_labels_share_the_decimals_of_the_step_and_drop_them_on_whole_numbers() {
+fn tick_labels_share_the_decimals_of_the_step() {
     let quarters = Ticks::new(
         Axis {
             low: 0.0,
@@ -26,7 +26,7 @@ fn tick_labels_share_the_decimals_of_the_step_and_drop_them_on_whole_numbers() {
         4,
         false,
     );
-    assert_eq!(quarters.labels, ["0", "0.25", "0.50", "0.75", "1"]);
+    assert_eq!(quarters.labels, ["0.00", "0.25", "0.50", "0.75", "1.00"]);
     let halves = Ticks::new(
         Axis {
             low: -1.0,
@@ -35,7 +35,7 @@ fn tick_labels_share_the_decimals_of_the_step_and_drop_them_on_whole_numbers() {
         4,
         false,
     );
-    assert_eq!(halves.labels, ["−1", "−0.5", "0", "0.5", "1"]);
+    assert_eq!(halves.labels, ["−1.0", "−0.5", "0.0", "0.5", "1.0"]);
 }
 
 /// When the first nice step holds fewer than two ticks, the next smaller nice steps are tried in
@@ -133,7 +133,7 @@ fn ticks_at_the_ends_of_the_floating_point_range_keep_their_nice_step() {
         let ticks = Ticks::new(Axis { low: 0.0, high }, 4, false);
         assert_eq!(
             ticks.labels,
-            ["0", "0.25", "0.50", "0.75", "1"],
+            ["0.00", "0.25", "0.50", "0.75", "1.00"],
             "0 to {high:e}"
         );
     }

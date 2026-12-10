@@ -417,7 +417,7 @@ fn main() -> Result<()> {
             Some(&slice),
         );
         let constraint_options = ConstraintProgressOptions {
-            optimization_method: Some("SQP".into()),
+            optimization_method: Some("Sequential quadratic programming (SQP)".into()),
             ..ConstraintProgressOptions::default()
         };
         out.write_svg(
@@ -429,7 +429,7 @@ fn main() -> Result<()> {
             "constraint_progress",
             constraint_data.frame_count(),
             &AnimationOptions {
-                title: "SQP constraint progress".into(),
+                title: "Sequential quadratic programming (SQP): constraint progress".into(),
                 ..AnimationOptions::default()
             },
             |k| constraint_progress_svg(&constraint_data, Some(k), &constraint_options, &plot),

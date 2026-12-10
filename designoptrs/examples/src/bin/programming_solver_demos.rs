@@ -80,6 +80,10 @@ fn rounded_list(values: ArrayView1<'_, f64>) -> String {
     format!("[{}]", entries.join(", "))
 }
 
+/// The default `feasibility_tolerance` of the experiment options; the dashboard marks a path row
+/// feasible when its largest residual and bound excess is at most this value.
+const FEASIBILITY_TOLERANCE: f64 = 1e-6;
+
 /// Draw the result dashboard of one run with the contour and surface background of its problem.
 ///
 /// Inputs: the check of the run, its lesson (the bounds), the scalar objective, and the residuals of
@@ -149,6 +153,27 @@ fn dashboard(
         gradient: [arrow.gradient[0], arrow.gradient[1]],
         label: arrow.legend_label(),
     });
+    // The verdict of each path row: the largest residual and bound excess within the default
+    // `feasibility_tolerance` of the experiment options, the rule of the run check. The trajectory
+    // of a program or constrained run carries no verdict of its own.
+    let feasible: Vec<Option<bool>> = trajectory
+        .points
+        .rows()
+        .into_iter()
+        .map(|row| -> Result<Option<bool>> {
+            let bound = row
+                .iter()
+                .zip(&lesson.lower)
+                .zip(&lesson.upper)
+                .fold(0.0_f64, |excess, ((&x, &low), &high)| {
+                    excess.max(low - x).max(x - high)
+                });
+            let excess = residuals(row)?.violation().max(bound);
+            Ok(excess
+                .is_finite()
+                .then_some(excess <= FEASIBILITY_TOLERANCE))
+        })
+        .collect::<Result<_>>()?;
     // An unavailable scalar is None in the trajectory and NaN (missing) in the figure.
     let objective_values: Vec<f64> = trajectory
         .objective_values
@@ -162,7 +187,8 @@ fn dashboard(
             objective_values: &objective_values,
             lower_bounds: lesson.lower.as_slice().expect("bounds are contiguous"),
             upper_bounds: lesson.upper.as_slice().expect("bounds are contiguous"),
-            feasible: None,
+            // Green circles mark feasible records.
+            feasible: Some(&feasible),
         },
         landscape: Some(LandscapeData {
             inequality: inequality.iter().map(|matrix| matrix.view()).collect(),
@@ -173,10 +199,7 @@ fn dashboard(
     };
     let figure = point_optimization_results_svg(
         &data,
-        &PointResultPlotOptions {
-            design_variable_names: vec!["x1".into(), "x2".into()],
-            ..Default::default()
-        },
+        &PointResultPlotOptions::default(),
         // The result dashboard keeps its panel size: the panel count sets the frame.
         &FigureOptions {
             width: PANEL_SIZE[0],

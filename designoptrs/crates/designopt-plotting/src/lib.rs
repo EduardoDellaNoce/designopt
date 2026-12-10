@@ -534,8 +534,10 @@ pub enum TextInterpreter {
     ///
     /// A span between two dollar signs is mathematics, as in a Matplotlib label: `$V_{box}$`
     /// draws V in italics with an upright subscript "box". Inside a span, `_x` or `_{...}` is a
-    /// subscript and `^x` or `^{...}` a superscript; a single letter is an italic variable, a run
-    /// of two or more letters is an upright word (`after`, `ds`), and a hyphen is a minus sign.
+    /// subscript and `^x` or `^{...}` a superscript; a single Latin letter is an italic variable,
+    /// a Greek letter stays upright, a run of two or more letters is an upright word (`after`,
+    /// `ds`), and a hyphen is a minus sign. The italic α of the bundled Computer Modern face
+    /// reads as the letter "a", so Greek letters keep the upright glyph.
     /// `\mathrm{...}` keeps its letters upright, and `\ ` and `\,` are a space. Outside the
     /// spans, a power such as "^3" or "^-2" is a superscript, so "m^3" or "m s^-2" read as typeset
     /// units (m³, m s⁻²); a "^" without digits stays. `\$` is a literal dollar sign that does not
@@ -998,6 +1000,45 @@ fn escape(text: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+/// Return the accessible name of a figure root `<title>` as escaped plain text: `title` without
+/// its mathematics markup, or `fallback` when the title is empty.
+///
+/// A root with `role="img"` needs a name, or a screen reader announces an unnamed image.
+pub(crate) fn figure_name(title: &str, fallback: impl FnOnce() -> String) -> String {
+    let plain = |text: &str| {
+        text.replace("\\mathrm", "")
+            .replace("\\,", " ")
+            .replace("\\ ", " ")
+            .chars()
+            .filter(|c| !matches!(c, '$' | '{' | '}' | '_' | '^'))
+            .collect::<String>()
+    };
+    let name = plain(title);
+    let name = if name.trim().is_empty() {
+        plain(&fallback())
+    } else {
+        name
+    };
+    escape(name.trim())
+}
+
+/// Reverse [`escape`] for the five entities that it writes.
+pub(crate) fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// Return the text of the root `<title>` of a generated SVG document, still escaped; `None` when
+/// the root has no title element right after its start tag.
+pub(crate) fn root_title(svg: &str) -> Option<&str> {
+    let end = svg.find('>')?;
+    let rest = svg[end + 1..].strip_prefix("<title>")?;
+    Some(&rest[..rest.find("</title>")?])
+}
+
 /// Return the default name of one-based item `k` with letter `prefix`, such as `$x_{1}$` or
 /// `$f_{2}$`: the letter in italics with `k` as subscript, as DesignOptPy writes it.
 pub(crate) fn default_name(prefix: &str, k: usize) -> String {
@@ -1061,14 +1102,69 @@ pub(crate) fn math_delimiters(text: &str) -> usize {
     math_parts(text).len() - 1
 }
 
+/// Return the digit or sign of a Unicode subscript (`sub` true) or superscript character, such as
+/// '1' for '₁' or '−' for '⁻'; `None` for another character.
+///
+/// The bundled faces have no glyphs for most of these characters, so the markup writes them as
+/// ordinary characters in a smaller, shifted `tspan`.
+fn script_character(c: char, sub: bool) -> Option<char> {
+    let digit = |base: u32| char::from_digit(c as u32 - base, 10);
+    match c {
+        '\u{2080}'..='\u{2089}' if sub => digit(0x2080),
+        '\u{208A}' if sub => Some('+'),
+        '\u{208B}' if sub => Some('\u{2212}'),
+        '\u{2070}' | '\u{2074}'..='\u{2079}' if !sub => digit(0x2070),
+        '\u{00B9}' if !sub => Some('1'),
+        '\u{00B2}' if !sub => Some('2'),
+        '\u{00B3}' if !sub => Some('3'),
+        '\u{207A}' if !sub => Some('+'),
+        '\u{207B}' if !sub => Some('\u{2212}'),
+        _ => None,
+    }
+}
+
 /// Escape a text outside mathematics spans and write each power ("^3", "^-2") as a superscript
 /// (see [`label_markup`]).
+///
+/// Unicode subscript and superscript characters become the same smaller, shifted `tspan`s as
+/// `$x_{1}$` and "^2", because the bundled faces lack most of their glyphs. A single letter right
+/// before a subscript, outside a word, is a variable and turns italic (Greek letters excepted),
+/// so "x₁" draws as `$x_{1}$`. A nabla "∇" takes the markup of [`fonts::nabla_markup`].
 fn power_markup(text: &str) -> String {
     let escaped = escape(text);
     let chars: Vec<char> = escaped.chars().collect();
     let mut out = String::with_capacity(escaped.len());
     let mut i = 0;
     while i < chars.len() {
+        if chars[i] == '\u{2207}' {
+            out.push_str(fonts::nabla_markup());
+            i += 1;
+            continue;
+        }
+        if let Some(sub) = [true, false]
+            .into_iter()
+            .find(|&sub| script_character(chars[i], sub).is_some())
+        {
+            let run: String = chars[i..]
+                .iter()
+                .map_while(|&c| script_character(c, sub))
+                .collect();
+            let variable = sub
+                && i >= 1
+                && italic_letter(chars[i - 1])
+                && (i < 2 || !chars[i - 2].is_alphanumeric());
+            if variable {
+                let letter = out.pop().expect("the letter before the subscript");
+                out.push_str(&format!("<tspan font-style=\"italic\">{letter}</tspan>"));
+            }
+            out.push_str(&format!(
+                "<tspan baseline-shift=\"{}\" font-size=\"{}\">{run}</tspan>",
+                if sub { "sub" } else { "super" },
+                if sub { "85%" } else { "75%" }
+            ));
+            i += run.chars().count();
+            continue;
+        }
         if chars[i] == '^' {
             let sign = matches!(chars.get(i + 1), Some('-' | '\u{2212}'));
             let start = i + 1 + usize::from(sign);
@@ -1090,6 +1186,12 @@ fn power_markup(text: &str) -> String {
         i += 1;
     }
     out
+}
+
+/// Return true for a letter that a variable name draws in italics: any letter except Greek (see
+/// [`TextInterpreter::Tex`]).
+fn italic_letter(c: char) -> bool {
+    c.is_alphabetic() && !('\u{0370}'..='\u{03FF}').contains(&c)
 }
 
 /// Return the SVG markup of the inside of one mathematics span (see [`label_markup`]).
@@ -1168,7 +1270,7 @@ fn math_span(math: &str, upright: bool) -> String {
         if c.is_alphabetic() {
             let run = chars[i..].iter().take_while(|d| d.is_alphabetic()).count();
             let word: String = chars[i..i + run].iter().collect();
-            if run == 1 && !upright {
+            if run == 1 && !upright && italic_letter(chars[i]) {
                 write!(
                     out,
                     "<tspan font-style=\"italic\">{}</tspan>",
@@ -1184,6 +1286,7 @@ fn math_span(math: &str, upright: bool) -> String {
         match c {
             '-' => out.push('\u{2212}'),
             '{' | '}' => {}
+            '\u{2207}' => out.push_str(fonts::nabla_markup()),
             _ => out.push_str(&escape(&c.to_string())),
         }
         i += 1;

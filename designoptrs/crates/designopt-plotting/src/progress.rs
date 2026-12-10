@@ -718,7 +718,8 @@ pub(crate) fn bottom_aligned(plot: SvgPlot, height: u32) -> Result<SvgPlot> {
         return Ok(plot);
     }
     let mut svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
+        crate::root_title(text).unwrap_or_default()
     );
     crate::panels::nest(
         &mut svg,

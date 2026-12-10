@@ -498,11 +498,11 @@ fn legend_title(
     let mut lines = vec![
         format!("local view of iteration {}:", step.iteration),
         format!(
-            "‖∇$f$‖$_{{2}}$ = {}, ‖$d$‖$_{{2}}$ = {}, step length ‖α$d$‖$_{{2}}$ = {}",
+            "‖∇$f$‖$_{{2}}$ = {}, ‖$d$‖$_{{2}}$ = {}",
             number(norm(step.gradient.iter().copied())),
             number(norm(step.search_direction.iter().copied())),
-            number(displacement)
         ),
+        format!("step length ‖$α$$d$‖$_{{2}}$ = {}", number(displacement)),
         match arrow_scale {
             None => "arrows: directions only, as long as the step".to_string(),
             Some(scale) => format!("arrows drawn at {} × their vectors", number(scale)),
@@ -709,11 +709,11 @@ fn local_panel(
     for (index, (class, name, color, dash)) in [
         (
             "gradient-arrow",
-            "∇f",
+            "∇$f$",
             item_color(3),
             Some(GRADIENT_SHAFT_DASH),
         ),
-        ("search-direction-arrow", "d", item_color(0), None),
+        ("search-direction-arrow", "$d$", item_color(0), None),
     ]
     .into_iter()
     .enumerate()
@@ -747,12 +747,22 @@ fn local_panel(
             } else {
                 size * 4.0 / 12.0
             };
+            // The name stays 4 pixels inside the data area, so it never touches an axis line.
+            let width = crate::fonts::text_width(&name.replace('$', ""), size);
+            let shift = match anchor {
+                "start" => 0.0,
+                "end" => width,
+                _ => width / 2.0,
+            };
+            let left = (tip_screen.0 + 9.0 * ux - shift)
+                .min(canvas.left + canvas.width - 4.0 - width)
+                .max(canvas.left + 4.0);
             halo_text(
                 &mut arrow,
-                tip_screen.0 + 9.0 * ux,
+                left + shift,
                 tip_screen.1 + 9.0 * uy + baseline,
                 anchor,
-                name,
+                &crate::label_markup(name, crate::TextInterpreter::Tex),
                 color,
                 size,
             );
@@ -1240,9 +1250,10 @@ fn local_scene(
     // The gradient shaft is short-dashed, as in the two-variable view. The dash applies on the
     // screen, after projection, so the dashes and gaps keep their length in every view direction.
     let mut line_dashes = Vec::new();
-    for (index, (name, color, dashed)) in [("∇f", item_color(3), true), ("d", item_color(0), false)]
-        .into_iter()
-        .enumerate()
+    for (index, (name, color, dashed)) in
+        [("∇$f$", item_color(3), true), ("$d$", item_color(0), false)]
+            .into_iter()
+            .enumerate()
     {
         let Some(tip) = &geometry.tips[index] else {
             skipped += 1;

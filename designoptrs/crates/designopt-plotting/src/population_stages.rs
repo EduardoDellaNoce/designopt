@@ -637,9 +637,10 @@ pub struct PopulationStageData {
 /// scaling, so their zoomed panels give up one screen scale and fill their cells. Then each stage
 /// of these two methods tries the same rule on its own panels, in the ranges that the first zoom
 /// leaves: the parents and children of a converged genetic algorithm zoom further, while a stage
-/// with far mutated candidates keeps its range. A footnote line says `axes zoomed to the designs
+/// with far mutated candidates keeps its range. A footnote says `axes zoomed to the designs
 /// in <names> (not the bounds)` and `stage(s) <numbers>: axes zoomed to the designs of this stage
-/// (these stages) in <names>`, with the count of markers outside the windows when there are any.
+/// (these stages) in <names>`, one sentence per line, with a line that counts the markers outside
+/// the windows when there are any.
 ///
 /// # Errors
 ///
@@ -2274,7 +2275,7 @@ fn zoom(
             },
         ));
     }
-    let line = zoom_line(parts.join("; "), outside, unequal);
+    let line = zoom_line(parts.join("\n"), outside, unequal);
     let variables = (0..limits.len()).filter(|&v| variables[v]).collect();
     Some((variables, outside, line))
 }
@@ -2291,18 +2292,20 @@ fn joined_names(windows: &[Option<(f64, f64)>], names: &[String]) -> String {
     sorted.join(", ")
 }
 
-/// Return the zoom line `text` followed by `", {outside} markers outside the views in total (grey
-/// triangles at the edges)"` for `outside > 0` and `", some panels not to scale"` when `unequal`.
-fn zoom_line(mut text: String, outside: usize, unequal: bool) -> String {
+/// Return the zoom note: `text`, then the line `"{outside} markers outside the views: grey
+/// triangles at the edges"` for `outside > 0` and the line `"some panels not to scale"` when
+/// `unequal`. One sentence per line, joined by `"\n"`.
+fn zoom_line(text: String, outside: usize, unequal: bool) -> String {
+    let mut lines = vec![text];
     if outside > 0 {
-        text.push_str(&format!(
-            ", {outside} markers outside the views in total (grey triangles at the edges)"
+        lines.push(format!(
+            "{outside} markers outside the views: grey triangles at the edges"
         ));
     }
     if unequal {
-        text.push_str(", some panels not to scale");
+        lines.push("some panels not to scale".into());
     }
-    text
+    lines.join("\n")
 }
 
 /// One panel of a static population view, as the zoom rule of [`zoom_panels`] sees it.
@@ -2462,8 +2465,8 @@ fn apply_windows(
 /// `outside`.
 ///
 /// Output: the zoomed variables (ascending), the count of markers outside the windows, and the
-/// line "axes zoomed to the designs in {sorted names} (not the bounds)", followed by ", {m}
-/// markers outside the views in total (grey triangles at the edges)" for `m > 0`; `None` when no
+/// note "axes zoomed to the designs in {sorted names} (not the bounds)", followed by the line
+/// "{m} markers outside the views: grey triangles at the edges" for `m > 0`; `None` when no
 /// variable zooms (the panels are then unchanged).
 pub(crate) fn zoom_panels(
     panels: &mut [ZoomPanel],

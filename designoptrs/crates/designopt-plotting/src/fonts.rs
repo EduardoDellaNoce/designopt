@@ -48,6 +48,35 @@ fn face(italic: bool) -> &'static Face<'static> {
     }
 }
 
+/// Return the SVG text markup of a nabla "∇" drawn with the bundled Roman face.
+///
+/// CMU Serif has no nabla glyph (U+2207), and a missing glyph makes renderers such as resvg draw
+/// the whole text span in a fallback face. The Computer Modern nabla is the capital delta turned
+/// by 180 degrees, so the markup draws "Δ" with `rotate="180"`. A glyph turns about its origin on
+/// the baseline, so the delta starts one advance and one glyph height further on (`dx`, `dy`), and
+/// a zero-width space after it moves the text position back. Layout counts the advance of one
+/// delta, as [`text_width`] measures it.
+pub(crate) fn nabla_markup() -> &'static str {
+    static MARKUP: OnceLock<String> = OnceLock::new();
+    MARKUP.get_or_init(|| {
+        let face = face(false);
+        let em = f64::from(face.units_per_em());
+        let glyph = face
+            .glyph_index('\u{394}')
+            .expect("CMU Serif has a capital delta");
+        let advance = face.glyph_hor_advance(glyph).map_or(0.0, f64::from) / em;
+        let height = face
+            .glyph_bounding_box(glyph)
+            .map_or(0.0, |b| f64::from(b.y_max) + f64::from(b.y_min))
+            / em;
+        format!(
+            "<tspan font-style=\"normal\" dx=\"{advance:.3}em\" dy=\"{:.3}em\" rotate=\"180\">\u{394}</tspan>\
+             <tspan dx=\"{:.3}em\" dy=\"{height:.3}em\">\u{200B}</tspan>",
+            -height, -advance
+        )
+    })
+}
+
 /// Return the advance width of `character` in em: its glyph advance in the Roman or Italic face
 /// divided by the units per em of the face. A format character without width, such as the word
 /// joiner U+2060, gives 0; a character without a glyph gives [`FALLBACK_ADVANCE`].

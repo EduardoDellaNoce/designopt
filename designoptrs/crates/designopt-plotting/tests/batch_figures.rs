@@ -441,9 +441,9 @@ fn cost_view_names_keep_clear_of_the_front_rings() {
     }
 }
 
-/// The line key of the small other-run markers draws three glyphs along its line.
+/// The line key of the small other-run markers draws one glyph on its line.
 #[test]
-fn other_runs_key_draws_three_small_glyphs() {
+fn other_runs_key_draws_one_glyph() {
     let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
     let histories: Vec<SsoRunHistory> = (0..8)
         .map(|i| {
@@ -478,5 +478,5 @@ fn other_runs_key_draws_three_small_glyphs() {
         .take_while(|e| e.name != "path")
         .filter(|e| e.name == "circle")
         .count();
-    assert_eq!(glyphs, 3);
+    assert_eq!(glyphs, 1);
 }

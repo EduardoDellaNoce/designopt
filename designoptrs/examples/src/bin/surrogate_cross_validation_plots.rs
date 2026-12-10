@@ -287,11 +287,13 @@ fn main() -> Result<()> {
                 fold_metrics: &fold_metrics,
             },
             // Compact panels keep the ten panels (one row per measure) within a screen width.
+            // The two-line fit titles and the axis bands take about 160 pixels of the height, so
+            // 280 pixels leave a square data area wide enough for one tick step on both axes.
             &CrossValidationPlotOptions {
                 panels: CrossValidationPanels::PerFold,
                 measure_names: Some(measure_names.clone()),
                 panel_width: 240,
-                panel_height: 240,
+                panel_height: 280,
                 ..Default::default()
             },
         )?;

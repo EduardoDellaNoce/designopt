@@ -7,9 +7,9 @@ use crate::diagnostic::{label_check, rgb};
 use crate::field::IsosurfaceData;
 use crate::fonts::text_width;
 use crate::frame::{Colorbar, Handle, LegendEntry, Shape, Ticks, marker_svg, open_marker_svg};
-use crate::style::{AXIS, darker_color};
+use crate::style::{AXIS, darker_color, hex};
 use crate::{
-    AxesOptions, Axis, Canvas, Decor, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
+    AxesOptions, Axis, Canvas, Decor, FigureOptions, FigureText, Result, SvgPlot, invalid,
 };
 use std::fmt::Write;
 
@@ -272,8 +272,8 @@ pub struct Triangle3d {
 pub struct Label3d {
     /// Position; a nonfinite coordinate omits the label and counts it as skipped.
     pub position: [f64; 3],
-    /// Plain text, escaped when drawn. It must not be too long or hold characters that XML
-    /// forbids.
+    /// Text with the markup of [`crate::TextInterpreter::Tex`], such as `"$d$"`. It must not be
+    /// too long or hold characters that XML forbids.
     pub text: String,
 }
 
@@ -918,6 +918,10 @@ pub(crate) struct SceneRenderExtras {
     /// at least [`BOXLESS_MARGIN`] on every side, wider where a label chip needs room. Default:
     /// true.
     pub(crate) box_axes: bool,
+    /// Draw the box axes as an open wire box: all twelve box edges as thin light-grey lines, with
+    /// no panes and no grid lines. The ticks and axis names stay. For a small panel, where the
+    /// panes and grids crowd the surface. Default: false.
+    pub(crate) wire_box: bool,
     /// Text style of each scene label, in the order of `Scene3d::labels`, so labels of several
     /// sources (such as the member numbers of several trusses) keep their own styles. A label
     /// without an entry uses `label_font_size`, `label_color`, and `label_chip`. The overlap test
@@ -967,6 +971,7 @@ impl Default for SceneRenderExtras {
             turn_frame: false,
             supports: Vec::new(),
             box_axes: true,
+            wire_box: false,
             label_styles: Vec::new(),
             line_dashes: Vec::new(),
         }
@@ -998,6 +1003,7 @@ pub(crate) fn render_scene(
         turn_frame,
         supports,
         box_axes,
+        wire_box,
         label_styles,
         line_dashes,
     } = extras;
@@ -1419,7 +1425,11 @@ pub(crate) fn render_scene(
                 .map(|(index, label)| {
                     let q = project(label.position);
                     let size = label_style(index).font_size;
-                    let half = crate::fonts::text_width(&escape(&label.text), size) / 2.0 + 4.0;
+                    let half = crate::fonts::text_width(
+                        &crate::label_markup(&label.text, crate::TextInterpreter::Tex),
+                        size,
+                    ) / 2.0
+                        + 4.0;
                     let beside = scene.points.iter().any(|p| p.position == label.position);
                     let chip = (size + 3.0) / 2.0;
                     let dx = if beside { 2.0 * half + 5.0 } else { half };
@@ -1458,10 +1468,17 @@ pub(crate) fn render_scene(
     if box_axes {
         // `names` is the form of the axis names (see `NameForm`).
         let box_axes_on = |canvas: &Canvas, names: NameForm| {
-            draw_box_axes(canvas.text, &cube_axes, camera, names, &|p: [f64; 3]| {
-                let q = project(p);
-                canvas.point(q[0], q[1])
-            })
+            draw_box_axes(
+                canvas.text,
+                &cube_axes,
+                camera,
+                names,
+                wire_box,
+                &|p: [f64; 3]| {
+                    let q = project(p);
+                    canvas.point(q[0], q[1])
+                },
+            )
         };
         let mut names = NameForm::OneLine;
         let mut drawn = box_axes_on(&canvas, names);
@@ -1515,10 +1532,17 @@ pub(crate) fn render_scene(
                 let box_y = extent(corners.iter().map(|&c| project(c)[1]));
                 let (box_width, box_height) = (box_x.high - box_x.low, box_y.high - box_y.low);
                 let measure = |scale: f64, names: NameForm| {
-                    draw_box_axes(canvas.text, &cube_axes, camera, names, &|p: [f64; 3]| {
-                        let q = project(p);
-                        (q[0] * scale, -q[1] * scale)
-                    })
+                    draw_box_axes(
+                        canvas.text,
+                        &cube_axes,
+                        camera,
+                        names,
+                        wire_box,
+                        &|p: [f64; 3]| {
+                            let q = project(p);
+                            (q[0] * scale, -q[1] * scale)
+                        },
+                    )
                 };
                 // The new scale never exceeds the current one, so the box never grows and no
                 // edge that is shorter than 40 pixels now (and so has no ticks and name) gets
@@ -1882,7 +1906,11 @@ pub(crate) fn render_scene(
             Primitive::Label(p, label, style) => {
                 let (mut px, mut py) = canvas.point(p[0], p[1]);
                 let size = style.font_size;
-                let half = crate::fonts::text_width(&escape(&label.text), size) / 2.0 + 4.0;
+                let half = crate::fonts::text_width(
+                    &crate::label_markup(&label.text, crate::TextInterpreter::Tex),
+                    size,
+                ) / 2.0
+                    + 4.0;
                 // A label at a point marker moves beside it, so it does not cover it: to the
                 // diagonal place (upper right, upper left, lower right, lower left) that the
                 // fewest segment samples cross, one label size above or below the marker.
@@ -1921,7 +1949,7 @@ pub(crate) fn render_scene(
                         &mut canvas.svg,
                         px,
                         py,
-                        &escape(&label.text),
+                        &crate::label_markup(&label.text, crate::TextInterpreter::Tex),
                         style.color,
                         size,
                     );
@@ -1930,7 +1958,7 @@ pub(crate) fn render_scene(
                         &mut canvas.svg,
                         px,
                         py,
-                        &escape(&label.text),
+                        &crate::label_markup(&label.text, crate::TextInterpreter::Tex),
                         style.color,
                         size,
                     );
@@ -1968,7 +1996,10 @@ const RING_WIDTH: f64 = 1.2;
 /// panes apart.
 const PANE_FILLS: [&str; 3] = ["#f9f9f9", "#f2f2f2", "#f5f5f5"];
 
-/// Stroke width of the grid lines on the back panes, in pixels.
+/// Color of the edges of a wire box ([`SceneRenderExtras::wire_box`]).
+const WIRE_COLOR: [u8; 3] = [0xBB, 0xBB, 0xBB];
+
+/// Stroke width of the grid lines on the back panes and of the wire-box edges, in pixels.
 const GRID_WIDTH: f64 = 0.6;
 
 /// Least distance between the figure edge and the box tick labels and axis names of a scene
@@ -2038,6 +2069,7 @@ fn draw_box_axes(
     axes: &[Axis; 3],
     camera: &Camera3d,
     names: NameForm,
+    wire: bool,
     screen: &dyn Fn([f64; 3]) -> (f64, f64),
 ) -> BoxText {
     if axes.iter().all(|a| a.low == a.high) {
@@ -2071,8 +2103,34 @@ fn draw_box_axes(
         d
     };
     let mut out = String::new();
+    // A wire box: the twelve edges, each joining two corners that differ in one axis.
+    if wire {
+        let corner = |c: usize| -> [f64; 3] {
+            std::array::from_fn(|i| {
+                if c >> i & 1 == 1 {
+                    axes[i].high
+                } else {
+                    axes[i].low
+                }
+            })
+        };
+        let mut d = String::new();
+        for c in 0..8usize {
+            for (i, axis) in axes.iter().enumerate() {
+                if c >> i & 1 == 0 && axis.low < axis.high {
+                    d.push_str(&path(&[corner(c), corner(c | 1 << i)]));
+                }
+            }
+        }
+        write!(
+            out,
+            "<path d=\"{d}\" stroke=\"{}\" stroke-width=\"{GRID_WIDTH}\" fill=\"none\"/>",
+            hex(WIRE_COLOR)
+        )
+        .unwrap();
+    }
     // The back panes: the face at the far end of axis i spans the other two axes.
-    for (i, fill) in PANE_FILLS.iter().enumerate() {
+    for (i, fill) in PANE_FILLS.iter().enumerate().filter(|_| !wire) {
         let (j, k) = ((i + 1) % 3, (i + 2) % 3);
         if axes[j].low == axes[j].high || axes[k].low == axes[k].high {
             continue;
@@ -2324,8 +2382,8 @@ fn draw_box_axes(
             drawn.push(label);
         }
     }
-    // One decimal rule per axis: the fewest decimals that write every drawn label exactly, and
-    // none for a whole number, as on the flat axes ("−5, −2.5, 0").
+    // One decimal rule per axis: the fewest decimals that write every drawn label exactly, for
+    // every label of the axis, as on the flat axes ("−5.0, −2.5, 0.0").
     for axis in 0..3 {
         let decimals = drawn
             .iter()
@@ -2386,7 +2444,7 @@ fn draw_box_axes(
         rightmost[label.axis] = rightmost[label.axis].max(label.center + label.half);
         tick_boxes.push(text_box(label.x, label.y, width, sizes.axes, anchor));
     }
-    if !grid_path.is_empty() {
+    if !grid_path.is_empty() && !wire {
         write!(
             out,
             "<path d=\"{grid_path}\" stroke=\"{}\" stroke-width=\"{GRID_WIDTH}\" fill=\"none\"/>",
@@ -2601,12 +2659,12 @@ fn exact_decimals(text: &str) -> usize {
 }
 
 /// Return the tick label `text` with `decimals` decimals, where `decimals` is at least
-/// [`exact_decimals`] of `text`: trailing zeros are removed or added. A whole number, and any
-/// label with `decimals` 0, loses its decimal point.
+/// [`exact_decimals`] of `text`: trailing zeros are removed or added. A label with `decimals` 0
+/// has no decimal point.
 fn with_decimals(text: &str, decimals: usize) -> String {
     let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
     let fraction = fraction.trim_end_matches('0');
-    if decimals == 0 || fraction.is_empty() {
+    if decimals == 0 {
         return whole.to_string();
     }
     format!("{whole}.{fraction:0<decimals$}")

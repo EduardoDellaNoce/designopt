@@ -73,14 +73,17 @@ pub const ARCHIVE_FOLDER: &str = "Files";
 
 /// Raster pixels per SVG pixel of the PNG copies: 200 pixels per inch at the 100 SVG pixels per inch of the
 /// figure sizes. A 640-pixel figure gives a 1280-pixel PNG. The SVG keeps its nominal size, because a vector
-/// figure has no resolution. A figure whose copy at this scale exceeds [`PNG_MAX_SIDE`] or the raster limits gets
-/// the largest scale that fits ([`RunOutput::write_svg`]).
+/// figure has no resolution. A figure whose copy at this scale is wider than [`PNG_MAX_WIDTH`] or exceeds the raster
+/// limits gets the largest scale that fits ([`RunOutput::write_svg`]).
 #[cfg(feature = "figure-export")]
 const PNG_SCALE: f64 = 2.0;
 
-/// Largest long side of a PNG copy in pixels, so a copy fits a common 1920-pixel screen without scaling.
+/// Largest width of a PNG copy in pixels, so a copy fits the width of a common 1920-pixel screen without scaling.
+///
+/// The cap acts on the width only: a tall figure, such as a single-column stack of panels, scrolls and keeps the
+/// resolution of [`PNG_SCALE`].
 #[cfg(feature = "figure-export")]
-const PNG_MAX_SIDE: u32 = 1920;
+const PNG_MAX_WIDTH: u32 = 1920;
 
 /// Panel size in pixels, `[width, height]`, of the multi-panel figures and drawings: 640 x 453, the
 /// full-width ISO landscape shape of `designopt_plotting::style::figure_size`.
@@ -855,15 +858,21 @@ impl RunOutput {
             // the line says which limit set it.
             let copy = || -> Result<String> {
                 let size = plot.size()?;
-                let scale =
-                    designopt_plotting::png_fitting_scale(size, PNG_SCALE, Some(PNG_MAX_SIDE))?;
+                // The largest multiple of 0.01 up to PNG_SCALE whose copy is at most PNG_MAX_WIDTH wide.
+                let capped = PNG_SCALE
+                    .min(
+                        (f64::from(PNG_MAX_WIDTH) / f64::from(size[0].max(1)) * 100.0).floor()
+                            / 100.0,
+                    )
+                    .max(0.01);
+                let scale = designopt_plotting::png_fitting_scale(size, capped, None)?;
                 exporter.write_png(plot, &png, scale)?;
                 Ok(if scale < PNG_SCALE {
                     let [width, height] = designopt_plotting::png_raster_size(size, scale)?;
                     // The cap set the scale when the raster limits alone allow a larger one.
                     let limit =
                         if designopt_plotting::png_fitting_scale(size, PNG_SCALE, None)? > scale {
-                            format!("the {PNG_MAX_SIDE}-pixel cap")
+                            format!("the {PNG_MAX_WIDTH}-pixel width cap")
                         } else {
                             "the raster limit".to_string()
                         };

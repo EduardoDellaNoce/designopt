@@ -8,7 +8,7 @@ use crate::frame::{Handle, LegendEntry, count_note, require_linear_scales};
 use crate::overlay::scaled_dash;
 use crate::style::{BACKGROUND, BLUE, FONT_FAMILY, MUTED_TEXT, NEUTRAL_COLOR, TEXT, hex};
 use crate::{
-    AxesOptions, Axis, Canvas, Decor, FigureOptions, LinePattern, Result, SvgPlot, escape, invalid,
+    AxesOptions, Axis, Canvas, Decor, FigureOptions, LinePattern, Result, SvgPlot, invalid,
 };
 use std::fmt::Write;
 
@@ -230,7 +230,7 @@ pub fn histogram_svg(
             figure.height,
             figure.width,
             figure.height,
-            escape(&figure.title),
+            crate::figure_name(&figure.title, || format!("Histogram of {}", axes.x_label)),
             text.axes
         );
         if !figure.title.is_empty() {

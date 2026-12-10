@@ -15,12 +15,12 @@ use crate::frame::{
 };
 use crate::landscape::{LandscapeGrid, ObjectiveBackground};
 use crate::style::{
-    BACKGROUND, BACKGROUND_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR, LEGEND_COLUMN_GAP,
+    BACKGROUND, BACKGROUND_COLOR, FONT_FAMILY, FigureColumn, HIGHLIGHT_COLOR, LEGEND_COLUMN_GAP,
     LEGEND_HANDLE_GAP, MEMBER_EDGE_COLOR, MUTED_TEXT, NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,
 };
 use crate::{
     AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, TextInterpreter,
-    escape, invalid,
+    invalid,
 };
 use std::fmt::Write;
 
@@ -79,6 +79,10 @@ const NOTE_LINE_STEP: f64 = 1.15;
 const ABSENT_ENTRY_ALPHA: f64 = 0.3;
 /// Footnote of a view with an objective landscape: what the bands mean.
 const CONTOUR_NOTE: &str = "shaded bands: objective contours, lighter = lower objective";
+
+/// Contour note when no level line crosses a panel, so every panel shows one uniform band.
+const ONE_BAND_NOTE: &str =
+    "shaded bands: objective contours; the zoomed views lie inside one band";
 /// Note of an animation frame with faded legend entries.
 const FADED_NOTE: &str = "faded legend entries: not drawn in this frame";
 /// Height in pixels by which a legend band overlaps the empty top margin of the panels below it,
@@ -106,7 +110,9 @@ const LEADER_WIDTH: f64 = 0.55;
 ///   pixels). The final height follows the content: the title lines, legend bands, panel rows,
 ///   and footnotes add to the cell heights, so a stacked view is much taller than
 ///   `figure.height`. When a column would be narrower than 300 pixels, the panels take fewer
-///   columns in the same order, so a single-column figure stacks the stages. A grid that
+///   columns in the same order, so a single-column figure stacks the stages. At
+///   `FigureColumn::Single`, the data areas grow or shrink so that the view is `figure.width`
+///   wide, and no figure shape applies. A grid that
 ///   `options.number_of_rows` or `options.number_of_columns` sets keeps its columns. A grid of
 ///   `m > 2` rows scales the cell height by `2.5 / m`, so a large grid keeps legible text when the
 ///   figure is fit to a screen. A panel with one screen scale on both axes drops the empty side
@@ -130,9 +136,11 @@ const LEADER_WIDTH: f64 = 0.55;
 /// appears below the footnotes.
 ///
 /// Drawing: the title lines on top; the legends (one column above each stage panel of the first
-/// pair, from the left edge of its axes, or one legend above all particle-swarm panels, in up to
+/// pair, centered over its data area, or one legend above all particle-swarm panels, in up to
 /// two columns filled top to bottom, from the left edge of the first axes); the panel grid; then
-/// the footnotes (`shaded bands: objective contours, lighter = lower objective` with a contour, the lines of
+/// the footnotes (`shaded bands: objective contours, lighter = lower objective` with a contour,
+/// or `shaded bands: objective contours; the zoomed views lie inside one band` when no level
+/// line crosses a panel, the lines of
 /// [`PopulationStageData::notes`](super::PopulationStageData::notes), and the stack-count
 /// definition) and the count note. Each panel draws, from back to front: the objective background
 /// of `contour` (grey bands at half opacity under thin level lines, as
@@ -170,7 +178,7 @@ const LEADER_WIDTH: f64 = 0.55;
 /// `|k| population_stage_svg(&history, Some(k), contour, &options, &figure)` to
 /// [`write_frame_sequence`](crate::animation::write_frame_sequence) to write an animation.
 ///
-/// Limits: markers outside the axis limits are clipped.
+/// Limits: markers outside the axis limits are not drawn; a marker on a limit is drawn whole.
 ///
 /// # Errors
 ///
@@ -197,6 +205,7 @@ pub fn population_stage_svg(
         1.0
     };
     let height = ((f64::from(figure.height) / grid[1] as f64 / rows).round() as u32).max(200);
+    let view_width = f64::from(figure.width);
     let cell = FigureOptions {
         width: figure.width / grid[1] as u32,
         height,
@@ -218,6 +227,40 @@ pub fn population_stage_svg(
     // `figure` and no cell gets empty side bands.
     let width_at = |d: f64| first.width_at(d);
     let height_at = |d: f64| height + rows * (d - d0);
+    let draw = |cell: f64, columns: &[f64], margin: f64| {
+        let snapped = FigureOptions {
+            height: cell.max(200.0) as u32,
+            ..figure.clone()
+        };
+        stage_svg_at(
+            history,
+            frame,
+            contour,
+            options,
+            &snapped,
+            grid,
+            Some((columns, margin)),
+        )
+    };
+    // A single-column figure keeps the column width: the data areas grow or shrink until the
+    // columns fill `figure.width`, and the height follows. No figure shape applies to the stack.
+    let scaled = first.scalable.iter().filter(|&&s| s).count();
+    if figure.column == FigureColumn::Single && scaled > 0 {
+        // The width is piecewise linear in `d`; a few secant steps reach the target, and the
+        // last steps down keep the view inside it. A cell is at least 200 pixels high.
+        let lowest = d0 + 200.0 - f64::from(figure.height);
+        let mut d = d0;
+        for _ in 0..4 {
+            d = (d + (view_width - width_at(d)) / scaled as f64).max(lowest);
+        }
+        d = d.floor();
+        while width_at(d) > view_width && d > lowest {
+            d -= 1.0;
+        }
+        let margin = ((view_width - width_at(d)) / 2.0).max(0.0).floor();
+        let cell = f64::from(figure.height) + d - d0;
+        return Ok(draw(cell, &first.widths_at(d), margin)?.plot);
+    }
     // The width has a floor (the legend) in some columns, so `d` is scanned down from `d0` in
     // one-pixel steps; the first sign change of the shape gap gives the largest `d`. The cell
     // height has a floor of 200 pixels, so `d` does not go below the data height of that cell.
@@ -248,21 +291,6 @@ pub fn population_stage_svg(
             first.widths_at(d.round()),
         ),
         None => (f64::from(figure.height), first.widths_at(d0)),
-    };
-    let draw = |cell: f64, columns: &[f64], margin: f64| {
-        let snapped = FigureOptions {
-            height: cell.max(200.0) as u32,
-            ..figure.clone()
-        };
-        stage_svg_at(
-            history,
-            frame,
-            contour,
-            options,
-            &snapped,
-            grid,
-            Some((columns, margin)),
-        )
     };
     let second = draw(cell, &columns, 0.0)?;
     // Without a solution, or when a legend wraps into another number of rows, the cell height
@@ -641,17 +669,35 @@ fn stage_svg_at(
             (body.width as u32, body.height as u32),
             (body.width as u32, body.height as u32),
         );
-        // The heading and the legend start at the left edge of the axes. A column of fixed width
-        // can center a narrower data area and move that edge to the right; the legend then
-        // moves left until it fits its column.
-        let room = column_width[panel.cell % columns] - legend_width(panel) - 12.0;
-        let axes_left = x + body.axes_left.min(room).max(12.0_f64.min(body.axes_left));
+        // The heading and the legend block are centered over the data area, as in DesignOptPy,
+        // and move inward until they fit their column with 12 pixels to spare.
+        let entries = panel
+            .legend
+            .iter()
+            .map(|e| {
+                text_offset(sizes.entry)
+                    + text_width(
+                        &sizes.markup(&counted_width_text(&e.text, digits)),
+                        sizes.entry,
+                    )
+            })
+            .fold(0.0, f64::max);
+        let (column_left, column_right) = (x, x + column_width[panel.cell % columns]);
+        let fit = |center: f64, width: f64| {
+            (center - width / 2.0)
+                .min(column_right - 12.0 - width)
+                .max(column_left + 12.0)
+                + width / 2.0
+        };
+        let center = x + body.axes_left + body.data_width / 2.0;
+        let axes_left = fit(center, entries) - entries / 2.0;
         if let Some(heading) = &panel.heading {
             let top = band_top[r];
+            let heading_width = text_width(&sizes.markup(heading), sizes.heading);
             write!(
                 legends,
-                "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\">{}</text>",
-                axes_left,
+                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
+                fit(center, heading_width),
                 top + sizes.legend_row / 2.0 + sizes.heading * 0.35,
                 sizes.heading,
                 sizes.markup(heading)
@@ -681,9 +727,15 @@ fn stage_svg_at(
     // frames a reserved line for the faded-entry note, drawn only when this frame fades an entry.
     // Frames also reserve the lines of the longest notes of all records.
     let mut lines: Vec<(String, bool)> = Vec::new();
-    if contour.is_some() {
+    if let Some(backgrounds) = &backgrounds {
+        // Without a level line in any panel, the light-to-dark rule describes nothing visible.
+        let crossed = data.panels.iter().any(|panel| {
+            backgrounds[usize::from(panel.pair[0] != 0)]
+                .level_inside(panel.x_limits, panel.y_limits)
+        });
+        let note = if crossed { CONTOUR_NOTE } else { ONE_BAND_NOTE };
         lines.extend(
-            wrap(CONTOUR_NOTE, text_room, sizes.note, sizes.interpreter)
+            wrap(note, text_room, sizes.note, sizes.interpreter)
                 .into_iter()
                 .map(|l| (l, true)),
         );
@@ -691,7 +743,8 @@ fn stage_svg_at(
     let record_lines = |notes: &[String]| -> Vec<String> {
         notes
             .iter()
-            .flat_map(|note| wrap(note, text_room, sizes.note, sizes.interpreter))
+            .flat_map(|note| note.split('\n'))
+            .flat_map(|line| wrap(line, text_room, sizes.note, sizes.interpreter))
             .collect()
     };
     let shown_notes = record_lines(&data.notes);
@@ -757,7 +810,9 @@ fn stage_svg_at(
     }
     let document = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">{svg}{foot}</g></svg>",
-        escape(title.first().map_or("", String::as_str)),
+        crate::figure_name(title.first().map_or("", String::as_str), || {
+            "Population stages".into()
+        }),
         sizes.axes,
         w = figure_width,
     );
@@ -790,6 +845,8 @@ struct DrawnPanel {
     axes_left: f64,
     /// Height of the data area in pixels.
     data_height: f64,
+    /// Width of the data area in pixels.
+    data_width: f64,
     /// True when the panel has one screen scale or a square zoomed data area, so its width
     /// follows its data height.
     fitted: bool,
@@ -1619,6 +1676,17 @@ fn draw_panel(
         svg.push_str("</g>");
     }
     let (mut plotted, mut skipped) = (0usize, 0usize);
+    // The markers lie outside the clip path, so a design on a bound draws a whole marker, not a
+    // half marker cut by the panel edge, as in DesignOptPy. A marker outside the limits (a zoom
+    // window) is not drawn.
+    let inside = |p: &[f64; 2]| {
+        let within = |v: f64, (low, high): (f64, f64)| {
+            let tolerance = 1e-9 * (high - low).abs();
+            v >= low - tolerance && v <= high + tolerance
+        };
+        within(p[0], panel.x_limits) && within(p[1], panel.y_limits)
+    };
+    svg.push_str("</g><g class=\"markers\">");
     // Kept designs and the global best lie on top, so discarded neighbors do not hide them.
     for top in [false, true] {
         for (layer, style) in panel
@@ -1631,8 +1699,10 @@ fn draw_panel(
             let radius = view.base_radius * style.area.sqrt();
             for p in &layer.points {
                 if p[0].is_finite() && p[1].is_finite() {
-                    let (x, y) = canvas.point(p[0], p[1]);
-                    draw_mark(&mut svg, style, x, y, radius);
+                    if inside(p) {
+                        let (x, y) = canvas.point(p[0], p[1]);
+                        draw_mark(&mut svg, style, x, y, radius);
+                    }
                     plotted += 1;
                 } else {
                     skipped += 1;
@@ -1641,6 +1711,7 @@ fn draw_panel(
             svg.push_str("</g>");
         }
     }
+    svg.push_str("</g><g clip-path=\"url(#data)\">");
     let highlight = &panel.highlight;
     let mut path = String::new();
     for line in &highlight.links {
@@ -2015,6 +2086,7 @@ fn draw_panel(
     let height = canvas.figure_height;
     let axes_left = canvas.left;
     let data_height = canvas.height;
+    let data_width = canvas.width;
     let finished = canvas.finish_with_note("", plotted, skipped);
     let start = finished
         .svg
@@ -2026,6 +2098,7 @@ fn draw_panel(
         height,
         axes_left,
         data_height,
+        data_width,
         fitted: panel.equal_aspect || square,
         plotted,
         skipped,

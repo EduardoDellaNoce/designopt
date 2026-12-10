@@ -311,6 +311,17 @@ impl ObjectiveBackground {
         canvas.svg = svg;
     }
 
+    /// Return whether a level line has a point inside the window `x` by `y` (inclusive ranges in
+    /// the `[across, up]` coordinates), so the window shows two or more bands.
+    pub(crate) fn level_inside(&self, x: (f64, f64), y: (f64, f64)) -> bool {
+        self.lines.segments.iter().any(|segment| {
+            segment
+                .points
+                .iter()
+                .any(|p| p[0] >= x.0 && p[0] <= x.1 && p[1] >= y.0 && p[1] <= y.1)
+        })
+    }
+
     /// Draw as [`ObjectiveBackground::draw`] does, into `svg`, with the coordinates of `canvas`.
     pub(crate) fn draw_into(&self, svg: &mut String, canvas: &crate::frame::Canvas, opacity: f64) {
         let bands = self.edges.len().saturating_sub(1);

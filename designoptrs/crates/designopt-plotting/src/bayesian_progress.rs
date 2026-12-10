@@ -332,7 +332,7 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 /// The caller fills the [`BayesianFrame`] from a retained run;
 /// `designopt_examples::bayesian_progress` converts `designopt_point::bayesian` results. The upper
 /// panel shades the band `mean ± 1.96 standard deviations` and draws the objective (dark dashed),
-/// the mean (blue), the earlier designs (dark circles), and the new designs (yellow diamonds). The
+/// the mean (blue), the earlier designs (dark circles), and the new designs (translucent yellow diamonds). The
 /// lower panel, on the same design axis, draws the acquisition as a purple filled curve on
 /// `[0, upper_limit()]` and a dotted line at each new design.
 ///
@@ -646,15 +646,20 @@ pub fn bayesian_frame_svg(
             plotted += 1;
             let (x, y) = upper.point(p[0], p[1]);
             if new {
-                marker_svg(
-                    &mut upper.svg,
-                    Shape::Diamond,
-                    x,
-                    y,
-                    5.0,
-                    item_color(2),
-                    1.0,
-                );
+                // A translucent face with a dark edge: an earlier design at nearly the same
+                // place shows through the diamond.
+                let half = 5.0 * 1.253;
+                write!(
+                    upper.svg,
+                    "<path d=\"M{x:.2},{:.2}L{:.2},{y:.2}L{x:.2},{:.2}L{:.2},{y:.2}Z\" fill=\"{}\" fill-opacity=\"0.6\" stroke=\"{}\" stroke-width=\"1.0\"/>",
+                    y - half,
+                    x + half,
+                    y + half,
+                    x - half,
+                    hex(item_color(2)),
+                    hex(NEUTRAL_COLOR)
+                )
+                .unwrap();
             } else {
                 marker_with_edge(
                     &mut upper.svg,
@@ -834,7 +839,7 @@ pub fn bayesian_frame_svg(
                 [x] => line.replace(
                     "dotted line: selected design",
                     &format!(
-                        "dotted line: selected design, x1 = {}",
+                        "dotted line: selected design, $x_{{1}}$ = {}",
                         crate::field::number_text(x)
                     ),
                 ),
@@ -966,7 +971,7 @@ fn stacked_figure(
     let height = (lower_top + lower.height + 4.0).round();
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">",
-        escape(title),
+        crate::figure_name(title, || "Bayesian optimization frame".into()),
         text.axes,
     );
     crate::panels::nest(
@@ -993,7 +998,7 @@ fn stacked_figure(
             svg,
             "<text x=\"{left:.2}\" y=\"{:.2}\" font-size=\"{note_size}\">{}</text>",
             upper.height + 4.0 + (note_size + 4.0) * ((first_title_line + i) as f64 + 0.8),
-            escape(line)
+            crate::label_markup(line, crate::TextInterpreter::Tex)
         )
         .unwrap();
     }

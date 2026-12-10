@@ -30,11 +30,11 @@ fn legend_grid_packs_unequal_entries_when_the_grid_needs_more_rows() {
     assert_eq!(grid.rows, [vec![0], vec![1, 2, 3, 4, 5]]);
 }
 
-/// A key of a small marker draws three glyphs along the handle; a larger one draws one centered glyph.
+/// A legend key draws one glyph at the center of its handle for every marker size.
 #[test]
-fn key_of_a_small_marker_draws_three_glyphs() {
-    // Legend size 10: the handle is 16 pixels long, and three glyphs start below a 1.575-pixel radius.
-    assert_eq!(handle_spots(0.0, 5.0, 1.0, 10.0).len(), 3);
+fn key_draws_one_centered_glyph() {
+    // Legend size 10: the handle is 16 pixels long.
+    assert_eq!(handle_spots(0.0, 5.0, 1.0, 10.0), [(8.0, 5.0)]);
     assert_eq!(handle_spots(0.0, 5.0, 3.0, 10.0), [(8.0, 5.0)]);
 }
 

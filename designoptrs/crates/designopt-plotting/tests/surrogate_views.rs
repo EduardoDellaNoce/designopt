@@ -534,6 +534,21 @@ fn panels(svg: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Return the text of `svg` without its tags, so "R" and its superscript "2" read "R2".
+fn plain(svg: &str) -> String {
+    let mut text = String::with_capacity(svg.len());
+    let mut in_tag = false;
+    for c in svg.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    text
+}
+
 /// Write a value with three significant digits and a U+2212 minus, as the panel titles do.
 fn three_digits(value: f64) -> String {
     let decimals = (2 - value.abs().log10().floor() as i32).max(0) as usize;
@@ -603,11 +618,11 @@ fn per_fold_panels_match_the_reference_vector() -> Result<()> {
             "unavailable".into()
         };
         let title = format!(
-            "fold {}: R² = {r_text}, RMSE = {}",
+            "fold {}: R2 = {r_text}, RMSE = {}",
             fold + 1,
             three_digits(tagged_number(&wanted["rmse"]))
         );
-        assert!(panel.contains(&title), "missing title {title}");
+        assert!(plain(panel).contains(&title), "missing title {title}");
         let markers = panel.matches("<circle").count();
         assert_eq!(
             markers,
@@ -630,10 +645,7 @@ fn per_fold_panels_match_the_reference_vector() -> Result<()> {
         },
         &options,
     )?;
-    assert!(
-        plot.svg
-            .contains("fold 2: R² = unavailable, RMSE = unavailable")
-    );
+    assert!(plain(&plot.svg).contains("fold 2: R2 = unavailable, RMSE = unavailable"));
     Ok(())
 }
 
@@ -737,8 +749,8 @@ fn pooled_layout_draws_one_panel_per_measure() -> Result<()> {
     let drawn = panels(&plot.svg);
     assert_eq!(drawn.len(), 2);
     // Three significant digits with trailing zeros, as in the Python view.
-    assert!(drawn[0].contains("R² = 0.750, RMSE = 0.500"));
-    assert!(drawn[1].contains("R² = 0.250, RMSE = 2.00"));
+    assert!(plain(drawn[0]).contains("R2 = 0.750, RMSE = 0.500"));
+    assert!(plain(drawn[1]).contains("R2 = 0.250, RMSE = 2.00"));
     assert!(!plot.svg.contains("0.125"));
     assert!(
         plot.svg
