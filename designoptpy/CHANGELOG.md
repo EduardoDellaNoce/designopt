@@ -32,6 +32,12 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   projection example names its fixed box "design box": the box holds bad designs.
   `plot_selective_projection` writes its sampling notes centered below the panels in the
   note style, and its legend reads row by row, sample classes before the box elements.
+- X-Ray projection titles state their scope: "Inside the solution box: 65 of 264 good (25 %)"
+  (was "Solution box: ..."), and the note of a single-projection export says that the legend
+  counts all shown samples. The band outside the design space has the gray outline of its key.
+- A dense X-Ray single-projection export (more than 1,500 marks) lists the share of each class
+  inside the box in its key, as DesignOptRs does, and its note says so. The note pointed to the
+  Class shares display of the window.
 - The candidate-region stage figures (`candidate_region_growth_and_update.py`) break a panel
   title wider than its panel into two lines. The right-column title "planar-trimming: updated
   with the second batch" ran past the figure edge.
@@ -88,7 +94,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   (12 points), left and right axes titles the panel-title size, legend titles the legend size,
   and `supxlabel` and `supylabel` the axis-label size. They took `text_font_size`.
 - A panel title is at least as large as the axis labels of its panel. The X-Ray projection
-  titles, such as "Solution box: 33 of 256 good", were smaller than the axis labels. A narrow
+  titles, such as "Inside the solution box: 33 of 256 good", were smaller than the axis labels. A narrow
   X-Ray tile now wraps its titles onto two lines first, then shortens them, and shrinks them,
   to at least 8 points, only when no form fits, as in a dense matrix view. The Bayesian
   acquisition and history panel titles have the panel-title size (were the legend size).
