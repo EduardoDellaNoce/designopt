@@ -704,7 +704,8 @@ fn acceptability_rule(space: RequirementSpace) -> &'static str {
 /// not a cut through it. The grid covers `envelope`, or the plot envelope of the region
 /// (`CandidateRegion::plot_envelope`) when `envelope` is `None`. Each axis has
 /// `ceil(1 / step_size)` equal segments. The region's own `classify` labels every grid node and
-/// gives the signed score that places the boundary between two nodes (`candidate_slice` with
+/// gives the signed score that places the boundary between two nodes (a corner-removal region
+/// takes the sign of its label, so its edges stay axis-aligned) (`candidate_slice` with
 /// `CandidatePlotOptions { step_size: Some(step_size), ..Default::default() }`). A shared
 /// envelope lets several regions use one grid and therefore one set of axes; it need not lie
 /// inside the bounds of the region, because only fixed coordinates must, and this slice fixes
@@ -743,14 +744,25 @@ pub fn region_slice(
         .zip(plot.upper())
         .map(|(lower, upper)| 0.5 * (lower + upper))
         .collect();
+    // A corner-removal region is rectilinear: its edges lie on its cut coordinates. Its scores
+    // are not affine across a cut, so an interpolated crossing can move by up to one grid step and
+    // tilt a straight edge. Scores of -1 inside and +1 outside put every crossing halfway between
+    // two nodes, so each edge stays straight, within half a grid step of the cut.
+    let rectilinear = matches!(region, Region::CornerRemoval(_));
     let mut classifier = |rows: ArrayView2<'_, f64>| -> Result<(Vec<bool>, Vec<f64>)> {
         let classification = region.classify(rows).map_err(|error| {
             DesignOptError::Evaluation(format!("region classification failed: {error}"))
         })?;
-        Ok((
-            classification.is_inside.to_vec(),
-            classification.score.to_vec(),
-        ))
+        let scores = if rectilinear {
+            classification
+                .is_inside
+                .iter()
+                .map(|&inside| if inside { -1.0 } else { 1.0 })
+                .collect()
+        } else {
+            classification.score.to_vec()
+        };
+        Ok((classification.is_inside.to_vec(), scores))
     };
     candidate_slice(
         region.bounds(),
