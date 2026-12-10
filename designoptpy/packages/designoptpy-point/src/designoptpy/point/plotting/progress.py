@@ -372,7 +372,9 @@ def plot_objective_value_progress_nd(
     # Pair-panel path width in points; a dense path is thinner, so its zig-zags stay apart.
     path_width = 1.3 if dense else 1.5
     marked_rows = np.unique(np.append(np.arange(0, path.shape[0], stride), path.shape[0] - 1))
-    marker_label = f"recorded design, 1 of every {stride}" if stride > 1 else "recorded design"
+    # A population result records the best design of each generation.
+    recorded = "recorded design" if population_result is None else "best design of an iteration"
+    marker_label = f"{recorded}, 1 of every {stride}" if stride > 1 else recorded
     arrow_color = darker_color(item_color(0), 0.6)
     arrow_options = _artist_options(
         {"color": arrow_color, "linewidth": 0.0, "zorder": 4.0}, styles.direction_arrow
@@ -431,24 +433,19 @@ def plot_objective_value_progress_nd(
                 )
             )
             grid = figure.add_gridspec(cells, cells)
-            # In a corner of two or more rows, the history sits in the middle cell of a 3 x 2
-            # grid. Its legend and axis decorations stay out of the constrained layout and take
-            # the outer rows and the left column (_fit_corner_history), so the pair panels keep
-            # equal gaps. The first ratios are near the final ones, so the legend chooses its
-            # columns for about the final history width. A corner of one row (three or four
-            # variables) has no room for the legend beside the history, so the history and its
-            # decorations take part in the layout.
+            # The history sits in the middle cell of a 3 x 2 grid in the corner. Its legend and
+            # axis decorations stay out of the constrained layout and take the outer rows and
+            # the left column (_fit_corner_history), so the legend takes height from the history
+            # only and the pair panels keep their size and equal gaps. The first ratios are near
+            # the final ones, so the legend chooses its columns for about the final history
+            # width.
             corner_cell = grid[0:corner, corner:cells]
-            corner_grid = (
-                corner_cell.subgridspec(
-                    3, 2, wspace=0.0, hspace=0.0, width_ratios=(1, 7), height_ratios=(3, 6, 1)
-                )
-                if corner >= 2
-                else None
+            corner_grid = corner_cell.subgridspec(
+                3, 2, wspace=0.0, hspace=0.0, width_ratios=(1, 7), height_ratios=(3, 6, 1)
             )
             axes = (
                 *(figure.add_subplot(grid[second - 1, first]) for first, second in pairs),
-                figure.add_subplot(corner_grid[1, 1] if corner_grid is not None else corner_cell),
+                figure.add_subplot(corner_grid[1, 1]),
             )
         else:
             if column == "single":
@@ -612,7 +609,8 @@ def plot_objective_value_progress_nd(
                         + "\npoint color: iteration (light early, dark late)"
                     )
                 elif triangle:
-                    background = "point color: iteration (light early, dark late)"
+                    # Two lines keep the title within the narrow corner column.
+                    background = "point color: iteration\n(light early, dark late)"
         if include_legend and pairs:
             # Every background is drawn now, so one entry can name unavailable values of any pair.
             handles.extend(_unavailable_symbols(axes[: len(pairs)]))

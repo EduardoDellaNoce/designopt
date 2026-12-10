@@ -96,7 +96,6 @@ from .base import (
     LEGEND_PADDING_GID,
     PopulationStage,
     ProgressStyleOptions,
-    _artist_has_data,
     _artist_options,
     _check_landscape_budget,
     _figure_legend_above,
@@ -405,12 +404,13 @@ def _entry_labels(
     -------
     list[str]
         Entry texts. At one column, each text breaks at spaces to fit its share of the figure
-        width, less 28 points for the legend symbol, its gap, and the column spacing.
+        width, less 34 points for the legend symbol, its gap, the column spacing, and a margin
+        for the estimated text width.
     """
     if _is_full_width(layout):
         return list(labels)
     size = _style_size("legend.fontsize")
-    width = 72.0 * layout.width / columns - 28.0
+    width = 72.0 * layout.width / columns - 34.0
     # Five characters of half the font size each: ": 300".
     count_width = 5 * 0.5 * size
     return [
@@ -1852,179 +1852,65 @@ def _stage_row_legends(
     axes: Sequence[Axes],
     titles: Sequence[str],
     entries: Sequence[tuple[list[Artist], list[str]]],
+    layout: ColumnLayout,
 ) -> None:
-    """Place the legends of a row of stage panels with equal heights.
+    """Place a legend above each stage panel, with about equal heights along each panel row.
 
-    Shorter legends get transparent rows at the end, so the panel tops and the stage names line
-    up.
+    Shorter legends get transparent one-line rows at the end, so the panel tops and the stage
+    names line up. At one column, the stages stand in two rows of two, and each row aligns its
+    own legends.
 
     Parameters
     ----------
     axes : Sequence[Axes]
-        Stage panels of the first pair row, in stage order.
+        Stage panels of the first pair, in stage order.
     titles : Sequence[str]
-        Stage names, the legend headings.
+        Stage names, the legend headings. At one column, the shorter heading of
+        :func:`_short_title` replaces each.
     entries : Sequence[tuple[list[Artist], list[str]]]
         Legend symbols and texts of each panel.
+    layout : ColumnLayout
+        Print width.
     """
-    rows = max(len(handles) for handles, _ in entries)
-    for axis, title, (handles, labels) in zip(axes, titles, entries, strict=True):
-        padding = rows - len(handles)
-        legend = _legend_above(
-            axis,
-            [
-                *handles,
-                *(Line2D([], [], linestyle="None", gid=LEGEND_PADDING_GID) for _ in range(padding)),
-            ],
-            # A padding row holds a full-height text, made transparent, so every row has the
-            # same height.
-            [*labels, *(["padding"] * padding)],
-            title=title,
-            max_columns=1,
-        )
-        if legend is not None and padding:
-            for text in legend.get_texts()[-padding:]:
-                text.set_alpha(0.0)
+    if _is_full_width(layout):
+        rows = [range(len(axes))]
+    else:
+        titles = [_short_title(title) for title in titles]
+        rows = [range(start, min(start + 2, len(axes))) for start in range(0, len(axes), 2)]
+
+    def height(labels: Sequence[str]) -> float:
+        """Return the height of legend entries in font sizes: 1.2 per line and 0.5 between."""
+        return sum(1.2 * (label.count("\n") + 1) + 0.5 for label in labels)
+
+    for row in rows:
+        tallest = max(height(entries[index][1]) for index in row)
+        for index in row:
+            handles, labels = entries[index]
+            # Each padding row of one line adds 1.7 font sizes.
+            padding = round((tallest - height(labels)) / 1.7)
+            legend = _legend_above(
+                axes[index],
+                [
+                    *handles,
+                    *(
+                        Line2D([], [], linestyle="None", gid=LEGEND_PADDING_GID)
+                        for _ in range(padding)
+                    ),
+                ],
+                # A padding row holds a full-height text, made transparent, so every row has the
+                # same height.
+                [*labels, *(["padding"] * padding)],
+                title=titles[index],
+                max_columns=1,
+            )
+            if legend is not None and padding:
+                for text in legend.get_texts()[-padding:]:
+                    text.set_alpha(0.0)
 
 
 def _short_title(title: str) -> str:
     """Return the one-column heading of a stage: without the donor rule, "survivors" shortened."""
     return title.split(": $")[0].replace("survivor selection", "survivors")
-
-
-_SHARED_LEGENDS: WeakKeyDictionary[
-    Figure, tuple[Axes, Sequence[tuple[list[Artist], list[str]]], Sequence[str], ColumnLayout]
-] = WeakKeyDictionary()
-"""Inputs of the shared stage legend of each one-column figure, for :func:`_show_shown_entries`."""
-
-
-def _show_shown_entries(figure: Figure) -> None:
-    """Rebuild the shared stage legend of a static figure with the entries that the frame shows.
-
-    A static figure lists no symbol without a mark, so the legend explains only what the panels
-    draw. Animations keep the legend of all entries.
-
-    Parameters
-    ----------
-    figure : Figure
-        Stage figure after its frame update; a figure without a shared legend is unchanged.
-    """
-    if figure in _SHARED_LEGENDS:
-        _stage_shared_legend(*_SHARED_LEGENDS[figure], shown_only=True)
-
-
-def _stage_shared_legend(
-    axis: Axes,
-    entries: Sequence[tuple[list[Artist], list[str]]],
-    titles: Sequence[str],
-    layout: ColumnLayout,
-    *,
-    shown_only: bool = False,
-) -> None:
-    """Place one legend for all stage panels above the grid, in one group per stage.
-
-    A one-column figure has no room for a legend above each stage panel. One legend in two
-    columns then holds one group per stage, headed by the stage heading and placed as the panels
-    are: stages 1 and 3 in the left column, stages 2 and 4 in the right column. Each entry appears
-    once, in the group of the first stage that uses it, so a grey line reads with the stage that
-    draws it. The population member, which differential evolution also calls the target vector,
-    has one entry.
-
-    Parameters
-    ----------
-    axis : Axes
-        A panel of the grid; the legend goes to its subfigure.
-    entries : Sequence[tuple[list[Artist], list[str]]]
-        Legend symbols and texts of each stage panel, in stage order (four stages).
-    titles : Sequence[str]
-        Stage headings, in stage order.
-    layout : ColumnLayout
-        Print width; a merged entry breaks into lines as :func:`_entry_labels` does.
-    shown_only : bool
-        True leaves out the entries whose artist shows nothing in the current frame and
-        replaces the legend of an earlier call.
-    """
-    container = axis.get_figure(root=False)
-    root = axis.get_figure(root=True)
-    assert container is not None and root is not None
-    _SHARED_LEGENDS[root] = (axis, entries, titles, layout)
-    # A rebuilt legend keeps the current entry texts, such as the survivor counts of the frame
-    # ("member kept: 3"), found by the entry name before the colon.
-    current: dict[str, str] = {}
-    for old in list(container.legends):
-        for text in old.get_texts():
-            current[" ".join(text.get_text().split(":")[0].split())] = text.get_text()
-        old.remove()
-    seen: set[str] = set()
-    groups: list[list[tuple[Artist, str]]] = []
-    for title, (stage_handles, stage_labels) in zip(titles, entries, strict=True):
-        group: list[tuple[Artist, str]] = [
-            (Line2D([], [], linestyle="None", gid=LEGEND_PADDING_GID), _short_title(title))
-        ]
-        for handle, label in zip(stage_handles, stage_labels, strict=True):
-            if shown_only and not _artist_has_data(handle):
-                continue
-            if shown_only:
-                label = current.get(" ".join(label.split()), label)
-            plain = label.replace("\n", " ")
-            if plain == "target vector" and "population member" in seen:
-                continue
-            if plain not in seen:
-                seen.add(plain)
-                group.append((handle, label))
-        groups.append(group)
-    if "target vector" in {label for _, stage_labels in entries for label in stage_labels}:
-        # One grey ring: every population member is the target vector of its own trial.
-        merged = _entry_labels(["population member (target vector)"], layout)[0]
-        groups = [
-            [(handle, merged if label == "population member" else label) for handle, label in group]
-            for group in groups
-        ]
-
-    def height(group: Sequence[tuple[Artist, str]]) -> float:
-        """Return the height of a group in font sizes: 1.2 per line and 0.5 between entries."""
-        return sum(1.2 * (label.count("\n") + 1) + 0.5 for _, label in group)
-
-    padding = 1.7
-    columns: list[list[tuple[Artist, str]]] = [[], []]
-    # The groups of one panel row start on one legend row: the shorter group gets padding rows.
-    for row in range(0, len(groups), 2):
-        pair = groups[row : row + 2] + [[]] * (2 - len(groups[row : row + 2]))
-        extra = [0, 0]
-        while True:
-            gap = height(pair[0]) + padding * extra[0] - height(pair[1]) - padding * extra[1]
-            shorter = 0 if gap < 0 else 1
-            if abs(gap) <= 0.5 * padding or not pair[shorter]:
-                break
-            extra[shorter] += 1
-        for side in (0, 1):
-            columns[side] += (
-                pair[side]
-                + [(Line2D([], [], linestyle="None", gid=LEGEND_PADDING_GID), "padding")]
-                * extra[side]
-            )
-    # Both columns hold one number of entries, so the legend fills them top to bottom.
-    rows = max(len(column) for column in columns)
-    for column in columns:
-        column += [(Line2D([], [], linestyle="None", gid=LEGEND_PADDING_GID), "padding")] * (
-            rows - len(column)
-        )
-    # Padding rows at the end of both columns align nothing; they would leave an empty band
-    # between the legend and the panels.
-    while all(column and column[-1][1] == "padding" for column in columns):
-        for column in columns:
-            column.pop()
-    ordered = columns[0] + columns[1]
-    legend = _figure_legend_above(
-        container, [handle for handle, _ in ordered], [label for _, label in ordered], max_columns=2
-    )
-    headings = {_short_title(title) for title in titles}
-    for text in legend.get_texts():
-        if text.get_text() == "padding":
-            text.set_alpha(0.0)
-        elif text.get_text() in headings:
-            # An italic heading reads as the title of its group, not as an entry.
-            text.set_fontstyle("italic")
 
 
 def _member(size: float, *, color: object = "#8C8C8C", line_scale: float = 1.0) -> dict[str, Any]:
@@ -2345,9 +2231,8 @@ def _stage_panels(
         use_design_space_as_axis_limits=use_design_space_as_axis_limits,
         styles=styles,
         include_legend=include_legend,
-        # At one column, the four stage legends would leave the panels little height, so one
-        # legend above the grid lists each entry once.
-        shared_legend=stage == "particle_swarm" or not full_width,
+        # The particle-swarm panels share one legend; each stage panel has its own.
+        shared_legend=stage == "particle_swarm",
         layout=layout,
     )
     caption = f"{_STAGE_NAMES[stage]}{shown}"
@@ -2536,11 +2421,11 @@ def _create_stage_axes(
             panel = (layout.width - 0.3) / number_columns + 0.35
             panels = panel * number_rows + (1.05 if include_legend else 0.0)
         else:
-            # Staged figure at one column: each pair takes two rows of two panels, below one
-            # legend in two columns for all stages. A row of 2 inches gives each panel about
-            # 1.4 inches of width and height, so the stack counts and names of a crowded panel
-            # have room to stand apart.
-            panels = 2.0 * number_rows + (2.0 if include_legend else 0.0)
+            # Staged figure at one column: each pair takes two rows of two panels, each row below
+            # the legends of its two stages. A row of 2 inches gives each panel about 1.4 inches
+            # of width and height, so the stack counts and names of a crowded panel have room
+            # to stand apart; the legends of a row take about 1.3 inches more.
+            panels = (2.0 + (1.3 if include_legend else 0.0)) * number_rows
         # The two lines of the footnote take 0.3 inches; the title, until its text is known,
         # takes TITLE_LINES lines.
         untitled = panels + 0.3
@@ -2550,7 +2435,9 @@ def _create_stage_axes(
         )
     figure = plt.figure(figsize=size)
     if untitled is not None:
-        _UNTITLED_HEIGHTS[figure] = (untitled, number_rows <= 2)
+        # A staged figure keeps the height of its content: the 2:1 portrait shape would shrink
+        # its panels to about 0.7 inches of height.
+        _UNTITLED_HEIGHTS[figure] = (untitled, number_rows <= 2 and not staged)
     # Every stage figure can count stacked designs; the footnote states once what such a
     # count includes, so each count note stays short. Above it, a figure with an objective
     # background says what the shading shows.
@@ -2620,22 +2507,16 @@ def _create_stage_axes(
             axis.update_datalim(observed[:, [first, second]])
             axis.autoscale_view()
         _set_grid(axis, show_grid)
-        if _is_full_width(layout) and staged and include_legend and index < 4:
+        if staged and include_legend and index < 4:
             # A stage legend can be wider than its panel. Only its height enters the layout:
             # it starts at the left edge of its grid column, so the panels keep their width.
             _place_legend_in_column(axis, (index % number_columns) / number_columns)
-        if not _is_full_width(layout) and staged:
-            if index % number_columns:
-                # The four stages of a pair share both axes. The right panel reads its y values
-                # on the left panel of the row, so its y-axis labels give their width to the
-                # panels. The label stays set but hidden: the zoom finds variables by label.
-                axis.tick_params(labelleft=False)
-                axis.yaxis.label.set_visible(False)
-            if (index // number_columns) % 2 == 0:
-                # The upper row of a pair reads its x values on the row below, so its x-axis
-                # labels give their height to the panels.
-                axis.tick_params(labelbottom=False)
-                axis.xaxis.label.set_visible(False)
+        if not _is_full_width(layout) and staged and index % number_columns:
+            # The four stages of a pair share both axes. The right panel reads its y values on
+            # the left panel of the row, so its y-axis labels give their width to the panels.
+            # The label stays set but hidden: the zoom finds variables by label.
+            axis.tick_params(labelleft=False)
+            axis.yaxis.label.set_visible(False)
     return figure, axes
 
 
@@ -3098,14 +2979,12 @@ def _differential_evolution_stage_update(
                 (handles, _entry_labels(labels, layout, counted=counted))
                 for handles, labels in entries
             ]
-            if _is_full_width(layout):
-                _stage_row_legends(
-                    (selection_axis, donor_axis, recombination_axis, survivor_axis),
-                    titles,
-                    entries,
-                )
-            else:
-                _stage_shared_legend(selection_axis, entries, titles, layout)
+            _stage_row_legends(
+                (selection_axis, donor_axis, recombination_axis, survivor_axis),
+                titles,
+                entries,
+                layout,
+            )
         panels.append(panel)
     targets = np.atleast_2d(np.asarray(frames[-1].donor_indices)).shape[0]
     sample_note = _connector_note(_connector_sample(targets).size, targets, "targets")
@@ -3492,14 +3371,12 @@ def _genetic_algorithm_stage_update(
                 (handles, _entry_labels(labels, layout, counted=counted))
                 for handles, labels in entries
             ]
-            if _is_full_width(layout):
-                _stage_row_legends(
-                    (selection_axis, crossover_axis, mutation_axis, survivor_axis),
-                    titles,
-                    entries,
-                )
-            else:
-                _stage_shared_legend(selection_axis, entries, titles, layout)
+            _stage_row_legends(
+                (selection_axis, crossover_axis, mutation_axis, survivor_axis),
+                titles,
+                entries,
+                layout,
+            )
         panels.append(panel)
     couple_count = np.atleast_2d(np.asarray(frames[-1].parent_indices)).shape[0]
     sample_note = _connector_note(_connector_sample(couple_count).size, couple_count, "couples")
