@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    Captions, DENSE_POINTS, Placed, arrow_svg, at_end, bottom_aligned, check_records, compose,
-    draw_bounds_outline, draw_unavailable_pattern, end_result, entry, fitted_canvas, group,
-    pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame, snapped_cell,
-    unavailable_entry, variable_names,
+    BOUNDS_OUTLINE_COLOR, Captions, DENSE_POINTS, Placed, arrow_svg, at_end, bottom_aligned,
+    check_records, compose, draw_bounds_outline, draw_unavailable_pattern, end_result, entry,
+    fitted_canvas, group, pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame,
+    snapped_cell, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::frame::{
@@ -16,7 +16,7 @@ use crate::frame::{
 };
 use crate::landscape::ObjectiveBackground;
 use crate::style::{
-    BLUE, FigureShape, NEUTRAL_COLOR, darker_color, fitted_columns, hex, item_color,
+    BLUE, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, darker_color, fitted_columns, hex, item_color,
 };
 use crate::{
     AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, HistoryLine, HistoryRenderer,
@@ -366,9 +366,13 @@ pub(crate) fn objective_scales(
 /// objective history in the upper-right block, when each of the `n - 1` triangle columns is at
 /// least 300 pixels wide. Otherwise a grid of up to three columns holds the pairs, and the
 /// objective history takes the rest of the last row.
-/// - Pair panel, from bottom to top: the contour slice; the blue "design path" ("best-design
-///   path" for population results) with a white casing; the "final population" (open grey
-///   circles with transparent interiors, so the casing does not cut them); the open "start" circle; the recorded designs,
+/// - Pair panel, from bottom to top: the contour slice; the thin grey outline of the "design
+///   bounds" (finite bounds with `use_design_space_as_axis_limits`); in the static view of a
+///   population result, the "earlier populations" (small light grey dots, every population
+///   before the last), so the panels show the population converge; the blue "design path"
+///   ("best-design path" for population results) with a white casing; the "final population"
+///   (open grey circles with transparent interiors, so the casing does not cut them); the open
+///   "start" circle; the recorded designs,
 ///   colored from light to dark by iteration ("recorded design", "best design of an iteration"
 ///   for population results, with ", 1 of every {stride}" above 40 designs); the open "final design" diamond; and an arrow on the last step. A background
 ///   with unavailable values adds the legend entry "objective unavailable" for its grey hatch.
@@ -395,8 +399,8 @@ pub(crate) fn objective_scales(
 ///
 /// # Counts
 ///
-/// Each pair panel counts its revealed path rows, its drawn population members, and its drawn
-/// arrow; the objective panel counts its drawn rows. Nonfinite objectives and population members,
+/// Each pair panel counts its revealed path rows, its drawn population members (in the static
+/// view, of every population), and its drawn arrow; the objective panel counts its drawn rows. Nonfinite objectives and population members,
 /// and rows that a logarithmic axis cannot place, are counted as skipped. The one count note of
 /// the figure counts each record and population member once, also when several panels draw it.
 ///
@@ -578,6 +582,16 @@ pub fn objective_progress_svg(
             .iter()
             .any(|c| !c.lines().omitted_cells.is_empty()),
         triangle,
+        bounds_outline: false,
+    };
+    // One legend entry names the bounds outline when a shown pair panel draws one.
+    let mut bounds_outline = false;
+    for &pair in &pairs {
+        bounds_outline |= pair_axes(&context, pair)?.2.is_some();
+    }
+    let context = Context {
+        bounds_outline,
+        ..context
     };
     // A grid cell can be too low for the legend of the first pair panel or of the objective
     // panel. The cells then grow, so the content height exceeds the chosen shape.
@@ -660,10 +674,11 @@ pub fn objective_progress_svg(
     let mut counts = vec![record_count(data, scales, k)];
     let mut bound = vec![record_count(data, scales, rows - 1)];
     if data.populations.is_some() {
-        counts.push(member_count(data, &pairs, k));
+        counts.push(member_count(data, &pairs, k, !animated));
         bound.push(
             (0..rows)
-                .map(|frame| member_count(data, &pairs, frame))
+                .map(|frame| member_count(data, &pairs, frame, false))
+                .chain(std::iter::once(member_count(data, &pairs, rows - 1, true)))
                 .reduce(ItemCount::max)
                 .expect("a run has at least one row"),
         );
@@ -707,13 +722,20 @@ fn record_count(
     ItemCount::of("records", &records, true)
 }
 
-/// Return the count of the members of population `k`, for the count note of the figure. A pair
-/// panel omits a member with a nonfinite coordinate of its pair. Needs `data.populations`.
-fn member_count(data: &ObjectiveProgressData<'_>, pairs: &[[usize; 2]], k: usize) -> ItemCount {
+/// Return the count of the members of population `k`, and with `earlier` of every population
+/// before it, for the count note of the figure. A pair panel omits a member with a nonfinite
+/// coordinate of its pair. Needs `data.populations`.
+fn member_count(
+    data: &ObjectiveProgressData<'_>,
+    pairs: &[[usize; 2]],
+    k: usize,
+    earlier: bool,
+) -> ItemCount {
     let populations = data.populations.expect("called with populations");
-    let members: Vec<Option<Omission>> = populations[k]
-        .rows()
-        .into_iter()
+    let first = if earlier { 0 } else { k };
+    let members: Vec<Option<Omission>> = populations[first..=k]
+        .iter()
+        .flat_map(|population| population.rows())
         .map(|member| {
             let finite = pairs.iter().flatten().all(|&c| member[c].is_finite());
             (!finite).then_some(Omission::Nonfinite)
@@ -791,6 +813,8 @@ struct Context<'d, 'a> {
     unavailable: bool,
     /// The pairs form a triangular matrix, whose one legend sits above the objective panel.
     triangle: bool,
+    /// Some shown pair panel draws the outline of the design bounds; the legend names it.
+    bounds_outline: bool,
 }
 
 impl Context<'_, '_> {
@@ -798,6 +822,15 @@ impl Context<'_, '_> {
     /// view.
     fn population(&self) -> Option<ArrayView2<'_, f64>> {
         self.data.populations.map(|p| p[self.k])
+    }
+
+    /// Return the populations drawn as earlier populations: every population before the last in
+    /// the static view of a population result; none in a frame, which shows one population.
+    fn earlier_populations(&self) -> &[ArrayView2<'_, f64>] {
+        match self.data.populations {
+            Some(populations) if !self.animated => &populations[..self.k],
+            _ => &[],
+        }
     }
 
     /// Return the value of the final-value line: the last objective when it is finite and the
@@ -880,6 +913,24 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
                 color: NEUTRAL_COLOR,
                 shape: Shape::Circle,
                 width: 0.8,
+            },
+        ));
+    }
+    if !context.earlier_populations().is_empty() {
+        entries.push(entry(
+            "earlier populations",
+            Handle::Marker {
+                color: PHASE_COLOR,
+                shape: Shape::Circle,
+            },
+        ));
+    }
+    if context.bounds_outline {
+        entries.push(entry(
+            "design bounds",
+            Handle::Outline {
+                color: BOUNDS_OUTLINE_COLOR,
+                dashed: false,
             },
         ));
     }
@@ -1081,6 +1132,28 @@ fn pair_panel(
         draw_bounds_outline(&mut canvas, outline);
     }
     let (mut plotted, mut skipped) = (0usize, 0usize);
+    // The earlier populations lie under the path in the light grey of de-emphasized data, so the
+    // spread of the first populations and its contraction show without hiding the path.
+    let earlier = context.earlier_populations();
+    if !earlier.is_empty() {
+        let mut marks = String::new();
+        for member in earlier.iter().flat_map(|population| population.rows()) {
+            let (u, v) = (member[a], member[b]);
+            if u.is_finite() && v.is_finite() {
+                let (px, py) = canvas.point(u, v);
+                write!(
+                    marks,
+                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"1.60\" fill=\"{}\"/>",
+                    hex(PHASE_COLOR)
+                )
+                .unwrap();
+                plotted += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        group(&mut canvas.svg, "earlier-populations", &marks);
+    }
     let k = context.k;
     let points: Vec<(f64, f64)> = (0..rows)
         .map(|row| canvas.point(columns[0][row], columns[1][row]))

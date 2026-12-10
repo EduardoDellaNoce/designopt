@@ -41,7 +41,8 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.collections import LineCollection, PathCollection
-from matplotlib.figure import Figure
+from matplotlib.figure import Figure, SubFigure
+from matplotlib.font_manager import FontProperties
 from matplotlib.gridspec import GridSpecFromSubplotSpec
 from matplotlib.lines import Line2D
 from matplotlib.patheffects import withStroke
@@ -55,6 +56,7 @@ from designoptpy.core.plotting.style import (
     GOOD_COLOR,
     ISO_RATIO,
     NEUTRAL_COLOR,
+    PHASE_COLOR,
     FigureColumn,
     darker_color,
     item_color,
@@ -70,6 +72,7 @@ from designoptpy.point.results import (
 
 from .animation import AnimationController, AnimationOptions, plot_create_gif_video_slider
 from .base import (
+    BOUNDS_GID,
     DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
     DENSE_POINTS,
     LANDMARK_COUNT,
@@ -90,6 +93,7 @@ from .base import (
     _draw_constraint_slice,
     _draw_design_path,
     _figure_context,
+    _figure_legend_above,
     _finalize_plot,
     _finish_owned_figure,
     _history_omissions,
@@ -237,7 +241,10 @@ def plot_objective_value_progress_nd(
     about ten evenly spaced designs and the last one carry a marker, and the legend names the
     stride. The objective axis is logarithmic when its positive values span more than two
     decades. A population result also shows its final population, and its path joins the best
-    design of each generation.
+    design of each generation. The static view of a population result draws the earlier
+    populations (the initial population and the retained generations before the final
+    population) as small light grey dots under the path, so the panels show the population
+    converge. A thin grey outline marks finite design bounds.
 
     Parameters
     ----------
@@ -352,6 +359,21 @@ def plot_objective_value_progress_nd(
     population_frames = (
         _population_iterations(population_result) if population_result and animate else ()
     )
+    # The static view draws every retained population before the final one in light grey.
+    earlier_populations = (
+        np.empty((0, dimension))
+        if population_result is None or animate
+        else np.vstack(
+            [
+                population_result.initial_population,
+                *(
+                    item.population
+                    for item in _population_iterations(population_result)
+                    if not np.array_equal(item.population, population_result.final_population)
+                ),
+            ]
+        )
+    )
     pairs = (
         tuple(islice(combinations(range(dimension), 2), pair_count))
         if selected_pairs is None
@@ -427,20 +449,27 @@ def plot_objective_value_progress_nd(
         if triangle:
             cells = dimension - 1
             corner = max(1, cells // 2)
+            static_key = include_legend and not animate
             figure = plt.figure(
                 figsize=nearest_shape_size(
-                    2.7 * cells + 0.8, 2.7 * cells + 0.9 + (0.4 if title else 0.0)
+                    2.7 * cells + 0.8,
+                    2.7 * cells + 0.9 + (0.4 if title else 0.0) + (0.4 if static_key else 0.0),
                 )
             )
-            grid = figure.add_gridspec(cells, cells)
-            # The history sits in the middle cell of a 3 x 2 grid in the corner. Its legend and
-            # axis decorations stay out of the constrained layout and take the outer rows and
-            # the left column (_fit_corner_history), so the legend takes height from the history
-            # only and the pair panels keep their size and equal gaps. The first ratios are near
-            # the final ones, so the legend chooses its columns for about the final history
-            # width. An animation key beside one row of panels (three or four variables) is too
-            # tall for that corner, so there the history and its decorations take part in the
-            # layout.
+            # A static key spans the figure under its title. The panels then sit in a subfigure,
+            # whose layout reserves the key height above all of them, the corner included.
+            panels: Figure | SubFigure = (
+                cast(SubFigure, figure.subfigures(1, 1)) if static_key else figure
+            )
+            grid = panels.add_gridspec(cells, cells)
+            # The history sits in the middle cell of a 3 x 2 grid in the corner. Its axis
+            # decorations and the animation key stay out of the constrained layout and take the
+            # outer rows and the left column (_fit_corner_history), so the key takes height from
+            # the history only and the pair panels keep their size and equal gaps. The first
+            # ratios are near the final ones, so the animation key chooses its columns for about
+            # the final history width. An animation key beside one row of panels (three or four
+            # variables) is too tall for that corner, so there the history and its decorations
+            # take part in the layout.
             corner_cell = grid[0:corner, corner:cells]
             corner_grid = (
                 corner_cell.subgridspec(
@@ -450,8 +479,8 @@ def plot_objective_value_progress_nd(
                 else None
             )
             axes = (
-                *(figure.add_subplot(grid[second - 1, first]) for first, second in pairs),
-                figure.add_subplot(corner_grid[1, 1] if corner_grid is not None else corner_cell),
+                *(panels.add_subplot(grid[second - 1, first]) for first, second in pairs),
+                panels.add_subplot(corner_grid[1, 1] if corner_grid is not None else corner_cell),
             )
         else:
             if column == "single":
@@ -537,6 +566,22 @@ def plot_objective_value_progress_nd(
             else:
                 population_scatter = None
             population_scatters.append(population_scatter)
+            earlier_scatter = (
+                axis.scatter(
+                    earlier_populations[:, first],
+                    earlier_populations[:, second],
+                    label="earlier populations",
+                    color=PHASE_COLOR,
+                    s=5.0,
+                    linewidths=0.0,
+                    # Under the path and its casing, above the contour.
+                    zorder=1.9,
+                    clip_on=False,
+                    in_layout=False,
+                )
+                if earlier_populations.shape[0]
+                else None
+            )
             line, start, end = _draw_design_path(
                 axis,
                 path[:, [first, second]],
@@ -605,6 +650,8 @@ def plot_objective_value_progress_nd(
                 handles: list[Artist] = [line, path_scatters[-1], start, end]
                 if population_scatter is not None:
                     handles.append(population_scatter)
+                if earlier_scatter is not None:
+                    handles.append(earlier_scatter)
                 background = None
                 if show_contour:
                     background = (
@@ -615,9 +662,21 @@ def plot_objective_value_progress_nd(
                         + "\npoint color: iteration (light early, dark late)"
                     )
                 elif triangle:
-                    # Two lines keep the title within the narrow corner column.
-                    background = "point color: iteration\n(light early, dark late)"
+                    background = "point color: iteration (light early, dark late)"
         if include_legend and pairs:
+            # One entry names the bounds outline when a shown pair panel draws one.
+            bounds = next(
+                (
+                    patch
+                    for axis in axes[: len(pairs)]
+                    for patch in axis.patches
+                    if patch.get_gid() == BOUNDS_GID
+                ),
+                None,
+            )
+            if bounds is not None:
+                bounds.set_label("design bounds")
+                handles.append(bounds)
             # Every background is drawn now, so one entry can name unavailable values of any pair.
             handles.extend(_unavailable_symbols(axes[: len(pairs)]))
             # In the triangle layout one legend above the objective history lists both.
@@ -663,30 +722,46 @@ def plot_objective_value_progress_nd(
                 for item in history_handles
                 if item is not objective_points and item is not objective_line
             ]
-            _legend_above(
-                objective_axis,
-                [handles[0], objective_line, *handles[1:], *extra],
-                [
-                    str(handles[0].get_label()),
-                    "objective",
-                    *(str(item.get_label()) for item in handles[1:]),
-                    *(str(item.get_label()) for item in extra),
-                ],
-                title=background,
-                max_columns=3,
-                heading=False,
-                # The legend chooses its columns before the layout pass, when the history is
-                # narrower than its final width. A wider limit keeps two columns, so the key does
-                # not push the first row of pair panels down.
-                width_factor=1.4,
-            )
+            key_handles = [handles[0], objective_line, *handles[1:], *extra]
+            key_labels = [
+                str(handles[0].get_label()),
+                "objective",
+                *(str(item.get_label()) for item in handles[1:]),
+                *(str(item.get_label()) for item in extra),
+            ]
+            if animate:
+                # A frame adds its ring entry to the legend of the history (in the corner).
+                _legend_above(
+                    objective_axis,
+                    key_handles,
+                    key_labels,
+                    # Two lines keep the title within the narrow corner column.
+                    title=(
+                        background
+                        if background is None or "\n" in background
+                        else background.replace(" (", "\n(", 1)
+                    ),
+                    max_columns=3,
+                    heading=False,
+                    # The legend chooses its columns before the layout pass, when the history is
+                    # narrower than its final width. A wider limit keeps two columns, so the key
+                    # does not push the first row of pair panels down.
+                    width_factor=1.4,
+                )
+            else:
+                # The static key lies under the title, centered on the figure, so the history
+                # keeps the whole corner cell.
+                key = _figure_legend_above(panels, key_handles, key_labels, max_columns=3)
+                if background is not None:
+                    key.set_title(background, prop=FontProperties(size=text_size("note")))
+                    key.get_title().set_color(NEUTRAL_COLOR)
         elif include_legend:
             _legend_above(objective_axis)
         if title:
             figure.suptitle(title)
 
         def omission_counts(frame: int) -> list[ItemCount]:
-            """Return the records of rows ``0..frame`` and the members of the shown population.
+            """Return the records of rows ``0..frame`` and the members of the shown populations.
 
             The objective panel omits a record that its axes cannot show; a pair panel omits a
             member with a nonfinite coordinate of its pair.
@@ -704,7 +779,7 @@ def plot_objective_value_progress_nd(
             if population_result is not None:
                 members: np.ndarray
                 if not animate:
-                    members = population_result.final_population
+                    members = np.vstack([population_result.final_population, earlier_populations])
                 elif frame == 0 or not population_frames:
                     members = population_result.initial_population
                 else:

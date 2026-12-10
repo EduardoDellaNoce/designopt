@@ -502,15 +502,19 @@ pub(crate) fn draw_contour_lines(svg: &mut String, canvas: &Canvas, data: &Conto
     }
 }
 
+/// Grey of the outline of the design bounds in a pair panel.
+pub(crate) const BOUNDS_OUTLINE_COLOR: [u8; 3] = [0x9a, 0x9a, 0x9a];
+
 /// Draw the thin grey outline of the design bounds `[low, high]` of a pair panel.
 pub(crate) fn draw_bounds_outline(canvas: &mut Canvas, outline: [[f64; 2]; 2]) {
     let (x0, y0) = canvas.point(outline[0][0], outline[1][1]);
     let (x1, y1) = canvas.point(outline[1][0], outline[0][1]);
     write!(
         canvas.svg,
-        "<rect x=\"{x0:.2}\" y=\"{y0:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"#9a9a9a\" stroke-width=\"0.8\"/>",
+        "<rect x=\"{x0:.2}\" y=\"{y0:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"none\" stroke=\"{}\" stroke-width=\"0.8\"/>",
         (x1 - x0).max(0.0),
-        (y1 - y0).max(0.0)
+        (y1 - y0).max(0.0),
+        hex(BOUNDS_OUTLINE_COLOR)
     )
     .unwrap();
 }
