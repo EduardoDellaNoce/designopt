@@ -444,7 +444,8 @@ fn py_heatmap(
 /// Draw a diagnostic plot of labeled series, bands, and reference lines.
 ///
 /// Each `series` dict holds `points` (two columns), `label`, `color` ([r, g, b]), `style` ("line" by default,
-/// "scatter", or "line-and-markers"), `order` (default "as-provided"), and `dashed`. Each `bands` dict holds
+/// "scatter", or "line-and-markers"), `order` (default "as-provided"), `dashed`, and `marker`, a marker shape
+/// name such as "cross" for a "scatter" series (default: the shape of the series index). Each `bands` dict holds
 /// `values` (`[x, lower, upper]` rows), `label`, `color`, and `order`. Each `references` dict holds `axis`
 /// ("x" or "y"), `value`, `label`, and `color`. An unknown key raises `ValueError`.
 #[pyfunction(name="diagnostic_svg",signature=(series,*,bands=None,references=None,figure=None,axes=None))]
@@ -461,7 +462,9 @@ fn py_diagnostic(
     for (index, record) in series.into_iter().enumerate() {
         check_keys(
             &record,
-            &["label", "points", "color", "style", "order", "dashed"],
+            &[
+                "label", "points", "color", "style", "order", "dashed", "marker",
+            ],
         )?;
         let label = record
             .get_item("label")?
@@ -500,6 +503,26 @@ fn py_diagnostic(
                     "style must be line, scatter, or line-and-markers",
                 ));
             }
+        };
+        let style = match record
+            .get_item("marker")?
+            .map(|v| v.extract::<String>())
+            .transpose()?
+        {
+            None => style,
+            Some(name) => match (style, style::MarkerShape::from_name(&name)) {
+                (SeriesStyle::Scatter, Some(shape)) => SeriesStyle::ScatterShape(shape),
+                (SeriesStyle::Scatter, None) => {
+                    return Err(PyValueError::new_err(format!(
+                        "unknown marker shape {name:?}"
+                    )));
+                }
+                _ => {
+                    return Err(PyValueError::new_err(
+                        "marker applies only to a scatter series",
+                    ));
+                }
+            },
         };
         native_series.push(Series2d {
             label,

@@ -3,9 +3,9 @@
 
 //! Labeled numerical diagnostics with explicit coordinates and counted missing data.
 
-use crate::frame::{Handle, LegendEntry, Shape, marker_svg, scatter_marker};
+use crate::frame::{GlyphPaint, Handle, LegendEntry, Shape, glyph_svg, marker_svg, scatter_marker};
 use crate::overlay::scaled_dash;
-use crate::style::{NEUTRAL_COLOR, is_light_color};
+use crate::style::{MarkerShape, NEUTRAL_COLOR, darker_color, is_light_color};
 use crate::{
     AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, FigureText, LinePattern, Result,
     SvgPlot, escape, invalid, invalid_xml_character,
@@ -29,8 +29,13 @@ pub enum CoordinateOrder {
 pub enum SeriesStyle {
     /// Connect finite consecutive records. Missing records break the line.
     Line(CoordinateOrder),
-    /// Draw separate points without connecting or sorting them.
+    /// Draw separate points without connecting or sorting them, with the marker shape of the
+    /// series index.
     Scatter,
+    /// Draw separate points as [`SeriesStyle::Scatter`] does, with one given marker shape, such
+    /// as [`MarkerShape::Cross`] for an initial design. A cross marks an exact position at its
+    /// center, which a triangle does not.
+    ScatterShape(MarkerShape),
     /// Draw both a curve and a marker at each finite record.
     LineAndMarkers(CoordinateOrder),
 }
@@ -98,8 +103,10 @@ pub enum ReferenceLine {
 /// The legend sits above the axes and wraps into rows; labels longer than 60 characters are
 /// abbreviated, with their complete text in SVG titles. Series `i` uses marker shape `i mod 4`
 /// (circle, square, diamond, triangle), all of equal area, so series also differ without color.
-/// Series with more than 40 records drop their markers and use thinner lines; several dense curves
-/// get about eight staggered markers each. Reference lines are dotted, drawn behind the data, and
+/// Series with more than 40 records drop their markers and use thinner lines; a dense curve that
+/// shares its line style (solid or dashed) with another dense curve gets about eight staggered
+/// markers, so the two differ without color. [`SeriesStyle::ScatterShape`] sets the marker shape of
+/// a scatter series. Reference lines are dotted, drawn behind the data, and
 /// labeled directly at the line. In a curve with an increasing x order, a record with a finite x
 /// and a missing y is marked by an open triangle on the horizontal axis, a glyph that no series
 /// uses; `AsProvided` curves and scatters can use such records as breaks.
@@ -355,20 +362,23 @@ pub(crate) fn diagnostic_layout(
     );
     // Dense series drop their per-record markers and use thinner lines.
     let dense = |s: &Series2d| s.points.len() > 40;
-    // Only several dense curves need sparse markers; a short reference line, such as an
-    // identity line, does not make a single dense curve need them.
-    let several = series
-        .iter()
-        .filter(|s| !matches!(s.style, SeriesStyle::Scatter) && dense(s))
-        .count()
-        > 1
-        && extras.line_width.is_none();
+    // A dense curve needs sparse markers only when another dense curve has its line style: a
+    // solid and a dashed curve already differ without color, and a short reference line, such as
+    // an identity line, does not make a single dense curve need them.
+    let alike = |s: &Series2d| {
+        extras.line_width.is_none()
+            && series
+                .iter()
+                .filter(|other| !is_scatter(other) && dense(other) && other.dashed == s.dashed)
+                .count()
+                > 1
+    };
     let marker_of = |index: usize, s: &Series2d| -> Option<Shape> {
         match s.style {
-            SeriesStyle::Scatter => Some(Shape::of_series(index)),
-            // Several dense curves get sparse markers, about eight per curve, so they differ
-            // without color. A single dense curve needs none.
-            _ if dense(s) && several => Some(Shape::of_series(index)),
+            SeriesStyle::Scatter | SeriesStyle::ScatterShape(_) => Some(Shape::of_series(index)),
+            // Dense curves of one line style get sparse markers, about eight per curve, so they
+            // differ without color.
+            _ if dense(s) && alike(s) => Some(Shape::of_series(index)),
             SeriesStyle::Line(_) => None,
             SeriesStyle::LineAndMarkers(_) if dense(s) => None,
             SeriesStyle::LineAndMarkers(_) => Some(Shape::of_series(index)),
@@ -407,7 +417,12 @@ pub(crate) fn diagnostic_layout(
         if s.label.is_empty() {
             continue;
         }
-        let handle = if matches!(s.style, SeriesStyle::Scatter) {
+        let handle = if let SeriesStyle::ScatterShape(shape) = s.style {
+            Handle::Glyph {
+                shape,
+                paint: glyph_paint(shape, s.color),
+            }
+        } else if is_scatter(s) {
             Handle::Marker {
                 color: s.color,
                 shape: Shape::of_series(index),
@@ -642,7 +657,7 @@ pub(crate) fn diagnostic_layout(
         // Light colors (cyan, yellow) draw their lines in a darker shade, for contrast on white.
         let stroke = rgb(crate::frame::line_color(s.color));
         let marker = marker_of(index, s);
-        let (radius, opacity) = if matches!(s.style, SeriesStyle::Scatter) {
+        let (radius, opacity) = if is_scatter(s) {
             scatter_marker(s.points.len(), figure.text())
         } else {
             (3.6, 1.0)
@@ -674,7 +689,7 @@ pub(crate) fn diagnostic_layout(
             };
             plotted += 1;
             occupied.push((px, py));
-            if !matches!(s.style, SeriesStyle::Scatter) {
+            if !is_scatter(s) {
                 write!(path, "{}{px:.3},{py:.3}", if connected { 'L' } else { 'M' }).unwrap();
                 connected = true;
                 run.push((px, py));
@@ -699,8 +714,7 @@ pub(crate) fn diagnostic_layout(
         if run.len() == 1 {
             isolated.push(run[0]);
         }
-        let all_marked =
-            marker.is_some() && !(dense(s) && !matches!(s.style, SeriesStyle::Scatter));
+        let all_marked = marker.is_some() && !(dense(s) && !is_scatter(s));
         if !all_marked {
             for &(px, py) in &isolated {
                 marker_svg(
@@ -716,14 +730,22 @@ pub(crate) fn diagnostic_layout(
         }
         if let Some(shape) = marker {
             // Dense curves show every k-th marker, staggered between curves.
-            let every = if dense(s) && !matches!(s.style, SeriesStyle::Scatter) {
+            let every = if dense(s) && !is_scatter(s) {
                 markers.len().div_ceil(8).max(1)
             } else {
                 1
             };
             let offset = every * index / series.len().max(1);
             for (px, py) in markers.into_iter().skip(offset % every).step_by(every) {
-                marker_svg(&mut canvas.svg, shape, px, py, radius, s.color, opacity);
+                if let SeriesStyle::ScatterShape(glyph) = s.style {
+                    let paint = GlyphPaint {
+                        opacity,
+                        ..glyph_paint(glyph, s.color)
+                    };
+                    glyph_svg(&mut canvas.svg, glyph, px, py, radius, paint);
+                } else {
+                    marker_svg(&mut canvas.svg, shape, px, py, radius, s.color, opacity);
+                }
             }
         }
     }
@@ -909,6 +931,29 @@ const DOT: &str = "1.5 3.5";
 /// Build one legend entry with the markup of `text`. Labels longer than 60 characters are
 /// abbreviated with an ellipsis and drawn literally, so a cut never splits a mathematics span;
 /// the SVG title keeps the complete text.
+/// Return whether a series draws separate points.
+fn is_scatter(s: &Series2d) -> bool {
+    matches!(s.style, SeriesStyle::Scatter | SeriesStyle::ScatterShape(_))
+}
+
+/// Return the paint of a [`SeriesStyle::ScatterShape`] glyph in `color`: a 1.6-pixel stroke for a
+/// plus or cross, else a fill with the darker outline that a light color gets ([`marker_svg`]).
+fn glyph_paint(shape: MarkerShape, color: [u8; 3]) -> GlyphPaint {
+    if shape.is_stroke() {
+        GlyphPaint {
+            fill: None,
+            edge: Some((color, 1.6)),
+            opacity: 1.0,
+        }
+    } else {
+        GlyphPaint {
+            fill: Some(color),
+            edge: is_light_color(color).then(|| (darker_color(color, 0.6), 0.8)),
+            opacity: 1.0,
+        }
+    }
+}
+
 fn legend_entry(label: &str, handle: Handle, text: FigureText) -> LegendEntry {
     let text = if label.chars().count() > 60 {
         format!(

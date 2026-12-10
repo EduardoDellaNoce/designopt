@@ -60,7 +60,7 @@ use designopt_examples::lesson_records::{bounds_record, box_reason_text};
 use designopt_examples::run_results::{number, numbers};
 use designopt_examples::sso_figures::box_run_history;
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{BLUE, FigureColumn, FigureShape, NEUTRAL_COLOR};
+use designopt_plotting::style::{BLUE, FigureColumn, FigureShape, MarkerShape, NEUTRAL_COLOR};
 use designopt_plotting::{
     AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, SsoMetricOptions,
     diagnostic_svg, sso_metric_views,
@@ -380,7 +380,8 @@ fn main() -> Result<()> {
             label: "initial design".into(),
             points: vec![INITIAL_DESIGN],
             color: NEUTRAL_COLOR,
-            style: SeriesStyle::Scatter,
+            // A cross marks the exact position, as in DesignOptPy.
+            style: SeriesStyle::ScatterShape(MarkerShape::Cross),
             dashed: false,
         });
         let plot = diagnostic_svg(

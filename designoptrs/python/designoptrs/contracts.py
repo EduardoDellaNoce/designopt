@@ -5670,6 +5670,7 @@ class Series2d(TypedDict, total=False):
     style: Literal['line', 'scatter', 'line-and-markers']
     order: CoordinateOrder
     dashed: bool
+    marker: MarkerShapeName
 
 class Band2d(TypedDict, total=False):
     """A shaded numerical envelope. The bounds are supplied values, without probability interpretation."""
