@@ -3059,7 +3059,7 @@ fn sensitivity_figure(
             y: Pos::Data(costs[0]),
             dx: -6.0,
             dy: -5.0,
-            text: format!("{} runs on the line: {text}", costs.len()),
+            text: format!("joined runs: {text}"),
             anchor: Anchor::End,
             color: DARK_TEXT,
             size: sizes.text,
@@ -3201,7 +3201,7 @@ fn sensitivity_figure(
     figure.notes.extend(mark_notes);
     if hidden_note {
         figure.notes.push(
-            "+n: n other runs hidden under the reference marker, with their range when it differs"
+            "+n: n more runs hidden under the reference marker, with their values where they differ"
                 .into(),
         );
     }

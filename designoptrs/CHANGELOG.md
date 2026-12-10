@@ -14,8 +14,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The item views (`ComponentMeasures`, `IntervalSizeNormalized`) draw a light item, such as
   component 2, as a dark casing under a core in the exact item color, also for the dashed line
   before trimming, so its hue differs from item 1.
-- The option sensitivity view names the equal total of the joined runs "n runs on the line: N",
-  not "all: N". A "+n" note over hidden runs whose values differ from the reference gives their
+- The option sensitivity view names the equal total of the joined runs "joined runs: N", not
+  "all: N", as in DesignOptPy. A "+n" note over hidden runs whose values differ from the reference gives their
   range, such as "+4: 0.848 to 0.920". The "other runs" key copies the drawn (open) state, and
   open context markers have a wider edge.
 - `PerformanceComparisonFinal` gives its three panels equal data widths; the run names no
@@ -42,7 +42,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - A view without axes that has a color key, such as a 3D truss or scene view, keeps room below
   the data area for the lowest key label. The "−20" label of the twelve-bar truss touched the
   figure edge.
-- The "all: N" total of the option sensitivity view (`batch_sensitivity_svg`) ends at the last
+- The joined-runs total of the option sensitivity view (`batch_sensitivity_svg`) ends at the last
   joined point. It no longer overlaps the "+n" note beside a reference marker at the same option
   value.
 - The Bayesian progress frame (`bayesian_frame_svg`) keeps the band above the acquisition panel
