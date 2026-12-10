@@ -162,9 +162,10 @@ fn main() -> Result<()> {
             .iter()
             .map(|v| v.unwrap_or(f64::NAN))
             .collect();
-        // The contour and surface panels need the objective on a grid: 100 by 100 nodes over the
-        // bounds, indexed [y, x]. These calls lie outside the solver counts printed above.
-        let nodes = Array1::linspace(-5.0, 5.0, 100);
+        // The contour and surface panels need the objective on a grid: 101 by 101 nodes over the
+        // bounds, indexed [y, x]. The step 0.1 puts nodes on the minimum [1, -2], so the color key
+        // starts at the true minimum 0. These calls lie outside the solver counts printed above.
+        let nodes = Array1::linspace(-5.0, 5.0, 101);
         let mut grid_evaluations = 0;
         let mut landscape = Array2::zeros((nodes.len(), nodes.len()));
         for ((j, i), value) in landscape.indexed_iter_mut() {
@@ -211,10 +212,7 @@ fn main() -> Result<()> {
         };
         let dashboard = point_optimization_results_svg(
             &data,
-            &PointResultPlotOptions {
-                design_variable_names: vec!["x1".into(), "x2".into()],
-                ..Default::default()
-            },
+            &PointResultPlotOptions::default(),
             // The result dashboard keeps its panel size: the panel count sets the frame.
             &FigureOptions {
                 width: PANEL_SIZE[0],

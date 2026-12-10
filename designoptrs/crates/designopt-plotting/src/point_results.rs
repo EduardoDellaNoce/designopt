@@ -13,7 +13,7 @@ use crate::frame::{
 };
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{
-    BACKGROUND_COLOR, BAD_COLOR, BOUNDS_OUTLINE_COLOR, FIELD_LINE_COLOR, GOOD_COLOR,
+    BACKGROUND_COLOR, BAD_COLOR, BOUNDS_OUTLINE_COLOR, FIELD_LINE_COLOR, FigureColumn, GOOD_COLOR,
     ITEMS_PER_LINE_STYLE, NEUTRAL_COLOR, ORDER_EDGE_COLOR, PHASE_COLOR, POPULATION_RING_COLOR,
     SURFACE_HIGH, SURFACE_LOW, blend, darker_color, hex, item_color,
 };
@@ -125,8 +125,8 @@ pub struct PointResultData<'a> {
 /// Arrangement of the dashboard panels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SubplotStructure {
-    /// Two columns, filled row by row. This is the default; every panel stays readable at one
-    /// page width.
+    /// Two columns, filled row by row, or one column for a single-column figure. This is the
+    /// default; every panel stays readable at one page width.
     #[default]
     Grid,
     /// One row with every panel.
@@ -337,7 +337,9 @@ pub struct PointResultFigure {
 /// | `Contour` | two columns and (`show_contour` or drawn constraints) | light objective field and contour lines with a banded color key, hatched infeasible region, constraint boundaries, gradient arrow, and design path with start (open circle) and final (open diamond) markers |
 /// | `Surface` | two columns and `show_surface` | the objective surface over the landscape grid, optionally with the recorded designs at their recorded values |
 ///
-/// Layout: two columns (`Grid`), one row (`Horizontal`), or one column (`Vertical`). At most 64
+/// Layout: two columns (`Grid`), one row (`Horizontal`), or one column (`Vertical`). Each panel
+/// takes the size of `figure`; `Grid` at `FigureColumn::Single` stacks the panels in one column,
+/// so the figure keeps the single-column width. At most 64
 /// panels: every pair of `n >= 12` variables exceeds that limit together with the history
 /// panels, so `selected_pairs` keeps a large design inside it.
 ///
@@ -386,6 +388,9 @@ pub struct PointResultFigure {
 /// Gradient arrow: with grid box corner `low` and side lengths `span`, the displacement is
 /// `d = gradient_arrow_scale * span * g / ||g||` (componentwise), shortened so its head stays in the
 /// grid box. The arrow is a schematic direction cue; its displacement is not a recorded solver step.
+/// An arrow that this shortening leaves under 2 % of the box diagonal in box units is not drawn;
+/// its legend entry is left out, and the note "gradient arrow: points out of the plotted grid, not
+/// drawn" takes its place.
 ///
 /// Surface panel: two triangles per landscape cell, shaded by the mean height between light and
 /// dark slate, opacity 0.85, under the default camera with normalized axes. A cell with an
@@ -657,6 +662,7 @@ pub fn point_optimization_results_svg(
         plots.push(plot);
     }
     let columns = match style.subplot_structure {
+        SubplotStructure::Grid if figure.column == FigureColumn::Single => 1,
         SubplotStructure::Grid => 2.min(plots.len()),
         SubplotStructure::Horizontal => plots.len(),
         SubplotStructure::Vertical => 1,
@@ -2108,6 +2114,15 @@ fn draw_contour_panel(
             (arrow, displacement)
         })
     });
+    // An arrow that the grid box cuts to under 2 % of the box has no visible shaft or head: it
+    // is left out with its legend entry, and a note says where the gradient points.
+    let arrow = arrow.filter(|(arrow, d)| {
+        let visible = (d[0] / span[0]).hypot(d[1] / span[1]) >= 0.02;
+        if !visible && !arrow.label.is_empty() {
+            notes.push("gradient arrow: points out of the plotted grid, not drawn".into());
+        }
+        visible
+    });
     // Limits and scaling.
     let DesignAxes {
         x: x_axis,
@@ -3084,6 +3099,13 @@ fn draw_surface_panel(
         &AxesOptions::default(),
         SceneRenderExtras {
             count_note: Some(String::new()),
+            // The view angles and the axis scaling, as the DesignOptPy dashboard states them.
+            camera_note: false,
+            extra_note: format!(
+                "orthographic view, azimuth {}°, elevation {}°; each axis normalized separately",
+                number(camera.azimuth),
+                number(camera.elevation)
+            ),
             ..SceneRenderExtras::default()
         },
     )?;

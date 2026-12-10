@@ -640,7 +640,7 @@ pub fn lesson_table_lines(lesson: &PointLesson, summaries: &[PointRunSummary]) -
 ///   (`item_color(i)`, marker shape `i mod 4`, dashed from the seventh run, legend the method name);
 ///   and last the analytical minima as `NEUTRAL_COLOR` markers (`"analytical minimum"`), on top of
 ///   the paths, which often end on a minimum. Title `"Search paths on objective contours"`, axis
-///   labels `x1` and `x2`.
+///   labels `$x_{1}$` and `$x_{2}$`.
 /// - The error figure, drawn with [`diagnostic_svg`]: `|f_k - f*|` of each path row over its
 ///   iteration number on a logarithmic vertical axis, with the colors, markers, and line styles of
 ///   the path figure. A row without an objective value is a missing value, marked below the axis.
@@ -808,8 +808,8 @@ pub fn lesson_figures(
             ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
         &AxesOptions {
-            x_label: "x1".into(),
-            y_label: "x2".into(),
+            x_label: "$x_{1}$".into(),
+            y_label: "$x_{2}$".into(),
             x_limits: Some((lesson.lower[0], lesson.upper[0])),
             y_limits: Some((lesson.lower[1], lesson.upper[1])),
             equal_aspect: Some(true),
