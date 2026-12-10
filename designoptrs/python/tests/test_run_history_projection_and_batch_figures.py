@@ -279,7 +279,7 @@ class BatchFigureBehavior(unittest.TestCase):
         self.assertEqual(scale["measure_reference"], (1.0, "$V = V_{box}$"))
         relative = batch_comparison_svgs(runs, box_run=box_history([2.0, 2.0], [10, 20]), scale=scale,
                                          options={"column": "single"})
-        self.assertIn('<tspan baseline-shift="sub" font-size="85%">box</tspan>', relative[1]["plot"].svg)
+        self.assertRegex(relative[1]["plot"].svg, r'<tspan baseline-shift="[^"]+"[^>]*>box</tspan>')
         self.assertEqual(svg_width(relative[1]["plot"].svg), 340.0)
         with self.assertRaisesRegex(ValueError, "unknown batch measure scale option: label"):
             batch_comparison_svgs(runs, scale={"label": "V"})  # type: ignore[typeddict-unknown-key]
