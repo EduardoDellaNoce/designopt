@@ -511,6 +511,9 @@ pub fn line_search_progress_svg(
         // The count note counts the trials and the samples of the reference curve.
         items: "trials and curve samples",
         axis_scales: true,
+        // Five bins on a linear step axis, as in DesignOptPy: the step labels then need at most
+        // one decimal.
+        x_tick_count: (scale == AxisScale::Linear).then_some(5),
         ..Decor::default()
     };
     let y = Axis::from_values(y_values.iter().map(|&value| y_at(value)), None);

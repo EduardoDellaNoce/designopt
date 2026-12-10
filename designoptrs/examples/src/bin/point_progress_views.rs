@@ -323,8 +323,7 @@ fn main() -> Result<()> {
     }
 
     if out.folder().is_some() {
-        // The line-search and constraint views take this size per panel; the gradient view takes
-        // its width as the width of the whole view (two panels of 320 pixels).
+        // The line-search and constraint views take this size per panel.
         let [width, height] = PANEL_SIZE;
         let plot = FigureOptions {
             width,
@@ -347,9 +346,16 @@ fn main() -> Result<()> {
             optimization_method: "Steepest descent".into(),
             ..GradientProgressOptions::default()
         };
+        // The two panels of the gradient view, each with its notes and legend, take 9.6 by 6
+        // inches, as in DesignOptPy: at 640 pixels the legends are as tall as the panels.
+        let gradient_plot = FigureOptions {
+            width: 960,
+            height: 600,
+            ..plot.clone()
+        };
         out.write_svg(
             "gradient_progress.svg",
-            &gradient_progress_svg(&gradient_data, None, &gradient_options, &plot)?,
+            &gradient_progress_svg(&gradient_data, None, &gradient_options, &gradient_plot)?,
         )?;
         save_frames(
             &out,
@@ -359,7 +365,7 @@ fn main() -> Result<()> {
                 title: "Steepest descent gradient progress".into(),
                 ..AnimationOptions::default()
             },
-            |k| gradient_progress_svg(&gradient_data, Some(k), &gradient_options, &plot),
+            |k| gradient_progress_svg(&gradient_data, Some(k), &gradient_options, &gradient_plot),
         )?;
 
         // View 2: the first line search, with the objective along its search direction.

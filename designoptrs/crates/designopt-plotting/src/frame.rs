@@ -21,9 +21,10 @@
 //! fewer than two decades the ticks are `1, 2, 5 × 10^k`, and with fewer than two of those the
 //! linear rule applies. Symmetric logarithmic axes ([`AxisScale::SymmetricLog`]) put ticks at 0
 //! and at `±10^k` beyond the threshold, thinned with one stride on both signs. Where neighboring
-//! labeled decades are one decade apart, unlabeled 3-pixel minor ticks without grid lines mark
-//! `2, ..., 9 × 10^k` (on a symmetric logarithmic axis only beyond the threshold). A logarithmic
-//! axis has no shared power-of-ten factor.
+//! labeled decades of a logarithmic axis are one decade apart, unlabeled 3-pixel minor ticks
+//! without grid lines mark `2, ..., 9 × 10^k`. A symmetric logarithmic axis has no minor ticks,
+//! as in Matplotlib: its decades lie close together, so minor ticks would merge into a thick
+//! line. A logarithmic axis has no shared power-of-ten factor.
 
 use crate::fonts::text_width;
 use crate::panels::{COUNT_LINE_GAP, count_lines, write_count_lines};
@@ -503,6 +504,8 @@ pub(crate) struct Decor {
     /// [`auto_bins`]. Matrix panels use it, so one variable has the same ticks as a row and as a
     /// column.
     pub(crate) tick_count: Option<usize>,
+    /// Bin count of the horizontal axis only, in place of `tick_count` there.
+    pub(crate) x_tick_count: Option<usize>,
     /// Escaped method note below the title. Empty means no note. A note wider than the figure
     /// wraps at its "; " separators, and a "\n" always starts a new line.
     pub(crate) note: String,
@@ -563,6 +566,11 @@ pub(crate) struct Decor {
     /// logarithmic axis) is left out. The history views use it for a capped set of retained
     /// iteration numbers (as a Matplotlib `FixedLocator` does).
     pub(crate) x_ticks: Option<Vec<f64>>,
+    /// Explicit vertical tick values on a linear axis, at least two and ascending, or `None` for
+    /// automatic ticks. Their labels follow the automatic rule at the step of the smallest gap
+    /// (as a Matplotlib `FixedLocator` does). The violation panel uses it for zero and the
+    /// tolerance.
+    pub(crate) y_ticks: Option<Vec<f64>>,
 }
 
 impl Default for Decor {
@@ -582,6 +590,7 @@ impl Default for Decor {
             legend_columns: None,
             legend_marker: None,
             tick_count: None,
+            x_tick_count: None,
             note: String::new(),
             note_wrap_text: None,
             note_heading: false,
@@ -599,6 +608,7 @@ impl Default for Decor {
             grid: true,
             axis_scales: false,
             x_ticks: None,
+            y_ticks: None,
         }
     }
 }
@@ -1208,7 +1218,16 @@ impl Canvas {
                     .tick_count
                     .unwrap_or_else(|| auto_bins(height, 2.0 * text.axes))
             };
-            y_ticks = Ticks::for_scale(y_scale, y, count, decor.integer_y);
+            y_ticks = match &decor.y_ticks {
+                Some(values) if y_scale == AxisScale::Linear && values.len() >= 2 => {
+                    let step = values
+                        .windows(2)
+                        .map(|pair| pair[1] - pair[0])
+                        .fold(f64::INFINITY, f64::min);
+                    Ticks::labeled(y, values.clone(), step, decor.integer_y)
+                }
+                _ => Ticks::for_scale(y_scale, y, count, decor.integer_y),
+            };
             left = if let Some(margin) = decor.left_margin {
                 margin
             } else if !decor.axes {
@@ -1260,7 +1279,8 @@ impl Canvas {
             }
         }
         let mut x_bins = decor
-            .tick_count
+            .x_tick_count
+            .or(decor.tick_count)
             .unwrap_or_else(|| auto_bins(width, 3.0 * text.axes));
         let mut x_ticks = match &decor.x_ticks {
             Some(values) => explicit_ticks(x_scale, x, values),
@@ -1758,8 +1778,7 @@ impl Ticks {
     /// `2, ..., 9 × 10^k` for stride one; with fewer than two decades, the values `1, 2, 5 × 10^k`;
     /// with fewer than two of those, the linear rule on the data range. `SymmetricLog` gives 0
     /// and `±10^k` for `10^k` at or above the threshold, thinned with one stride on both signs,
-    /// with minor ticks beyond the threshold for stride one; with fewer than two such ticks, the
-    /// linear rule on the data range. `integer` keeps only zero and values of magnitude at least 1.
+    /// without minor ticks; with fewer than two such ticks, the linear rule on the data range. `integer` keeps only zero and values of magnitude at least 1.
     pub(crate) fn for_scale(scale: AxisScale, axis: Axis, count: usize, integer: bool) -> Self {
         match scale {
             AxisScale::Linear => Self::new(axis, count, integer),
@@ -1980,34 +1999,16 @@ fn logarithmic_ticks(scale: AxisScale, axis: Axis, count: usize, integer: bool) 
         if zero {
             ticks.push((0.0, "0".into()));
         }
-        // Minor ticks at 2..9 × 10^k, beyond the threshold of a symmetric logarithmic axis, when
-        // the labeled decades are one decade apart.
+        // Minor ticks at 2..9 × 10^k of a logarithmic axis, when the labeled decades are one
+        // decade apart.
         let mut minor = Vec::new();
-        if stride == 1 {
-            let threshold = match scale {
-                AxisScale::SymmetricLog { linear_threshold } => linear_threshold,
-                _ => 0.0,
-            };
+        if stride == 1 && scale == AxisScale::Log {
             for k in (first - 1)..=last {
                 for j in 2..=9 {
                     let value = f64::from(j) * 10f64.powi(k);
-                    if !value.is_finite() || value <= threshold || !allowed(value) {
-                        continue;
-                    }
-                    let signs: &[f64] = if scale == AxisScale::Log {
-                        &[1.0]
-                    } else {
-                        &[-1.0, 1.0]
-                    };
-                    for &sign in signs {
-                        let position = if scale == AxisScale::Log {
-                            Some(f64::from(k) + f64::from(j).log10())
-                        } else {
-                            scale.scaled(sign * value)
-                        };
-                        if let Some(s) = position.filter(|&s| inside(s)) {
-                            minor.push(s);
-                        }
+                    let position = f64::from(k) + f64::from(j).log10();
+                    if value.is_finite() && allowed(value) && inside(position) {
+                        minor.push(position);
                     }
                 }
             }

@@ -2897,8 +2897,8 @@ fn draw_projection_panel(
 /// leader to it.
 ///
 /// The note wraps to the width of the data area. It takes the first of eight places (12 or 26
-/// pixels from the marker, on the side toward the panel center first) that lies in the data area
-/// and covers the fewest points of `screen`. When no place fits, each place moves inside the data
+/// pixels from the marker, on the side toward the panel center first) that lies in the data area,
+/// 4 pixels inside its edges, and covers the fewest points of `screen`. When no place fits, each place moves inside the data
 /// area and the same rule chooses, so the data clip never cuts a line.
 fn draw_final_stack_note(
     canvas: &mut Canvas,
@@ -2945,11 +2945,12 @@ fn draw_final_stack_note(
             places.push([left, top, left + width, top + height]);
         }
     }
+    // The note keeps 4 pixels from the edges of the data area, so it does not touch an axis line.
     let area = [
-        canvas.left,
-        canvas.top,
-        canvas.left + canvas.width,
-        canvas.top + canvas.height,
+        canvas.left + 4.0,
+        canvas.top + 4.0,
+        canvas.left + canvas.width - 4.0,
+        canvas.top + canvas.height - 4.0,
     ];
     let inside =
         |b: &[f64; 4]| b[0] >= area[0] && b[2] <= area[2] && b[1] >= area[1] && b[3] <= area[3];
@@ -2997,6 +2998,17 @@ fn draw_final_stack_note(
         )
         .unwrap();
     }
+    // An opaque chip under the note hides the grid lines between its words.
+    write!(
+        canvas.svg,
+        "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"2\" fill=\"{}\" fill-opacity=\"0.92\"/>",
+        spot[0] - 2.0,
+        spot[1] - 1.0,
+        spot[2] - spot[0] + 4.0,
+        spot[3] - spot[1] + 2.0,
+        hex(BACKGROUND_COLOR),
+    )
+    .unwrap();
     for (index, line) in lines.iter().enumerate() {
         write!(
             canvas.svg,

@@ -4,6 +4,19 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Markers outside a zoomed stage or population view are edge triangles in their marker color
+  (filled or open), not gray. The zoom note and the stack-count note use the DesignOptPy
+  sentences.
+- Stage legend entries wrap inside a single-width figure.
+- The objective progress view of a population method names its markers "best design of an
+  iteration". The lesson path figures are titled "Best-design paths on objective contours".
+- The line-search view has five tick intervals on a linear step axis, and constraint design
+  panels under equal scaling have seven, as in DesignOptPy.
+- A violation panel without a positive violation labels only zero and the tolerance. Symmetric
+  logarithmic axes have no minor ticks, as in Matplotlib.
+- The gradient-progress local-view label has an opaque chip, and the local panel draws its axis
+  lines above the contour bands. The scalarized stack-count note has an opaque chip inside the
+  data area.
 - Text outside `$...$` math spans draws Unicode subscripts and superscripts (such as "x₁") as
   real baseline-shifted text, with a single-letter variable name in italic. The nabla "∇" is drawn
   from the bundled Computer Modern face. Before, a label with one of these characters fell back to

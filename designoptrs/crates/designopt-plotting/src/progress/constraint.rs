@@ -187,8 +187,13 @@ pub(crate) struct ViolationAxis {
     pub(crate) scale: AxisScale,
     /// Upper limit of the axis, which starts at 0: `30 max(top, tolerance)` on the symmetric
     /// logarithmic axis (1.5 decades of room above the largest value for the scale note),
-    /// `1.05 max(top, tolerance)` on the linear axis, or 1 when every violation is zero.
+    /// `1.05 max(top, tolerance)` on the linear axis; without a positive violation, twice the
+    /// shared tolerance, or 1 without a positive shared tolerance.
     pub(crate) top: f64,
+    /// Ticks at zero and the shared tolerance when no violation is positive and the tolerance is
+    /// positive, as in DesignOptPy: these are the two meaningful values, and the axis top stays
+    /// free for the power-of-ten factor. `None` gives automatic ticks.
+    pub(crate) ticks: Option<[f64; 2]>,
     /// Draw the tolerance line: a positive shared tolerance, and a symmetric logarithmic axis or a
     /// tolerance above 1 % of the largest violation.
     pub(crate) tolerance_line: bool,
@@ -233,6 +238,11 @@ pub(crate) fn violation_axis(violations: &[f64], tolerance: Option<f64>) -> Resu
     Ok(ViolationAxis {
         scale,
         top: limit,
+        ticks: if top > 0.0 {
+            None
+        } else {
+            shared.map(|t| [0.0, t])
+        },
         tolerance_line: shared.is_some_and(|t| symmetric || t > 0.01 * top),
     })
 }
@@ -531,7 +541,8 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// one size. The objective axis is base-10 logarithmic when [`AxisScale::log_if_wide`] selects it
 /// for the drawn objectives; in the history-only view, a finite start at or below zero keeps it
 /// linear. With the largest finite violation `top`, the violation axis is
-/// `[0, 1.05 max(top, tolerance)]`, or `[0, 1]` when no finite violation is positive. With the
+/// `[0, 1.05 max(top, tolerance)]`. When no finite violation is positive, it is `[0, 2 tolerance]`
+/// with ticks at zero and the tolerance only, or `[0, 1]` without a positive shared tolerance. With the
 /// threshold `t` (the shared tolerance when positive, else the smallest positive violation), it is
 /// symmetric logarithmic ([`AxisScale::SymmetricLog`], linear up to `t`) when `top > 100 t`, so
 /// small violations stay apart from zero. Its limits are then `[0, 30 max(top, tolerance)]`, which
@@ -1010,6 +1021,8 @@ fn design_panel(
         items: "records",
         // The figure writes one count note for all panels.
         count_note: crate::frame::CountNote::InFigure,
+        // Under equal scaling, seven bins on both design axes, as in DesignOptPy.
+        tick_count: equal.then_some(7),
         ..Decor::default()
     };
     // The legend sits directly above the square plot; the caller aligns the panel at the bottom.
@@ -1410,6 +1423,7 @@ fn violation_panel(
         // The figure writes one count note for all panels.
         count_note: crate::frame::CountNote::InFigure,
         axis_scales: true,
+        y_ticks: axis.ticks.map(Vec::from),
         ..Decor::default()
     };
     let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;

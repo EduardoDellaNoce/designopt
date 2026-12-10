@@ -9,13 +9,14 @@ use super::{
     coordinate_limits, draw_bounds_outline, entry, fitted_canvas, group, pair_panel_limits,
     panel_options, push_arrow_3d, shaped_cell, shown_frame, variable_names,
 };
-use crate::diagnostic::{halo_text, label_check};
+use crate::diagnostic::{halo_text, label_check, label_chip};
 use crate::frame::{
     Handle, ItemCount, Omission, OpenShape, Shape, marker_svg, number, open_shape_svg,
 };
 use crate::landscape::ObjectiveBackground;
 use crate::style::{
-    BLUE, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, fitted_columns, hex, item_color,
+    BLUE, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, SPINE_PIXELS, TEXT, fitted_columns, hex,
+    item_color,
 };
 use crate::{
     Axis, Camera3d, Decor, FigureOptions, Label3d, Line3d, LineLayer, LinePattern, Point3d,
@@ -655,6 +656,17 @@ fn local_panel(
         )
         .unwrap();
         contour.draw(&mut canvas, 1.0);
+        // The bands fill the whole data area of the local view and would cover the inner half
+        // of its axis lines, so the lines are drawn again on top.
+        write!(
+            canvas.svg,
+            "<path d=\"M{:.2},{:.2}V{:.2}H{:.2}\" stroke=\"{TEXT}\" stroke-width=\"{SPINE_PIXELS:.2}\" fill=\"none\"/>",
+            canvas.left,
+            canvas.top,
+            canvas.top + canvas.height,
+            canvas.left + canvas.width,
+        )
+        .unwrap();
     }
     let start = canvas.point(step.starting_point[0], step.starting_point[1]);
     let end = canvas.point(step.point[0], step.point[1]);
@@ -1067,19 +1079,20 @@ fn whole_panel(
     } else {
         tip.1 + size * 0.8
     };
-    // The ascent of the text is about 0.8 and its descent about 0.25 of the font size.
-    let pad = 4.0;
+    // The ascent of the text is about 0.8 and its descent about 0.25 of the font size. The
+    // label stands on an opaque chip (3 pixels wider on each side), so no contour line shows
+    // between its words, and the chip keeps 4 pixels from the edges of the data area.
+    let pad = 7.0;
     let left = preferred
         .min(canvas.left + canvas.width - pad - label_width)
         .max(canvas.left + pad);
     let baseline = baseline
         .min(canvas.top + canvas.height - pad - 0.25 * size)
         .max(canvas.top + pad + 0.8 * size);
-    halo_text(
+    label_chip(
         &mut window,
-        left,
-        baseline,
-        "start",
+        left + label_width / 2.0,
+        baseline - 0.35 * size,
         label,
         NEUTRAL_COLOR,
         size,
