@@ -4,6 +4,19 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The batch sensitivity view counts a run as hidden ("+n") when its marker lies inside the
+  outline of the marker above it, also under the larger reference diamond. A count states how many
+  hidden runs have the other fill, such as "+1 (1 open)", and stands inside the axes.
+- Batch final-value labels start past the reference line instead of on it.
+- SSO figure notes break after a clause ("; ", then ", ") and take the narrowest width with the
+  same line count, so no clause breaks across lines.
+- The iteration axis of the SSO metric views leaves room for the last-iteration ring and the
+  returned-box diamond, so they do not touch the right axis at one column.
+- ComponentMeasures: the open "before trimming" marker keeps a white gap around the filled
+  marker, and the keys read "before trimming (open markers)" and "after trimming (filled
+  markers)".
+- The timing views report time not attributed to a stage once it exceeds a millionth of the run
+  time (was 0.1 %), so the stage shares add up to the run time.
 - The contour panel of `plot_point_optimization_results` puts its legend in two columns: path
   symbols, then constraint symbols.
 - The z tick labels of the 3D surface panel are level with their ticks, left of the axis.
