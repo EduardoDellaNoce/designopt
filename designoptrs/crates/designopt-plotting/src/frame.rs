@@ -1329,14 +1329,15 @@ impl Canvas {
             }
         }
         // Equal screen scales share one tick step, so equal distances look equal on both axes.
-        // The shared step starts at the coarser automatic step of the two axes, so both keep the
-        // density rule. A step whose horizontal labels leave less than 16 pixels moves up to the
-        // next nice step; a step that leaves an axis fewer than two ticks moves down, as
-        // Matplotlib's `MaxNLocator` does. Every tick is labeled. When no step meets both
+        // The shared step starts at the finer automatic step of the two axes, as the DesignOptPy
+        // geometry lessons choose it, so the axis with more room keeps its density. A step whose
+        // horizontal labels leave less than 16 pixels moves up to the next nice step; a step that
+        // leaves an axis fewer than two ticks moves down, as Matplotlib's `MaxNLocator` does.
+        // Every tick is labeled. When no step meets both
         // conditions, each axis keeps its own step. Explicit horizontal ticks keep their values.
         if decor.equal_aspect && decor.axes && decor.x_ticks.is_none() {
             let pixels_per_unit = width / (x.high - x.low);
-            let start = x_ticks.step.max(y_ticks.step);
+            let start = x_ticks.step.min(y_ticks.step);
             let steps = nice_steps(x_ticks.step.min(y_ticks.step) / 10.0, start * 10.0);
             let first = steps
                 .iter()
