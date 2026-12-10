@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The candidate-region stage figures (`candidate_region_growth_and_update.py`) break a panel
+  title wider than its panel into two lines. The right-column title "planar-trimming: updated
+  with the second batch" ran past the figure edge.
 - The UAV product-family histogram example draws its "No finite results" note in the muted
   note color at the legend size, as DesignOptRs does.
 - `plot_data_scatter_full` targets three tick intervals on each matrix axis and keeps the

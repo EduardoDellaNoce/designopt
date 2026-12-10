@@ -910,7 +910,7 @@ def _draw_stage(
     axes.set_ylim(*limits)
     axes.set_xlabel(f"$x_{{{coordinates[0] + 1}}}$")
     axes.set_ylabel(f"$x_{{{coordinates[1] + 1}}}$")
-    # Left-aligned titles start at the axes edge, so long titles stay inside the figure.
+    # Left-aligned titles start at the axes edge; _stage_figure breaks a title wider than its panel.
     axes.set_title(title, loc="left")
 
 
@@ -995,6 +995,21 @@ def _stage_figure(
                 title=legend_title,
                 markerscale=2.0,
             )
+            # A title wider than its panel would run past the figure edge in the right column,
+            # so it breaks into two lines at the space nearest its middle.
+            figure.draw_without_rendering()
+            renderer = figure.canvas.get_renderer()
+            for axes in panels.flat:
+                text = axes.get_title(loc="left")
+                # set_title returns the artist of the left title, which the extent needs.
+                title = axes.set_title(text, loc="left")
+                too_wide = (
+                    title.get_window_extent(renderer).width > axes.get_window_extent(renderer).width
+                )
+                if too_wide and " " in text:
+                    spaces = [index for index, character in enumerate(text) if character == " "]
+                    cut = min(spaces, key=lambda index: abs(index - len(text) // 2))
+                    title.set_text(f"{text[:cut]}\n{text[cut + 1 :]}")
         except BaseException:
             plt.close(figure)
             raise

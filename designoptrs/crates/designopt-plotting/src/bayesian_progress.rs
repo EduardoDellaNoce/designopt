@@ -28,7 +28,8 @@ const TITLE_LINES: usize = 2;
 /// Height in pixels of the empty band above the lower panel of a stack that the title band
 /// overlaps. A panel without title or legend has a 26-pixel band above its data area; 12 pixels
 /// of it stay, about one text line between the title lines and the data area. The lower panel
-/// is this much taller, so the figure keeps its size.
+/// is this much taller, so the figure keeps its size. A lower panel that writes a ×10^k factor
+/// above its data area keeps the whole band for the factor, and the figure grows instead.
 const LOWER_BAND_OVERLAP: f64 = 14.0;
 
 /// Multiplication sign of the score texts (U+00D7).
@@ -934,8 +935,9 @@ fn stacked_figure(
     let first_title_line = band_lines - title_lines.len();
     // The lower panel has no title or legend, so its band above the data area is empty; the
     // stack overlaps part of it, and about one text line stays between the title lines and the
-    // data area.
-    let overlap = LOWER_BAND_OVERLAP.min(lower.data_box.0);
+    // data area. A ×10^k factor of the tick labels fills that line, so the stack keeps it.
+    let factor = lower.document.contains("×10<tspan");
+    let overlap = if factor { 0.0 } else { LOWER_BAND_OVERLAP.min(lower.data_box.0) };
     let lower_top = upper.height + title_band - overlap;
     let height = (lower_top + lower.height + 4.0).round();
     let mut svg = format!(

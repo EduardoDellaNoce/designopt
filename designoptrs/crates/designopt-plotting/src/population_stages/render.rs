@@ -73,6 +73,8 @@ impl StageText {
 }
 /// Ring area as a multiple of the base marker area.
 const RING_AREA: f64 = 3.2;
+/// Distance between the baselines of a two-line ring name, in font sizes.
+const NOTE_LINE_STEP: f64 = 1.15;
 /// Opacity of a legend entry that has no marker in the shown frame.
 const ABSENT_ENTRY_ALPHA: f64 = 0.3;
 /// Footnote of a view with an objective landscape: what the bands mean.
@@ -1271,6 +1273,15 @@ struct NoteSpot {
     rect: Rect,
 }
 
+/// Split `text` at the space nearest its middle into two lines; a text without a space stays one line.
+fn two_lines(text: &str) -> Vec<&str> {
+    let middle = text.len() / 2;
+    text.match_indices(' ')
+        .map(|(at, _)| at)
+        .min_by_key(|at| at.abs_diff(middle))
+        .map_or_else(|| vec![text], |at| vec![&text[..at], &text[at + 1..]])
+}
+
 /// Return the point of `rect` nearest to `point`.
 fn nearest_on(rect: Rect, point: (f64, f64)) -> (f64, f64) {
     (
@@ -1279,14 +1290,14 @@ fn nearest_on(rect: Rect, point: (f64, f64)) -> (f64, f64) {
     )
 }
 
-/// Place a one-line note of `width` pixels and font `size` beside `point` at the candidate
-/// position of lowest cost.
+/// Place a note of `lines` lines, `width` pixels wide, in font `size` beside `point` at the
+/// candidate position of lowest cost. Lines are [`NOTE_LINE_STEP`] font sizes apart.
 ///
 /// At each distance of `distances`, the candidates are the two diagonal positions, the centered
 /// position, and two positions beside the vertical through the point, below and above the point.
 /// `inward` (`right`, `top`) names the side tried first: a note toward the right or top of
 /// `point` when true. The cost adds, in square pixels: a very large cost per pixel outside
-/// `area`; a hundred times the area shared with `placed`, each box widened by one character width,
+/// `area` and per pixel past the left or right edge of the panel document, `cell` pixels wide; a hundred times the area shared with `placed`, each box widened by one character width,
 /// so two notes never touch and read as one phrase, and ten times that again for the area shared
 /// without the widening, so two texts never print over each other; a marker footprint times the weight of each
 /// of `marks` (`(x, y, weight)`) under the text, where a mark counts as under the text when the
@@ -1299,20 +1310,25 @@ fn nearest_on(rect: Rect, point: (f64, f64)) -> (f64, f64) {
 /// four footprints times
 /// the squared excess, in text heights, of a leader longer than three text heights, so a long
 /// leader does not read as a data line; and half the squared distance, so a near position wins
-/// when the other costs are equal. `placed` and `leaders` come as one pair.
+/// when the other costs are equal. `placed` and `leaders` come as one pair. A note that still
+/// passes an edge of the panel document, such as a name wider than its panel, moves inside it:
+/// the panel is a nested document, so text past its edge would leave the figure or cover the
+/// next panel.
 #[allow(clippy::too_many_arguments)]
 fn place_note(
     point: (f64, f64),
     width: f64,
-    size: f64,
+    (size, lines): (f64, usize),
     inward: (bool, bool),
     distances: &[f64],
-    area: Rect,
+    (area, cell): (Rect, f64),
     (placed, leaders): (&[Rect], &[Leader]),
     marks: &[(f64, f64, f64)],
     (reach, skip): (f64, f64),
 ) -> NoteSpot {
     let (ascent, descent) = (0.8 * size, 0.25 * size);
+    // The lines after the first add their height below the first baseline.
+    let extra = lines.saturating_sub(1) as f64 * NOTE_LINE_STEP * size;
     let gap = 0.6 * size;
     let footprint = 5.0 * size * size;
     let mut best: Option<(f64, NoteSpot)> = None;
@@ -1320,7 +1336,7 @@ fn place_note(
         for up in [inward.1, !inward.1] {
             // Screen y grows downward: a note above the point ends `distance` above it.
             let baseline = if up {
-                point.1 - distance - descent
+                point.1 - distance - descent - extra
             } else {
                 point.1 + distance + ascent
             };
@@ -1338,11 +1354,13 @@ fn place_note(
                 } else {
                     (point.0 - dx, "end", point.0 - dx - width)
                 };
-                let rect = [left, baseline - ascent, left + width, baseline + descent];
+                let rect = [left, baseline - ascent, left + width, baseline + descent + extra];
                 let outside = (area[0] - rect[0]).max(0.0)
                     + (rect[2] - area[2]).max(0.0)
                     + (area[1] - rect[1]).max(0.0)
-                    + (rect[3] - area[3]).max(0.0);
+                    + (rect[3] - area[3]).max(0.0)
+                    + (-rect[0]).max(0.0)
+                    + (rect[2] - cell).max(0.0);
                 let shared: f64 = placed
                     .iter()
                     .map(|other| {
@@ -1423,8 +1441,19 @@ fn place_note(
             }
         }
     }
-    best.map(|(_, spot)| spot)
-        .expect("at least one candidate distance")
+    let mut spot = best
+        .map(|(_, spot)| spot)
+        .expect("at least one candidate distance");
+    // Keep the note inside the panel document; a note wider than the panel starts at its left edge.
+    let shift = if spot.rect[2] > cell - 1.0 {
+        (cell - 1.0 - spot.rect[2]).max(1.0 - spot.rect[0])
+    } else {
+        (1.0 - spot.rect[0]).max(0.0)
+    };
+    spot.x += shift;
+    spot.rect[0] += shift;
+    spot.rect[2] += shift;
+    spot
 }
 
 /// Return the panel corner `(right, top)` with the fewest markers, where a stack note points:
@@ -1851,14 +1880,23 @@ fn draw_panel(
             ring_point[1] - panel.y_limits.0 <= 0.5 * spans[1],
         );
         let point = canvas.point(ring_point[0], ring_point[1]);
-        let width = text_width(&sizes.markup(name), font);
+        // A name wider than the plot area, such as the donor step, breaks into two lines.
+        let lines = if text_width(&sizes.markup(name), font) > area[2] - area[0] {
+            two_lines(name)
+        } else {
+            vec![name.as_str()]
+        };
+        let width = lines
+            .iter()
+            .map(|line| text_width(&sizes.markup(line), font))
+            .fold(0.0, f64::max);
         let spot = place_note(
             point,
             width,
-            font,
+            (font, lines.len()),
             inward,
             &NAME_DISTANCES,
-            area,
+            (area, f64::from(panel_options.width)),
             (&placed, &leaders),
             &marks,
             (reach, ring_radius + 2.0),
@@ -1901,7 +1939,22 @@ fn draw_panel(
             spot.baseline,
             spot.anchor,
             font,
-            sizes.markup(name),
+            if lines.len() == 1 {
+                sizes.markup(name)
+            } else {
+                lines
+                    .iter()
+                    .enumerate()
+                    .map(|(k, line)| {
+                        format!(
+                            "<tspan x=\"{:.2}\" dy=\"{:.2}\">{}</tspan>",
+                            spot.x,
+                            if k == 0 { 0.0 } else { NOTE_LINE_STEP * font },
+                            sizes.markup(line)
+                        )
+                    })
+                    .collect::<String>()
+            },
             h = hex(HIGHLIGHT_COLOR),
         )
         .unwrap();
@@ -1917,10 +1970,10 @@ fn draw_panel(
         let spot = place_note(
             point,
             width,
-            font,
+            (font, 1),
             (right, top),
             &STACK_DISTANCES,
-            area,
+            (area, f64::from(panel_options.width)),
             (&placed, &leaders),
             &marks,
             (reach, 2.0 * reach),
