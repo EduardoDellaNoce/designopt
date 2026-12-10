@@ -123,7 +123,12 @@ from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import ItemCount, set_omission_note, use_exact_decimal_ticks
+from designoptpy.core.plotting.figures import (
+    ItemCount,
+    set_omission_note,
+    tick_locator,
+    use_exact_decimal_ticks,
+)
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
@@ -3808,7 +3813,7 @@ def plot_top_down_learning_history(
             # The snapshot of round k is the model before its update; the reference is the
             # model after the last update, so even the last snapshot can differ from it.
             count_axis.set_xlabel("round $k$ (snapshot: model before the update of round $k$)")
-            count_axis.xaxis.set_major_locator(MaxNLocator(nbins=8, integer=True))
+            count_axis.xaxis.set_major_locator(tick_locator(8, integer=True))
             if numbers.size:
                 count_axis.set_xlim(float(numbers[0]) - 0.6, float(numbers[-1]) + 0.6)
             count_axis.set_title(

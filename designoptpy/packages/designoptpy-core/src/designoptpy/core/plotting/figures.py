@@ -42,7 +42,7 @@ from dataclasses import dataclass
 from math import atan2, ceil, degrees, hypot
 from pathlib import Path
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 import matplotlib
 import numpy as np
@@ -53,7 +53,7 @@ from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure, SubFigure
 from matplotlib.legend import Legend
 from matplotlib.text import Text
-from matplotlib.ticker import ScalarFormatter
+from matplotlib.ticker import MaxNLocator, ScalarFormatter
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
@@ -210,13 +210,29 @@ def omission_note(counts: Sequence[ItemCount]) -> str:
     return "; ".join(clauses)
 
 
-def _wrapped_note(note: str, label: Text, width: float) -> list[str]:
+def wrap_note(note: str, label: Text, width: float) -> list[str]:
     """Return the lines of ``note`` that fit ``width`` pixels when ``label`` draws them.
 
     A line breaks after a ``"; "`` separator when it can, so each clause stays whole. A clause
-    wider than the line breaks at spaces; only a single word wider than the line can exceed it.
+    wider than the line breaks after its commas, and a part still wider at spaces; only a single
+    word or math expression (between ``$`` signs) wider than the line can exceed it.
     The renderer of the figure measures each candidate line as ``label``, so the font, the text
-    engine, and the resolution are the ones that draw the note. The text of ``label`` changes.
+    engine, and the resolution are the ones that draw the note.
+
+    Parameters
+    ----------
+    note : str
+        One line of text, without line breaks; empty gives no lines.
+    label : Text
+        Text artist of a figure that draws the note. Its text changes; the caller sets the
+        final text.
+    width : float
+        Positive available width in display pixels.
+
+    Returns
+    -------
+    list[str]
+        The lines, each with its clause separators.
     """
     if not note:
         return []
@@ -227,24 +243,38 @@ def _wrapped_note(note: str, label: Text, width: float) -> list[str]:
         label.set_text(text)
         return float(label.get_window_extent().width)
 
-    clauses = note.split("; ")
-    # Each clause keeps its separator, so a line that ends after it still shows the ";".
-    pieces = [f"{clause};" for clause in clauses[:-1]] + [clauses[-1]]
-    lines: list[str] = []
-    for piece in pieces:
-        if lines and measured(f"{lines[-1]} {piece}") <= width:
-            lines[-1] = f"{lines[-1]} {piece}"
-            continue
-        line = ""
-        for word in piece.split(" "):
-            joined = f"{line} {word}" if line else word
-            if line and measured(joined) > width:
-                lines.append(line)
-                line = word
+    def split(text: str, separator: str) -> list[str]:
+        """Split ``text`` after each ``separator`` outside math text; each part keeps its mark."""
+        parts = [""]
+        inside = False
+        index = 0
+        while index < len(text):
+            if text[index] == "$":
+                inside = not inside
+            if not inside and text.startswith(separator, index):
+                parts[-1] += separator.rstrip(" ")
+                parts.append("")
+                index += len(separator)
+                continue
+            parts[-1] += text[index]
+            index += 1
+        return parts
+
+    def pack(text: str, levels: tuple[str, ...]) -> list[str]:
+        """Break ``text`` at the first separator of ``levels``; a part too wide breaks further."""
+        lines: list[str] = []
+        for part in split(text, levels[0]):
+            if lines and measured(f"{lines[-1]} {part}") <= width:
+                lines[-1] = f"{lines[-1]} {part}"
+            elif len(levels) == 1 or measured(part) <= width:
+                lines.append(part)
             else:
-                line = joined
-        lines.append(line)
-    return lines
+                lines.extend(pack(part, levels[1:]))
+        return lines
+
+    # Clauses stay whole when they can; a clause too wide breaks after its commas, and a part
+    # still too wide at spaces. Math text never breaks.
+    return pack(note, ("; ", ", ", " "))
 
 
 def set_omission_note(
@@ -284,8 +314,8 @@ def set_omission_note(
     )
     # A margin of 16 points keeps the widest line off the figure edges.
     width = figure.bbox.width - 16.0 * figure.dpi / 72.0
-    lines = _wrapped_note(omission_note(counts), label, width)
-    reserved = len(_wrapped_note(omission_note(bound or ()), label, width))
+    lines = wrap_note(omission_note(counts), label, width)
+    reserved = len(wrap_note(omission_note(bound or ()), label, width))
     lines.extend([" "] * max(0, reserved - len(lines)))
     text = "\n".join([*([footer] if footer else []), *lines])
     if not text:
@@ -362,13 +392,55 @@ def style_axes(axes: Axes, *, font_size: float = FONT_SIZE, grid: bool = True) -
     return axes
 
 
+TICK_STEPS: Final = (1.0, 2.0, 2.5, 5.0, 10.0)
+"""Allowed tick steps, times a power of ten: the steps of Matplotlib's ``AutoLocator``.
+
+Steps such as 3, 4, or 1.5 make the reader add uneven amounts between labels."""
+
+
+def tick_locator(
+    nbins: int | Literal["auto"] = "auto",
+    *,
+    integer: bool = False,
+    min_n_ticks: int = 2,
+    symmetric: bool = False,
+) -> MaxNLocator:
+    """Return a tick locator that places ticks only at the allowed steps :data:`TICK_STEPS`.
+
+    Parameters
+    ----------
+    nbins : int or "auto", default="auto"
+        Largest number of intervals between ticks, positive; ``"auto"`` derives it from the
+        axis length, as ``AutoLocator`` does.
+    integer : bool, default=False
+        Whether the ticks are whole numbers, as on an iteration axis. Steps below one and the
+        step 2.5 times one are then not used, so the axis reads ``0, 5, 10``, not ``0, 3, 6``.
+    min_n_ticks : int, default=2
+        Smallest number of ticks, positive.
+    symmetric : bool, default=False
+        Whether the ticks are symmetric about zero.
+
+    Returns
+    -------
+    MaxNLocator
+        The locator.
+    """
+    return MaxNLocator(
+        nbins=nbins,
+        steps=list(TICK_STEPS),
+        integer=integer,
+        min_n_ticks=min_n_ticks,
+        symmetric=symmetric,
+    )
+
+
 class ExactDecimalFormatter(ScalarFormatter):
     """Tick formatter that writes the labels of one axis with one exact decimal count.
 
-    The labels use the fewest decimals that write every tick exactly, and a whole number has
-    no decimals: an axis reads ``0, 0.5, 1`` and ``1.75, 1.80``, never ``0.0`` or ``1.8``
-    beside ``1.75``. The parameters, the offset, the shared power of ten, math text, and the
-    locale are those of :class:`~matplotlib.ticker.ScalarFormatter`.
+    All labels of one axis use the same number of decimals: the fewest that write every tick
+    exactly. An axis reads ``0.0, 0.5, 1.0``, ``0, 5, 10``, and ``1.75, 1.80``, never
+    ``0, 0.5, 1`` or ``1.8`` beside ``1.75``. The parameters, the offset, the shared power of
+    ten, math text, and the locale are those of :class:`~matplotlib.ticker.ScalarFormatter`.
 
     When more than 20 decimals would be needed, as for ticks 0, 1e-25, and 1, each label
     instead gets the fewest significant digits that write it exactly (``0, 1e-25, 1``). A
@@ -419,18 +491,20 @@ class ExactDecimalFormatter(ScalarFormatter):
         if len(self._locs) == 0:
             return ""
         scaled = (x - self.offset) / 10.0**self._orderOfMagnitude
-        whole = round(scaled)
         tolerance = self._tolerance
-        if abs(scaled - whole) > tolerance:
-            if self._decimals is not None:
-                return self._text(f"%1.{self._decimals}f", scaled)
-            # 17 significant digits write every float64 value exactly, so the loop ends.
-            digits = 1
-            while digits < 17 and abs(float(f"%.{digits}g" % scaled) - scaled) > tolerance:
-                digits += 1
-            return self._text(f"%.{digits}g", scaled)
-        # A whole number is exact without decimals; a rounded zero has no minus sign.
-        return self._text("%1.0f", float(whole) if whole else 0.0)
+        # A rounded zero has no minus sign.
+        if abs(scaled) <= tolerance:
+            scaled = 0.0
+        if self._decimals is not None:
+            return self._text(f"%1.{self._decimals}f", scaled)
+        whole = round(scaled)
+        if abs(scaled - whole) <= tolerance:
+            return self._text("%1.0f", float(whole))
+        # 17 significant digits write every float64 value exactly, so the loop ends.
+        digits = 1
+        while digits < 17 and abs(float(f"%.{digits}g" % scaled) - scaled) > tolerance:
+            digits += 1
+        return self._text(f"%.{digits}g", scaled)
 
     def _text(self, form: str, value: float) -> str:
         """Write ``value`` with the printf format ``form`` in the locale, minus, and math text."""
