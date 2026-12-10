@@ -6,9 +6,7 @@
 use crate::diagnostic::label_check;
 use crate::fonts::text_width;
 use crate::style::{BACKGROUND, FONT_FAMILY, MUTED_TEXT, TEXT};
-use crate::{
-    AxesOptions, Camera3d, FigureOptions, FigureText, Result, Series2d, SvgPlot, escape, invalid,
-};
+use crate::{AxesOptions, Camera3d, FigureOptions, FigureText, Result, Series2d, SvgPlot, invalid};
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
@@ -121,11 +119,19 @@ pub fn svg_grid_with_title(
         title_size,
     )?;
     let band = title_band(title_size) as usize;
-    let name = if title.is_empty() {
-        "Numerical figure grid".to_string()
-    } else {
-        escape(title)
-    };
+    // Without a title, the grid takes the names of its panels.
+    let name = crate::figure_name(title, || {
+        let parts: Vec<&str> = plots
+            .iter()
+            .filter_map(|p| crate::root_title(&p.svg))
+            .filter(|t| !t.is_empty())
+            .collect();
+        if parts.is_empty() {
+            "Numerical figure grid".into()
+        } else {
+            crate::unescape(&parts.join("; "))
+        }
+    });
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{name}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>"
     );
@@ -735,7 +741,7 @@ pub fn scatter_matrix_svg(
     let height = height as usize;
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">",
-        escape(&figure.title)
+        crate::figure_name(&figure.title, || "Scatter matrix of the samples".into())
     );
     if !figure.title.is_empty() {
         write!(
@@ -1236,7 +1242,9 @@ pub fn box_history_svg(
     let height = height as usize;
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">",
-        escape(&figure.title)
+        crate::figure_name(&figure.title, || {
+            "Box bounds of each variable over the rows".into()
+        })
     );
     if !figure.title.is_empty() {
         write!(
@@ -1312,7 +1320,8 @@ pub(crate) fn with_footer_note(figure: SvgPlot, note: &str, size: f64) -> Result
     }
     let height = height as u32;
     let mut svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
+        crate::root_title(text).unwrap_or_default()
     );
     nest(
         &mut svg,

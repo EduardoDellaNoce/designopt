@@ -11,8 +11,8 @@
 //! Matplotlib's `AutoLocator`, which DesignOptPy uses: the axis length in tick-label heights sets
 //! the number of bins, so ticks keep one spacing at one text size, and every tick is labeled.
 //! The labels of one axis share one decimal count, the fewest that write every tick exactly, so
-//! no label looks rounded beside another ("1.80" beside "1.75"); a whole number is exact as
-//! written and has no decimals ("0", "0.5", "1"). Very large or very small values share one
+//! no label looks rounded beside another ("1.80" beside "1.75") and every label of the axis has
+//! one form ("0.0", "0.5", "1.0", not "0", "0.5", "1"). Very large or very small values share one
 //! power-of-ten factor written at the end of the axis, instead of an exponent on every label.
 //!
 //! Logarithmic axes ([`AxisScale::Log`]) put labeled ticks at the decades `10^k` inside the
@@ -32,9 +32,7 @@ use crate::style::{
     LEGEND_HANDLE_LENGTH, LEGEND_ROW_GAP, MUTED_TEXT, MarkerShape, SPINE_PIXELS, TEXT, hex,
     is_light_color,
 };
-use crate::{
-    AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
-};
+use crate::{AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, invalid};
 use std::fmt::Write;
 
 // Text sizes come from `FigureOptions` through `FigureText`: tick labels and the root group take
@@ -1013,6 +1011,17 @@ impl Canvas {
         if key_factor.is_some() {
             top = top.max(legend_bottom + 4.0 + key_factor_baseline(text.axes) + text.axes);
         }
+        // A linear vertical axis with a factor writes it above the data area, on the line 4
+        // pixels above it, so the band holds one tick-label size more, and the factor keeps 4
+        // pixels below the legend. The tick count is chosen later; any count can give the factor.
+        let y_factor = decor.axes
+            && decor.vertical_axis
+            && decor.y_tick_labels
+            && y_scale == AxisScale::Linear
+            && (1..=9).any(|count| Ticks::new(y, count, false).factor.is_some());
+        if y_factor {
+            top = top.max(legend_bottom + 8.0 + text.axes);
+        }
         if let Some(band) = decor.top_band {
             top = top.max(band);
         }
@@ -1284,7 +1293,9 @@ impl Canvas {
             figure_height,
             figure.width,
             figure_height,
-            escape(&figure.title),
+            crate::figure_name(&figure.title, || {
+                format!("{} against {}", axes.y_label, axes.x_label)
+            }),
             text.axes,
         );
         if let Some(baseline) = title_y {
@@ -1702,7 +1713,7 @@ pub(crate) struct Ticks {
     pub(crate) factor: Option<String>,
     /// Unlabeled minor tick positions in scaled values, for logarithmic axes. Empty otherwise.
     pub(crate) minor: Vec<f64>,
-    /// Decimals of the labels that are not whole numbers, for linear ticks at multiples of a
+    /// Decimals of every label, for linear ticks at multiples of a
     /// step, in the units of the labels (after the factor). `None` for logarithmic and explicit
     /// ticks, and for the two-end fallback.
     pub(crate) decimals: Option<usize>,
@@ -1791,7 +1802,7 @@ impl Ticks {
     }
 
     /// Label tick values at multiples of `step` with the decimals of the step, which write every
-    /// multiple exactly; a whole number has none (see the module documentation). Values with
+    /// multiple exactly; whole numbers take the same decimals (see the module documentation). Values with
     /// magnitude from 10^-3 to below 10^5 are written plainly; others share one ×10^k factor
     /// shown at the axis end.
     fn labeled(axis: Axis, values: Vec<f64>, step: f64, integer: bool) -> Self {
@@ -1830,11 +1841,7 @@ impl Ticks {
         };
         let labels = values
             .iter()
-            .map(|&value| {
-                let scaled = value / scale;
-                let whole = (scaled - scaled.round()).abs() <= 1e-6 * scaled_step;
-                signed(scaled, if whole { 0 } else { decimals })
-            })
+            .map(|&value| signed(value / scale, decimals))
             .collect();
         Self {
             values,
@@ -2119,8 +2126,8 @@ pub(crate) fn number_form(value: f64, power: impl Fn(&str, &str) -> String) -> S
 /// the tick labels. On a key with a factor, the end is a mantissa of that factor, as the ticks
 /// are, so the key shows one factor: "1.80" beside the ticks "1.55" and "×10^−5". An end "1.8"
 /// beside the ticks "1.75" would look rounded; "1.80" does not. The padding applies only to a
-/// plain end that shows fewer decimals and is not a whole number, so an end such as 7.5 beside
-/// whole ticks stays "7.5".
+/// plain end that shows fewer decimals, so an end such as 7.5 beside whole ticks stays "7.5", and
+/// an end 2 beside the ticks "0.5" and "1.5" reads "2.0".
 fn key_end_number(value: f64, ticks: &Ticks) -> String {
     let scaled = scale_by_power_of_ten(value, -ticks.exponent);
     let text = number(scaled);
@@ -2130,8 +2137,7 @@ fn key_end_number(value: f64, ticks: &Ticks) -> String {
     let shown = text
         .split_once('.')
         .map_or(0, |(_, fraction)| fraction.len());
-    let whole = (scaled - scaled.round()).abs() <= 1e-9 * scaled.abs().max(1.0);
-    if text.contains('×') || shown >= decimals || whole {
+    if text.contains('×') || shown >= decimals {
         return text;
     }
     signed(scaled, decimals)
@@ -2341,20 +2347,41 @@ pub(crate) fn handle_width(size: f64) -> f64 {
 }
 
 /// Return the centers of the marker glyphs of a legend handle at `x`, centered on `middle`, for
-/// markers of `radius` pixels and entry text of `size` pixels.
+/// entry text of `size` pixels: one glyph at the middle of the handle.
 ///
-/// A key copies the radius of its plotted markers. A radius under 0.7 of the table marker radius
-/// of the legend size (0.225 legend sizes, the ratio of the full-width table) draws three glyphs
-/// along the handle, as the dense data show them, so the key of a small marker stays legible.
-pub(crate) fn handle_spots(x: f64, middle: f64, radius: f64, size: f64) -> Vec<(f64, f64)> {
-    let length = handle_width(size);
-    if radius < 0.7 * TABLE_KEY_RADIUS * size {
-        [1.0, 3.0, 5.0]
-            .map(|sixths| (x + length * sixths / 6.0, middle))
-            .to_vec()
-    } else {
-        vec![(x + length / 2.0, middle)]
+/// Every marker key shows one glyph, as one plotted marker is one item. A key with several glyphs
+/// would suggest a count or a line style that the data do not have.
+pub(crate) fn handle_spots(x: f64, middle: f64, _radius: f64, size: f64) -> Vec<(f64, f64)> {
+    vec![(x + handle_width(size) / 2.0, middle)]
+}
+
+/// Return the start offset and the drawn length of a dashed key line in a handle of `length`
+/// pixels, for an SVG dash pattern `dash` ("6 3" or "1.3,2.6").
+///
+/// The drawn line holds whole dash periods and ends on a dash, centered in the handle, so the key
+/// shows no short dash fragment that reads as another line style. A pattern without a positive
+/// period, or a period longer than the handle, keeps the full handle.
+pub(crate) fn dashed_key_span(length: f64, dash: &str) -> (f64, f64) {
+    let mut values: Vec<f64> = dash
+        .split([' ', ','])
+        .filter_map(|v| v.trim().parse().ok())
+        .collect();
+    // SVG repeats an odd list to make it even.
+    if values.len() % 2 == 1 {
+        values.extend(values.clone());
     }
+    let period: f64 = values.iter().sum();
+    let last_gap = values.last().copied().unwrap_or(0.0);
+    // With every value finite and nonnegative, the period is finite and at least zero.
+    if values.iter().any(|v| !v.is_finite() || *v < 0.0) || period <= 0.0 {
+        return (0.0, length);
+    }
+    let periods = ((length + last_gap) / period).floor();
+    if periods < 1.0 {
+        return (0.0, length);
+    }
+    let drawn = periods * period - last_gap;
+    ((length - drawn) / 2.0, drawn)
 }
 
 /// Radius of a legend marker without plotted markers to copy, in legend sizes: the marker of the
@@ -2460,9 +2487,11 @@ fn draw_handle(
             dash,
             marker,
         } => {
+            let (offset, drawn) = dash.map_or((0.0, length), |d| dashed_key_span(length, d));
             write!(
                 svg,
-                "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
+                "<path d=\"M{:.2},{middle:.2}h{drawn:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
+                x + offset,
                 hex(line_color(*color)),
                 dash.map(|d| format!(" stroke-dasharray=\"{d}\""))
                     .unwrap_or_default()
@@ -2491,12 +2520,16 @@ fn draw_handle(
             .unwrap();
         }
         Handle::Ramp { map, width, dash } => {
+            let third = length / 3.0;
+            let (offset, drawn) = dash
+                .as_ref()
+                .map_or((0.0, third), |d| dashed_key_span(third, d));
             for (i, fraction) in [0.1, 0.5, 0.9].into_iter().enumerate() {
                 write!(
                     svg,
                     "<path d=\"M{:.2},{middle:.2}h{:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
-                    x + length / 3.0 * i as f64,
-                    length / 3.0,
+                    x + third * i as f64 + offset,
+                    drawn,
                     hex(map.color(fraction)),
                     dash.as_ref()
                         .map(|d| format!(" stroke-dasharray=\"{d}\""))
@@ -2640,9 +2673,13 @@ fn draw_handle(
             } else {
                 line_color(*color)
             };
+            let (offset, drawn) = dash
+                .as_ref()
+                .map_or((0.0, length), |d| dashed_key_span(length, d));
             write!(
                 svg,
-                "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
+                "<path d=\"M{:.2},{middle:.2}h{drawn:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
+                x + offset,
                 hex(stroke),
                 dash.as_ref()
                     .map(|d| format!(" stroke-dasharray=\"{d}\""))

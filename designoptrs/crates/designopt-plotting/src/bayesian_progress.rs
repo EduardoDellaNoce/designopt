@@ -834,7 +834,7 @@ pub fn bayesian_frame_svg(
                 [x] => line.replace(
                     "dotted line: selected design",
                     &format!(
-                        "dotted line: selected design, x1 = {}",
+                        "dotted line: selected design, $x_{{1}}$ = {}",
                         crate::field::number_text(x)
                     ),
                 ),
@@ -966,7 +966,7 @@ fn stacked_figure(
     let height = (lower_top + lower.height + 4.0).round();
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">",
-        escape(title),
+        crate::figure_name(title, || "Bayesian optimization frame".into()),
         text.axes,
     );
     crate::panels::nest(
@@ -993,7 +993,7 @@ fn stacked_figure(
             svg,
             "<text x=\"{left:.2}\" y=\"{:.2}\" font-size=\"{note_size}\">{}</text>",
             upper.height + 4.0 + (note_size + 4.0) * ((first_title_line + i) as f64 + 0.8),
-            escape(line)
+            crate::label_markup(line, crate::TextInterpreter::Tex)
         )
         .unwrap();
     }
