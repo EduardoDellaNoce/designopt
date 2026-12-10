@@ -919,7 +919,7 @@ def _stage_figure(
     *,
     coordinates: tuple[int, int],
     limits: tuple[float, float],
-    legend_title: str,
+    note: str,
 ) -> Figure:
     """Draw a grid of stage panels with one legend of the sample classes above it.
 
@@ -931,8 +931,8 @@ def _stage_figure(
         Zero-based full-design columns shown on every panel.
     limits : tuple of float
         Axis limits of every panel.
-    legend_title : str
-        Title of the legend; it states the label rule.
+    note : str
+        Note lines below the panels; they state the label rule.
 
     Returns
     -------
@@ -942,14 +942,16 @@ def _stage_figure(
     Notes
     -----
     The function draws inside ``matplotlib.pyplot.rc_context(figure_style())``. The legend
-    holds one "candidate region" key and the two sample classes. The panel title names the
-    stage of each region: fitted, grown, trimmed, or updated. A figure that fails to draw is
-    closed before the error propagates.
+    holds one "candidate region" key and the two sample classes. The note is the shared figure
+    footer of :func:`~designoptpy.core.plotting.figures.set_omission_note`. The panel title
+    names the stage of each region: fitted, grown, trimmed, or updated. A figure that fails to
+    draw is closed before the error propagates.
     """
     import matplotlib.pyplot as plt
     from matplotlib.colors import to_hex, to_rgba
     from matplotlib.patches import Patch
 
+    from designoptpy.core.plotting.figures import set_omission_note
     from designoptpy.core.plotting.style import (
         ITEM_COLORS,
         darker_color,
@@ -958,9 +960,9 @@ def _stage_figure(
     )
 
     with plt.rc_context(figure_style()):
-        figure = plt.figure(
-            figsize=nearest_shape_size(3 * _PANEL_SIZE, len(rows) * _PANEL_SIZE + 0.9)
-        )
+        # The legend row and each note line take about 0.25 inch above and below the panels.
+        height = len(rows) * _PANEL_SIZE + 0.65 + 0.25 * (note.count("\n") + 1)
+        figure = plt.figure(figsize=nearest_shape_size(3 * _PANEL_SIZE, height))
         try:
             # Every panel spans the same limits, so the panels share their axes and only the
             # outer panels carry tick labels and axis labels.
@@ -992,9 +994,9 @@ def _stage_figure(
                 list(handles),
                 loc="outside upper center",
                 ncols=3,
-                title=legend_title,
                 markerscale=2.0,
             )
+            set_omission_note(figure, (), footer=note)
             # A title wider than its panel would run past the figure edge in the right column,
             # so it breaks into two lines at the space nearest its middle.
             figure.draw_without_rendering()
@@ -1050,36 +1052,39 @@ def draw_growth(lessons: Sequence[GrowthLesson]) -> Figure:
         )
         for item in lessons
     ]
-    # Every panel of a row shows the same samples again; the legend title says so once.
+    # Every panel of a row shows the same samples again; the note says so once.
     shared = all(np.array_equal(item.samples, lessons[0].samples) for item in lessons)
-    legend_title = (
+    note = (
         "acceptable: distance from (0.5, 0.5) in [0.2, 0.4]; the same "
         f"{len(lessons[0].samples)} samples in {'every panel' if shared else 'each row'}"
     )
     rates = {item.growth_rate for item in lessons}
     if len(rates) == 1:
-        legend_title += "\n" + _growth_note(rates.pop(), 1.0)
-    return _stage_figure(rows, coordinates=(0, 1), limits=(0.0, 1.0), legend_title=legend_title)
+        note += "\n" + _growth_note(rates.pop(), 0.0, 1.0)
+    return _stage_figure(rows, coordinates=(0, 1), limits=(0.0, 1.0), note=note)
 
 
-def _growth_note(rate: float, width: float) -> str:
-    """Return the legend line that states the growth distance of a growth rate.
+def _growth_note(rate: float, lower: float, upper: float) -> str:
+    """Return the note line that states the growth distance of a growth rate.
 
     Parameters
     ----------
     rate : float
         Nonnegative growth rate, a fraction of the design-space width.
-    width : float
-        Positive design-space width of the drawn coordinates.
+    lower, upper : float
+        Design-space bounds of the drawn coordinates, with ``lower < upper``. The axes can show
+        less than the design space, so the line states the bounds.
 
     Returns
     -------
     str
-        The rate as a percentage of the width and the distance in axis units. The panel titles
-        give the distance alone, so a reader can read it against the axes.
+        The distance in axis units, then the rate as a percentage of the width. The panel
+        titles give the distance alone, so a reader can read it against the axes.
     """
+    width = upper - lower
     return (
-        f"grown by: {100.0 * rate:g}% of the design-space width of {width:g}, or {rate * width:g}"
+        f"grown by {rate * width:g}: {100.0 * rate:g} % of the design-space width,"
+        f" from ${lower:g}$ to ${upper:g}$"
     )
 
 
@@ -1126,7 +1131,7 @@ def draw_update(lessons: Sequence[UpdateLesson]) -> Figure:
         rows,
         coordinates=(0, 1),
         limits=(0.0, 1.0),
-        legend_title=(
+        note=(
             "acceptable: distance from (0.5, 0.5) in [0.15, 0.3] (first batch), "
             "[0.15, 0.25] (second batch)"
         ),
@@ -1184,9 +1189,13 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
         rows,
         coordinates=(first, second),
         limits=(-4.0, 4.0),
-        legend_title=(
+        note=(
             "acceptable: distance of $(x_1, x_2, x_3)$ from the origin at most "
-            f"{lesson.acceptance_radius:g}\n{_growth_note(lesson.growth_rate, width)}"
+            f"{lesson.acceptance_radius:g}\n"
+            f"{_growth_note(lesson.growth_rate, float(bounds.lower[0]), float(bounds.upper[0]))}\n"
+            "The markers classify full designs. The product region holds a design only when"
+            " every component region holds it,\nso component 2 ($x_2$) excludes a not acceptable"
+            " sample inside this region."
         ),
     )
 

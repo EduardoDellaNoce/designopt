@@ -42,6 +42,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - A dense X-Ray single-projection export (more than 1,500 marks) lists the share of each class
   inside the box in its key, as DesignOptRs does, and its note says so. The note pointed to the
   Class shares display of the window.
+- The candidate-region stage figures write their notes below the panels in the note style
+  (were the legend title). The growth note states the design-space bounds ("grown by 0.12: 1 %
+  of the design-space width, from -6 to 6"), and the trim-grow-trim figure explains why a not
+  acceptable sample can lie inside the drawn component region.
 - The candidate-region stage figures (`candidate_region_growth_and_update.py`) break a panel
   title wider than its panel into two lines. The right-column title "planar-trimming: updated
   with the second batch" ran past the figure edge.
