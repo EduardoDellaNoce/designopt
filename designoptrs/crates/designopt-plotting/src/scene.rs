@@ -894,6 +894,9 @@ pub(crate) struct SceneRenderExtras {
     pub(crate) legend: Vec<LegendEntry>,
     /// Optional color key beside the scene. Default: none.
     pub(crate) colorbar: Option<Colorbar>,
+    /// Color key whose room the scene keeps beside it without drawing it, when `colorbar` is
+    /// `None` (see [`crate::frame::Decor::colorbar_room`]). Default: none.
+    pub(crate) colorbar_room: Option<Colorbar>,
     /// Escaped note below the title, after the axis-scaling note of a normalized camera. Default:
     /// empty, which adds nothing.
     pub(crate) extra_note: String,
@@ -974,6 +977,7 @@ impl Default for SceneRenderExtras {
         Self {
             legend: Vec::new(),
             colorbar: None,
+            colorbar_room: None,
             extra_note: String::new(),
             camera_note: true,
             count_note: None,
@@ -1006,6 +1010,7 @@ pub(crate) fn render_scene(
     let SceneRenderExtras {
         legend,
         colorbar,
+        colorbar_room,
         extra_note,
         camera_note,
         count_note,
@@ -1376,6 +1381,7 @@ pub(crate) fn render_scene(
     let decor = Decor {
         legend,
         colorbar,
+        colorbar_room,
         legend_marker,
         equal_aspect: true,
         axes: false,
@@ -1512,7 +1518,7 @@ pub(crate) fn render_scene(
         // layouts the last one stays. Explicit limits and the shared scale of a turn frame keep
         // the first layout.
         if !turn_frame && axes.x_limits.is_none() && axes.y_limits.is_none() {
-            let key = decor.colorbar.is_some();
+            let key = decor.colorbar.is_some() || decor.colorbar_room.is_some();
             // The data height of the first layout. A new layout keeps it, so the data area and
             // the color key keep the size that they have without the new layout.
             let first_height = canvas.height;
@@ -2374,7 +2380,9 @@ fn draw_box_axes(
     let mut tick_boxes: Vec<[f64; 4]> = Vec::new();
     let mut name_boxes: Vec<(usize, [f64; 4])> = Vec::new();
     // The end ticks and zero of every axis come first, so each labeled axis keeps at least two
-    // labels and its zero, also at a box corner that two labeled edges share. A kept label that
+    // labels and its zero, also at a box corner that two labeled edges share. The labels of a
+    // steep edge (a column, as the z labels) are placed before those of a flat edge, so a corner
+    // label of a flat edge gives way and the column stays aligned. A kept label that
     // touches a placed one moves outward along its own direction until it is clear, at most 40
     // pixels; one that is still not clear stays at its first place. The other labels follow and
     // are left out where they touch a placed label.
@@ -2385,8 +2393,15 @@ fn draw_box_axes(
         text: label.text.clone(),
         ..*label
     };
-    let (kept, others): (Vec<TickLabel>, Vec<TickLabel>) =
+    let (mut kept, others): (Vec<TickLabel>, Vec<TickLabel>) =
         candidates.into_iter().partition(|label| label.kept);
+    let flat = |label: &TickLabel| {
+        chosen_edges
+            .iter()
+            .find(|c| c.axis == label.axis)
+            .is_none_or(|c| c.horizontal)
+    };
+    kept.sort_by_key(flat);
     let mut drawn: Vec<TickLabel> = Vec::new();
     for label in kept {
         let shift = (0..=20)

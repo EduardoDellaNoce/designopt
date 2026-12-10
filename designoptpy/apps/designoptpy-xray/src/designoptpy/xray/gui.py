@@ -297,6 +297,11 @@ _DENSE_SAMPLES = 1500
 # Line widths, in points, of the solution box at the last plot update and of the current box. The
 # solid box is wider, so it stays visible on both sides of the dashed box when the two match.
 _SAMPLE_BOX_WIDTH = 1.9
+# Over the samples, the box of the shown samples is two lines: the full stroke below every sample
+# class and a centerline of this width, in points, above them. A mark on the outline then keeps
+# its shape, and the outline stays continuous where the marks are dense.
+_BOX_CENTER_WIDTH = 0.6
+_BOX_UNDER_ZORDER = 0.9
 _CURRENT_BOX_WIDTH = 1.6
 # Line width, in points, of a moved side of the current box: a side whose bound differs from the
 # box of the shown samples. It crosses the samples alone, so it is wider than a resting side.
@@ -4848,15 +4853,22 @@ class XRayController:
                         ),
                     )
                 _interleave_layers(axes, artist, layers)
-        cast(Any, axes).plot(
+        outline = (
             [box.lower[x], box.upper[x], box.upper[x], box.lower[x], box.lower[x]],
             [box.lower[y], box.lower[y], box.upper[y], box.upper[y], box.lower[y]],
-            **{
-                "color": "black",
-                "linewidth": _SAMPLE_BOX_WIDTH,
-                **dict(self.domain.plot_options_box),
-            },
         )
+        box_style = {
+            "color": "black",
+            "linewidth": _SAMPLE_BOX_WIDTH,
+            **dict(self.domain.plot_options_box),
+        }
+        if shares:
+            cast(Any, axes).plot(*outline, **box_style)
+        else:
+            # The full stroke lies below the samples, so a mark on the outline keeps its shape.
+            # A thin centerline above the samples keeps the outline continuous in dense regions.
+            cast(Any, axes).plot(*outline, **{"zorder": _BOX_UNDER_ZORDER, **box_style})
+            cast(Any, axes).plot(*outline, **{**box_style, "linewidth": _BOX_CENTER_WIDTH})
         inside, accepted, physical = _box_counts(projection)
         noun = "point" if self._stored_source else "sample"
         title = (
@@ -5692,8 +5704,8 @@ class XRayController:
             )
             box = "solution box" if self._single_box else "solid box"
             note += (
-                f" The {shown:,} {noun}s overlap at this density; the key lists the share of each"
-                f" class inside the {box}."
+                f" The {shown:,} {noun}s overlap at this density; the legend lists the share of"
+                f" each class inside the {box}."
             )
         elif not cells and any(
             len(
@@ -7824,11 +7836,12 @@ def _lift_at_outline(
 
     Notes
     -----
-    The box outline lies above the samples, so it stays visible in dense regions. A failure just
-    outside it would then look cut by the outline, as if it lay on the box. Above the outline it
-    keeps its shape, and its center shows that it lies outside. The caller lifts only the
-    failures of a box without failures, so no lifted mark can hide a failure inside the box. A
-    class with a property per sample stays in one piece, as in :func:`_lift_inside_box`.
+    The centerline of the box outline lies above the samples, so it stays visible in dense
+    regions. A failure just outside it would then look cut by the outline, as if it lay on the
+    box. Above the outline it keeps its shape, and its center shows that it lies outside. The
+    caller lifts only the failures of a box without failures, so no lifted mark can hide a
+    failure inside the box. A class with a property per sample stays in one piece, as in
+    :func:`_lift_inside_box`.
     """
     offsets = np.asarray(collection.get_offsets())
     if not len(offsets) or collection.get_array() is not None:

@@ -72,14 +72,16 @@ def test_marker_size_keys_reach_the_box_outline_and_sample_markers() -> None:
         # Normal, because Auto scales the markers of a sparse projection.
         controller.window.marker_size_box.setCurrentText("Normal")
         axes = controller.axes[(0, 1)]
-        # The solid outline is the box of the shown samples; the dashed one is the current box.
+        # The solid outlines (full stroke and centerline) are the box of the shown samples; the
+        # dashed one is the current box.
         outlines = [
             line
             for line in axes.get_lines()
             if len(line.get_xdata()) == 5 and line.get_linestyle() == "-"
         ]
-        assert len(outlines) == 1
-        assert outlines[0].get_markersize() == pytest.approx(4)
+        assert outlines
+        for outline in outlines:
+            assert outline.get_markersize() == pytest.approx(4)
         sizes = [item.get_sizes() for item in axes.collections if len(item.get_offsets())]
         assert sizes
         for size in sizes:
@@ -88,8 +90,8 @@ def test_marker_size_keys_reach_the_box_outline_and_sample_markers() -> None:
         controller.close()
 
 
-def test_box_outlines_lie_above_every_sample_of_a_dense_projection() -> None:
-    """Both solution-box outlines lie above every sample layer of a dense projection."""
+def test_box_outlines_cross_every_sample_of_a_dense_projection() -> None:
+    """A line of each solution-box outline lies above every sample layer of a dense projection."""
     domain = zero_measure_domain()
     # A dense projection draws its sample classes in interleaved layers; 2,000 samples give
     # the largest number of layers.
@@ -103,9 +105,11 @@ def test_box_outlines_lie_above_every_sample_of_a_dense_projection() -> None:
         assert {line.get_linestyle() for line in outlines} == {"-", "--"}
         samples = [item for item in axes.collections if len(item.get_offsets())]
         assert sum(len(item.get_offsets()) for item in samples) == 2_000
-        assert max(item.get_zorder() for item in samples) < min(
-            line.get_zorder() for line in outlines
-        )
+        top = max(item.get_zorder() for item in samples)
+        for style in ("-", "--"):
+            assert (
+                max(line.get_zorder() for line in outlines if line.get_linestyle() == style) > top
+            )
     finally:
         controller.close()
 

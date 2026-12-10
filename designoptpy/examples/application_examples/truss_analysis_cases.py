@@ -344,7 +344,16 @@ def run(
                         handles, labels = _draw_case(panels, case, deformation_scale)
                         key = figure.add_subplot(grid[1, 1])
                         key.set_axis_off()
-                        key.legend(handles, labels, loc="center")
+                        # Rows of two, so each pair (undeformed and deformed, tension and
+                        # compression) reads as one row, as in DesignOptRs. Matplotlib fills a
+                        # legend column by column, so the row order is transposed.
+                        order = [*range(0, len(handles), 2), *range(1, len(handles), 2)]
+                        key.legend(
+                            [handles[index] for index in order],
+                            [labels[index] for index in order],
+                            loc="center",
+                            ncols=2,
+                        )
                         figure.suptitle(case.title)
                         if archive is not None:
                             assert archive.path is not None

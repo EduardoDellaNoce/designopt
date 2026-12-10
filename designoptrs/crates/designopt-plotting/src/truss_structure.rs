@@ -17,7 +17,8 @@ use crate::style::{
 use crate::{
     AxesOptions, Axis, Camera3d, CandidateSliceData, Canvas, Decor, FigureOptions, Label3d, Line3d,
     LineLayer, LinePattern, Point3d, PointRole, Result, Scene3d, SceneLegendEntry, SceneMarker,
-    SceneSymbol, SvgPlot, Triangle3d, TrussLineStyle, TrussTextStyle, escape, invalid,
+    SceneSymbol, SvgPlot, Triangle3d, TrussLineStyle, TrussTextStyle, escape, frame::Colorbar,
+    invalid,
 };
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3, Axis as ArrayAxis};
 use std::fmt::Write;
@@ -26,16 +27,18 @@ use std::fmt::Write;
 /// off, so dense trusses stay legible (short dots of many bars break up into speckle).
 const DENSE_MEMBER_COUNT: usize = 60;
 /// Width factor of the undeformed reference layer: three quarters of the area-scaled widths, so
-/// the dots stay visible next to the deformed bars.
-const REFERENCE_WIDTH_FACTOR: f64 = 0.75;
+/// the dots stay visible next to the deformed bars. The other truss figures use the same factor.
+pub(crate) const REFERENCE_WIDTH_FACTOR: f64 = 0.75;
 /// Default width, in pixels, of the largest area of the initial truss (2 points at 1.4 pixels per
 /// point): thinner than the optimized and sampled trusses (3 points), so line width tells the
 /// initial truss apart also when the colors look alike (grayscale, color vision deficiency).
 const INITIAL_MAXIMUM_LINEWIDTH: f64 = 2.8;
-/// Node-marker radius, in pixels, of the displayed (result) layer of a truss.
-const RESULT_MARKER_RADIUS: f64 = 2.8;
-/// Node-marker radius, in pixels, of the undeformed reference layer.
-const REFERENCE_MARKER_RADIUS: f64 = 2.0;
+/// Node-marker radius, in pixels, of the displayed (result) layer of a truss: a 5-point disc, so
+/// a node stands out on a 3-point bar like the DesignOptPy marker (4 points plus a 1-point edge).
+const RESULT_MARKER_RADIUS: f64 = 3.5;
+/// Node-marker radius, in pixels, of the undeformed reference layer: 0.7 of the result radius,
+/// the factor of DesignOptPy.
+const REFERENCE_MARKER_RADIUS: f64 = 2.5;
 /// Share of the largest coordinate span added on each side of the automatic 2D ranges. The same
 /// length in both directions keeps thick bars at the outer nodes clear of the frame.
 const FRAME_MARGIN_FRACTION: f64 = 0.03;
@@ -218,7 +221,7 @@ pub struct TrussDeformationOptions {
     /// Text style of the member numbers of this truss, in 2D and in 3D. Used and checked only with
     /// `show_bar_numbers`. Default: [`TrussTextStyle::default()`].
     pub bar_number_options: TrussTextStyle,
-    /// Draw node markers in the layer color: radius 2.8 pixels on the displayed layer and 2.0
+    /// Draw node markers in the layer color: radius 3.5 pixels on the displayed layer and 2.5
     /// pixels on the reference. A truss with more than 60 members gets no markers. Default:
     /// `true`.
     pub node_markers: bool,
@@ -316,6 +319,12 @@ pub struct TrussStructureOptions {
     /// Use it for a figure that stands alone; a panel of a figure grid keeps its size. Not used
     /// in 3D. Default: `false`.
     pub fit_height: bool,
+    /// Response range `(low, high)` and label of a color key whose room a 3D scene keeps right of
+    /// the truss without drawing the key: the key of a
+    /// [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) panel with these response extremes.
+    /// A figure grid sets it on its structure panel, so the scenes of the grid take one offset in
+    /// their cells. Not used on 2D axes. Default: `None`.
+    pub key_room: Option<((f64, f64), String)>,
 }
 
 impl Default for TrussStructureOptions {
@@ -344,6 +353,7 @@ impl Default for TrussStructureOptions {
             camera: None,
             scene_limits: None,
             fit_height: false,
+            key_room: None,
         }
     }
 }
@@ -2105,6 +2115,17 @@ fn draw_spatial(
         axes,
         SceneRenderExtras {
             legend,
+            colorbar_room: style.key_room.as_ref().map(|((low, high), label)| {
+                let (axis, map) = crate::frame::scalar_key([*low, *high].into_iter(), None);
+                Colorbar {
+                    axis,
+                    label: figure.text().markup(label),
+                    map,
+                    integer: false,
+                    data: None,
+                    bands: None,
+                }
+            }),
             // A structure figure omits nothing, so it writes no count note.
             count_note: Some(String::new()),
             supports,

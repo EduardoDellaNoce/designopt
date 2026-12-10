@@ -312,6 +312,10 @@ const DENSITY_FLOOR: f64 = 0.45;
 /// the box outline: about one marker radius in a projection figure.
 const OUTLINE_MARGIN: f64 = 0.03;
 
+/// Width, in points, of the solution-box centerline above the marks. The full stroke of the box
+/// lies below the marks.
+const BOX_CENTERLINE: f64 = 0.6;
+
 /// Return `text` with no-break spaces that keep a value range together: after a number (before its
 /// unit or `to`) and after a `to` that precedes a number. A wrapped legend line then breaks before
 /// a range such as `0 to 320 m/s^2`, not inside it. Input: one legend text. Output: the same text
@@ -369,14 +373,15 @@ pub(crate) fn matplotlib_area_factor(shape: MarkerShape) -> f64 {
 /// triangle, repeated), model-rejected rows (plus signs), and valid rows (green dots). The rings
 /// are drawn first, then the valid dots, then the requirement and rejection marks, so a bad
 /// sample is never hidden under a good one, for example inside the solution box. Dashed guides
-/// extend the solution-box bounds across the plot, and the solution box is drawn on top. When no
-/// failure lies inside the box, the failure marks outside it within 3 % of the axis span are drawn
-/// again above the outline, so they keep their shape. The
-/// layers are separate diagnostics, not the acceptance set of a requirement space. Physical
-/// feasibility and performance are labeled independently, so a physically infeasible row that
-/// also violates a requirement shows both marks. A rejected row has an unavailable model response
-/// (a positive-infinity deficit), which is not a finite requirement violation, so it draws no
-/// requirement mark. Default markers shrink above 400 rows (density factor
+/// extend the solution-box bounds across the plot below the marks. The solution box is a full
+/// stroke below the marks, so a mark on the outline keeps its shape, and a 0.6-point centerline
+/// above them, so the outline stays continuous over dense marks. When no failure lies inside the
+/// box, the failure marks outside it within 3 % of the axis span are drawn again above the
+/// centerline, so they keep their shape. The layers are separate diagnostics, not the acceptance
+/// set of a requirement space. Physical feasibility and performance are labeled independently, so
+/// a physically infeasible row that also violates a requirement shows both marks. A rejected row
+/// has an unavailable model response (a positive-infinity deficit), which is not a finite
+/// requirement violation, so it draws no requirement mark. Default markers shrink above 400 rows (density factor
 /// `max(0.45, min(1, 400 / n))`), so a dense projection stays readable; the legend keys keep the
 /// area without this factor. Default markers have the
 /// size of the DesignOptPy marks. The dashed interval guides lie below the marks.
@@ -479,9 +484,16 @@ pub fn projection_svg(
             | Key::Patch { text: entry, .. }
             | Key::Header { text: entry } = key
             {
-                // The count stays on the line of the word before it, and a value range stays
-                // in one piece.
-                let joined = match entry.rfind(" (") {
+                // The count, such as "(566)", or the share, such as ": 17 %", stays on the line
+                // of the word before it, so a value never stands alone on a line, and a value
+                // range stays in one piece.
+                let value = entry.rfind(" (").or_else(|| {
+                    entry
+                        .rfind(": ")
+                        .filter(|&at| entry[at + 2..].starts_with(|c: char| c.is_ascii_digit()))
+                        .map(|at| at + 1)
+                });
+                let joined = match value {
                     Some(at) => format!("{}\u{a0}{}", &entry[..at], &entry[at + 1..]),
                     None => entry.clone(),
                 };
@@ -839,8 +851,9 @@ fn share_text(part: usize, whole: usize) -> String {
 /// Return the notes of a figure `width` pixels wide with their line breaks chosen: each note keeps
 /// the line count of a greedy wrap at the note width of the frame, but takes the narrowest width
 /// with that count, so its lines have about one length and the last line is not a single word.
-/// A one-letter word or "the" stays on the line of the word after it. A note with its own line
-/// breaks keeps them.
+/// A one-letter word or "the" stays on the line of the word after it, and a no-break space (U+00A0)
+/// of the caller keeps its two words on one line; the drawn note has a plain space there. A note
+/// with its own line breaks keeps them.
 fn balanced_notes(notes: &[String], width: f64, text: &crate::FigureText) -> Vec<String> {
     // The frame wraps notes at this width; see `sso_frame::render`.
     let limit = width - 16.0;
@@ -848,7 +861,7 @@ fn balanced_notes(notes: &[String], width: f64, text: &crate::FigureText) -> Vec
         .iter()
         .map(|note| {
             if note.contains('\n') {
-                return note.clone();
+                return note.replace('\u{a0}', " ");
             }
             let glued = note
                 .split(' ')
@@ -863,7 +876,7 @@ fn balanced_notes(notes: &[String], width: f64, text: &crate::FigureText) -> Vec
             let glued = glued.trim_end().replace("\u{a0} ", " ");
             let count = wrap(&glued, limit, text.legend).len();
             if count < 2 {
-                return note.clone();
+                return note.replace('\u{a0}', " ");
             }
             // The narrowest width with the same line count, to half a pixel.
             let (mut low, mut high) = (limit / count as f64, limit);
@@ -1165,8 +1178,14 @@ fn projection_panel(
     if style.engineering_ticks {
         // About one tick per 70 horizontal or 45 vertical pixels of the data area, as the
         // automatic rule of the frame; the labels then take the prefixes of the X-Ray sliders.
-        let x_count = ((f64::from(figure.width) - 100.0) / 70.0).clamp(2.0, 10.0) as usize;
-        let y_count = ((f64::from(figure.height) - 200.0) / 45.0).clamp(3.0, 8.0) as usize;
+        let mut x_count = ((f64::from(figure.width) - 100.0) / 70.0).clamp(2.0, 10.0) as usize;
+        let mut y_count = ((f64::from(figure.height) - 200.0) / 45.0).clamp(3.0, 8.0) as usize;
+        if panel.square {
+            // Both axes of a square panel have one length, so they take one count, and equal
+            // ranges get one tick step.
+            x_count = x_count.min(y_count);
+            y_count = x_count;
+        }
         for (axis, count, lower, upper) in [
             (
                 &mut panel.x,
@@ -1360,7 +1379,6 @@ fn projection_panel(
             });
         }
     }
-    panel.marks.extend(marks);
     if style.plot_solution_box {
         let line = &style.box_options;
         let default_style = *line == LineOptions::default();
@@ -1383,32 +1401,29 @@ fn projection_panel(
             [data.box_upper[0], data.box_upper[1]],
             [data.box_lower[0], data.box_upper[1]],
         ];
-        if default_style {
-            // A white under-stroke keeps the box apart from dense samples.
-            panel.marks.push(Mark::Polygon {
-                points: corners.clone(),
-                fill: Fill {
-                    color: None,
-                    opacity: 0.0,
-                    hatch: None,
-                    hatch_color: color,
-                    edge: Some(Stroke::exact([0xFF; 3], 3.6 * PIXELS_PER_POINT)),
-                },
-            });
-        }
-        let stroke = Stroke::solid(color, width)
-            .dashed(&dash)
-            .faded(line.opacity.unwrap_or(1.0));
-        let outline = Fill {
+        let outline_of = |width: f64| Fill {
             color: None,
             opacity: 0.0,
             hatch: None,
             hatch_color: color,
-            edge: Some(stroke),
+            edge: Some(
+                Stroke::solid(color, width)
+                    .dashed(&dash)
+                    .faded(line.opacity.unwrap_or(1.0)),
+            ),
         };
+        let outline = outline_of(width);
+        // The full stroke lies below the marks, so a mark on the outline keeps its shape. A thin
+        // centerline above the marks keeps the outline continuous where the marks are dense.
+        panel.marks.push(Mark::Polygon {
+            points: corners.clone(),
+            fill: outline.clone(),
+        });
+        panel.marks.extend(marks);
+        panel.marks.push(Mark::Raise);
         panel.marks.push(Mark::Polygon {
             points: corners,
-            fill: outline.clone(),
+            fill: outline_of(width.min(BOX_CENTERLINE * PIXELS_PER_POINT)),
         });
         panel.marks.extend(outline_marks);
         // The legend rule of the layers: an empty label names nothing, so it gets no key.
@@ -1419,6 +1434,8 @@ fn projection_panel(
                 fill: outline,
             });
         }
+    } else {
+        panel.marks.extend(marks);
     }
     if let Some(color) = style.outside_color
         && outside_drawn

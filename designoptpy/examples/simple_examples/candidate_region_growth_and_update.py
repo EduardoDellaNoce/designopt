@@ -839,8 +839,17 @@ def _print_growth_update(lesson: GrowthUpdateLesson) -> None:
     )
 
 
-type _Stage = tuple[FloatArray, BoolArray, CandidateRegion | None, str]
-"""One stage panel: samples, their labels, the region (None for samples only), and a title."""
+_CLASS_ORDER = (
+    "acceptable sample",
+    "not acceptable sample",
+    "not acceptable, inside the drawn region,\nexcluded by another component",
+    "not acceptable, inside every component region",
+)
+"""Legend labels of the sample classes of a stage panel, in legend order."""
+
+type _Stage = tuple[FloatArray, BoolArray, CandidateRegion | None, str, BoolArray | None]
+"""One stage panel: samples, their labels, the region (None for samples only), a title, and
+which samples the regions of the other components hold (None when no other component exists)."""
 
 
 def _draw_stage(
@@ -852,6 +861,7 @@ def _draw_stage(
     coordinates: tuple[int, int],
     limits: tuple[float, float],
     title: str,
+    held_by_others: BoolArray | None = None,
 ) -> None:
     """Draw one stage: a region with its labeled samples, or the samples alone.
 
@@ -871,20 +881,35 @@ def _draw_stage(
         Lower and upper limit of both axes.
     title : str
         Panel title; it names the region.
+    held_by_others : BoolArray or None, default=None
+        Labels of shape ``(n,)``: true when the regions of every other component hold the
+        sample. None when the drawn region is the only component.
 
     Notes
     -----
     The region is drawn with the default style of
     :func:`~designoptpy.sso.plotting.plot_region`, a blue fill with a darker outline, from a
     grid of 251 nodes per axis of the region's envelope. Acceptable samples are green circles,
-    not acceptable samples red crosses. An empty class draws nothing and gets no legend entry.
+    not acceptable samples red crosses. With other components, a not acceptable sample inside
+    the drawn region is an open triangle when another component excludes it and a square when
+    every component region holds it, as in the component evolution figures. The samples lie
+    above the outline. An empty class draws nothing and gets no legend entry.
     """
-    from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR
+    from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, darker_color
     from designoptpy.sso.plotting import plot_region
 
     if region is not None:
         plot_region(axes, region, step_size=_STAGE_STEP)
     shown = samples[:, list(coordinates)]
+    bad = ~labels
+    excluded = np.zeros_like(labels)
+    held = np.zeros_like(labels)
+    if region is not None and held_by_others is not None:
+        inside = bad & _inside(region, shown)
+        excluded = inside & ~held_by_others
+        held = inside & held_by_others
+    # The samples lie above the region outline (zorder 3), so the outline cannot hide a mark.
+    crosses = bad & ~excluded & ~held
     if np.any(labels):
         axes.scatter(
             shown[labels, 0],
@@ -893,17 +918,43 @@ def _draw_stage(
             s=8,
             linewidths=0.0,
             color=GOOD_COLOR,
+            zorder=3,
             label="acceptable sample",
         )
-    if np.any(~labels):
+    if np.any(crosses):
         axes.scatter(
-            shown[~labels, 0],
-            shown[~labels, 1],
+            shown[crosses, 0],
+            shown[crosses, 1],
             marker="x",
             s=8,
             linewidths=0.9,
             color=BAD_COLOR,
+            zorder=3,
             label="not acceptable sample",
+        )
+    if np.any(excluded):
+        axes.scatter(
+            shown[excluded, 0],
+            shown[excluded, 1],
+            marker="^",
+            s=13,
+            linewidths=0.9,
+            facecolors="none",
+            edgecolors=BAD_COLOR,
+            zorder=3,
+            label="not acceptable, inside the drawn region,\nexcluded by another component",
+        )
+    if np.any(held):
+        axes.scatter(
+            shown[held, 0],
+            shown[held, 1],
+            marker="s",
+            s=13,
+            linewidths=0.8,
+            color=BAD_COLOR,
+            edgecolors=[darker_color(BAD_COLOR)],
+            zorder=3,
+            label="not acceptable, inside every component region",
         )
     axes.set_aspect("equal")
     axes.set_xlim(*limits)
@@ -942,10 +993,10 @@ def _stage_figure(
     Notes
     -----
     The function draws inside ``matplotlib.pyplot.rc_context(figure_style())``. The legend
-    holds one "candidate region" key and the two sample classes. The note is the shared figure
-    footer of :func:`~designoptpy.core.plotting.figures.set_omission_note`. The panel title
-    names the stage of each region: fitted, grown, trimmed, or updated. A figure that fails to
-    draw is closed before the error propagates.
+    holds one "candidate region" key and the sample classes that the panels draw. The note is
+    the shared figure footer of :func:`~designoptpy.core.plotting.figures.set_omission_note`.
+    The panel title names the stage of each region: fitted, grown, trimmed, or updated. A
+    figure that fails to draw is closed before the error propagates.
     """
     import matplotlib.pyplot as plt
     from matplotlib.colors import to_hex, to_rgba
@@ -975,7 +1026,9 @@ def _stage_figure(
                 )
             }
             for row_axes, stages in zip(panels, rows, strict=True):
-                for axes, (samples, labels, region, title) in zip(row_axes, stages, strict=True):
+                for axes, (samples, labels, region, title, held) in zip(
+                    row_axes, stages, strict=True
+                ):
                     _draw_stage(
                         axes,
                         samples,
@@ -984,23 +1037,45 @@ def _stage_figure(
                         coordinates=coordinates,
                         limits=limits,
                         title=title,
+                        held_by_others=held,
                     )
                     axes.label_outer()
                     for handle, label in zip(*axes.get_legend_handles_labels(), strict=True):
-                        if label in ("acceptable sample", "not acceptable sample"):
-                            handles.setdefault(label, handle)
+                        handles.setdefault(label, handle)
+            # The sample classes follow the drawing order of _draw_stage, whichever panel
+            # shows a class first.
+            order = [key for key in _CLASS_ORDER if key in handles]
+            handles = {"candidate region": handles["candidate region"]} | {
+                key: handles[key] for key in order
+            }
             figure.legend(
                 list(handles.values()),
                 list(handles),
                 loc="outside upper center",
-                ncols=3,
+                # One row up to four keys; five keys take two rows.
+                ncols=len(handles) if len(handles) <= 4 else 3,
                 markerscale=2.0,
             )
             set_omission_note(figure, (), footer=note)
+
+            def fit_height() -> None:
+                # A row box wider than tall leaves blank columns beside its square panels, and
+                # a box taller than wide leaves blank bands. The figure height changes until
+                # each box is square, so the panels take the full figure width.
+                for _ in range(4):
+                    figure.draw_without_rendering()
+                    box = panels[0, 0].get_position(original=True)
+                    change = len(rows) * (
+                        box.width * figure.get_figwidth() - box.height * figure.get_figheight()
+                    )
+                    if abs(change) < 0.01:
+                        break
+                    figure.set_figheight(figure.get_figheight() + change)
+
             # A title wider than its panel would run past the figure edge in the right column,
             # so it breaks into two lines at the space nearest its middle. The titles of one
             # column then all break, so a column has one title form.
-            figure.draw_without_rendering()
+            fit_height()
             for column in panels.T:
                 # set_title returns the artist of the left title, which the extent needs.
                 titles = [axes.set_title(axes.get_title(loc="left"), loc="left") for axes in column]
@@ -1021,17 +1096,7 @@ def _stage_figure(
             corner.set_yticks(
                 [tick for tick in corner.get_xticks() if limits[0] <= tick <= limits[1]]
             )
-            # The square panels are width-limited, so a row can be taller than its squares. The
-            # figure loses that spare height, so no blank band separates the legend and the panels.
-            for _ in range(2):
-                figure.draw_without_rendering()
-                spare = figure.get_figheight() * sum(
-                    row[0].get_position(original=True).height - row[0].get_position().height
-                    for row in panels
-                )
-                if spare < 0.02:
-                    break
-                figure.set_figheight(figure.get_figheight() - spare)
+            fit_height()
         except BaseException:
             plt.close(figure)
             raise
@@ -1061,13 +1126,20 @@ def draw_growth(lessons: Sequence[GrowthLesson]) -> Figure:
         raise ValueError("lessons must hold at least one lesson")
     rows = [
         (
-            (item.samples, item.labels, None, f"{item.candidate_method}: labeled samples"),
-            (item.samples, item.labels, item.candidate, f"{item.candidate_method}: fitted region"),
+            (item.samples, item.labels, None, f"{item.candidate_method}: labeled samples", None),
+            (
+                item.samples,
+                item.labels,
+                item.candidate,
+                f"{item.candidate_method}: fitted region",
+                None,
+            ),
             (
                 item.samples,
                 item.labels,
                 item.grown_candidate,
                 f"{item.candidate_method}: grown by {item.growth_rate:g}",
+                None,
             ),
         )
         for item in lessons
@@ -1082,6 +1154,11 @@ def draw_growth(lessons: Sequence[GrowthLesson]) -> Figure:
     if len(rates) == 1:
         note += "\n" + _growth_note(rates.pop(), 0.0, 1.0)
     return _stage_figure(rows, coordinates=(0, 1), limits=(0.0, 1.0), note=note)
+
+
+def _counts(counts: Sequence[int]) -> str:
+    """Return the counts of the panels, separated by commas."""
+    return ", ".join(str(count) for count in counts)
 
 
 def _growth_note(rate: float, lower: float, upper: float) -> str:
@@ -1131,18 +1208,20 @@ def draw_update(lessons: Sequence[UpdateLesson]) -> Figure:
         raise ValueError("lessons must hold at least one lesson")
     rows = [
         (
-            (item.samples, item.labels, None, f"{item.candidate_method}: first batch"),
+            (item.samples, item.labels, None, f"{item.candidate_method}: first batch", None),
             (
                 item.samples,
                 item.labels,
                 item.candidate,
                 f"{item.candidate_method}: fitted to the first batch",
+                None,
             ),
             (
                 item.new_samples,
                 item.new_labels,
                 item.updated_candidate,
                 f"{item.candidate_method}: updated with the second batch",
+                None,
             ),
         )
         for item in lessons
@@ -1176,55 +1255,59 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
 
     Notes
     -----
-    A projected not acceptable sample can lie inside the drawn region when the second component
-    excludes it: the product of the component regions decides membership. The note states this
-    exclusion only when a panel shows such a sample, with the count of each panel.
+    A projected not acceptable sample can lie inside the drawn region when the region of
+    component 2 of the same stage excludes it: the product of the component regions decides
+    membership. Such a sample is an open triangle, and a not acceptable sample that both
+    regions hold is a square. The note gives the count of each class in each panel, only for a
+    class that a panel shows.
     """
     # The growth rate is a fraction of the design-space width of the component.
     bounds = lesson.candidates[0].bounds
     width = float(bounds.upper[0] - bounds.lower[0])
-    rows = [
+    first, second = (int(index) for index in lesson.layout.indices[0])
+    other = [int(index) for index in lesson.layout.indices[1]]
+    stages = (
+        (lesson.samples, lesson.labels, lesson.candidates, "component 1: trimmed with batch 1"),
         (
-            (
-                lesson.samples,
-                lesson.labels,
-                lesson.candidates[0],
-                "component 1: trimmed with batch 1",
-            ),
-            (
-                lesson.samples,
-                lesson.labels,
-                lesson.grown_candidates[0],
-                f"component 1: grown by {lesson.growth_rate * width:g}, batch 1",
-            ),
-            (
-                lesson.new_samples,
-                lesson.new_labels,
-                lesson.trimmed_candidates[0],
-                "component 1: trimmed with batch 2",
-            ),
+            lesson.samples,
+            lesson.labels,
+            lesson.grown_candidates,
+            f"component 1: grown by {lesson.growth_rate * width:g}, batch 1",
+        ),
+        (
+            lesson.new_samples,
+            lesson.new_labels,
+            lesson.trimmed_candidates,
+            "component 1: trimmed with batch 2",
+        ),
+    )
+    # Component 2 holds a sample when its region of the same stage classifies it as inside.
+    rows = [
+        tuple(
+            (samples, labels, regions[0], title, _inside(regions[1], samples[:, other]))
+            for samples, labels, regions, title in stages
         )
     ]
-    first, second = (int(index) for index in lesson.layout.indices[0])
-    # Not acceptable samples that each panel draws inside its component-1 region: the second
-    # component excludes them.
-    excluded = [
-        int(np.count_nonzero(~labels & _inside(region, samples[:, [first, second]])))
-        for samples, labels, region, _ in rows[0]
-        if region is not None
-    ]
+    # Not acceptable samples inside the drawn component-1 region, split by component 2.
+    excluded, held = [], []
+    for samples, labels, region, _, held_by_others in rows[0]:
+        inside = ~labels & _inside(region, samples[:, [first, second]])
+        excluded.append(int(np.count_nonzero(inside & ~held_by_others)))
+        held.append(int(np.count_nonzero(inside & held_by_others)))
     membership = (
         "The markers classify full designs. The product region holds a design only when"
-        " every component region holds it,"
+        " every component region holds it."
     )
     if any(excluded):
-        counts = ", ".join(str(count) for count in excluded)
-        membership += (
-            "\nso component 2 ($x_2$) excludes the not acceptable samples inside the drawn"
-            f" region (by panel: {counts})."
+        membership = membership.removesuffix(".") + (
+            ",\nso component 2 ($x_2$) excludes the not acceptable samples inside the drawn"
+            f" region (triangles; count by panel, left to right: {_counts(excluded)})."
         )
-    else:
-        membership = membership.removesuffix(",") + "."
+    if any(held):
+        membership += (
+            "\nThe product region holds not acceptable samples"
+            f" (squares; count by panel, left to right: {_counts(held)})."
+        )
     return _stage_figure(
         rows,
         coordinates=(first, second),

@@ -312,13 +312,13 @@ fn dense_styled_projection_export_lists_the_class_shares_in_the_box() {
     };
     let dense = export(1600, false);
     assert_eq!(dense.plotted, 1600);
-    assert!(words(&dense.svg).contains("overlap at this density; the key lists"));
+    assert!(words(&dense.svg).contains("overlap at this density; the legend lists"));
     assert!(dense.svg.contains(">Inside the solution box:"));
     assert!(dense.svg.contains(">Good design: "));
     // Without rows inside the box, the note promises no shares.
     let empty = export(1600, true);
     assert!(words(&empty.svg).contains("overlap at this density."));
-    assert!(!words(&empty.svg).contains("the key lists"));
+    assert!(!words(&empty.svg).contains("the legend lists"));
     assert!(!empty.svg.contains(">Good design: "));
 }
 

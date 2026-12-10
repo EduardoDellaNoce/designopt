@@ -67,6 +67,7 @@ fn series_legend(title: String, states: &[RegionState]) -> EvolutionLegend {
         states: Some(states.to_vec()),
         classes: Some(EvolutionSampleClass::ALL.to_vec()),
         region_label: None,
+        class_labels: Vec::new(),
         notes: Vec::new(),
     }
 }
@@ -79,6 +80,7 @@ fn single_legend() -> EvolutionLegend {
         states: None,
         classes: None,
         region_label: None,
+        class_labels: Vec::new(),
         notes: Vec::new(),
     }
 }

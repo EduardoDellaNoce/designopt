@@ -285,6 +285,10 @@ pub struct EvolutionLegend {
     /// "candidate region" for a figure whose panel titles name the region stage. The key takes the
     /// style of the first drawn region of two coordinates. `None` names the states. Default: `None`.
     pub region_label: Option<String>,
+    /// Labels that replace the default label of a class, such as a stage figure whose region is
+    /// not a trimmed region. A class without an entry keys with [`EvolutionSampleClass::label`].
+    /// Default: none.
+    pub class_labels: Vec<(EvolutionSampleClass, String)>,
     /// Notes below the panels, in the note style of the figure, such as the label rule of the
     /// samples. A note wraps at the figure width; a line break starts a new line. Notes are drawn
     /// also when `show` is false. Default: none.
@@ -453,6 +457,15 @@ fn region_keys(
         }
     }
     keys
+}
+
+/// Return the legend label of a class: the replacement of the legend, or the class default.
+fn class_label(legend: &EvolutionLegend, class: EvolutionSampleClass) -> String {
+    legend
+        .class_labels
+        .iter()
+        .find(|(key, _)| *key == class)
+        .map_or_else(|| class.label().to_owned(), |(_, label)| label.clone())
 }
 
 /// Return the legend sample classes of the panels of one figure.
@@ -774,7 +787,7 @@ fn legend_keys(
     for class in class_keys(panels, legend) {
         let (shape, factor) = class.marker();
         keys.push(Key::Glyph {
-            text: class.label().into(),
+            text: class_label(legend, class),
             shape,
             paint: class.paint(class_color(panels, class)),
             radius: radius_of(
@@ -1318,7 +1331,7 @@ pub fn component_evolution_scene(
         }
         for class in class_keys(std::slice::from_ref(panel), legend) {
             scene.legend.push(SceneLegendEntry {
-                label: class.label().into(),
+                label: class_label(legend, class),
                 color: class_color(std::slice::from_ref(panel), class),
                 symbol: SceneSymbol::Point,
                 count: true,

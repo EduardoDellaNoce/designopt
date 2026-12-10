@@ -559,6 +559,10 @@ pub(crate) enum Mark {
         segments: Vec<[[f64; 2]; 2]>,
         stroke: Stroke,
     },
+    /// Draws nothing. The marks after it lie above the glyphs of the panel, which otherwise lie
+    /// above every other mark, clipped to the data area: for example the centerline of a box
+    /// outline that must stay continuous over dense markers. Use it after the last glyph mark.
+    Raise,
 }
 
 /// Top axis with its own tick labels at horizontal data positions, such as a cost axis.
@@ -2863,6 +2867,8 @@ fn draw_panel(
     }
     let mut leaders = !placed_callouts.is_empty();
     let mut callout_index = 0;
+    // Start of the marks after a `Mark::Raise` in the SVG text.
+    let mut raised_from = None;
     for mark in &panel.marks {
         // The leaders keep the clipping of the callouts: they lie outside the clipped group.
         if leaders && matches!(mark, Mark::Glyphs { .. } | Mark::Callouts { .. }) {
@@ -2874,6 +2880,9 @@ fn draw_panel(
             leaders = false;
         }
         match mark {
+            Mark::Raise => {
+                raised_from.get_or_insert(svg.len());
+            }
             Mark::Line { points, stroke } => {
                 let mut d = String::new();
                 let mut connected = false;
@@ -2924,7 +2933,12 @@ fn draw_panel(
                     if let Some((x, y)) = point(*p) {
                         let inside = (rect.left - 0.5..=rect.left + rect.width + 0.5).contains(&x)
                             && (rect.top - 0.5..=rect.top + rect.height + 0.5).contains(&y);
-                        let target = if inside { &mut markers } else { &mut *svg };
+                        // After `Mark::Raise`, a glyph lies above the other glyphs.
+                        let target = if inside && raised_from.is_none() {
+                            &mut markers
+                        } else {
+                            &mut *svg
+                        };
                         glyph_svg(target, *shape, x, y, *radius, *paint);
                     }
                 }
@@ -3111,6 +3125,7 @@ fn draw_panel(
             }
         }
     }
+    let raised = raised_from.map_or_else(String::new, |at| svg.split_off(at));
     svg.push_str("</g>");
     svg.push_str(&outside);
     // Axis lines and ticks.
@@ -3181,6 +3196,9 @@ fn draw_panel(
     .unwrap();
     svg.push_str(&edge_lines);
     svg.push_str(&markers);
+    if !raised.is_empty() {
+        write!(svg, "<g clip-path=\"url(#panel-{clip})\">{raised}</g>").unwrap();
+    }
     svg.push_str(&rings);
     // Break marks: two short diagonal strokes at each end of the broken edge.
     let mut breaks = String::new();
