@@ -389,7 +389,14 @@ impl<'a> Run<'a> {
         let before = finite_or_nan(&history.measure_before_trim);
         let after = finite_or_nan(&history.measure_after_trim);
         let purity = finite_or_nan(&history.purity);
-        let pad = (0.025 * n as f64).max(0.8);
+        // The end marks (the ring of the last iteration and the returned-box diamond reach 6.1
+        // pixels from their center) keep 3.6 pixels of room to the axis line: with `u` data
+        // units per pixel, `pad >= 9.7 u` and `u = (n - 1 + 2 pad) / data width` give the pad
+        // below. The data width is the estimate of `iteration_ticks`.
+        let data_width = f64::from(column.width()) - 110.0;
+        let pad = (0.025 * n as f64)
+            .max(0.8)
+            .max(9.7 * (n as f64 - 1.0) / (data_width - 19.4).max(1.0));
         let exploration_end = history
             .phase
             .iter()
@@ -1544,9 +1551,17 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             ..PanelRow::single(height, panel)
         });
     }
+    // With markers drawn, the texts name the open and filled markers, which tell the states apart
+    // where the lines coincide; the keys have no marker, because marker shapes identify the
+    // series.
     if series.before.is_some() {
         figure.legend.push(Key::Line {
-            text: "before trimming".into(),
+            text: if run.dense {
+                "before trimming"
+            } else {
+                "before trimming (open markers)"
+            }
+            .into(),
             stroke: Stroke::solid(
                 NEUTRAL_COLOR,
                 run.line_width(if run.dense { 0.7 } else { 1.4 }),
@@ -1558,7 +1573,12 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     }
     if series.after.is_some() {
         figure.legend.push(Key::Line {
-            text: "after trimming".into(),
+            text: if run.dense {
+                "after trimming"
+            } else {
+                "after trimming (filled markers)"
+            }
+            .into(),
             stroke: Stroke::solid(
                 NEUTRAL_COLOR,
                 run.line_width(if run.dense { 1.0 } else { 1.8 }),
@@ -1630,11 +1650,11 @@ fn name_line_ends(
     height: f64,
     item_name: fn(usize) -> String,
 ) {
-    // The series names at the line ends: 13/12 of the general text size, with the
+    // The series names at the line ends: the legend size, as in DesignOptPy, with the
     // baseline `dy` below the anchor, one font size of text above the baseline and a quarter
     // font size below it.
     let per_pixel = top / height;
-    let (size, dy) = (run.text.text * 13.0 / 12.0, 4.5);
+    let (size, dy) = (run.text.legend, 4.5);
     ends.sort_by(|a, b| a.0.total_cmp(&b.0));
     let extent = [size - dy, dy + 0.25 * size];
     // When the names do not fit beside the axes one line apart, only the lines that end highest
@@ -2844,7 +2864,8 @@ pub(crate) struct Timing {
     pub(crate) slots: Vec<usize>,
     /// Recorded time per iteration that no stage covers, when stacked; else zeros.
     pub(crate) unattributed: Vec<f64>,
-    /// The unattributed time is reported (its sum exceeds 0.1 % of the run time).
+    /// The unattributed time is reported: its sum exceeds a millionth of the run time (above the
+    /// rounding of the time sums), so the stage times add up to the stated run time.
     pub(crate) show_unattributed: bool,
     /// The unattributed time is a layer (its sum is at least 2 % of the run time).
     pub(crate) layer_unattributed: bool,
@@ -2931,7 +2952,7 @@ impl Timing {
             _ => vec![0.0; n],
         };
         let unattributed_sum: f64 = unattributed.iter().sum();
-        let show_unattributed = stacked && unattributed_sum > 0.001 * run_time;
+        let show_unattributed = stacked && unattributed_sum > 1e-6 * run_time;
         let (factor, unit) = time_unit(unattributed_sum);
         let unattributed_label = if show_unattributed {
             format!(

@@ -2151,3 +2151,12 @@ def test_size_purity_callouts_keep_text_off_the_path_and_leaders_off_markers() -
             assert np.all(gaps[~exempt] >= 3.5 * to_pixels), callout.get_text()
     finally:
         plt.close(figure)
+
+
+def test_wrapped_note_breaks_after_a_clause() -> None:
+    """A note that needs two lines breaks after its comma, not inside a clause."""
+    note = "iteration $V$: weighted by the sampled useful fraction, so trimming can raise it"
+    assert plotting_module._wrapped(note, 61).split("\n") == [
+        "iteration $V$: weighted by the sampled useful fraction,",
+        "so trimming can raise it",
+    ]

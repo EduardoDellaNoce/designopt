@@ -903,14 +903,21 @@ fn tick_width(axis: &AxisSpec, count: usize, text: FrameText) -> f64 {
         .fold(0.0, f64::max)
 }
 
-/// Return the vertical tick count of a data area of `height` pixels.
-fn vertical_count(height: f64) -> usize {
-    ((height / 45.0).floor() as usize).clamp(3, 8)
+/// Return the vertical tick count (bins) of a data area of `height` pixels, by the rule of
+/// Matplotlib's `AutoLocator`: one bin per two tick-label sizes of length, from 1 to 9.
+fn vertical_count(height: f64, text: FrameText) -> usize {
+    ((height / (2.0 * text.ticks)).floor() as usize).clamp(1, 9)
+}
+
+/// Return the horizontal tick count (bins) of a data area of `width` pixels, by the rule of
+/// Matplotlib's `AutoLocator`: one bin per three tick-label sizes of length, from 1 to 9.
+fn horizontal_count(width: f64, text: FrameText) -> usize {
+    ((width / (3.0 * text.ticks)).floor() as usize).clamp(1, 9)
 }
 
 /// Return the left margin of a panel with the text sizes of `text`: tick labels and axis label.
 pub(crate) fn left_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
-    let ticks = tick_width(&panel.y, vertical_count(height), text);
+    let ticks = tick_width(&panel.y, vertical_count(height, text), text);
     8.0 + if ticks > 0.0 { ticks + 9.0 } else { 0.0 }
         + lines(&panel.y.label) as f64 * (panel.axis_label_size(text) + 4.0)
         + 6.0
@@ -920,7 +927,7 @@ pub(crate) fn left_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
 /// direct labels.
 pub(crate) fn right_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
     let axis = panel.right.as_ref().map_or(0.0, |right| {
-        tick_width(right, vertical_count(height), text)
+        tick_width(right, vertical_count(height, text), text)
             + 9.0
             + lines(&right.label) as f64 * (panel.axis_label_size(text) + 4.0)
             + 4.0
@@ -1094,6 +1101,92 @@ fn bottom_band(panel: &Panel, text: FrameText) -> f64 {
     ticks + lines(&panel.x.label) as f64 * (panel.axis_label_size(text) + 4.0) + 4.0
 }
 
+/// Return the lines of a caption note of a figure `width` pixels wide, at the note `size`.
+///
+/// A note with its own line breaks keeps them and wraps at spaces within `width - 16` pixels.
+/// Another note wraps within 85 % of the figure width, so it stays about as wide as the plot.
+/// A line breaks after a "; " clause separator when it can, so each clause stays whole; a
+/// clause too wide breaks after its commas, and a part still too wide at spaces. A comma inside
+/// parentheses or a mathematics span is not a break. Of the widths with the same line count
+/// and the same clause breaks, the narrowest one is taken, so the lines have about one length.
+pub(crate) fn note_lines(note: &str, width: f64, size: f64) -> Vec<String> {
+    if note.contains('\n') {
+        return wrap(note, width - 16.0, size);
+    }
+    let limit = (width - 16.0).min(0.85 * width);
+    let (lines, broken) = clause_lines(note, limit, size);
+    if lines.len() < 2 {
+        return lines;
+    }
+    // The narrowest width with the same line count that breaks no further clause, to half a
+    // pixel.
+    let same = |limit: f64| {
+        let (narrower, more) = clause_lines(note, limit, size);
+        narrower.len() == lines.len() && more == broken
+    };
+    let (mut low, mut high) = (limit / lines.len() as f64, limit);
+    while high - low > 0.5 {
+        let middle = 0.5 * (low + high);
+        if same(middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    clause_lines(note, high, size).0
+}
+
+/// Return `text` packed into lines of at most `limit` pixels, and the number of parts that broke
+/// further: parts after each "; " first, a part too wide after each ", ", and a part still too
+/// wide at spaces ([`wrap`]).
+fn clause_lines(text: &str, limit: f64, size: f64) -> (Vec<String>, usize) {
+    let fits = |line: &str| text_width(&label_markup(line, TextInterpreter::Tex), size) <= limit;
+    let pack = |parts: Vec<String>, deeper: &dyn Fn(&str) -> (Vec<String>, usize)| {
+        let mut lines: Vec<String> = Vec::new();
+        let mut broken = 0;
+        for part in parts {
+            if let Some(last) = lines.last_mut()
+                && fits(&format!("{last} {part}"))
+            {
+                last.push(' ');
+                last.push_str(&part);
+            } else if fits(&part) {
+                lines.push(part);
+            } else {
+                let (inner, more) = deeper(&part);
+                lines.extend(inner);
+                broken += 1 + more;
+            }
+        }
+        (lines, broken)
+    };
+    let words = |part: &str| (wrap(part, limit, size), 0);
+    let commas = |part: &str| pack(split_clauses(part, ','), &words);
+    pack(split_clauses(text, ';'), &commas)
+}
+
+/// Split `text` after each `mark` followed by a space, outside parentheses and mathematics
+/// spans; each part keeps its mark.
+fn split_clauses(text: &str, mark: char) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let (mut depth, mut math) = (0usize, false);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '$' => math = !math,
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        parts.last_mut().expect("a part").push(c);
+        if c == mark && depth == 0 && !math && chars.peek() == Some(&' ') {
+            chars.next();
+            parts.push(String::new());
+        }
+    }
+    parts
+}
+
 /// Split plain text into lines of at most `limit` pixels at spaces; line breaks stay. A space
 /// inside a mathematics span (see [`label_markup`]) does not break a line.
 pub(crate) fn wrap(text: &str, limit: f64, size: f64) -> Vec<String> {
@@ -1238,9 +1331,17 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
     match key {
         Key::Line { stroke, glyph, .. } => {
             // A dashed key ends on a whole dash and shows at least two dashes (see
-            // `dashed_key_span`), so it reads as the line style that it keys.
+            // `dashed_key_span`), so it reads as the line style that it keys. With a marker, the
+            // pattern scales to three whole dashes over the handle, as in DesignOptPy: the middle
+            // dash lies under the marker and a gap stays visible on each side of it.
             let mut stroke = stroke.clone();
             let (offset, drawn) = if stroke.dash.is_empty() {
+                (0.0, length)
+            } else if let (Some(_), [dash, gap]) = (glyph, stroke.dash.as_slice())
+                && dash + gap > 0.0
+            {
+                let scale = length / (3.0 * dash + 2.0 * gap);
+                stroke.dash = stroke.dash.iter().map(|v| v * scale).collect();
                 (0.0, length)
             } else {
                 let dash: Vec<String> = stroke.dash.iter().map(f64::to_string).collect();
@@ -1606,7 +1707,7 @@ pub(crate) fn total_height(figure: &FigureSpec) -> f64 {
     let notes: f64 = figure
         .notes
         .iter()
-        .flat_map(|note| wrap(note, figure.width - 16.0, text.note))
+        .flat_map(|note| note_lines(note, figure.width, text.note))
         .map(|line| note_line_height(&line, text))
         .sum();
     (top + 4.0 + notes + count_band(figure, text)).round()
@@ -1888,7 +1989,7 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
     let note_lines: Vec<String> = figure
         .notes
         .iter()
-        .flat_map(|note| wrap(note, width - 16.0, text.note))
+        .flat_map(|note| note_lines(note, width, text.note))
         .collect();
     let notes_top = top + 4.0;
     // The count note line: the note size and 10 pixels (see `count_band`).
@@ -2193,7 +2294,9 @@ fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) ->
 /// ring of the callout point do not count, and coincident markers count once. Among positions of
 /// equal weight, the callout takes the one whose box lies farthest from the path and the placed
 /// callouts, with a small preference for short leaders off the major grid lines and for text
-/// that no grid line crosses.
+/// that no grid line crosses. A second pass, which DesignOptPy does not make, places each
+/// callout again against all the others, so an early callout does not keep a place that a later
+/// one can only reach by crossing its leader.
 fn place_callouts(
     items: &[(usize, String)],
     path: &[Option<(f64, f64)>],
@@ -2241,11 +2344,9 @@ fn place_callouts(
             -1,
         ),
     ];
-    let mut placed: Vec<PlacedCallout> = Vec::new();
-    for (index, label) in items {
-        let Some(anchor) = path.get(*index).copied().flatten() else {
-            continue;
-        };
+    // The best place of one callout against the callouts placed so far.
+    let place = |index: &usize, label: &String, placed: &[PlacedCallout]| {
+        let anchor = path.get(*index).copied().flatten()?;
         // The text box with 3 pixels of halo on each side.
         let half = (
             0.5 * text_width(&text.markup(label), style.size) + 3.0,
@@ -2431,8 +2532,27 @@ fn place_callouts(
                 }
             }
         }
-        if let Some((_, callout)) = best {
+        best.map(|(_, callout)| callout)
+    };
+    let mut placed: Vec<PlacedCallout> = Vec::new();
+    let mut placed_items = Vec::new();
+    for (index, label) in items {
+        if let Some(callout) = place(index, label, &placed) {
             placed.push(callout);
+            placed_items.push((index, label));
+        }
+    }
+    // A second pass places each callout again against all the others, so an early callout does
+    // not keep a place that a later one can only reach by crossing its leader.
+    for (number, (index, label)) in placed_items.into_iter().enumerate() {
+        let others: Vec<PlacedCallout> = placed
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != number)
+            .map(|(_, callout)| callout.clone())
+            .collect();
+        if let Some(callout) = place(index, label, &others) {
+            placed[number] = callout;
         }
     }
     placed
@@ -2604,8 +2724,8 @@ fn draw_panel(
         Pos::Data(v) => py(v),
         Pos::Frac(f) => Some(rect.top + rect.height * (1.0 - f)),
     };
-    let x_count = ((rect.width / 70.0).floor() as usize).clamp(2, 10);
-    let y_ticks = panel.y.ticks(vertical_count(rect.height));
+    let x_count = horizontal_count(rect.width, text);
+    let y_ticks = panel.y.ticks(vertical_count(rect.height, text));
     let mut x_ticks = panel.x.ticks(x_count);
     // Fewer ticks until the horizontal labels leave a gap of 12 pixels.
     if matches!(panel.x.ticks, TickSpec::Auto | TickSpec::Integer) && !panel.x.log {
@@ -2970,7 +3090,7 @@ fn draw_panel(
     let right_ticks = panel
         .right
         .as_ref()
-        .map(|axis| axis.ticks(vertical_count(rect.height)))
+        .map(|axis| axis.ticks(vertical_count(rect.height, text)))
         .unwrap_or_default();
     if let Some(axis) = &panel.right {
         write!(axes, "M{right:.2},{:.2}V{bottom:.2}", rect.top).unwrap();
@@ -3056,7 +3176,7 @@ fn draw_panel(
             }
         }
     }
-    let y_width = tick_width(&panel.y, vertical_count(rect.height), text);
+    let y_width = tick_width(&panel.y, vertical_count(rect.height, text), text);
     if panel.y.tick_labels {
         for (value, label) in &y_ticks {
             if let Some(y) = py(*value) {
@@ -3072,7 +3192,7 @@ fn draw_panel(
         }
     }
     if let Some(axis) = &panel.right {
-        let widest = tick_width(axis, vertical_count(rect.height), text);
+        let widest = tick_width(axis, vertical_count(rect.height, text), text);
         for (value, label) in &right_ticks {
             if let Some(f) = axis.fraction(*value) {
                 write!(
@@ -3217,3 +3337,7 @@ fn draw_panel(
 #[cfg(test)]
 #[path = "../tests/private/sso_callout_density.rs"]
 mod callout_density_tests;
+
+#[cfg(test)]
+#[path = "../tests/private/sso_note_lines.rs"]
+mod note_lines_tests;
