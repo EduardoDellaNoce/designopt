@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- A view without axes that has a color key, such as a 3D truss or scene view, keeps room below
+  the data area for the lowest key label. The "−20" label of the twelve-bar truss touched the
+  figure edge.
 - The "all: N" total of the option sensitivity view (`batch_sensitivity_svg`) ends at the last
   joined point. It no longer overlaps the "+n" note beside a reference marker at the same option
   value.

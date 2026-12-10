@@ -1036,6 +1036,9 @@ impl Canvas {
                 8.0
             };
             tick_band + if label_band { text.label + 10.0 } else { 0.0 } + count_band
+        } else if key_layout.is_some() {
+            // A color key as tall as the data area centers its lowest label on the lower edge.
+            count_band + 6.0 + text.axes / 2.0
         } else {
             count_band + 6.0
         } + decor.reserved_note.as_ref().map_or(0.0, |note| {
