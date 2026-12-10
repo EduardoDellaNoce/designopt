@@ -4,6 +4,39 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Text outside `$...$` math spans draws Unicode subscripts and superscripts (such as "x₁") as
+  real baseline-shifted text, with a single-letter variable name in italic. The nabla "∇" is drawn
+  from the bundled Computer Modern face. Before, a label with one of these characters fell back to
+  a sans-serif face.
+- Greek letters in math spans are upright. The italic α of the bundled Computer Modern face has
+  the shape of the letter "a", so "$α d$" read as "ad".
+- All tick labels of one axis use the same number of decimals ("0.0, 0.5, 1.0", not
+  "0, 0.50, 1"). A color key end beside such ticks uses the same decimals.
+- The root `<title>` of every figure, the accessible name of `role="img"`, holds the plain figure
+  title, or a description of the figure when it has no title. It was empty for several figures.
+- A legend key shows one marker per entry, centered in the key. A dashed key ends on a whole dash.
+- A view whose y tick labels share a ×10^k factor reserves a band for the factor above the data
+  area. The factor no longer touches the legend or the title.
+- The gradient-step views name the arrows "∇f" and "d" with italic variables, and split the norm
+  note into two lines. The line-search axis reads "step size α".
+- The surface view of `point_optimization_results_svg` names its projection, azimuth, and
+  elevation in the note. A gradient arrow shorter than 2 % of the plotted grid is not drawn, and a
+  note says why.
+- Infeasible regions use the hatch weight of DesignOptPy.
+- The population stage views (`population_stage_svg`) draw a design on a panel limit as a whole
+  marker, not a half marker cut by the panel edge. They center the stage legend over the data
+  area, and use the note "the zoomed views lie inside one band" when no zoomed view holds a level
+  line.
+- The cross-validation panels (`cross_validation_svg`) are square, so the reference line is at
+  45°. Fit notes write R² with a real superscript. The section views (`surrogate_sections_svg`)
+  draw held-out training points with the DesignOptPy size rule.
+- The result dashboard (`point_optimization_results_svg`) with the default `Grid` layout stacks
+  its panels in one column at `FigureColumn::Single`, so the figure keeps the 340-pixel width.
+- The population stage views at `FigureColumn::Single` are as wide as the column (340 pixels).
+- The example PNG copies cap the width at 1920 pixels, not the height, so a tall single-column
+  figure keeps scale 2.
+- The arrow names "∇f" and "d" of the gradient-step view stay inside the data area.
+- The programming-solver dashboards mark each feasible record of the path.
 - A view without axes that has a color key, such as a 3D truss or scene view, keeps room below
   the data area for the lowest key label. The "−20" label of the twelve-bar truss touched the
   figure edge.
