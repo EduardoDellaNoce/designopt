@@ -37,6 +37,44 @@ pub(crate) const SERIF_ITALIC: &[u8] = include_bytes!("../fonts/cmunti.otf");
 /// Liberation Serif, and Latin Modern Roman, so layout keeps enough room for it.
 pub(crate) const FALLBACK_ADVANCE: f64 = 0.8;
 
+/// Return the italic correction of `character` in em: how far its Italic glyph reaches past its
+/// advance, or 0 for a glyph within its advance or a character without a glyph.
+///
+/// TeX adds this space after an italic letter that an upright character follows, so the slanted
+/// top of the letter does not touch the next glyph.
+pub(crate) fn italic_correction(character: char) -> f64 {
+    let face = face(true);
+    face.glyph_index(character)
+        .and_then(|glyph| {
+            Some((
+                face.glyph_bounding_box(glyph)?,
+                face.glyph_hor_advance(glyph)?,
+            ))
+        })
+        .map_or(0.0, |(bounds, advance)| {
+            (f64::from(bounds.x_max) - f64::from(advance)).max(0.0) / f64::from(face.units_per_em())
+        })
+}
+
+/// Return how much wider the left side bearing of the Italic glyph of `character` is than that of
+/// its Roman glyph, in em; 0 when the Italic bearing is not wider or a glyph is missing.
+///
+/// CMU Serif Italic is a text face: its letters start further right than the letters of a
+/// mathematics italic face, so an italic letter after an upright symbol, such as the slash of
+/// "V_j/V", stands apart from it.
+pub(crate) fn italic_extra_bearing(character: char) -> f64 {
+    let bearing = |italic: bool| {
+        let face = face(italic);
+        face.glyph_index(character)
+            .and_then(|glyph| face.glyph_bounding_box(glyph))
+            .map(|bounds| f64::from(bounds.x_min) / f64::from(face.units_per_em()))
+    };
+    match (bearing(true), bearing(false)) {
+        (Some(italic), Some(roman)) => (italic - roman).max(0.0),
+        _ => 0.0,
+    }
+}
+
 /// Return the parsed Roman face (`italic` false) or Italic face (`italic` true).
 fn face(italic: bool) -> &'static Face<'static> {
     static ROMAN: OnceLock<Face<'static>> = OnceLock::new();
@@ -118,8 +156,14 @@ fn entity_character(body: &str) -> Option<char> {
 /// `factor` is the product of the relative sizes (`font-size="85%"`) of the open `tspan`
 /// elements, and `italic` tells whether the base text or an open `tspan` sets
 /// `font-style="italic"`. Entities are decoded. The text of a `<title>` element, which a viewer
-/// shows only on hover, is skipped.
-fn visit_text(markup: &str, italic: bool, mut visit: impl FnMut(char, bool, f64)) {
+/// shows only on hover, is skipped. A `tspan` with a horizontal shift in em (`dx="0.05em"`) calls
+/// `shift(em)` with the shift in em of the base size.
+fn visit_text(
+    markup: &str,
+    italic: bool,
+    mut visit: impl FnMut(char, bool, f64),
+    mut shift: impl FnMut(f64),
+) {
     // (italic, factor) of the base text and of each open tspan.
     let mut spans = vec![(italic, 1.0)];
     let mut in_title = false;
@@ -140,6 +184,12 @@ fn visit_text(markup: &str, italic: bool, mut visit: impl FnMut(char, bool, f64)
                     .map_or(1.0, |percent| percent / 100.0);
                 let style = attribute(tag, "font-style");
                 let italic = style.map_or(italic, |style| style == "italic");
+                if let Some(em) = attribute(tag, "dx")
+                    .and_then(|value| value.strip_suffix("em"))
+                    .and_then(|value| value.parse::<f64>().ok())
+                {
+                    shift(em * factor * relative);
+                }
                 spans.push((italic, factor * relative));
             } else if tag.starts_with("<title") {
                 in_title = true;
@@ -175,17 +225,22 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 ///
 /// The width is the sum of the glyph advance widths of the bundled Roman face, or of the Italic
 /// face inside a `tspan` with `font-style="italic"`. A `tspan` with a relative `font-size` (a
-/// subscript or superscript) counts at that smaller size. Tags, entities, and `<title>` text count
-/// as [`visit_text`] reads them. A character without a glyph takes [`FALLBACK_ADVANCE`].
+/// subscript or superscript) counts at that smaller size, and a shift in em (`dx`) counts too.
+/// Tags, entities, and `<title>` text count as [`visit_text`] reads them. A character without a
+/// glyph takes [`FALLBACK_ADVANCE`].
 ///
 /// The renderer also applies the kerning pairs of the font, which the sum leaves out. Kerning
 /// changes the width of a label by about one percent; most pairs narrow it.
 pub(crate) fn text_width(markup: &str, size: f64) -> f64 {
     let mut em = 0.0;
-    visit_text(markup, false, |character, italic, factor| {
-        em += factor * advance(character, italic);
-    });
-    em * size
+    let mut shifted = 0.0;
+    visit_text(
+        markup,
+        false,
+        |character, italic, factor| em += factor * advance(character, italic),
+        |offset| shifted += offset,
+    );
+    (em + shifted) * size
 }
 
 /// Register the bundled Roman and Italic faces with the font database of the renderer.
@@ -233,9 +288,12 @@ pub(crate) fn embed_font_subset(svg: &str) -> crate::Result<String> {
         let italic = attribute(&element[..open_end], "font-style") == Some("italic");
         let content = &element[open_end.min(close)..close];
         let mut characters = Vec::new();
-        visit_text(content, italic, |character, italic, _| {
-            characters.push((character, italic));
-        });
+        visit_text(
+            content,
+            italic,
+            |character, italic, _| characters.push((character, italic)),
+            |_| {},
+        );
         let mixed = characters.iter().any(|c| c.1) && characters.iter().any(|c| !c.1);
         for (character, italic) in characters {
             if mixed {

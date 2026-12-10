@@ -8,6 +8,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   real baseline-shifted text, with a single-letter variable name in italic. The nabla "∇" is drawn
   from the bundled Computer Modern face. Before, a label with one of these characters fell back to
   a sans-serif face.
+- Math spans space subscripts and slashes as TeX does: a script that a character follows gets
+  the italic correction of its last letter and the TeX script space, and an italic letter after a
+  slash keeps the bearing of a math italic face. "$V_j/V_{j,ds}$" has even gaps around the slash;
+  the slash touched the subscript before.
 - Greek letters in math spans are upright. The italic α of the bundled Computer Modern face has
   the shape of the letter "a", so "$α d$" read as "ad".
 - All tick labels of one axis use the same number of decimals ("0.0, 0.5, 1.0", not

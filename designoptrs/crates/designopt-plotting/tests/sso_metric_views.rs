@@ -549,6 +549,8 @@ fn visible(svg: &str) -> String {
                 }
             }
             '>' => inside = false,
+            // A zero-width space carries a spacing shift; it is not visible text.
+            '\u{200B}' => {}
             _ if !inside => out.push(c),
             _ => {}
         }

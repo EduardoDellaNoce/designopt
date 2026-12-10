@@ -1197,10 +1197,18 @@ fn italic_letter(c: char) -> bool {
 /// Return the SVG markup of the inside of one mathematics span (see [`label_markup`]).
 ///
 /// `\mathrm{...}` sets its letters upright, as Matplotlib does, and `\ ` and the thin space `\,`
-/// are a space.
+/// are a space. Spacing follows TeX where the text italic face needs it: a subscript or
+/// superscript that a character other than a space follows gets the italic correction of its last
+/// italic letter and the script space of TeX (`\scriptspace`, 0.05 em) after it, and an italic
+/// letter after a slash moves left by its extra italic bearing ([`fonts::italic_extra_bearing`]).
+/// So "$V_j/V_{j,ds}$" has even gaps on both sides of the slash. Each space is a zero-width
+/// character with a `dx` shift, which [`fonts::text_width`] counts.
 fn math_markup(math: &str) -> String {
     math_span(math, false)
 }
+
+/// Space after a subscript or superscript in em: `\scriptspace` of TeX, 0.5 pt at 10 pt.
+const SCRIPT_SPACE: f64 = 0.05;
 
 /// Return the markup of a mathematics text; `upright` keeps single letters upright.
 fn math_span(math: &str, upright: bool) -> String {
@@ -1264,6 +1272,24 @@ fn math_span(math: &str, upright: bool) -> String {
                 math_span(&argument, upright)
             )
             .unwrap();
+            if chars
+                .get(next)
+                .is_some_and(|following| !matches!(following, '_' | '^' | ' '))
+            {
+                // A single italic letter at the end of the script slants past its advance.
+                let letters: Vec<char> = argument.chars().filter(|d| *d != '}').collect();
+                let last = letters.last().copied().filter(|&d| {
+                    !upright
+                        && italic_letter(d)
+                        && !letters
+                            .iter()
+                            .rev()
+                            .nth(1)
+                            .is_some_and(|e| e.is_alphabetic())
+                });
+                let space = SCRIPT_SPACE + last.map_or(0.0, fonts::italic_correction) * 0.85;
+                write!(out, "<tspan dx=\"{space:.3}em\">\u{200B}</tspan>").unwrap();
+            }
             i = next;
             continue;
         }
@@ -1271,6 +1297,12 @@ fn math_span(math: &str, upright: bool) -> String {
             let run = chars[i..].iter().take_while(|d| d.is_alphabetic()).count();
             let word: String = chars[i..i + run].iter().collect();
             if run == 1 && !upright && italic_letter(chars[i]) {
+                if i > 0 && chars[i - 1] == '/' {
+                    let kern = fonts::italic_extra_bearing(chars[i]);
+                    if kern > 0.0 {
+                        write!(out, "<tspan dx=\"{:.3}em\">\u{200B}</tspan>", -kern).unwrap();
+                    }
+                }
                 write!(
                     out,
                     "<tspan font-style=\"italic\">{}</tspan>",
