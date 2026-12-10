@@ -39,6 +39,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   marker, not a half marker cut by the panel edge. They center the stage legend over the data
   area, and use the note "the zoomed views lie inside one band" when no zoomed view holds a level
   line.
+- The SSO metric, batch, and region-evolution views draw a marker on a panel limit, such as a
+  padding share of 0, as a whole marker above the axis line, not a half marker cut by the panel
+  edge.
 - The cross-validation panels (`cross_validation_svg`) are square, so the reference line is at
   45°. Fit notes write R² with a real superscript. The section views (`surrogate_sections_svg`)
   draw held-out training points with the DesignOptPy size rule.
