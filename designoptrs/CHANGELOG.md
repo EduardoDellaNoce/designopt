@@ -6,9 +6,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 - `TotalMeasure` of the SSO metric views marks the returned measure with a diamond when it
   differs from the last iteration, and keys the ring ("last iteration") and the diamond
-  ("returned"). With requirement spaces in use, a note states that the measure of an iteration
-  uses the sampled useful fraction, so trimming can raise it, and that the returned measure uses
-  useful fraction 1. Equal values read "last iteration and returned V = ...", not "final".
+  ("returned box"). With requirement spaces in use, a note states that the measure of an
+  iteration uses the sampled useful fraction, so trimming can raise it, and that the returned
+  measure uses useful fraction 1. Equal values read "returned V = ... (= last iteration)", not
+  "final", as in DesignOptPy.
 - `IntervalBounds` writes "last iteration [a, b]", not "final [a, b]", at the annotation size.
 - The item views (`ComponentMeasures`, `IntervalSizeNormalized`) draw a light item, such as
   component 2, as a dark casing under a core in the exact item color, also for the dashed line

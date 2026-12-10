@@ -1182,10 +1182,10 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
             ),
             Some(_) => (
                 vec![format!(
-                    "last iteration and returned $V = {}$",
+                    "returned $V = {}$ (= last iteration)",
                     math_number(last)
                 )],
-                "last iteration and returned",
+                "last iteration = returned",
             ),
             None => (
                 vec![format!("last iteration $V = {}$", math_number(last))],
@@ -1223,7 +1223,7 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
                 paint: filled(dark_blue),
             });
             final_keys.push(Key::Glyph {
-                text: "returned".into(),
+                text: "returned box".into(),
                 shape: MarkerShape::Diamond,
                 paint: filled(dark_blue),
                 radius,
