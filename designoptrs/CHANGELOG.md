@@ -76,15 +76,17 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   stays a ring where both values are equal. The size-purity path keeps its first ring above the
   bottom axis. The zero line of `PaddingRatio` draws over the bottom axis. Callouts avoid text
   that a grid line crosses. Value labels of `NormalizedMeasureSample` and `TotalTimeElapsed` use
-  the text color.
+  the text color. The SVG title of `TotalTimeElapsed` names the figure, not the note of its
+  lower panel.
 - The item views (`ComponentMeasures`, `IntervalSizeNormalized`) draw a light item, such as
   component 2, as a dark casing under a core in the exact item color, also for the dashed line
   before trimming, so its hue differs from item 1.
 - The option sensitivity view names the equal total of the joined runs "joined runs: N", not
   "all: N", as in DesignOptPy. A "+n" note over hidden runs whose values differ from the reference gives their
   range, such as "+4: 0.848 to 0.920". A "+n" count stands beside every marker that fully
-  covers other runs, not only the reference marker, as in DesignOptPy. The "other runs" key
-  copies the drawn (open) state, and open context markers have a wider, darker edge.
+  covers other runs, not only the reference marker, as in DesignOptPy. The "+" has the weight
+  of the digits (it was a hairline). The "other runs" key copies the drawn (open) state, and
+  open context markers have a wider, darker edge.
 - The batch cost view (`batch_comparison_svgs`) names the non-dominated runs in its note. Overlapping
   points with few runs share one label that lists the names from top to bottom, as in
   DesignOptPy; cluster letters remain for many runs. At full width the cost plot is a golden
@@ -99,8 +101,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   of a "scatter" series). The ellipse examples draw plain ellipses and the initial design as a
   cross above the box, as in DesignOptPy.
 - A square panel of a fixed-height SSO-frame figure grows to the width of its cell, and a legend
-  beside square panels stands next to them, with the block centered. The X-Ray projection export
-  draws its scatter about twice as large, without the wide gap before the legend.
+  beside square panels stands next to them, with the block centered. The figure title then
+  stands centered over the panels, not over the panels and the legend. The X-Ray projection
+  export draws its scatter about twice as large, without the wide gap before the legend.
+- A panel title of an SSO-frame figure wraps within the side of a square panel, not the width
+  of its cell. When one title of a panel column wraps, every title of that column wraps, so the
+  titles of one column have one form.
 - Projection views (`projection_svg`, `grid_svg`) draw the dashed box-interval lines below the
   marks, without a white under-stroke, so the lines no longer cut the marks.
 - The band outside the design space of a projection view has a gray outline on the top and right

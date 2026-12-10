@@ -3532,6 +3532,8 @@ fn total_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
         return None;
     }
     let mut figure = figure(run.width, run.text);
+    // The first panel title is the note of the minor stages, not a name of the figure.
+    figure.options.description = "total time per stage over the run";
     let rows = time_rows(timing);
     let row_height = 30.0 * run.height_scale.max(0.8);
     let labels = label_width(&rows.top, run.text).max(

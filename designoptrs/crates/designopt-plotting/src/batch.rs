@@ -2792,7 +2792,49 @@ pub fn batch_sensitivity_svg(
     if figure.plotted + figure.skipped > options.max_points {
         return Err(invalid("view records exceed max_points"));
     }
-    render(&figure)
+    let mut plot = render(&figure)?;
+    plot.svg = stroked_plus(&plot.svg);
+    Ok(plot)
+}
+
+/// Return `svg` with the leading "+" of each text element (the "+n" counts and their note) in a
+/// `tspan` stroked in the text fill, 0.017 em wide.
+///
+/// The "+" of the bundled face is a hairline beside digits of full weight, and "+" is the
+/// symbol that the note defines. The stroke gives it the weight of the digits; the text keeps
+/// one glyph, so search and copy still read "+n".
+fn stroked_plus(svg: &str) -> String {
+    let mut out = String::with_capacity(svg.len() + 256);
+    let mut rest = svg;
+    while let Some(start) = rest.find("<text ") {
+        let Some(close) = rest[start..].find('>').map(|i| start + i) else {
+            break;
+        };
+        let tag = &rest[start..close];
+        let attribute = |name: &str| {
+            let key = format!(" {name}=\"");
+            tag.find(&key).and_then(|i| {
+                let value = &tag[i + key.len()..];
+                value.find('"').map(|end| &value[..end])
+            })
+        };
+        let (fill, size) = (attribute("fill"), attribute("font-size"));
+        out.push_str(&rest[..=close]);
+        rest = &rest[close + 1..];
+        if let (Some(body), Some(fill), Some(size)) = (
+            rest.strip_prefix('+'),
+            fill,
+            size.and_then(|size| size.parse::<f64>().ok()),
+        ) {
+            out.push_str(&format!(
+                "<tspan stroke=\"{fill}\" stroke-width=\"{:.2}\">+</tspan>",
+                0.017 * size
+            ));
+            rest = body;
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// Return the drawn values of a sensitivity point: option value, measure, evaluations, purity.

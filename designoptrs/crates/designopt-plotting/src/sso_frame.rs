@@ -835,6 +835,9 @@ pub(crate) struct FrameOptions {
     /// lists its groups one after the other (see [`legend_grids`]). `None` takes the most columns
     /// that fit the width.
     pub(crate) legend_columns: Option<usize>,
+    /// Root `<title>` of the SVG for a figure without a title; empty takes the first panel title
+    /// or the axis names. A view whose first panel title is a note sets it.
+    pub(crate) description: &'static str,
 }
 
 impl FigureSpec {
@@ -928,10 +931,13 @@ pub(crate) fn right_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
 /// Return the figure with each left panel title that is wider than its panel fitted to it, or
 /// `None` when every title fits.
 ///
-/// A title that is too wide first wraps onto two lines at a space (a mathematics span stays
-/// whole). When the wrapped title is still too wide, it shrinks until its widest line fits, to at
-/// least [`MINIMUM_TEXT_SIZE`](crate::style::MINIMUM_TEXT_SIZE) points; a smaller title would not
-/// be legible, so it then passes its panel. A title with its own line breaks or size keeps them.
+/// The room of a title is the data width of its panel (the side of a square panel) less the
+/// right title. A title that is too wide first wraps onto two lines at a space (a mathematics
+/// span stays whole); every title of the same panel column then wraps too, so the titles of
+/// one column have one form. When the wrapped title is still too wide, it shrinks
+/// until its widest line fits, to at least
+/// [`MINIMUM_TEXT_SIZE`](crate::style::MINIMUM_TEXT_SIZE) points; a smaller title would not be
+/// legible, so it then passes its panel. A title with its own line breaks or size keeps them.
 fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
     let text = FrameText::of(figure.text);
     let content = figure.width - figure.beside_width(text);
@@ -946,26 +952,33 @@ fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
     };
     let (shared_left, shared_right) = (shared(left_margin), shared(right_margin));
     let smallest = crate::style::MINIMUM_TEXT_SIZE * crate::style::PIXELS_PER_POINT;
-    let mut fitted = figure.clone();
-    let mut changed = false;
-    for row in &mut fitted.rows {
+    let size = text.caption;
+    let widest = |lines: &[String], size: f64| {
+        lines
+            .iter()
+            .map(|line| text_width(&text.markup(line), size))
+            .fold(0.0, f64::max)
+    };
+    // First pass: the room of every title that may wrap, and the columns with a title that is
+    // too wide.
+    let mut rooms: Vec<(usize, usize, f64)> = Vec::new();
+    let mut wraps: Vec<bool> = Vec::new();
+    for (row_index, row) in figure.rows.iter().enumerate() {
         let total = if row.weights.len() == row.panels.len() {
             row.weights.iter().sum::<f64>()
         } else {
             row.panels.len() as f64
         }
         .max(f64::MIN_POSITIVE);
-        let is_single = single(row);
-        for index in 0..row.panels.len() {
-            let weight = row.weights.get(index).copied().unwrap_or(1.0);
-            let panel = &row.panels[index];
+        for (index, panel) in row.panels.iter().enumerate() {
             if panel.title_left.is_empty()
                 || panel.title_left.contains('\n')
                 || panel.title_left_size.is_some()
             {
                 continue;
             }
-            let (left, right) = if is_single {
+            let weight = row.weights.get(index).copied().unwrap_or(1.0);
+            let (left, right) = if single(row) {
                 (shared_left, shared_right)
             } else {
                 (
@@ -973,56 +986,72 @@ fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
                     right_margin(panel, row.height, text),
                 )
             };
-            // The title starts at the data area and leaves room for the right title.
+            // The title starts at the data area and leaves room for the right title. A square
+            // panel is as wide as its side (see `draw`).
+            let data = (content * weight / total - left - right).max(20.0);
+            let side = if panel.square {
+                data.min(row.height)
+            } else {
+                data
+            };
             let right_title = panel
                 .title_right
                 .iter()
-                .map(|line| text_width(&text.markup(line), text.caption) + 8.0)
+                .map(|line| text_width(&text.markup(line), size) + 8.0)
                 .fold(0.0, f64::max);
-            let room = content * weight / total - left - right - right_title;
-            let size = text.caption;
-            let widest = |lines: &[String], size: f64| {
-                lines
-                    .iter()
-                    .map(|line| text_width(&text.markup(line), size))
-                    .fold(0.0, f64::max)
-            };
-            let one = [panel.title_left.clone()];
-            if room <= 0.0 || widest(&one, size) <= room {
+            let room = side - right_title;
+            if room <= 0.0 {
                 continue;
             }
-            let greedy = wrap(&panel.title_left, room, size);
-            // Two lines at the space nearest the middle of the title, so no single word stands
-            // alone on the second line; the greedy lines when the balanced ones do not fit.
-            let balanced = {
-                let words: Vec<&str> = panel.title_left.split(' ').collect();
-                let half = text_width(&text.markup(&panel.title_left), size) / 2.0;
-                let split = (1..words.len())
-                    .filter(|&k| crate::math_delimiters(&words[..k].join(" ")).is_multiple_of(2))
-                    .min_by(|&a, &b| {
-                        let gap = |k: usize| {
-                            (text_width(&text.markup(&words[..k].join(" ")), size) - half).abs()
-                        };
-                        gap(a).total_cmp(&gap(b))
-                    });
-                match split {
-                    Some(k) => vec![words[..k].join(" "), words[k..].join(" ")],
-                    None => one.to_vec(),
-                }
-            };
-            let lines = if greedy.len() > 2 || widest(&balanced, size) <= room {
-                balanced
-            } else {
-                greedy
-            };
-            let wide = widest(&lines, size);
-            let panel = &mut row.panels[index];
-            panel.title_left = lines.join("\n");
-            if wide > room {
-                panel.title_left_size = Some((size * room / wide).max(smallest.min(size)));
+            if wraps.len() <= index {
+                wraps.resize(index + 1, false);
             }
-            changed = true;
+            wraps[index] |= widest(std::slice::from_ref(&panel.title_left), size) > room;
+            rooms.push((row_index, index, room));
         }
+    }
+    let mut fitted = figure.clone();
+    let mut changed = false;
+    for (row_index, index, room) in rooms {
+        if !wraps[index] {
+            continue;
+        }
+        let panel = &fitted.rows[row_index].panels[index];
+        let one = [panel.title_left.clone()];
+        let greedy = wrap(&panel.title_left, room, size);
+        // Two lines at the space nearest the middle of the title, so no single word stands
+        // alone on the second line; the greedy lines when the balanced ones do not fit.
+        let balanced = {
+            let words: Vec<&str> = panel.title_left.split(' ').collect();
+            let half = text_width(&text.markup(&panel.title_left), size) / 2.0;
+            let split = (1..words.len())
+                .filter(|&k| crate::math_delimiters(&words[..k].join(" ")).is_multiple_of(2))
+                .min_by(|&a, &b| {
+                    let gap = |k: usize| {
+                        (text_width(&text.markup(&words[..k].join(" ")), size) - half).abs()
+                    };
+                    gap(a).total_cmp(&gap(b))
+                });
+            match split {
+                Some(k) => vec![words[..k].join(" "), words[k..].join(" ")],
+                None => one.to_vec(),
+            }
+        };
+        let lines = if greedy.len() > 2 || widest(&balanced, size) <= room {
+            balanced
+        } else {
+            greedy
+        };
+        let wide = widest(&lines, size);
+        if lines.len() == 1 && wide <= room {
+            continue;
+        }
+        let panel = &mut fitted.rows[row_index].panels[index];
+        panel.title_left = lines.join("\n");
+        if wide > room {
+            panel.title_left_size = Some((size * room / wide).max(smallest.min(size)));
+        }
+        changed = true;
     }
     changed.then_some(fitted)
 }
@@ -1881,7 +1910,13 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
     }
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
-        crate::figure_name(&figure.title, || figure_description(figure)),
+        crate::figure_name(&figure.title, || {
+            if figure.options.description.is_empty() {
+                figure_description(figure)
+            } else {
+                figure.options.description.into()
+            }
+        }),
         w = width.round(),
     );
     // Hatch patterns of every fill.
@@ -1933,10 +1968,27 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
     )
     .unwrap();
     if let Some(baseline) = title_y {
+        // Over the data areas when the legend stands beside them, so the title names the plot;
+        // otherwise over the panels and the legend above them.
+        let title_x = if figure.options.legend_beside && !placed.is_empty() {
+            let left = placed
+                .iter()
+                .map(|(_, _, r)| r.left)
+                .fold(f64::INFINITY, f64::min);
+            let right = placed
+                .iter()
+                .map(|(_, _, r)| r.left + r.width)
+                .fold(f64::NEG_INFINITY, f64::max);
+            // A title wider than the data areas stays inside the figure.
+            let half = 0.5 * text_width(&text.markup(&figure.title), text.title) + 4.0;
+            (0.5 * (left + right)).clamp(half.min(0.5 * width), (width - half).max(0.5 * width))
+        } else {
+            content / 2.0 + 0.5 * spare
+        };
         write!(
             svg,
             "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
-            content / 2.0 + 0.5 * spare,
+            title_x,
             text.title,
             text.markup(&figure.title)
         )

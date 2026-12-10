@@ -500,6 +500,7 @@ pub fn projection_svg(
         options: FrameOptions {
             legend_beside: style.legend_beside,
             legend_columns: None,
+            ..FrameOptions::default()
         },
     };
     crate::sso_frame::render(&spec)
@@ -642,6 +643,7 @@ impl ProjectionData<'_> {
             options: FrameOptions {
                 legend_beside: false,
                 legend_columns: None,
+                ..FrameOptions::default()
             },
         };
         render_square_grid(&spec)
