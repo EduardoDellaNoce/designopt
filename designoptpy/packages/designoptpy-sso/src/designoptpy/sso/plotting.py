@@ -2611,9 +2611,9 @@ def plot_selective_projection(
     The function runs :func:`evaluate_selective_projection` and draws each projection with
     :func:`plot_projection` in a square panel. It creates the figure, or draws into a supplied
     figure or axes, which stay the caller's. Without supplied axes, the figure gets one legend
-    above the panels and the sampling notes below them. It names each category that a panel draws, and always the valid (or good)
-    designs, also when no panel draws one. A figure that the function creates is closed again if
-    an error occurs.
+    above the panels and the sampling notes below them. The legend names each category that a
+    panel draws, and always the valid (or good) designs, also when no panel draws one. A figure
+    that the function creates is closed again if an error occurs.
 
     Parameters
     ----------
@@ -5847,8 +5847,9 @@ def _metric_views(
                 # The returned measure can differ from the last iteration: a box run measures
                 # the returned box after final leanness and with useful fraction one, while
                 # each iteration uses its sampled useful fraction (a component run: the product
-                # of the returned regions after final leanness). Then the view marks both. Values that read the same at the written precision
-                # (three significant digits) are written once.
+                # of the returned regions after final leanness). Then the view marks both.
+                # Values that read the same at the written precision (three significant
+                # digits) are written once.
                 differs = (
                     returned is not None
                     and bool(np.isfinite(returned))

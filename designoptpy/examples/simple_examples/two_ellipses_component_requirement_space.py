@@ -346,9 +346,8 @@ def run(
         if run_folder is not None or show_figures or keep_figures:
             # Matplotlib and the plotting views load only when a figure is drawn.
             import matplotlib.pyplot as plt
-            from matplotlib.patches import Patch
-
             from matplotlib.lines import Line2D
+            from matplotlib.patches import Patch
 
             from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import (
