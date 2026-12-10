@@ -4,6 +4,32 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- New `designoptpy.core.plotting.figures.tick_locator` places ticks at 1, 2, 2.5, or 5 times a
+  power of ten. The point and surrogate views use it, so no axis steps by 3, 4, 0.4, or 1.5.
+  `ExactDecimalFormatter` gives every label of an axis the same decimal count: "0.0, 0.5,
+  1.0", not "0, 0.5, 1".
+- New `designoptpy.core.plotting.figures.wrap_note` breaks a note at its widest clause
+  boundary that fits a measured width. Omission notes, stage titles, and stage footnotes use
+  it, so no note runs past the figure edge.
+- The genetic-algorithm and differential-evolution stage figures (`plot_population_progress`)
+  place member names and counts again after the zoom and the final layout. Names no longer
+  overlap markers or other names. A zoomed panel labels its own ticks. The one-column legend
+  lists only the entries that the panels draw, and the footnote shows one sentence per line.
+- Contour backgrounds of the point views state "(lighter = lower)" in their notes.
+- Feasible records in the constraint views are green open rings, so feasibility does not
+  depend on color alone. The evaluated initial design gets a ring too.
+- The accepted step of the line-search view is an open green ring (dashed when the criterion
+  is not met), so the trials below it stay visible.
+- The start-gradient arrow of the result dashboard ends at the start design when it would leave
+  the axes. Before, a long arrow could start outside the view and become invisible.
+- The new-design diamond of the Bayesian view is translucent, so an earlier evaluation at the
+  same place stays visible.
+- The scalarized-objectives figure draws the scalar history in its free projection cell, and a
+  line that equals an earlier one is dashed with open markers.
+- The 3D objective-progress figure (`plot_objective_value_progress_nd`) sets its legend in two
+  columns, so the projections take more height.
+- The search-paths figure of `point_lessons.py` is square, names its title "Best-design paths
+  on objective contours", and puts its legend under the title.
 - The "all: N" total of the option sensitivity figures (`plot_batch_box_metrics`,
   `plot_batch_component_metrics`) ends at the last joined point. It no longer overlaps the "+n"
   note beside a reference marker at the same option value.

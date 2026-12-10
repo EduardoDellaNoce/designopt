@@ -95,6 +95,7 @@ from designoptpy.core.plotting import (
     ITEMS_PER_LINE_STYLE,
     NEUTRAL_COLOR,
     darker_color,
+    figure_size,
     figure_style,
     is_light_color,
     item_color,
@@ -630,7 +631,7 @@ def plot_point_lesson(
         every inequality and equality (labels and styles of ``plot_constraint_boundaries_2d``,
         identifier ``"constraint-boundary"``), the path of each run (identifier
         ``"search-path-<i>"``), and the analytical minima above the paths (identifier
-        ``"analytical-minima"``). The legend lies outside the axes on the right. Figure label
+        ``"analytical-minima"``). The legend lies under the title, above the axes. Figure label
         ``"<lesson name> search paths"``.
     error_figure : Figure
         ``|f - f*|`` of each path row over its iteration number on a logarithmic axis
@@ -662,7 +663,7 @@ def plot_point_lesson(
     figures: list[Figure] = []
     try:
         with plt.rc_context(figure_style()):
-            path_figure = plt.figure()
+            path_figure = plt.figure(figsize=figure_size("square"))
             figures.append(path_figure)
             axes = path_figure.subplots()
             plot_point_optimization_contour_2d(
@@ -718,12 +719,12 @@ def plot_point_lesson(
                         f"search-path-{index}",
                     )
                 )
-            axes.set_title("Search paths on objective contours")
+            path_figure.suptitle("Best-design paths on objective contours")
             axes.set_xlabel("$x_{1}$")
             axes.set_ylabel("$x_{2}$")
             # A figure legend outside the axes gets its room from the constrained layout; an
             # axes legend placed outside an equal-aspect axes would be cut off.
-            path_figure.legend(handles=handles, loc="outside right upper")
+            path_figure.legend(handles=handles, loc="outside upper center", ncols=3)
             path_figure.set_label(f"{lesson.name} search paths")
 
             error_figure = plt.figure()
