@@ -743,7 +743,8 @@ fn stage_svg_at(
     let record_lines = |notes: &[String]| -> Vec<String> {
         notes
             .iter()
-            .flat_map(|note| wrap(note, text_room, sizes.note, sizes.interpreter))
+            .flat_map(|note| note.split('\n'))
+            .flat_map(|line| wrap(line, text_room, sizes.note, sizes.interpreter))
             .collect()
     };
     let shown_notes = record_lines(&data.notes);

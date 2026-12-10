@@ -256,8 +256,8 @@ struct PanelPlan {
 /// third and at least `1e-5` of its display range, to 1.2 times that span, with the equal-scale
 /// rule of the stage views. It marks
 /// each member outside a zoom window with a grey edge triangle and adds the title line "axes zoomed
-/// to the designs in {names} (not the bounds)", with ", {m} markers outside the views in total
-/// (grey triangles at the edges)" when `m > 0`. Such a static
+/// to the designs in {names} (not the bounds)", with the line "{m} markers outside the views: grey
+/// triangles at the edges" when `m > 0`. Such a static
 /// view is taller than the frames by its caption lines.
 ///
 /// # Counts
@@ -363,13 +363,19 @@ pub fn population_progress_svg(
         .flatten();
     // The zoom caption breaks into lines that fit `width` pixels, less 24 pixels of margin.
     let caption_lines = |width: f64| {
-        zoom_caption.as_deref().map_or_else(Vec::new, |line| {
-            wrap_line(
-                line,
-                width - 24.0,
-                title_note_size(figure.text()),
-                figure.text(),
-            )
+        // Each sentence of the caption starts its own line.
+        zoom_caption.as_deref().map_or_else(Vec::new, |caption| {
+            caption
+                .split('\n')
+                .flat_map(|line| {
+                    wrap_line(
+                        line,
+                        width - 24.0,
+                        title_note_size(figure.text()),
+                        figure.text(),
+                    )
+                })
+                .collect()
         })
     };
     let area = marker_area(data.initial_population.nrows());
