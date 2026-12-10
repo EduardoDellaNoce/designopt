@@ -601,14 +601,14 @@ fn section_grid(
         data_height
     };
 
-    // Training points: smaller than in a full scatter (a fifth, as in the scatter matrix).
-    // Projected points are context, not data on the section, so they stay quieter than the line.
-    let (radius, opacity) = scatter_marker(rows, text);
-    let radius = radius * 0.65;
-    let opacity = if projected {
-        opacity * 0.5
+    // Training points take the size and opacity of the held-out predictions, as in DesignOptPy.
+    // Projected points are context, not data on the section, so they stay quieter than the line;
+    // without other variables they are the data themselves and stay opaque.
+    let (radius, opacity) = held_out_marker(rows, text);
+    let (radius, opacity) = if projected {
+        (radius, opacity * 0.7)
     } else {
-        opacity.min(0.6)
+        (radius.max(text.marker_radius()), 0.9)
     };
 
     // Draw each panel as a document of its own, then place it in the grid.
@@ -2030,11 +2030,11 @@ pub fn cross_validation_svg(
     // row of five folds keeps the panel width of a smaller grid.
     let grid_columns = cells.iter().map(|cell| cell.column + 1).max().unwrap_or(1);
     let two_line = options.show_metrics && grid_columns >= 4;
-    // The fit title uses the tick-label size, so the fold metrics read as well as the axes.
+    // The fit title is a panel caption, at the axis-label size, as in DesignOptPy.
     let title_lines = if two_line { 2.0 } else { 1.0 };
     let top_band = f64::from(TOP_BAND)
         + if titled {
-            title_lines * (text.axes + 4.0)
+            title_lines * (text.label + 4.0)
         } else {
             0.0
         };
@@ -2120,6 +2120,9 @@ pub fn cross_validation_svg(
             reserve_x_label: !residuals,
             tick_count: Some(TICKS),
             top_band: Some(top_band),
+            // Observed and predicted share one range and one screen scale, so the reference
+            // line has slope 45 degrees and a vertical error has its true length.
+            equal_aspect: true,
             items,
             ..Decor::default()
         };
@@ -2131,8 +2134,8 @@ pub fn cross_validation_svg(
                 title,
                 "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
                 canvas.left + canvas.width / 2.0,
-                8.0 + (line as f64 + 1.0) * (canvas.text.text + 4.0),
-                canvas.text.text,
+                8.0 + (line as f64 + 1.0) * (canvas.text.label + 4.0),
+                canvas.text.label,
                 text.markup(text_line)
             )
             .unwrap();
@@ -2347,9 +2350,9 @@ fn fit_text(metrics: Option<(f64, f64)>) -> String {
     let (r_squared, rmse) = metrics.unwrap_or((f64::NAN, f64::NAN));
     // Near a perfect fit, R² rounds to 1; one minus the gap keeps the digits of the gap.
     let fit = if (0.995..1.0).contains(&r_squared) {
-        format!("R² = 1 − {}", significant(1.0 - r_squared))
+        format!("$R^{{2}}$ = 1 − {}", significant(1.0 - r_squared))
     } else {
-        format!("R² = {}", significant(r_squared))
+        format!("$R^{{2}}$ = {}", significant(r_squared))
     };
     format!("{fit}, RMSE = {}", significant(rmse))
 }

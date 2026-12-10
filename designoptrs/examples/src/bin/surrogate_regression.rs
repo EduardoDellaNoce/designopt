@@ -130,8 +130,8 @@ fn main() -> Result<()> {
                     ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
                 },
                 &AxesOptions {
-                    x_label: "Observed force [N]".into(),
-                    y_label: "Predicted force [N]".into(),
+                    x_label: "observed force (N)".into(),
+                    y_label: "predicted force (N)".into(),
                     ..AxesOptions::default()
                 },
             )?,
