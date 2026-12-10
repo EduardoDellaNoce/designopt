@@ -639,7 +639,7 @@ pub fn lesson_table_lines(lesson: &PointLesson, summaries: &[PointRunSummary]) -
 ///   `"equality boundary k"`), `k` from 1; then the path of each run with lines and markers
 ///   (`item_color(i)`, marker shape `i mod 4`, dashed from the seventh run, legend the method name);
 ///   and last the analytical minima as `NEUTRAL_COLOR` markers (`"analytical minimum"`), on top of
-///   the paths, which often end on a minimum. Title `"Search paths on objective contours"`, axis
+///   the paths, which often end on a minimum. Title `"Best-design paths on objective contours"`, axis
 ///   labels `$x_{1}$` and `$x_{2}$`.
 /// - The error figure, drawn with [`diagnostic_svg`]: `|f_k - f*|` of each path row over its
 ///   iteration number on a logarithmic vertical axis, with the colors, markers, and line styles of
@@ -803,7 +803,7 @@ pub fn lesson_figures(
         &layers,
         &paths,
         &FigureOptions {
-            title: "Search paths on objective contours".into(),
+            title: "Best-design paths on objective contours".into(),
             max_points: FIGURE_MAX_POINTS,
             ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },

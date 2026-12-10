@@ -15,7 +15,7 @@ use crate::frame::{
     open_marker_svg,
 };
 use crate::landscape::ObjectiveBackground;
-use crate::population_stages::{ZoomPanel, edge_glyphs_svg, marker_area, zoom_panels};
+use crate::population_stages::{Fill, ZoomPanel, edge_glyphs_svg, marker_area, zoom_panels};
 use crate::style::{BACKGROUND, BLUE, FONT_FAMILY, MEMBER_EDGE_COLOR, TEXT};
 use crate::{Axis, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
 use ndarray::{ArrayView1, ArrayView2};
@@ -255,9 +255,9 @@ struct PanelPlan {
 /// shown members without the `floor(0.01 n)` smallest and largest of `n` values) span at most one
 /// third and at least `1e-5` of its display range, to 1.2 times that span, with the equal-scale
 /// rule of the stage views. It marks
-/// each member outside a zoom window with a grey edge triangle and adds the title line "axes zoomed
-/// to the designs in {names} (not the bounds)", with the line "{m} markers outside the views: grey
-/// triangles at the edges" when `m > 0`. Such a static
+/// each member outside a zoom window with an edge triangle in the drawing of its marker and adds
+/// the title line "axes zoomed to the designs in {names} (not the bounds)", with the line "{m}
+/// markers outside the views: triangles at the edges, in the marker color" when `m > 0`. Such a static
 /// view is taller than the frames by its caption lines.
 ///
 /// # Counts
@@ -1107,7 +1107,29 @@ impl PanelDraw<'_, '_> {
         // Edge glyphs sit on the window edge and point outward, so they lie outside the clipped
         // data group, as in the stage views.
         let mut glyphs = String::new();
-        edge_glyphs_svg(&mut glyphs, &canvas, &plan.outside, plan.x, plan.y);
+        // A glyph takes the drawing of its member: open grey for the current population, filled
+        // blue for the next one.
+        let next: Vec<[f64; 2]> = self
+            .shown
+            .next
+            .rows()
+            .into_iter()
+            .map(|member| [member[a], member[b]])
+            .collect();
+        let ink = |p: &[f64; 2]| {
+            Some(if next.contains(p) {
+                Fill::Filled {
+                    color: BLUE,
+                    edge: None,
+                }
+            } else {
+                Fill::Open {
+                    color: MEMBER_EDGE_COLOR,
+                    width: 1.33,
+                }
+            })
+        };
+        edge_glyphs_svg(&mut glyphs, &canvas, &plan.outside, (plan.x, plan.y), &ink);
         if !glyphs.is_empty() {
             canvas.svg.push_str("</g>");
             canvas.svg.push_str(&glyphs);

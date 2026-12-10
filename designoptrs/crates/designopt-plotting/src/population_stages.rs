@@ -47,7 +47,7 @@ const MAX_PANELS: usize = 64;
 /// Footnote of the differential-evolution views: the rule of binomial recombination, which the
 /// recombination panel shows only as a displacement from target to trial.
 const RECOMBINATION_NOTE: &str = "recombination: each trial coordinate comes from the donor vector or from the target; at least one comes from the donor vector";
-const STACK_FOOTNOTE: &str = "stack counts: n ... here = n designs within 0.5 % of the axis range (at most of the bound range) of the most crowded point of the panel, in both coordinates";
+const STACK_FOOTNOTE: &str = "stack counts: n ... here = n designs within 0.5 % of the axis range (or of the bound range, if shorter) of the most crowded point, in both coordinates";
 /// Footnote of the differential-evolution views that states the donor rule. The projection onto
 /// the bounds can change the length and the direction of the step, so the step arrow, which ends
 /// at the recorded donor vector, is not always F times the difference.
@@ -544,7 +544,8 @@ pub struct StagePanel {
     /// True when a zoom window of the static view replaced the limits of either axis.
     pub zoomed: bool,
     /// Marker and ring positions outside a zoom window; empty without zoom. The drawing marks
-    /// each with a small grey triangle on the nearest window edge, pointing outward.
+    /// each with a small triangle on the nearest window edge, pointing outward, in the drawing of
+    /// its marker.
     pub outside: Vec<[f64; 2]>,
 }
 
@@ -2292,14 +2293,14 @@ fn joined_names(windows: &[Option<(f64, f64)>], names: &[String]) -> String {
     sorted.join(", ")
 }
 
-/// Return the zoom note: `text`, then the line `"{outside} markers outside the views: grey
-/// triangles at the edges"` for `outside > 0` and the line `"some panels not to scale"` when
+/// Return the zoom note: `text`, then the line `"{outside} markers outside the views: triangles
+/// at the edges, in the marker color"` for `outside > 0` and the line `"some panels not to scale"` when
 /// `unequal`. One sentence per line, joined by `"\n"`.
 fn zoom_line(text: String, outside: usize, unequal: bool) -> String {
     let mut lines = vec![text];
     if outside > 0 {
         lines.push(format!(
-            "{outside} markers outside the views: grey triangles at the edges"
+            "{outside} markers outside the views: triangles at the edges, in the marker color"
         ));
     }
     if unequal {
@@ -2466,7 +2467,7 @@ fn apply_windows(
 ///
 /// Output: the zoomed variables (ascending), the count of markers outside the windows, and the
 /// note "axes zoomed to the designs in {sorted names} (not the bounds)", followed by the line
-/// "{m} markers outside the views: grey triangles at the edges" for `m > 0`; `None` when no
+/// "{m} markers outside the views: triangles at the edges, in the marker color" for `m > 0`; `None` when no
 /// variable zooms (the panels are then unchanged).
 pub(crate) fn zoom_panels(
     panels: &mut [ZoomPanel],

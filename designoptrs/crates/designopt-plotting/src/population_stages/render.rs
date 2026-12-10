@@ -466,21 +466,33 @@ fn stage_svg_at(
     // A survivor count is measured with as many digits as the population size, so every frame
     // of an animation gets the same column widths.
     let digits = data.population_size.max(1).to_string().len();
-    // Width of the heading and stage legend of a panel.
-    let legend_width = |panel: &StagePanel| {
-        let heading = panel.heading.as_deref().unwrap_or_default();
+    // At `FigureColumn::Single`, a stage legend keeps to its grid column: a wider entry breaks
+    // into lines at spaces (`wrap_entry`), as in DesignOptPy.
+    let entry_room = (figure.column == FigureColumn::Single)
+        .then(|| f64::from(figure.width) - 24.0 - text_offset(sizes.entry));
+    let entry_lines = |text: &str| -> Vec<String> {
+        entry_room.map_or_else(
+            || vec![text.to_string()],
+            |room| wrap_entry(text, room, digits, sizes),
+        )
+    };
+    // Widest legend text of a panel, measured with the survivor counts at their widest.
+    let entries_width = |panel: &StagePanel| {
         panel
             .legend
             .iter()
-            .map(|e| {
-                text_offset(sizes.entry)
-                    + text_width(
-                        &sizes.markup(&counted_width_text(&e.text, digits)),
-                        sizes.entry,
-                    )
-            })
-            .fold(text_width(&sizes.markup(heading), sizes.heading), f64::max)
+            .flat_map(|e| entry_lines(&counted_width_text(&e.text, digits)))
+            .map(|line| text_offset(sizes.entry) + text_width(&sizes.markup(&line), sizes.entry))
+            .fold(0.0, f64::max)
     };
+    // Width of the heading and stage legend of a panel.
+    let legend_width = |panel: &StagePanel| {
+        let heading = panel.heading.as_deref().unwrap_or_default();
+        entries_width(panel).max(text_width(&sizes.markup(heading), sizes.heading))
+    };
+    // Height of a legend entry of `lines` lines: one legend row and a note line per extra line.
+    let entry_height =
+        |lines: usize| sizes.legend_row + (lines.max(1) - 1) as f64 * NOTE_LINE_STEP * sizes.entry;
     // Each column needs the width of its widest panel and of its stage legend. The legend starts
     // at the left edge of the axes and moves left in a narrow column.
     let mut panel_part = vec![0.0f64; columns];
@@ -617,7 +629,7 @@ fn stage_svg_at(
                     &view,
                     (0, i),
                     (x, middle),
-                    !first.legend[i].present,
+                    (&[first.legend[i].text.clone()], !first.legend[i].present),
                     sizes,
                 );
             }
@@ -627,27 +639,28 @@ fn stage_svg_at(
             y += rows as f64 * sizes.legend_row + 8.0 - LEGEND_OVERLAP;
         }
     }
-    // Stage legends: one column above each stage panel of the first pair, all of one height.
-    let band_rows = if swarm {
-        0
-    } else {
-        data.panels
-            .iter()
-            .filter(|p| p.heading.is_some())
-            .map(|p| p.legend.len() + 1)
-            .max()
-            .unwrap_or(0)
+    // Stage legends: one column above each stage panel of the first pair. The legends of one
+    // panel row have one height, the height of the tallest.
+    let legend_height = |panel: &StagePanel| {
+        sizes.legend_row
+            + panel
+                .legend
+                .iter()
+                .map(|e| entry_height(entry_lines(&e.text).len()))
+                .sum::<f64>()
     };
     let band = |r: usize| {
-        let has = data
-            .panels
-            .iter()
-            .any(|p| p.heading.is_some() && p.cell / columns == r);
-        if has {
-            band_rows as f64 * sizes.legend_row + 6.0
-        } else {
-            0.0
+        if swarm {
+            return 0.0;
         }
+        data.panels
+            .iter()
+            .filter(|p| p.heading.is_some() && p.cell / columns == r)
+            .map(legend_height)
+            .fold(None, |top: Option<f64>, h| {
+                Some(top.map_or(h, |t| t.max(h)))
+            })
+            .map_or(0.0, |h| h + 6.0)
     };
     let mut band_top = Vec::with_capacity(rows);
     let mut row_top = Vec::with_capacity(rows);
@@ -671,17 +684,7 @@ fn stage_svg_at(
         );
         // The heading and the legend block are centered over the data area, as in DesignOptPy,
         // and move inward until they fit their column with 12 pixels to spare.
-        let entries = panel
-            .legend
-            .iter()
-            .map(|e| {
-                text_offset(sizes.entry)
-                    + text_width(
-                        &sizes.markup(&counted_width_text(&e.text, digits)),
-                        sizes.entry,
-                    )
-            })
-            .fold(0.0, f64::max);
+        let entries = entries_width(panel);
         let (column_left, column_right) = (x, x + column_width[panel.cell % columns]);
         let fit = |center: f64, width: f64| {
             (center - width / 2.0)
@@ -703,16 +706,18 @@ fn stage_svg_at(
                 sizes.markup(heading)
             )
             .unwrap();
+            let mut entry_top = top + sizes.legend_row;
             for (i, entry) in panel.legend.iter().enumerate() {
-                let middle = top + (i + 1) as f64 * sizes.legend_row + sizes.legend_row / 2.0;
+                let lines = entry_lines(&entry.text);
                 draw_entry(
                     &mut legends,
                     &view,
                     (index, i),
-                    (axes_left, middle),
-                    !entry.present,
+                    (axes_left, entry_top + sizes.legend_row / 2.0),
+                    (&lines, !entry.present),
                     sizes,
                 );
+                entry_top += entry_height(lines.len());
             }
         }
     }
@@ -959,6 +964,35 @@ fn counted_width_text(text: &str, digits: usize) -> String {
         }
         _ => text.to_string(),
     }
+}
+
+/// Break legend entry `text` into lines of at most `width` pixels at spaces, for entry text of
+/// `sizes`. The breaks are those of the text whose survivor count has `digits` digits
+/// ([`counted_width_text`]), so every frame of an animation breaks an entry at the same words.
+fn wrap_entry(text: &str, width: f64, digits: usize, sizes: StageText) -> Vec<String> {
+    let measured = wrap_words(
+        &counted_width_text(text, digits),
+        width,
+        sizes.entry,
+        sizes.interpreter,
+    );
+    let mut words = text.split(' ');
+    let mut lines: Vec<String> = measured
+        .iter()
+        .map(|line| {
+            line.split(' ')
+                .filter_map(|_| words.next())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    if let Some(last) = lines.last_mut() {
+        for word in words {
+            last.push(' ');
+            last.push_str(word);
+        }
+    }
+    lines
 }
 
 /// Return the legend width of one entry with the text markup `text` of `size` pixels: symbol, gap,
@@ -1209,18 +1243,21 @@ fn draw_arrow(
 }
 
 /// Draw legend entry `entry` of panel `panel` (`(panel, entry)`) with its symbol at `x` and its
-/// text of `size` pixels after it, centered on `middle` (`(x, middle)`); a faded entry takes the
-/// opacity of an absent entry. The symbol is [`handle_width`] long; a marker or ring symbol has
-/// the radius of its plotted marks, one glyph at the handle center ([`handle_center`]).
+/// text `lines` of `size` pixels after it, the first line centered on `middle` (`(x, middle)`);
+/// the symbol is centered on all lines. A faded entry takes the opacity of an absent entry. The
+/// symbol is [`handle_width`] long; a marker or ring symbol has the radius of its plotted marks,
+/// one glyph at the handle center ([`handle_center`]).
 fn draw_entry(
     svg: &mut String,
     view: &StageView,
     (panel, entry): (usize, usize),
-    (x, middle): (f64, f64),
-    faded: bool,
+    (x, first): (f64, f64),
+    (lines, faded): (&[String], bool),
     sizes: StageText,
 ) {
     let size = sizes.entry;
+    let step = NOTE_LINE_STEP * size;
+    let middle = first + (lines.len().max(1) - 1) as f64 * step / 2.0;
     let length = handle_width(size);
     if faded {
         write!(svg, "<g opacity=\"{ABSENT_ENTRY_ALPHA:.2}\">").unwrap();
@@ -1281,14 +1318,16 @@ fn draw_entry(
             1.0,
         ),
     }
-    write!(
-        svg,
-        "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{}</text>",
-        x + text_offset(size),
-        middle + size * 0.35,
-        sizes.markup(&view.data.panels[panel].legend[entry].text)
-    )
-    .unwrap();
+    for (k, line) in lines.iter().enumerate() {
+        write!(
+            svg,
+            "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{}</text>",
+            x + text_offset(size),
+            first + k as f64 * step + size * 0.35,
+            sizes.markup(line)
+        )
+        .unwrap();
+    }
     if faded {
         svg.push_str("</g>");
     }
@@ -2073,12 +2112,22 @@ fn draw_panel(
         )
         .unwrap();
     }
+    // An edge glyph takes the drawing of the marker that it stands for (the first layer that
+    // holds the position), so a counted legend entry keeps a visible mark.
+    let ink = |p: &[f64; 2]| {
+        panel
+            .layers
+            .iter()
+            .zip(styles)
+            .find(|(layer, _)| layer.points.contains(p))
+            .map(|(_, style)| style.fill)
+    };
     edge_glyphs_svg(
         &mut svg,
         &canvas,
         &panel.outside,
-        panel.x_limits,
-        panel.y_limits,
+        (panel.x_limits, panel.y_limits),
+        &ink,
     );
     canvas.svg.push_str(&svg);
     let height = canvas.figure_height;
@@ -2103,17 +2152,19 @@ fn draw_panel(
     })
 }
 
-/// Draw one group of class `edge-glyph`: for each finite design of `outside`, a small grey
-/// triangle on the nearest edge of the zoom window `x_limits` by `y_limits`, pointing outward (left
-/// or right when x is outside, otherwise down or up). Nothing is drawn without such a design.
-/// Glyphs are not records and add no count; the stage views and the generic population view share
-/// this drawing.
+/// Draw one group of class `edge-glyph`: for each finite design of `outside`, a small triangle on
+/// the nearest edge of the zoom window `x_limits` by `y_limits`, pointing outward (left or right
+/// when x is outside, otherwise down or up). `ink` gives the drawing of the marker at a position:
+/// a filled marker gives a triangle filled in its color, an open marker an open triangle in its
+/// outline color, and `None` a grey triangle. Nothing is drawn without such a design. Glyphs are
+/// not records and add no count; the stage views and the generic population view share this
+/// drawing.
 pub(crate) fn edge_glyphs_svg(
     svg: &mut String,
     canvas: &Canvas,
     outside: &[[f64; 2]],
-    x_limits: (f64, f64),
-    y_limits: (f64, f64),
+    (x_limits, y_limits): ((f64, f64), (f64, f64)),
+    ink: &dyn Fn(&[f64; 2]) -> Option<Fill>,
 ) {
     if outside.is_empty() {
         return;
@@ -2136,16 +2187,24 @@ pub(crate) fn edge_glyphs_svg(
             (0.0, -1.0)
         };
         let (h, w) = (5.0, 3.5);
+        let paint = match ink(p) {
+            Some(Fill::Filled { color, .. }) => format!("fill=\"{}\"", hex(color)),
+            Some(Fill::Open { color, .. }) => format!(
+                "fill=\"{}\" stroke=\"{}\" stroke-width=\"1.2\" stroke-linejoin=\"round\"",
+                hex(BACKGROUND_COLOR),
+                hex(color)
+            ),
+            None => format!("fill=\"{}\"", hex(NEUTRAL_COLOR)),
+        };
         write!(
             svg,
-            "<path d=\"M{:.2},{:.2}L{:.2},{:.2}L{:.2},{:.2}Z\" fill=\"{}\"/>",
+            "<path d=\"M{:.2},{:.2}L{:.2},{:.2}L{:.2},{:.2}Z\" {paint}/>",
             x + dx * h,
             y + dy * h,
             x - dy * w,
             y + dx * w,
             x + dy * w,
             y - dx * w,
-            hex(NEUTRAL_COLOR)
         )
         .unwrap();
     }

@@ -369,8 +369,8 @@ pub(crate) fn objective_scales(
 /// - Pair panel, from bottom to top: the contour slice; the blue "design path" ("best-design
 ///   path" for population results) with a white casing; the "final population" (open grey
 ///   circles with transparent interiors, so the casing does not cut them); the open "start" circle; the recorded designs,
-///   colored from light to dark by iteration ("recorded design", or "1 of every {stride}" above
-///   40 designs); the open "final design" diamond; and an arrow on the last step. A background
+///   colored from light to dark by iteration ("recorded design", "best design of an iteration"
+///   for population results, with ", 1 of every {stride}" above 40 designs); the open "final design" diamond; and an arrow on the last step. A background
 ///   with unavailable values adds the legend entry "objective unavailable" for its grey hatch.
 /// - Objective panel: the objective against the iteration with the renderer `line_type`, in the
 ///   same iteration colors, and the dotted line "final value, {v}". `Stem` draws a stem from 0 to
@@ -761,7 +761,7 @@ fn objective_legend(
                     open: false,
                 },
             ),
-            recorded_entry(context.data.path.nrows()),
+            recorded_entry(context),
         ];
         entries.extend(objective_extras(context));
         Some((entries, None))
@@ -808,14 +808,20 @@ impl Context<'_, '_> {
     }
 }
 
-/// Return the legend entry of the recorded designs.
-fn recorded_entry(rows: usize) -> LegendEntry {
-    let stride = super::gradient::landmark_stride(rows);
+/// Return the legend entry of the recorded designs: "best design of an iteration" for a
+/// population result, which records the best design of each generation.
+fn recorded_entry(context: &Context<'_, '_>) -> LegendEntry {
+    let stride = super::gradient::landmark_stride(context.data.path.nrows());
+    let name = if context.data.populations.is_some() {
+        "best design of an iteration"
+    } else {
+        "recorded design"
+    };
     entry(
         &if stride > 1 {
-            format!("recorded design, 1 of every {stride}")
+            format!("{name}, 1 of every {stride}")
         } else {
-            "recorded design".into()
+            name.into()
         },
         Handle::OutlinedMarker {
             color: ColorMap::Order.color(0.6),
@@ -843,7 +849,7 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
                 open: false,
             },
         ),
-        recorded_entry(context.data.path.nrows()),
+        recorded_entry(context),
         // A heavy outline for the start and a thin one for the final population, as the panels
         // draw them, so the key tells the two open circles apart.
         entry(
