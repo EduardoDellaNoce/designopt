@@ -2897,10 +2897,11 @@ fn draw_projection_panel(
 /// Draw the note "final + n earlier records here" beside the final marker at `point`, with a thin
 /// leader to it.
 ///
-/// The note wraps to the width of the data area. It takes the first of eight places (12 or 26
-/// pixels from the marker, on the side toward the panel center first) that lies in the data area,
-/// 4 pixels inside its edges, and covers the fewest points of `screen`. When no place fits, each place moves inside the data
-/// area and the same rule chooses, so the data clip never cuts a line.
+/// The note wraps to the width of the data area. It takes the first of twelve places that lies in
+/// the data area, 4 pixels inside its edges, and covers the fewest points of `screen` and of the
+/// line between them: eight places 12 or 26 pixels from the marker (on the side toward the panel
+/// center first), then the four inner corners of the data area. When no place fits, each place
+/// moves inside the data area and the same rule chooses, so the data clip never cuts a line.
 fn draw_final_stack_note(
     canvas: &mut Canvas,
     point: (f64, f64),
@@ -2925,7 +2926,7 @@ fn draw_final_stack_note(
         canvas.top + 0.5 * canvas.height,
     );
     let toward = |offset: f64, middle: f64, at: f64| if at <= middle { offset } else { -offset };
-    let mut places = Vec::with_capacity(8);
+    let mut places = Vec::with_capacity(12);
     for gap in [12.0, 26.0] {
         let (across, up) = (
             toward(gap, center.0, point.0),
@@ -2953,6 +2954,13 @@ fn draw_final_stack_note(
         canvas.left + canvas.width - 4.0,
         canvas.top + canvas.height - 4.0,
     ];
+    // The four inner corners of the data area come last: a far note with a long leader wins only
+    // when it covers fewer marks than every near place.
+    for (right, bottom) in [(false, false), (true, false), (false, true), (true, true)] {
+        let left = if right { area[2] - width } else { area[0] };
+        let top = if bottom { area[3] - height } else { area[1] };
+        places.push([left, top, left + width, top + height]);
+    }
     let inside =
         |b: &[f64; 4]| b[0] >= area[0] && b[2] <= area[2] && b[1] >= area[1] && b[3] <= area[3];
     let moved_inside = |b: &[f64; 4]| {
@@ -2960,10 +2968,23 @@ fn draw_final_stack_note(
         let top = b[1].clamp(area[1], (area[3] - height).max(area[1]));
         [left, top, left + width, top + height]
     };
+    // The records and points every 4 pixels along the recorded-order line between them, so the
+    // note hides neither a marker nor the line.
+    let mut marks: Vec<(f64, f64)> = screen.iter().flatten().copied().collect();
+    for pair in screen.windows(2) {
+        if let [Some(a), Some(b)] = pair {
+            let steps = ((b.0 - a.0).hypot(b.1 - a.1) / 4.0)
+                .ceil()
+                .clamp(1.0, 500.0) as usize;
+            marks.extend((1..steps).map(|k| {
+                let t = k as f64 / steps as f64;
+                (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+            }));
+        }
+    }
     let covers = |b: &[f64; 4]| {
-        screen
+        marks
             .iter()
-            .flatten()
             .filter(|(x, y)| {
                 (b[0] - 4.0..=b[2] + 4.0).contains(x) && (b[1] - 4.0..=b[3] + 4.0).contains(y)
             })
@@ -2978,7 +2999,7 @@ fn draw_final_stack_note(
     let spot = *candidates
         .iter()
         .min_by_key(|b| covers(b))
-        .expect("eight places");
+        .expect("twelve places");
     canvas.svg.push_str("<g class=\"final-stack-note\">");
     // The leader starts at the edge of the final diamond, so the marker stays whole. A note that
     // touches the marker needs no leader.

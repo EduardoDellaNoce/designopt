@@ -323,7 +323,7 @@ fn main() -> Result<()> {
     }
 
     if out.folder().is_some() {
-        // The line-search and constraint views take this size per panel.
+        // The views take this size per panel, with their own height or width where noted.
         let [width, height] = PANEL_SIZE;
         let plot = FigureOptions {
             width,
@@ -383,9 +383,14 @@ fn main() -> Result<()> {
             .iter()
             .map(|&alpha| rosenbrock((&first.starting_point + &(direction * alpha)).view()))
             .collect();
+        // A golden landscape of 6.4 by 3.96 inches, as in DesignOptPy.
+        let line_search_plot = FigureOptions {
+            height: 396,
+            ..plot.clone()
+        };
         out.write_svg(
             "line_search_progress.svg",
-            &line_search_progress_svg(&trace, Some(&curve), None, &plot)?,
+            &line_search_progress_svg(&trace, Some(&curve), None, &line_search_plot)?,
         )?;
         save_frames(
             &out,
@@ -396,7 +401,7 @@ fn main() -> Result<()> {
                 title: "First line search of steepest descent".into(),
                 ..AnimationOptions::default()
             },
-            |k| line_search_progress_svg(&trace, Some(&curve), Some(k), &plot),
+            |k| line_search_progress_svg(&trace, Some(&curve), Some(k), &line_search_plot),
         )?;
 
         // View 3: constraint progress of SQP, with the boundary from one residual grid.
@@ -426,9 +431,20 @@ fn main() -> Result<()> {
             optimization_method: Some("Sequential quadratic programming (SQP)".into()),
             ..ConstraintProgressOptions::default()
         };
+        // Two panels of 4.8 inches: the figure takes 9.6 by 6.8 inches, as in DesignOptPy.
+        let constraint_plot = FigureOptions {
+            width: 480,
+            height: 340,
+            ..plot.clone()
+        };
         out.write_svg(
             "constraint_progress.svg",
-            &constraint_progress_svg(&constraint_data, None, &constraint_options, &plot)?,
+            &constraint_progress_svg(
+                &constraint_data,
+                None,
+                &constraint_options,
+                &constraint_plot,
+            )?,
         )?;
         save_frames(
             &out,
@@ -438,7 +454,14 @@ fn main() -> Result<()> {
                 title: "Sequential quadratic programming (SQP): constraint progress".into(),
                 ..AnimationOptions::default()
             },
-            |k| constraint_progress_svg(&constraint_data, Some(k), &constraint_options, &plot),
+            |k| {
+                constraint_progress_svg(
+                    &constraint_data,
+                    Some(k),
+                    &constraint_options,
+                    &constraint_plot,
+                )
+            },
         )?;
 
         // View 4: the two objective columns along the summed search, evaluated at each recorded

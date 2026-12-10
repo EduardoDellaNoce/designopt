@@ -1128,7 +1128,8 @@ def plot_point_gradient_progress(
                 textcoords="offset points",
                 fontsize=text_size("text"),
                 color=NEUTRAL_COLOR,
-                path_effects=[withStroke(linewidth=2.5, foreground="white")],
+                # An opaque box, not a halo: contour lines also pass between the glyphs.
+                bbox={"boxstyle": "square,pad=0.15", "facecolor": "white", "edgecolor": "none"},
                 arrowprops={"arrowstyle": "-", "color": NEUTRAL_COLOR, "linewidth": 0.8},
                 zorder=4.6,
                 annotation_clip=False,
@@ -1654,6 +1655,9 @@ def plot_point_line_search_progress(
                 "edgecolor": NEUTRAL_COLOR,
                 "linewidths": 0.6,
                 "zorder": 3.0,
+                # A white halo around each trial marker keeps two nearly equal steps apart: the
+                # later marker cuts a white gap into the earlier one instead of merging with it.
+                "path_effects": [withStroke(linewidth=2.0, foreground="white")],
             }
             overrides = styles.sectioning_point
             if phase == "bracketing":

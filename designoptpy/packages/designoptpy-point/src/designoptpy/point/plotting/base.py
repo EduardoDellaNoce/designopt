@@ -2253,8 +2253,8 @@ def _show_legend_symbols(legend: Legend) -> None:
     A legend symbol copies the visibility of its artist, and an empty marker set waits hidden for
     its first frame, so the function makes each symbol visible. Scatter symbols take their plotted
     size, clipped to 24 to 70 square points, so the small markers of a large population still show
-    and large markers stay compact. A line marker is at most one text size high, so the markers
-    of two rows do not touch.
+    and large markers stay compact. A line marker, its edge included, is at most one text size
+    high, so the label spacing stays white between the markers of two rows.
     """
     text_size_points = legend.prop.get_size_in_points()
     for symbol in legend.legend_handles:
@@ -2268,8 +2268,9 @@ def _show_legend_symbols(legend: Legend) -> None:
         elif isinstance(symbol, Line2D):
             # The diamond "D" is a square of side markersize turned by 45 degrees.
             extent = symbol.get_markersize() * (np.sqrt(2.0) if symbol.get_marker() == "D" else 1.0)
-            if extent > text_size_points:
-                symbol.set_markersize(symbol.get_markersize() * text_size_points / extent)
+            limit = text_size_points - symbol.get_markeredgewidth()
+            if extent > limit > 0.0:
+                symbol.set_markersize(symbol.get_markersize() * limit / extent)
 
 
 def _figure_legend_above(

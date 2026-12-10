@@ -903,6 +903,8 @@ fn whole_panel(
         items: "records",
         // The figure writes one count note for all panels.
         count_note: crate::frame::CountNote::InFigure,
+        // Under equal scaling, seven bins on both design axes, as in DesignOptPy.
+        tick_count: equal.then_some(7),
         ..Decor::default()
     };
     let axis = |(low, high): (f64, f64)| Axis { low, high };
