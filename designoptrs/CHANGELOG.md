@@ -4,9 +4,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
-- Minus, plus, and equals signs in figure text have the stroke weight of the digits. The CMU
-  Serif rule (0.023 em) drew as a gray hairline in PNG exports. The SVG text keeps one
-  character per sign.
+- PNG and GIF exports draw minus, plus, and equals signs with the weight of the digits. The CMU
+  Serif rule (0.023 em) drew as a gray hairline. SVG files are unchanged.
 - The nabla sign "∇" stays the character U+2207 in figure text (it was a rotated "Δ"). Figures
   that use it embed a one-glyph font for it.
 - The constraint progress view marks an infeasible design with a filled cross with a dark edge,
