@@ -2662,7 +2662,8 @@ fn final_view(
         }
         count_into(&mut figure, values);
     }
-    // Values beside the dots: right of a dot, or left of a dot in the right quarter.
+    // Values beside the dots: right of a dot, or left of a dot in the right quarter; never on a
+    // guide line.
     let row = PanelRow {
         height,
         panels: panels.clone(),
@@ -2692,10 +2693,26 @@ fn final_view(
             } else {
                 fraction < 0.75
             };
+            // A text that a guide line would cross starts 3 pixels past the line, on its side.
+            let mut dx = if right { 9.0 } else { -9.0 };
+            let width = needed - 9.0;
+            for (guide, _, _) in guides.iter().filter(|_| index == 0) {
+                let Some(line) = panels[0].x.fraction(*guide).map(|f| f * panel_width - dot) else {
+                    continue;
+                };
+                let (start, end) = if right {
+                    (dx, dx + width)
+                } else {
+                    (dx - width, dx)
+                };
+                if (start - 1.0..=end + 1.0).contains(&line) {
+                    dx = if right { line + 3.0 } else { line - 3.0 };
+                }
+            }
             marks.push(Mark::Text {
                 x: Pos::Data(values[i]),
                 y: Pos::Data(row_of(i)),
-                dx: if right { 9.0 } else { -9.0 },
+                dx,
                 dy: 4.0,
                 text,
                 anchor: if right { Anchor::Start } else { Anchor::End },
@@ -3221,53 +3238,86 @@ fn sensitivity_figure(
         figure.rows.push(panel_row);
     }
     // "+n": other runs hidden under a marker, per panel, in screen pixels, as in DesignOptPy. An
-    // other run is hidden when its point lies within 1 pixel of a marker: the marker, which is at
-    // least as large, covers it completely. A marker that only overlaps another one stays partly
-    // visible, so it is not counted. The reference and the joined runs cover other runs first;
-    // other runs that cover each other form a stack under the first of them.
+    // other run is hidden when its marker lies inside the outline of a marker drawn above it,
+    // within HIDDEN_TOLERANCE: a circle of outer radius r at the distance d lies in a circle of
+    // inner radius a when d + r <= a, and in a diamond of inner radius a when
+    // (|dx| + |dy|) / sqrt(2) + r <= a. A marker that stays partly visible is not counted. The
+    // reference and the joined runs lie above the other runs, and open other runs above filled
+    // ones (later points of one kind above earlier ones), so each other run goes to the first
+    // marker above it that covers it.
     let width = stacked_width(&figure);
-    const HIDDEN_DISTANCE: f64 = 1.0;
+    /// A marker part of at most half a pixel does not show beside the dark outline of the marker
+    /// above it.
+    const HIDDEN_TOLERANCE: f64 = 0.5;
     /// One marker that covers other runs.
     struct Stack {
         /// The covering point: option value, then the three panel values.
         top: [f64; 4],
         /// Screen position of the covering marker, in pixels.
         at: (f64, f64),
-        /// Panel values of the hidden runs.
-        hidden: Vec<f64>,
+        /// Shape and inner radius of the covering marker, in pixels.
+        outline: (MarkerShape, f64),
+        /// Panel values and purities of the hidden runs.
+        hidden: Vec<(f64, f64)>,
     }
+    let edge = |paint: GlyphPaint| paint.edge.map_or(0.0, |(_, w)| 0.5 * w);
+    // Inner radius of the reference diamond and of the joined circles; outer radius of the other
+    // runs, from their paint as drawn.
+    let shown_outline = |p: &[f64; 4], is_reference: bool| {
+        if is_reference {
+            let paint = marker_paint(REFERENCE_RUN_COLOR, p[3] < 1.0);
+            (MarkerShape::Diamond, REFERENCE_MARKER * 0.886 + edge(paint))
+        } else {
+            let paint = marker_paint(blue, p[3] < 1.0);
+            (MarkerShape::Circle, INDIVIDUAL_MARKER + edge(paint))
+        }
+    };
+    let mut others_order: Vec<&[f64; 4]> = others.iter().rev().collect();
+    others_order.sort_by_key(|p| p[3] >= 1.0);
     let mut hidden_note = false;
+    let mut fills: Vec<&str> = Vec::new();
     for (row, k) in (0..3).zip(1..4) {
         let panel = &figure.rows[row].panels[0];
         let at = |p: &[f64; 4]| screen(panel, [p[0], p[k]], width, heights[row]);
-        let mut stacks: Vec<Stack> = std::iter::once(&reference)
-            .chain(&individual)
-            .filter_map(|p| {
+        let mut stacks: Vec<Stack> = std::iter::once((&reference, true))
+            .chain(individual.iter().map(|p| (p, false)))
+            .filter_map(|(p, is_reference)| {
                 at(p).map(|xy| Stack {
                     top: *p,
                     at: xy,
+                    outline: shown_outline(p, is_reference),
                     hidden: Vec::new(),
                 })
             })
             .collect();
-        for p in &others {
+        for &p in &others_order {
             let Some((x, y)) = at(p) else {
                 continue;
             };
-            match stacks
-                .iter_mut()
-                .find(|stack| (x - stack.at.0).hypot(y - stack.at.1) < HIDDEN_DISTANCE)
-            {
-                Some(stack) => stack.hidden.push(p[k]),
+            let paint = context_paint(p[3] < 1.0);
+            let outer = CONTEXT_MARKER + edge(paint);
+            match stacks.iter_mut().find(|stack| {
+                let (dx, dy) = ((x - stack.at.0).abs(), (y - stack.at.1).abs());
+                let distance = match stack.outline.0 {
+                    MarkerShape::Diamond => (dx + dy) / std::f64::consts::SQRT_2,
+                    _ => dx.hypot(dy),
+                };
+                distance + outer <= stack.outline.1 + HIDDEN_TOLERANCE
+            }) {
+                Some(stack) => stack.hidden.push((p[k], p[3])),
                 None => stacks.push(Stack {
                     top: *p,
                     at: (x, y),
+                    outline: (MarkerShape::Circle, CONTEXT_MARKER + edge(paint)),
                     hidden: Vec::new(),
                 }),
             }
         }
         let mut counts = Vec::new();
-        for Stack { top, at, hidden } in &stacks {
+        for Stack {
+            top, at, hidden, ..
+        } in &stacks
+        {
             let sx = at.0;
             if hidden.is_empty() {
                 continue;
@@ -3275,7 +3325,8 @@ fn sensitivity_figure(
             hidden_note = true;
             // Hidden runs whose values read differently from the covering value give their
             // range, so "+n" never hides a different value (such as a purity below 1).
-            let texts = hidden_value_texts(k, hidden, top[k]);
+            let values: Vec<f64> = hidden.iter().map(|h| h.0).collect();
+            let texts = hidden_value_texts(k, &values, top[k]);
             let (top_text, hidden_texts) = texts.split_last().expect("covering text");
             let text = match (
                 hidden_texts.iter().min_by(|a, b| a.1.total_cmp(&b.1)),
@@ -3290,15 +3341,32 @@ fn sensitivity_figure(
                 }
                 _ => format!("+{}", hidden.len()),
             };
-            // The note starts right of the marker; when it would pass the right margin, it ends
-            // left of the marker instead.
-            let room = width + right_margin(panel, heights[row], FrameText::of(figure.text));
-            let fits_right = sx + 6.0 + text_width(&crate::escape(&text), sizes.text) <= room;
+            // The fill encodes the purity in every panel: hidden runs of the other fill are
+            // counted, so the covering marker does not stand for them.
+            let top_open = top[3] < 1.0;
+            let other_fill = hidden.iter().filter(|h| (h.1 < 1.0) != top_open).count();
+            let text = if other_fill > 0 {
+                let fill = if top_open { "filled" } else { "open" };
+                if !fills.contains(&fill) {
+                    fills.push(fill);
+                }
+                format!("{text} ({other_fill} {fill})")
+            } else {
+                text
+            };
+            // The note stands above right of the marker; when it would leave the panel on the
+            // right, it stands below left of the marker instead, as in DesignOptPy.
+            let fits_right = sx + 6.0 + text_width(&crate::escape(&text), sizes.text) <= width;
             counts.push(Mark::Text {
                 x: Pos::Data(top[0]),
                 y: Pos::Data(top[k]),
                 dx: if fits_right { 6.0 } else { -6.0 },
-                dy: -5.0,
+                // Baseline offsets: 5 pixels above the point, or the text top 5 pixels below it.
+                dy: if fits_right {
+                    -5.0
+                } else {
+                    5.0 + 0.75 * sizes.text
+                },
                 text,
                 anchor: if fits_right {
                     Anchor::Start
@@ -3380,6 +3448,16 @@ fn sensitivity_figure(
         figure.notes.push(
             "+n: n more runs hidden under the marker, with their values where they differ".into(),
         );
+    }
+    if fills.contains(&"open") {
+        figure
+            .notes
+            .push("(k open): k of the hidden runs have a last sample purity below 1".into());
+    }
+    if fills.contains(&"filled") {
+        figure
+            .notes
+            .push("(k filled): k of the hidden runs have a last sample purity of 1".into());
     }
     figure
 }
