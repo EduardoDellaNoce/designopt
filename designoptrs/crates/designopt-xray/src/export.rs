@@ -194,7 +194,7 @@ impl XRaySession {
     /// samples (for stored rows, how many points it shows), the box bounds of the pair, that the
     /// samples are evidence and not proof, and which violated requirement a bad sample shows.
     /// Above 1500 rows, the marks overlap: the note says so, and, when `style.box_shares` is
-    /// `None` and the box holds rows, the key lists the share of each class inside the solution
+    /// `None` and the box holds rows, the legend lists the share of each class inside the solution
     /// box.
     ///
     /// Output: the SVG of [`designopt_plotting::projection_svg`] with the projection rows, their
@@ -1151,16 +1151,35 @@ fn styled_projection_svg_of(
             )
         };
     }
+    // No-break spaces keep a name, its unit, and its range on one note line; the note wrap of
+    // `projection_svg` writes them as spaces.
+    let bounds = |label: &str, low: f64, high: f64| {
+        format!("{label} {} to {}", bound_text(low), bound_text(high)).replace(' ', "\u{a0}")
+    };
     method.push(format!(
-        "Box bounds: {x_label} {} to {}; {y_label} {} to {}.",
-        bound_text(va.box_lower),
-        bound_text(va.box_upper),
-        bound_text(vb.box_lower),
-        bound_text(vb.box_upper)
+        "Box bounds: {}; {}.",
+        bounds(&x_label, va.box_lower, va.box_upper),
+        bounds(&y_label, vb.box_lower, vb.box_upper)
     ));
     method.push(format!(
         "The {noun}s are evidence, not proof that every design in the box is {word}."
     ));
+    if rows > DENSE_ROWS {
+        // The marks overlap, so the legend lists the share of each class inside the box; every
+        // mark stays drawn, so no failure is hidden. An empty box has no shares to list.
+        let shares = if inside.is_empty() {
+            ""
+        } else {
+            "; the legend lists the share of each class inside the solution box"
+        };
+        method.push(format!(
+            "The {} {noun}s overlap at this density{shares}.",
+            with_thousands(rows)
+        ));
+        if style.box_shares.is_none() {
+            style.box_shares = Some("Inside the solution box".into());
+        }
+    }
     if config.quantities.len() > 1 {
         match config.marker_criterion {
             Some(MarkerCriterion::Worst) => {
@@ -1172,22 +1191,6 @@ fn styled_projection_svg_of(
                 "A bad {noun} shows one violated requirement, chosen at random."
             )),
             None => {}
-        }
-    }
-    if rows > DENSE_ROWS {
-        // The marks overlap, so the key lists the share of each class inside the box; every
-        // mark stays drawn, so no failure is hidden. An empty box has no shares to list.
-        let shares = if inside.is_empty() {
-            ""
-        } else {
-            "; the key lists the share of each class inside the solution box"
-        };
-        method.push(format!(
-            "The {} {noun}s overlap at this density{shares}.",
-            with_thousands(rows)
-        ));
-        if style.box_shares.is_none() {
-            style.box_shares = Some("Inside the solution box".into());
         }
     }
     style.notes.push(method.join(" "));

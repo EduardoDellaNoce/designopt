@@ -2396,7 +2396,8 @@ def plot_projection(
         Matplotlib line options of the interval guides.
     box_options : Mapping[str, Any] | None, default=None
         Keyword options of :func:`plot_box` for the solution box. None draws it in a dark shade
-        of the blue of a computed result, 1.8 points wide, on a white under-stroke.
+        of the blue of a computed result, 1.8 points wide below the samples, with a 0.6 point
+        centerline above them.
     axis_label_options : Mapping[str, Any] | None, default=None
         Matplotlib text options of the axis labels.
     fix_navigation : bool, default=True
@@ -2557,13 +2558,13 @@ def plot_projection(
         labels_style = {} if axis_label_options is None else dict(axis_label_options)
         axes.set_xlabel(axes_labels[0], **labels_style)
         axes.set_ylabel(axes_labels[1], **labels_style)
-    # The box-interval guides are a lighter grey than the box, so the box stands out. A narrow
-    # white under-stroke keeps the grey dashes apart from dense grey or red marks.
+    # The box-interval guides are a lighter grey than the box, so the box stands out. They lie
+    # below the samples and below the box, which they meet at its edges.
     interval_style = {
         "linestyle": "--",
         "color": "#888888",
         "linewidth": 1.2,
-        "path_effects": [patheffects.withStroke(linewidth=2.4, foreground="white")],
+        "zorder": 0.85,
     }
     interval_style.update({} if interval_options is None else interval_options)
     if plot_intervals:
@@ -2581,30 +2582,20 @@ def plot_projection(
                 **{"label": "box intervals" if number == 0 else "_nolegend_", **interval_style},
             )
     if plot_solution_box:
-        plot_box(
-            axes,
-            Box(
-                projection.solution_box.lower[[x, y]],
-                projection.solution_box.upper[[x, y]],
-            ),
-            # The label names the box in a legend; supplied options can replace it.
-            **{
-                "label": box_label,
-                **(
-                    {
-                        "color": to_hex(darker_color(ITEM_COLORS[0])),
-                        "line_width": 1.8,
-                        # A white under-stroke keeps the box apart from dense samples.
-                        "path_effects": [patheffects.withStroke(linewidth=3.6, foreground="white")],
-                        # Above the dashed interval guides (lines, drawn at 2), which would
-                        # stripe it.
-                        "zorder": 2.5,
-                    }
-                    if box_options is None
-                    else box_options
-                ),
-            },
+        drawn_box = Box(
+            projection.solution_box.lower[[x, y]],
+            projection.solution_box.upper[[x, y]],
         )
+        if box_options is None:
+            color = to_hex(darker_color(ITEM_COLORS[0]))
+            # The full stroke lies below the samples, so a sample on the outline keeps its
+            # shape. A thin centerline above the samples and the dashed interval guides (lines,
+            # drawn at 2) keeps the outline continuous where the samples are dense.
+            plot_box(axes, drawn_box, color=color, line_width=1.8, zorder=0.9, label=box_label)
+            plot_box(axes, drawn_box, color=color, line_width=0.6, zorder=2.5, label="_nolegend_")
+        else:
+            # The label names the box in a legend; supplied options can replace it.
+            plot_box(axes, drawn_box, **{"label": box_label, **box_options})
     if fix_navigation:
         axes.set_navigate(False)
     axes.grid(False)
@@ -2845,10 +2836,11 @@ def plot_selective_projection(
                 ylim=(design_space.lower[second], design_space.upper[second]),
             )
             # Square panels: both variables get the same scale when their ranges are equal,
-            # and both axes the same tick rule.
+            # and both axes one tick count, so equal ranges also get one tick step. Six
+            # intervals suit the 2.5 to 3.3 inch panels of this grid.
             subplot.set_box_aspect(1.0)
             for coordinate_axis in (subplot.xaxis, subplot.yaxis):
-                coordinate_axis.set_major_locator(tick_locator(4))
+                coordinate_axis.set_major_locator(tick_locator(6))
             subplot.grid(visible=True, which="both", alpha=0.25)
         if remove_unused_axes:
             for unused_axes in axes_flat[len(projections) :]:
