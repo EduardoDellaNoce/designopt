@@ -15,6 +15,13 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - A legend line marker is at most one text size high, so the markers of two rows do not touch.
 - The new-design diamond of `plot_bayesian` is larger and lighter, so an earlier design under it
   stays visible.
+- The Box X-Ray projection note wraps into lines of balanced width, and a one-letter word or
+  "the" stays with the next word.
+- Examples: the candidate-region stage figures share one tick step on both axes, wrap long panel
+  titles per column, and fit the figure height to the square panels, so no blank band remains.
+  The growth figure states from the data whether component 2 excludes rejected samples inside the
+  drawn region. The hollow-sphere projections are in one row. The saved planar movable-node truss
+  figures are cut to their drawing, without a blank band.
 - New `column` option of `plot_point_optimization_results` and
   `plot_objective_value_progress_nd`. `column="single"` stacks the panels in one 3.4-inch
   column with the single-column text sizes, as DesignOptRs does. The default

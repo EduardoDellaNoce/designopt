@@ -302,15 +302,23 @@ fn dense_styled_projection_export_lists_the_class_shares_in_the_box() {
     };
     let sparse = export(64, false);
     assert!(!sparse.svg.contains(">Good design: "));
+    // The note wraps into several lines; the words of the text elements, joined, hold the sentence.
+    let words = |svg: &str| {
+        svg.split("</text>")
+            .filter_map(|element| element.rsplit_once('>').map(|(_, text)| text))
+            .flat_map(str::split_whitespace)
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
     let dense = export(1600, false);
     assert_eq!(dense.plotted, 1600);
-    assert!(dense.svg.contains("overlap at this density; the key lists"));
+    assert!(words(&dense.svg).contains("overlap at this density; the key lists"));
     assert!(dense.svg.contains(">Inside the solution box:"));
     assert!(dense.svg.contains(">Good design: "));
     // Without rows inside the box, the note promises no shares.
     let empty = export(1600, true);
-    assert!(empty.svg.contains("overlap at this density."));
-    assert!(!empty.svg.contains("the key lists"));
+    assert!(words(&empty.svg).contains("overlap at this density."));
+    assert!(!words(&empty.svg).contains("the key lists"));
     assert!(!empty.svg.contains(">Good design: "));
 }
 

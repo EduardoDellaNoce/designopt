@@ -4,6 +4,26 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The X-Ray bundle export draws each projection at the full-width ISO landscape size (640 × 453
+  pixels, was 900 × 636), with the panel title at the axes-title size, so its text has the size
+  of the DesignOptPy export.
+- `projection_svg` shrinks dense markers to at least 0.45 of their area (was 0.15), as
+  DesignOptPy does, and its legend keys keep the undensified area. Layer counts in the legend use
+  a thousands separator ("1,188"). Notes of `projection_svg` and `grid_svg` wrap into lines of
+  balanced width, and a one-letter word or "the" stays with the next word.
+- `grid_svg` keeps the last x tick label of a row inside the figure. `figure.height` is now the
+  largest height: a grid of squares that fill the width is as low as its drawing, without empty
+  bands above or below the panels.
+- 3D scene titles (`scene3d_svg`, also the panels of the spatial truss figures) are centered over
+  the scene, not over the scene and its color key.
+- The truss figures scale bar widths and node markers with the width class, so a
+  single-column figure has thinner lines. The planar truss legend has two entries per row: one
+  row for each truss (undeformed, deformed).
+- Examples: the candidate-region growth figure states from the data whether component 2 excludes
+  rejected samples inside the drawn region. A corner-removal region draws straight, axis-aligned
+  outlines. The data-to-model solution-box projections put their sample note under the figure,
+  fit the figure height, and name the keys "solution box", "box bounds", and "outside the design
+  space".
 - Text outside `$...$` math spans draws Unicode subscripts and superscripts (such as "x₁") as
   real baseline-shifted text, with a single-letter variable name in italic. The nabla "∇" is drawn
   from the bundled Computer Modern face. Before, a label with one of these characters fell back to

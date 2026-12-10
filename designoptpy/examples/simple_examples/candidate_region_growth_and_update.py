@@ -998,20 +998,40 @@ def _stage_figure(
             )
             set_omission_note(figure, (), footer=note)
             # A title wider than its panel would run past the figure edge in the right column,
-            # so it breaks into two lines at the space nearest its middle.
+            # so it breaks into two lines at the space nearest its middle. The titles of one
+            # column then all break, so a column has one title form.
             figure.draw_without_rendering()
-            renderer = figure.canvas.get_renderer()
-            for axes in panels.flat:
-                text = axes.get_title(loc="left")
+            for column in panels.T:
                 # set_title returns the artist of the left title, which the extent needs.
-                title = axes.set_title(text, loc="left")
-                too_wide = (
-                    title.get_window_extent(renderer).width > axes.get_window_extent(renderer).width
+                titles = [axes.set_title(axes.get_title(loc="left"), loc="left") for axes in column]
+                if not any(
+                    title.get_window_extent().width > axes.get_window_extent().width
+                    for title, axes in zip(titles, column, strict=True)
+                ):
+                    continue
+                for title in titles:
+                    text = title.get_text()
+                    if " " in text:
+                        spaces = [index for index, mark in enumerate(text) if mark == " "]
+                        cut = min(spaces, key=lambda index: abs(index - len(text) // 2))
+                        title.set_text(f"{text[:cut]}\n{text[cut + 1 :]}")
+            # Equal ranges on a square panel get one tick step on both axes, the step of the
+            # horizontal axis, so the grid cells are square as the scales are.
+            corner = panels[-1, 0]
+            corner.set_yticks(
+                [tick for tick in corner.get_xticks() if limits[0] <= tick <= limits[1]]
+            )
+            # The square panels are width-limited, so a row can be taller than its squares. The
+            # figure loses that spare height, so no blank band separates the legend and the panels.
+            for _ in range(2):
+                figure.draw_without_rendering()
+                spare = figure.get_figheight() * sum(
+                    row[0].get_position(original=True).height - row[0].get_position().height
+                    for row in panels
                 )
-                if too_wide and " " in text:
-                    spaces = [index for index, character in enumerate(text) if character == " "]
-                    cut = min(spaces, key=lambda index: abs(index - len(text) // 2))
-                    title.set_text(f"{text[:cut]}\n{text[cut + 1 :]}")
+                if spare < 0.02:
+                    break
+                figure.set_figheight(figure.get_figheight() - spare)
         except BaseException:
             plt.close(figure)
             raise
@@ -1157,7 +1177,8 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
     Notes
     -----
     A projected not acceptable sample can lie inside the drawn region when the second component
-    excludes it: the product of the component regions decides membership.
+    excludes it: the product of the component regions decides membership. The note states this
+    exclusion only when a panel shows such a sample, with the count of each panel.
     """
     # The growth rate is a fraction of the design-space width of the component.
     bounds = lesson.candidates[0].bounds
@@ -1185,6 +1206,25 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
         )
     ]
     first, second = (int(index) for index in lesson.layout.indices[0])
+    # Not acceptable samples that each panel draws inside its component-1 region: the second
+    # component excludes them.
+    excluded = [
+        int(np.count_nonzero(~labels & _inside(region, samples[:, [first, second]])))
+        for samples, labels, region, _ in rows[0]
+        if region is not None
+    ]
+    membership = (
+        "The markers classify full designs. The product region holds a design only when"
+        " every component region holds it,"
+    )
+    if any(excluded):
+        counts = ", ".join(str(count) for count in excluded)
+        membership += (
+            "\nso component 2 ($x_2$) excludes the not acceptable samples inside the drawn"
+            f" region (by panel: {counts})."
+        )
+    else:
+        membership = membership.removesuffix(",") + "."
     return _stage_figure(
         rows,
         coordinates=(first, second),
@@ -1193,9 +1233,7 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
             "acceptable: distance of $(x_1, x_2, x_3)$ from the origin at most "
             f"{lesson.acceptance_radius:g}\n"
             f"{_growth_note(lesson.growth_rate, float(bounds.lower[0]), float(bounds.upper[0]))}\n"
-            "The markers classify full designs. The product region holds a design only when"
-            " every component region holds it,\nso component 2 ($x_2$) excludes a not acceptable"
-            " sample inside this region."
+            f"{membership}"
         ),
     )
 

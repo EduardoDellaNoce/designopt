@@ -1136,8 +1136,10 @@ fn draw_update(lessons: &[UpdateLesson]) -> Result<SvgPlot> {
 
 /// Draw the first component (zero-based index 0, named "component 1" in the titles) at the three stages of the trim,
 /// grow, and trim-again lesson: trimmed with the first batch, grown, and trimmed again with the second batch. The
-/// samples are projected on the full-design columns of that component (`x1` and `x3`), and the axes span `[-4, 4]^2`. A projected not acceptable sample can lie inside the drawn region
-/// when component 2 excludes it: the product of the component regions decides membership.
+/// samples are projected on the full-design columns of that component (`x1` and `x3`), and the axes span `[-4, 4]^2`.
+/// A projected not acceptable sample can lie inside the drawn region when component 2 excludes it: the product of
+/// the component regions decides membership. The note states this exclusion only when a panel shows such a sample,
+/// with the count of each panel. Errors: the classification errors of the regions.
 fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
     let columns = &lesson.layout.indices()[0];
     let points = columns_of(&lesson.samples, columns);
@@ -1172,14 +1174,34 @@ fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
         .iter()
         .map(|&column| variable_name(column))
         .collect();
+    // Not acceptable samples that each panel draws inside its component-1 region: the second component excludes
+    // them.
+    let mut excluded = Vec::new();
+    for stage in &stages {
+        if let Some((region, _)) = stage.region {
+            let inside = inside(region, stage.points.view())?;
+            excluded.push(count_both(&inside, stage.labels.iter().map(|&good| !good)));
+        }
+    }
+    let mut membership = String::from(
+        "The markers classify full designs. The product region holds a design only when every component region \
+         holds it",
+    );
+    if excluded.iter().any(|&count| count > 0) {
+        let counts: Vec<String> = excluded.iter().map(usize::to_string).collect();
+        membership.push_str(&format!(
+            ",\nso component 2 ($x_{{2}}$) excludes the not acceptable samples inside the drawn region (by panel: {}).",
+            counts.join(", ")
+        ));
+    } else {
+        membership.push('.');
+    }
     stage_figure(
         &stages,
         [names[0].as_str(), names[1].as_str()],
         [-4.0, 4.0],
         &format!(
-            "acceptable: distance of ($x_{{1}}$, $x_{{2}}$, $x_{{3}}$) from the origin at most {}\n{}\n\
-             The markers classify full designs. The product region holds a design only when every component region \
-             holds it, so component 2 ($x_{{2}}$) excludes a not acceptable sample inside this region.",
+            "acceptable: distance of ($x_{{1}}$, $x_{{2}}$, $x_{{3}}$) from the origin at most {}\n{}\n{membership}",
             lesson.acceptance_radius,
             growth_note(lesson.growth_rate, lower, upper)
         ),

@@ -424,8 +424,11 @@ impl Default for TrussStructureOptions {
 /// one sample reads "sampled truss". When only one truss is drawn, no second truss needs a name:
 /// its entries read "undeformed" and "deformed, displacement × s", or "truss" without
 /// displacements. The keys copy the effective color, the width of the first member, and the
-/// pattern of each layer. With `legend_only`, the figure holds the legend alone (see
-/// [`TrussStructureOptions::legend_only`]).
+/// pattern of each layer. A 2D legend fills rows of two entries, so the shape and the deformed
+/// shape of one truss share a row; a legend wider than the figure takes as many columns as fit.
+/// With `legend_only`, the figure holds the legend alone (see
+/// [`TrussStructureOptions::legend_only`]). Line widths and node markers take the width-class
+/// factor of `figure.column`, as the text does.
 ///
 /// In the returned [`SvgPlot`], `plotted` counts the member segments of the displayed layers of
 /// all drawn trusses, and `skipped` is 0. References, wall, arrows, supports, markers, and labels
@@ -572,7 +575,7 @@ pub fn truss_structure_with_regions_svg(
         } else {
             wall_patch(style.camera.as_ref())
         };
-        let mut legend = legend_entries(&plan, data, style, wall);
+        let mut legend = legend_entries(&plan, data, style, wall, figure.column.scale());
         legend.extend(region_legend_entries(layers, plan.dimension == 3));
         return Ok(legend_panel(&legend, figure));
     }
@@ -632,7 +635,7 @@ pub fn truss_structure_scene(
     let (mut scene, _) = spatial_scene(&plan, data, style, layers, &FigureOptions::default());
     if style.show_legend {
         let mut legend: Vec<SceneLegendEntry> =
-            legend_entries(&plan, data, style, wall_patch(style.camera.as_ref()))
+            legend_entries(&plan, data, style, wall_patch(style.camera.as_ref()), 1.0)
                 .into_iter()
                 .filter_map(|entry| scene_legend_entry(&entry))
                 .collect();
@@ -1312,22 +1315,28 @@ fn validate_deformation_options(options: &TrussDeformationOptions, displaced: bo
 
 /// Return the reference layer (only with displacements) and the displayed layer of one truss.
 ///
-/// Inputs: the truss, the optional areas, and the member count. Output: the effective styles of
-/// the layers. For each field, the layer option wins over the shared style, which wins over the
-/// layer default (see [`TrussDeformationOptions`]). An explicit width replaces every area-scaled
-/// width of its layer.
+/// Inputs: the truss, the optional areas, the member count, and the width-class factor
+/// ([`crate::style::FigureColumn::scale`]). Output: the effective styles of the layers. For each
+/// field, the layer option wins over the shared style, which wins over the layer default (see
+/// [`TrussDeformationOptions`]). An explicit width replaces every area-scaled width of its layer.
+/// The area-scaled widths and the node markers take the width-class factor, as the text does, so
+/// a single-column figure keeps the weight of its lines against its text.
 fn truss_layers<'g>(
     truss: &'g DrawnTruss<'_>,
     areas: Option<&[f64]>,
     members: usize,
+    scale: f64,
 ) -> (Option<Layer<'g>>, Layer<'g>) {
     let options = truss.options;
-    let widths = line_widths(
+    let widths: Vec<f64> = line_widths(
         areas,
         members,
         options.minimum_linewidth,
         options.maximum_linewidth,
-    );
+    )
+    .into_iter()
+    .map(|width| width * scale)
+    .collect();
     let undeformed = options.undeformed_options.over_shared(&truss.shared);
     let deformed = options.deformed_options.over_shared(&truss.shared);
     let markers = options.node_markers && members <= DENSE_MEMBER_COUNT;
@@ -1342,7 +1351,7 @@ fn truss_layers<'g>(
                 widths: explicit(&undeformed, widths),
                 color: undeformed.color.unwrap_or(BLUE),
                 pattern: undeformed.linestyle.unwrap_or(LinePattern::Solid),
-                marker_radius: markers.then_some(RESULT_MARKER_RADIUS),
+                marker_radius: markers.then_some(RESULT_MARKER_RADIUS * scale),
             },
         ),
         Some(moved) => {
@@ -1359,14 +1368,14 @@ fn truss_layers<'g>(
                         } else {
                             LinePattern::Dotted
                         }),
-                    marker_radius: markers.then_some(REFERENCE_MARKER_RADIUS),
+                    marker_radius: markers.then_some(REFERENCE_MARKER_RADIUS * scale),
                 }),
                 Layer {
                     coordinates: moved,
                     widths: explicit(&deformed, widths),
                     color: deformed.color.unwrap_or(BLUE),
                     pattern: deformed.linestyle.unwrap_or(LinePattern::Solid),
-                    marker_radius: markers.then_some(RESULT_MARKER_RADIUS),
+                    marker_radius: markers.then_some(RESULT_MARKER_RADIUS * scale),
                 },
             )
         }
@@ -1375,14 +1384,15 @@ fn truss_layers<'g>(
 
 /// Return the legend entries of the drawn groups, in the documented order.
 ///
-/// Inputs: the plan, the figure inputs, and the key of the wall (a line in 2D, a patch in 3D).
-/// Output: the entries of the initial, the optimized, and the first sampled truss, then the wall,
+/// Inputs: the plan, the figure inputs, the key of the wall (a line in 2D, a patch in 3D), and
+/// the width-class factor of the line widths. Output: the entries of the initial, the optimized, and the first sampled truss, then the wall,
 /// the support kinds, and the loads, each only when drawn, then the `extra_legend` keys.
 fn legend_entries(
     plan: &StructurePlan<'_>,
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
     wall_handle: Handle,
+    scale: f64,
 ) -> Vec<LegendEntry> {
     let members = data.connectivity.len();
     let samples = plan
@@ -1397,7 +1407,7 @@ fn legend_entries(
         let Some(truss) = plan.trusses.iter().find(|t| t.kind == kind) else {
             continue;
         };
-        let (reference, displayed) = truss_layers(truss, data.cross_section_areas, members);
+        let (reference, displayed) = truss_layers(truss, data.cross_section_areas, members, scale);
         let (label, name) = match kind {
             _ if single && reference.is_some() => ("undeformed".to_string(), ""),
             _ if single => ("truss".to_string(), ""),
@@ -1591,7 +1601,7 @@ fn draw_plane(
     let layers: Vec<(Option<Layer<'_>>, Layer<'_>)> = plan
         .trusses
         .iter()
-        .map(|t| truss_layers(t, data.cross_section_areas, members))
+        .map(|t| truss_layers(t, data.cross_section_areas, members, figure.column.scale()))
         .collect();
     let reference = plan.reference();
     // Every drawn coordinate enters the automatic ranges.
@@ -1637,6 +1647,7 @@ fn draw_plane(
                 marker: None,
                 open: false,
             },
+            figure.column.scale(),
         );
         legend.extend(region_legend_entries(regions, false));
         legend
@@ -1645,6 +1656,8 @@ fn draw_plane(
     };
     let decor = Decor {
         legend,
+        // Rows of two, so each truss has one row (undeformed, deformed), as in DesignOptPy.
+        legend_columns: Some(2),
         equal_aspect: true,
         center_under_title: true,
         pad: false,
@@ -1904,7 +1917,12 @@ fn spatial_scene(
     // One text style per scene label, so each truss keeps its own member-number style.
     let mut label_styles = Vec::new();
     for truss in &plan.trusses {
-        let (back, front) = truss_layers(truss, data.cross_section_areas, members);
+        let (back, front) = truss_layers(
+            truss,
+            data.cross_section_areas,
+            members,
+            figure.column.scale(),
+        );
         // The undeformed truss under a deformed one is reference geometry.
         let layers = back
             .iter()
@@ -2066,7 +2084,13 @@ fn draw_spatial(
     // scene symbol draws, so the region entries replace those of the scene legend.
     scene.legend.clear();
     let legend = if style.show_legend {
-        let mut legend = legend_entries(plan, data, style, wall_patch(style.camera.as_ref()));
+        let mut legend = legend_entries(
+            plan,
+            data,
+            style,
+            wall_patch(style.camera.as_ref()),
+            figure.column.scale(),
+        );
         legend.extend(region_legend_entries(regions, true));
         legend
     } else {
