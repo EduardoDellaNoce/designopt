@@ -511,8 +511,9 @@ pub fn surrogate_residual_svg(
 /// members; a nonfinite value omits its member and counts in `skipped`. Values with both signs use
 /// a diverging map centered at zero (blue negative, ochre positive); one-signed values use a
 /// light-to-dark blue ramp. A member with a negative value (below -1e-6 times the largest finite
-/// magnitude) is dashed, a second cue for the sign, and the legend names the patterns ("positive",
-/// "negative"). A color key gives the scale; `color_label` names it with its units, such as "axial
+/// magnitude) is dashed, a second cue for the sign, and the legend names the signs with
+/// `sign_names` and their patterns, such as "tension (solid)" and "compression (dashed)" for axial
+/// forces, or "positive (solid)" and "negative (dashed)". A color key gives the scale; `color_label` names it with its units, such as "axial
 /// force (kN)", and empty text gives "member value". Optional `displacement` rows match the nodes;
 /// `deformation_scale` multiplies them before projection, and the undeformed members stay visible
 /// as dotted grey lines. Optional `prescribed_displacements` (one row per node, NaN for a free
@@ -528,7 +529,7 @@ pub fn surrogate_residual_svg(
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, a `color_label` over
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, a `color_label` or a `sign_names` entry over
 /// 4096 bytes or with a character that XML 1.0 forbids, more nodes or members than
 /// `figure.max_points`, projection columns that are equal or out of range, a nonfinite node or
 /// displacement, a nonfinite `deformation_scale`, `member_values` without one value per member,
@@ -550,12 +551,16 @@ pub fn truss_svg(
     prescribed_displacements: Option<ArrayView2<'_, f64>>,
     node_forces: Option<ArrayView2<'_, f64>>,
     color_label: &str,
+    sign_names: [&str; 2],
     figure: &FigureOptions,
     axes: &AxesOptions,
 ) -> Result<SvgPlot> {
     figure.validate()?;
     axes.validate()?;
     crate::validate_label(color_label)?;
+    for name in sign_names {
+        crate::validate_label(name)?;
+    }
     if nodes.nrows() > figure.max_points
         || members.len() > figure.max_points
         || projection[0] >= nodes.ncols()
@@ -713,11 +718,15 @@ pub fn truss_svg(
     // load, positive and negative) stay next to each other when the legend wraps.
     if values.iter().any(|&v| dashed(v)) {
         for (text, fraction, dash) in [
-            ("positive", 1.0, None),
-            ("negative", 0.0, LinePattern::Dashed.dash_array(3.0)),
+            (format!("{} (solid)", sign_names[0]), 1.0, None),
+            (
+                format!("{} (dashed)", sign_names[1]),
+                0.0,
+                LinePattern::Dashed.dash_array(3.0),
+            ),
         ] {
             decor.legend.push(LegendEntry {
-                text: text.into(),
+                text,
                 handle: Handle::PatternLine {
                     color: map.color(fraction),
                     width: 3.0,

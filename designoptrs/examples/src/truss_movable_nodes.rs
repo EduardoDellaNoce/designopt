@@ -2098,7 +2098,8 @@ pub struct MovableNodeTrussFigure {
 /// Each region is classified on a grid over its plot envelope with the step 0.01 (2D) or 0.05
 /// (3D) of each envelope width (`sso_figures::region_slice`). The figure size is
 /// [`crate::PANEL_SIZE`] times `study.figure_size_multiplier`; a spatial figure is square, with
-/// the panel height as its side, because a spatial scene is about as tall as it is wide. The
+/// the panel height as its side, because a spatial scene is about as tall as it is wide. A plane
+/// figure then drops the blank bands of its equal-scale drawing (`fit_height`). The
 /// primitive limit is raised to
 /// the primitive count of the figure, so a large figure is never subsampled. A spatial study is
 /// viewed orthographically from [`movable_node_view_angles`], else from the default camera, and
@@ -2252,6 +2253,8 @@ pub fn movable_node_truss_figure(
         show_loads: true,
         show_legend: true,
         camera: camera.clone(),
+        // A standalone figure: a wide plane truss gets no blank bands above and below it.
+        fit_height: true,
         ..TrussStructureOptions::default()
     };
     let defaults = FigureOptions {

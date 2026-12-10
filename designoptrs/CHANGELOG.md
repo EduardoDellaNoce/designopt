@@ -26,6 +26,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Projection views (`projection_svg`, `grid_svg`) draw the dashed box-interval lines below the
   marks, without a white under-stroke, so the lines no longer cut the marks. A single projection
   starts its legend with the header "All n samples", the scope of the class counts.
+- `truss_svg` takes `sign_names`; the keys read "<positive name> (solid)" and
+  "<negative name> (dashed)". The truss application example writes "tension (solid)" and
+  "compression (dashed)".
+- `TrussStructureOptions::fit_height` lowers a plane structure figure to its drawing. The
+  movable-node truss figures use it, so they have no blank bands above and below the truss.
 - A view without axes that has a color key, such as a 3D truss or scene view, keeps room below
   the data area for the lowest key label. The "−20" label of the twelve-bar truss touched the
   figure edge.

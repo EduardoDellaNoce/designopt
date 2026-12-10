@@ -345,6 +345,7 @@ fn numerical_exports_accept_small_generic_inputs_and_reject_bad_shapes() {
             None,
             None,
             "",
+            ["positive", "negative"],
             &options,
             &options_axes,
         )
@@ -361,6 +362,7 @@ fn numerical_exports_accept_small_generic_inputs_and_reject_bad_shapes() {
             None,
             None,
             "",
+            ["positive", "negative"],
             &options,
             &options_axes
         )
