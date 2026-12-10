@@ -438,14 +438,20 @@ def plot_objective_value_progress_nd(
             # the left column (_fit_corner_history), so the legend takes height from the history
             # only and the pair panels keep their size and equal gaps. The first ratios are near
             # the final ones, so the legend chooses its columns for about the final history
-            # width.
+            # width. An animation key beside one row of panels (three or four variables) is too
+            # tall for that corner, so there the history and its decorations take part in the
+            # layout.
             corner_cell = grid[0:corner, corner:cells]
-            corner_grid = corner_cell.subgridspec(
-                3, 2, wspace=0.0, hspace=0.0, width_ratios=(1, 7), height_ratios=(3, 6, 1)
+            corner_grid = (
+                corner_cell.subgridspec(
+                    3, 2, wspace=0.0, hspace=0.0, width_ratios=(1, 7), height_ratios=(3, 6, 1)
+                )
+                if corner >= 2 or not animate
+                else None
             )
             axes = (
                 *(figure.add_subplot(grid[second - 1, first]) for first, second in pairs),
-                figure.add_subplot(corner_grid[1, 1]),
+                figure.add_subplot(corner_grid[1, 1] if corner_grid is not None else corner_cell),
             )
         else:
             if column == "single":

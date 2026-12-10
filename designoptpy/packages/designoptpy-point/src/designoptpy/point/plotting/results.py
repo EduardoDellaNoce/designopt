@@ -45,7 +45,6 @@ path; they do not establish a Pareto front or a known optimum.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import combinations, pairwise
@@ -1630,17 +1629,14 @@ def _tick_format(ticks: Sequence[float]) -> tuple[int, int] | None:
 
 
 def _decimal_tick(value: float, decimals: int, exponent: int = 0) -> str:
-    """Return a tick label with the decimals of its axis, or none for a whole number.
+    """Return a tick label with the decimals of its axis.
 
     The label writes ``value`` divided by ``10**exponent``; a nonzero ``exponent`` adds the
-    factor ``x 10^exponent`` in math text. A whole number is exact as written (``0``, ``1``);
-    every other label keeps all decimals of the axis (``0.50`` beside ``0.25``), so no label
-    looks rounded. A negative label is math text, which has the minus sign that the Computer
-    Modern text font lacks.
+    factor ``x 10^exponent`` in math text. Every label, also a whole number, keeps all decimals
+    of the axis (``0.00, 0.25, 0.50``), so no label looks rounded or different. A negative label
+    is math text, which has the minus sign that the Computer Modern text font lacks.
     """
     text = f"{value / 10.0**exponent:.{decimals}f}"
-    if not text.partition(".")[2].strip("0"):
-        text = text.partition(".")[0]
     if float(text) == 0.0:
         # A minus sign before zero names no negative value.
         return text.lstrip("-")
@@ -1653,7 +1649,7 @@ class _FixedDecimalTicks:
     """Tick formatter with one decimal count per axis and full numbers, without an offset.
 
     The labels follow :func:`_tick_format` and :func:`_decimal_tick`, for example ``0.010``
-    beside ``0.015``, ``0`` beside ``0.5``, and ``1.00025`` beside ``1.001``. Ticks below 0.001
+    beside ``0.015``, ``0.0`` beside ``0.5``, and ``1.00025`` beside ``1.001``. Ticks below 0.001
     share one power of ten. An axis with fewer than two ticks keeps the number form of
     :func:`_tick_number`. A class instance, unlike a closure, can be pickled into an editable
     figure file.
@@ -1764,15 +1760,10 @@ def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
     form = _tick_format(automatic)
     exponent, decimals = form or (0, 0)
 
-    def padded(value: float) -> str:
-        """Return the label of ``value`` with all decimals of the inner labels."""
-        text = _decimal_tick(value, decimals, exponent)
-        if decimals and "." not in text:
-            # A whole number: the first integer of the label gets the decimals of the axis.
-            text = re.sub(r"\d+", lambda match: f"{match.group(0)}.{'0' * decimals}", text, count=1)
-        return text
-
-    inner_labels = [_tick_number(tick, None) if form is None else padded(tick) for tick in inner]
+    inner_labels = [
+        _tick_number(tick, None) if form is None else _decimal_tick(tick, decimals, exponent)
+        for tick in inner
+    ]
 
     def end_label(value: float) -> str:
         """Return the end label with at least the decimals of the inner labels."""
@@ -1785,7 +1776,7 @@ def _end_value_ticks(colorbar: Colorbar, low: float, high: float) -> None:
         shown = text.strip("$").split(" ")[0].partition(".")[2]
         if own_exponent != exponent or len(shown) >= decimals:
             return text
-        return padded(value)
+        return _decimal_tick(value, decimals, exponent)
 
     colorbar.set_ticks(
         [low, *inner, high],

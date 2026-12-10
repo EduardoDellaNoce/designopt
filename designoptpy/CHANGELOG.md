@@ -14,8 +14,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The objective progress view of a population method names its markers "best design of an
   iteration".
 - Design-path panels and scalarized views place ticks at 1, 2, 2.5, or 5 times a power of ten,
-  as DesignOptRs does. Whole color-key end labels take the decimals of the other labels
-  ("2.00", not "2").
+  as DesignOptRs does. Whole tick and color-key labels of the point result views keep the
+  decimals of their axis ("0.00, 0.25, 0.50", not "0, 0.25, 0.50").
 - The search-path lesson figure writes "background: objective (lighter = lower)" as a note
   below the axes.
 - Line markers in legends are at most 1.2 legend font sizes across, so neighboring keys do not
