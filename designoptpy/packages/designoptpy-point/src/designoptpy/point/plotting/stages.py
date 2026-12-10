@@ -70,6 +70,7 @@ from matplotlib.transforms import Bbox
 from matplotlib.typing import LineStyleType
 
 from designoptpy.core.choices import parse_choice
+from designoptpy.core.plotting.figures import wrap_note
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     COLUMN_LAYOUTS,
@@ -95,6 +96,7 @@ from .base import (
     LEGEND_PADDING_GID,
     PopulationStage,
     ProgressStyleOptions,
+    _artist_has_data,
     _artist_options,
     _check_landscape_budget,
     _figure_legend_above,
@@ -338,8 +340,9 @@ def _set_stage_title(
 ) -> None:
     """Write the figure title of a stage figure, broken into lines that fit its width.
 
-    Each line breaks at spaces to fit the figure width, so a long decision line stays inside the
-    figure. The font size is set explicitly, so every frame keeps it.
+    Each line breaks after its semicolons, or at spaces, to fit the figure width less a margin,
+    so a long decision line stays inside the figure. The font size is set explicitly, so every
+    frame keeps it.
 
     Parameters
     ----------
@@ -357,9 +360,18 @@ def _set_stage_title(
         height, once its title is final: the frames of an animation keep one size.
     """
     title_size = _style_size("figure.titlesize") if size is None else size
-    width = 72.0 * figure.get_figwidth() - 12.0
-    wrapped = _wrap_to_width(text, width, title_size, TITLE_CHARACTER_WIDTH)
-    figure.suptitle(wrapped, fontsize=title_size)
+    title = figure.suptitle(" ", fontsize=title_size)
+    renderer = getattr(figure.canvas, "get_renderer", lambda: None)()
+    if renderer is None:
+        width = 72.0 * figure.get_figwidth() - 12.0
+        wrapped = _wrap_to_width(text, width, title_size, TITLE_CHARACTER_WIDTH)
+    else:
+        # The figure measures each line; a margin of 16 points keeps it off the figure edges.
+        width = figure.bbox.width - 16.0 * figure.dpi / 72.0
+        wrapped = "\n".join(
+            "\n".join(wrap_note(line, title, width)) for line in text.split("\n") if line
+        )
+    title.set_text(wrapped)
     if fit_height and figure in _UNTITLED_HEIGHTS:
         lines = wrapped.count("\n") + 1
         untitled, shaped = _UNTITLED_HEIGHTS[figure]
@@ -887,6 +899,7 @@ def _show_highlight(
     names: Sequence[str] = (),
     distances: tuple[float, ...] = (10.0, 18.0, 28.0),
     unnamed_roles: tuple[str, ...] = (),
+    narrow: bool = False,
 ) -> None:
     """Fill the highlight artists of one panel with design rows.
 
@@ -914,6 +927,9 @@ def _show_highlight(
     unnamed_roles : tuple[str, ...]
         Roles whose rings keep their style but get no note, for a small panel whose rings
         another panel names at the same positions.
+    narrow : bool
+        True, for the small panels of a one-column figure, lets each name try three lines and
+        the panel corners (see :func:`_place_note`).
     """
     lines, rings, squares, notes = artists
     lines.set_segments([segment[:, [first, second]] for segment in segments])
@@ -994,7 +1010,12 @@ def _show_highlight(
         if renderer is not None:
             # Later names avoid this leader too.
             avoid = np.vstack(
-                (avoid, _place_note(note, renderer, box, placed, avoid, distances, leaders=leaders))
+                (
+                    avoid,
+                    _place_note(
+                        note, renderer, box, placed, avoid, distances, narrow, leaders=leaders
+                    ),
+                )
             )
     _set_stage_offsets(rings, shown[~is_square], first, second)
     # A ring on a square (a trial on its target) is drawn larger, so a band of the ring shows
@@ -1367,8 +1388,8 @@ STACK_TOLERANCE = 0.005
 """Distance, as a fraction of each plotted range, within which designs count as one stack."""
 
 STACK_FOOTNOTE = (
-    "stack counts: n ... here = n designs within 0.5 % of the axis range (at most of the bound"
-    " range) of the most crowded point of the panel, in both coordinates"
+    "stack counts: n ... here = n designs within 0.5 % of the axis range (or of the bound"
+    " range, if shorter) of the most crowded point, in both coordinates"
 )
 """Footnote of the stage figures that defines the stack counts once."""
 
@@ -1390,7 +1411,41 @@ STACK_FOOTNOTE_GID = "stage-stack-footnote"
 """Identifier of the footnote of a stage figure: the contour note and the stack-count note."""
 
 _FOOTNOTE_LINES: WeakKeyDictionary[Figure, tuple[str, str]] = WeakKeyDictionary()
-"""Contour note (empty without a contour) and broken stack-count note of each stage figure."""
+"""Notes (one sentence per line, the contour note first) and stack-count note of each figure.
+
+The lines are not broken to the figure width; :func:`_set_footnote_text` breaks them."""
+
+
+def _set_footnote_text(figure: Figure, lines: Sequence[str]) -> None:
+    """Write the footnote of a population figure, each sentence broken to fit the figure width.
+
+    With a renderer, the figure measures each line (:func:`wrap_note`), so no line passes the
+    figure edges. Without one, the character estimate of :func:`_wrap_to_width` breaks them.
+    An empty footnote hides and leaves the layout, so the panels take its space.
+
+    Parameters
+    ----------
+    figure : Figure
+        Population figure whose footnote text has the identifier :data:`STACK_FOOTNOTE_GID`.
+    lines : Sequence[str]
+        Footnote sentences, one per line; empty lines are left out.
+    """
+    sentences = [line for line in lines if line]
+    renderer = getattr(figure.canvas, "get_renderer", lambda: None)()
+    for text in figure.findobj(Text):
+        if not (isinstance(text, Text) and text.get_gid() == STACK_FOOTNOTE_GID):
+            continue
+        if renderer is None:
+            size = float(text.get_fontsize())
+            width = 72.0 * figure.get_figwidth() - 12.0
+            broken = [_wrap_to_width(sentence, width, size) for sentence in sentences]
+        else:
+            # A margin of 16 points keeps the widest line off the figure edges.
+            width = figure.bbox.width - 16.0 * figure.dpi / 72.0
+            broken = ["\n".join(wrap_note(sentence, text, width)) for sentence in sentences]
+        text.set_text("\n".join(broken))
+        text.set_visible(bool(broken))
+        text.set_in_layout(bool(broken))
 
 
 def _contour_note(options: Mapping[str, object] | None) -> str:
@@ -1432,13 +1487,8 @@ def _fit_stack_footnote(figure: Figure) -> None:
         text.get_gid() == STACK_NOTE_GID and text.get_visible() and text.get_text()
         for text in texts
     )
-    contour, stack = _FOOTNOTE_LINES.get(figure, ("", ""))
-    lines = "\n".join(line for line in (contour, stack if shown else "") if line)
-    for text in texts:
-        if text.get_gid() == STACK_FOOTNOTE_GID:
-            text.set_text(lines)
-            text.set_visible(bool(lines))
-            text.set_in_layout(bool(lines))
+    notes, stack = _FOOTNOTE_LINES.get(figure, ("", ""))
+    _set_footnote_text(figure, [*notes.split("\n"), stack if shown else ""])
 
 
 def _add_footnote(figure: Figure, note: str) -> None:
@@ -1453,18 +1503,13 @@ def _add_footnote(figure: Figure, note: str) -> None:
     figure : Figure
         Population figure whose footnote text has the identifier :data:`STACK_FOOTNOTE_GID`.
     note : str
-        One note; it breaks into lines that fit the figure width.
+        One or more sentences, one per line; each breaks into lines that fit the figure width.
     """
     size = text_size("note")
     wrapped = _wrap_to_width(note, 72.0 * figure.get_figwidth() - 12.0, size)
     notes, stack = _FOOTNOTE_LINES.get(figure, ("", ""))
-    _FOOTNOTE_LINES[figure] = ("\n".join(line for line in (notes, wrapped) if line), stack)
-    for text in figure.findobj(Text):
-        if isinstance(text, Text) and text.get_gid() == STACK_FOOTNOTE_GID:
-            lines = "\n".join(line for line in (_FOOTNOTE_LINES[figure][0], stack) if line)
-            text.set_text(lines)
-            text.set_visible(True)
-            text.set_in_layout(True)
+    _FOOTNOTE_LINES[figure] = ("\n".join(line for line in (notes, note) if line), stack)
+    _set_footnote_text(figure, [*_FOOTNOTE_LINES[figure][0].split("\n"), stack])
     if figure in _UNTITLED_HEIGHTS:
         untitled, shaped = _UNTITLED_HEIGHTS[figure]
         added = (wrapped.count("\n") + 1) * 1.2 * size / 72.0
@@ -1847,11 +1892,34 @@ def _short_title(title: str) -> str:
     return title.split(": $")[0].replace("survivor selection", "survivors")
 
 
+_SHARED_LEGENDS: WeakKeyDictionary[
+    Figure, tuple[Axes, Sequence[tuple[list[Artist], list[str]]], Sequence[str], ColumnLayout]
+] = WeakKeyDictionary()
+"""Inputs of the shared stage legend of each one-column figure, for :func:`_show_shown_entries`."""
+
+
+def _show_shown_entries(figure: Figure) -> None:
+    """Rebuild the shared stage legend of a static figure with the entries that the frame shows.
+
+    A static figure lists no symbol without a mark, so the legend explains only what the panels
+    draw. Animations keep the legend of all entries.
+
+    Parameters
+    ----------
+    figure : Figure
+        Stage figure after its frame update; a figure without a shared legend is unchanged.
+    """
+    if figure in _SHARED_LEGENDS:
+        _stage_shared_legend(*_SHARED_LEGENDS[figure], shown_only=True)
+
+
 def _stage_shared_legend(
     axis: Axes,
     entries: Sequence[tuple[list[Artist], list[str]]],
     titles: Sequence[str],
     layout: ColumnLayout,
+    *,
+    shown_only: bool = False,
 ) -> None:
     """Place one legend for all stage panels above the grid, in one group per stage.
 
@@ -1872,7 +1940,21 @@ def _stage_shared_legend(
         Stage headings, in stage order.
     layout : ColumnLayout
         Print width; a merged entry breaks into lines as :func:`_entry_labels` does.
+    shown_only : bool
+        True leaves out the entries whose artist shows nothing in the current frame and
+        replaces the legend of an earlier call.
     """
+    container = axis.get_figure(root=False)
+    root = axis.get_figure(root=True)
+    assert container is not None and root is not None
+    _SHARED_LEGENDS[root] = (axis, entries, titles, layout)
+    # A rebuilt legend keeps the current entry texts, such as the survivor counts of the frame
+    # ("member kept: 3"), found by the entry name before the colon.
+    current: dict[str, str] = {}
+    for old in list(container.legends):
+        for text in old.get_texts():
+            current[" ".join(text.get_text().split(":")[0].split())] = text.get_text()
+        old.remove()
     seen: set[str] = set()
     groups: list[list[tuple[Artist, str]]] = []
     for title, (stage_handles, stage_labels) in zip(titles, entries, strict=True):
@@ -1880,6 +1962,10 @@ def _stage_shared_legend(
             (Line2D([], [], linestyle="None", gid=LEGEND_PADDING_GID), _short_title(title))
         ]
         for handle, label in zip(stage_handles, stage_labels, strict=True):
+            if shown_only and not _artist_has_data(handle):
+                continue
+            if shown_only:
+                label = current.get(" ".join(label.split()), label)
             plain = label.replace("\n", " ")
             if plain == "target vector" and "population member" in seen:
                 continue
@@ -1923,9 +2009,12 @@ def _stage_shared_legend(
         column += [(Line2D([], [], linestyle="None", gid=LEGEND_PADDING_GID), "padding")] * (
             rows - len(column)
         )
+    # Padding rows at the end of both columns align nothing; they would leave an empty band
+    # between the legend and the panels.
+    while all(column and column[-1][1] == "padding" for column in columns):
+        for column in columns:
+            column.pop()
     ordered = columns[0] + columns[1]
-    container = axis.get_figure(root=False)
-    assert container is not None
     legend = _figure_legend_above(
         container, [handle for handle, _ in ordered], [label for _, label in ordered], max_columns=2
     )
@@ -2467,17 +2556,10 @@ def _create_stage_axes(
     # background says what the shading shows.
     footnote_size = text_size("note")
     contoured = show_contour and result.problem.bounds.dimension == 2
-    lines = (
-        _contour_note(styles.contour) if contoured else "",
-        _wrap_to_width(STACK_FOOTNOTE, 72.0 * size[0] - 12.0, footnote_size),
-    )
+    lines = (_contour_note(styles.contour) if contoured else "", STACK_FOOTNOTE)
     _FOOTNOTE_LINES[figure] = lines
-    figure.supxlabel(
-        "\n".join(line for line in lines if line),
-        fontsize=footnote_size,
-        color=NEUTRAL_COLOR,
-        gid=STACK_FOOTNOTE_GID,
-    )
+    figure.supxlabel(" ", fontsize=footnote_size, color=NEUTRAL_COLOR, gid=STACK_FOOTNOTE_GID)
+    _set_footnote_text(figure, lines)
     container: Figure | SubFigure = (
         cast(SubFigure, figure.subfigures(1, 1)) if shared_legend else figure
     )
@@ -3130,6 +3212,7 @@ def _differential_evolution_stage_update(
                     # At one column, the donor panel names the donor only: the first panel
                     # names r1, r2, r3 at the same positions.
                     ("member",) if stage_index == 1 and narrow_notes else (),
+                    narrow_notes,
                 )
             _show_stack(
                 panel["selection_stack"],
@@ -3545,7 +3628,18 @@ def _genetic_algorithm_stage_update(
             )
             _set_stage_offsets(panel["survivor_population_kept"], current[~use_new], first, second)
             _set_stage_offsets(panel["survivor_mutation_kept"], mutated[use_new], first, second)
-            # Names and counts come last: they avoid the markers of this generation.
+            # Names and counts come last: they avoid the markers of this generation. A small
+            # survivor panel with the window of the mutation panel leaves its candidates to the
+            # names of the mutation panel, at the same positions, so its own names fit.
+            mutation_axis = panel["highlight_2"][1].axes
+            survivor_axis = panel["highlight_3"][1].axes
+            shared_window = (
+                narrow_notes
+                and mutation_axis is not None
+                and survivor_axis is not None
+                and mutation_axis.get_xlim() == survivor_axis.get_xlim()
+                and mutation_axis.get_ylim() == survivor_axis.get_ylim()
+            )
             for stage_index, (segments, rings) in enumerate(highlight):
                 _show_highlight(
                     panel[f"highlight_{stage_index}"],
@@ -3555,6 +3649,8 @@ def _genetic_algorithm_stage_update(
                     second,
                     names[stage_index],
                     name_distances,
+                    ("candidate",) if stage_index == 3 and shared_window else (),
+                    narrow_notes,
                 )
             _show_stack(
                 panel["selection_stack"],
@@ -3829,6 +3925,7 @@ def _particle_swarm_stage_update(
                 second,
                 ["now", "next"],
                 name_distances,
+                narrow=narrow_notes,
             )
             _show_stack(
                 panel["stack"],

@@ -47,10 +47,15 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
-from matplotlib.ticker import MaxNLocator, ScalarFormatter
+from matplotlib.ticker import ScalarFormatter
 
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import ExactDecimalFormatter, ItemCount, set_omission_note
+from designoptpy.core.plotting.figures import (
+    ExactDecimalFormatter,
+    ItemCount,
+    set_omission_note,
+    tick_locator,
+)
 from designoptpy.core.plotting.style import (
     NEUTRAL_COLOR,
     FigureColumn,
@@ -115,6 +120,7 @@ from .stages import (
     _member,
     _resolve_population_stage,
     _set_stage_title,
+    _show_shown_entries,
     _stage_panels,
 )
 
@@ -123,6 +129,13 @@ ZOOM_SPAN = 1.0 / 3.0
 
 A third keeps a population that spreads over a fair part of the bounds in the full view, and
 zooms a swarm or a converged population that would otherwise fill a small corner of each panel.
+"""
+
+LAYOUT_PASSES = 4
+"""Largest number of name placements of a static stage figure.
+
+The layout can move the panels after a placement, because a frame changes the footnote and the
+legend. The names are placed again until the panels stay in place, or this many times.
 """
 
 MAX_MATRIX_VARIABLES = 6
@@ -619,12 +632,14 @@ def plot_population_progress(
         # Entries of decisions without any design in this generation hide; a stage figure
         # without a stack count drops its footnote.
         _sync_legend_entries(figure, keep_slots=False)
+        _show_shown_entries(figure)
         _fit_stack_footnote(figure)
         # Names beside rings are placed in the final panel geometry: one layout pass, then the
         # frame again.
         figure.draw_without_rendering()
         update(len(frames) - 1)
         _sync_legend_entries(figure, keep_slots=False)
+        _show_shown_entries(figure)
         _zoom_to_designs(
             figure,
             axes,
@@ -636,19 +651,29 @@ def plot_population_progress(
             else [],
             equal_scale=resolved_stage in ("none", "particle_swarm"),
         )
+        _label_unshared_ticks(axes)
         # The title is final here. A one-column figure breaks it into lines and grows by its
         # height before the layout pass, so the panels keep their size and take their final
         # place.
         _set_stage_title(figure, figure.get_suptitle(), fit_height=True)
         # Names and counts are placed again in the zoomed panel geometry. The frame update
-        # writes its own title, so the fitted title is restored.
+        # writes its own title, so the fitted title is restored. The layout can move the
+        # panels after a placement, so the names are placed until the panels stay where the
+        # placement measured them.
         title = figure.get_suptitle()
         figure.draw_without_rendering()
-        update(len(frames) - 1)
-        _sync_legend_entries(figure, keep_slots=False)
-        _fit_stack_footnote(figure)
-        if title:
-            figure.suptitle(title)
+        for _ in range(LAYOUT_PASSES):
+            measured = np.array([axis.get_position().bounds for axis in figure.axes])
+            update(len(frames) - 1)
+            _sync_legend_entries(figure, keep_slots=False)
+            _show_shown_entries(figure)
+            _fit_stack_footnote(figure)
+            if title:
+                figure.suptitle(title)
+            figure.draw_without_rendering()
+            drawn = np.array([axis.get_position().bounds for axis in figure.axes])
+            if drawn.shape == measured.shape and np.allclose(drawn, measured, atol=1e-4):
+                break
     return _finalize_plot(PlotResult(figure, axes), plot_options, default_filename)
 
 
@@ -883,13 +908,48 @@ def _apply_zoom(
                 # full-width panel takes at least three ticks, the small panels of a one-column
                 # figure two.
                 coordinate_axis.set_major_locator(
-                    MaxNLocator(2) if figure in _UNTITLED_HEIGHTS else MaxNLocator(3, min_n_ticks=3)
+                    tick_locator(2)
+                    if figure in _UNTITLED_HEIGHTS
+                    else tick_locator(3, min_n_ticks=3)
                 )
                 if isinstance(coordinate_axis.get_major_formatter(), ScalarFormatter):
                     formatter = ExactDecimalFormatter(useOffset=False)
                     formatter.set_scientific(False)
                     coordinate_axis.set_major_formatter(formatter)
     return outside, any(axis.axison and axis.get_aspect() != 1.0 for axis in equal)
+
+
+def _label_unshared_ticks(axes: Sequence[Axes]) -> None:
+    """Show the hidden tick labels of a panel whose limits differ from the panel that labels it.
+
+    A one-column stage grid hides the y tick labels of its right column and the x tick labels of
+    the upper row of each pair, because these panels read their values on the left or lower
+    panel. A zoom of one stage gives the panel its own limits; it then labels its own ticks, so
+    no reader takes the values of the neighbor.
+
+    Parameters
+    ----------
+    axes : Sequence[Axes]
+        Panels of one grid, in any order.
+    """
+    cells: dict[tuple[int, int], Axes] = {}
+    for axis in axes:
+        spec = axis.get_subplotspec()
+        if spec is not None and axis.axison:
+            cells[spec.rowspan.start, spec.colspan.start] = axis
+    for (row, column), axis in cells.items():
+        left = cells.get((row, 0))
+        if (
+            column
+            and left is not None
+            and not np.allclose(axis.get_ylim(), left.get_ylim(), rtol=1e-9, atol=0.0)
+        ):
+            axis.tick_params(labelleft=True)
+        below = cells.get((row + 1, column))
+        if below is not None and not np.allclose(
+            axis.get_xlim(), below.get_xlim(), rtol=1e-9, atol=0.0
+        ):
+            axis.tick_params(labelbottom=True)
 
 
 def _joined_names(names: Iterable[str]) -> str:
@@ -974,14 +1034,13 @@ def _zoom_to_designs(
             for (names, partial), numbers in by_names.items()
         ),
     ]
+    # One sentence per line; the count of designs outside the views stands on its own line.
     notes = [
-        "; ".join(note for note in zoom_notes if note),
-        f"{outside} markers outside the views in total (grey triangles at the edges)"
-        if outside
-        else "",
+        *zoom_notes,
+        f"{outside} markers outside the views: grey triangles at the edges" if outside else "",
         "some panels not to scale" if unequal else "",
     ]
-    _add_footnote(figure, ", ".join(note for note in notes if note))
+    _add_footnote(figure, "\n".join(note for note in notes if note))
     _note_single_band(
         figure,
         [
