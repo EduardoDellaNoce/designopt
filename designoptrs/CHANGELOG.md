@@ -20,8 +20,20 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The gradient-step views name the arrows "∇f" and "d" with italic variables, and split the norm
   note into two lines. The line-search axis reads "step size α".
 - The surface view of `point_optimization_results_svg` names its projection, azimuth, and
-  elevation in the note. A gradient arrow shorter than 2 % of the plotted grid is not drawn, and a
-  note says why.
+  elevation in the note, and draws an open wire box without panes or grid lines. A gradient arrow
+  that would leave the grid with less than half of its length ends at the start design and comes
+  from inside the grid. The objective background note reads "(lighter = lower)".
+- The objective history of `point_optimization_results_svg` rings each feasible design in green,
+  around its history marker, also the start design when its verdict is given.
+- The line-search view (`line_search_progress_svg`) draws the selected trial as an open green
+  ring, dashed when the criterion is unmet, so the trial marker stays visible. Its
+  "iteration k: n trials" heading has the text color and the axis-label size.
+- The Bayesian progress frames (`bayesian_frame_svg`) draw the new design as a translucent
+  diamond, so an earlier design below it stays visible.
+- The normalized panels of `scalarized_objectives_svg` dash a line that covers an earlier one and
+  give it open markers.
+- The zoom note of the population views states one sentence per line: "{m} markers outside the
+  views: grey triangles at the edges" is its own line.
 - Infeasible regions use the hatch weight of DesignOptPy.
 - The population stage views (`population_stage_svg`) draw a design on a panel limit as a whole
   marker, not a half marker cut by the panel edge. They center the stage legend over the data
