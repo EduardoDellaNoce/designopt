@@ -9,15 +9,17 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   height, and long legend entries wrap inside their column.
 - Markers outside a zoomed stage or population view are edge triangles in their marker color
   (filled or open), not gray. Each legend class then has a matching mark.
-- The 3D objective progress view keeps its legend above the objective panel; the projections
-  start at the top of the figure.
+- The static 3D objective progress view puts its key under the title, centered over all panels,
+  in a square figure, so the objective history keeps its whole corner cell. The pair panels draw
+  the earlier populations in light gray, and the key names them and the design bounds.
 - The objective progress view of a population method names its markers "best design of an
   iteration".
 - Design-path panels and scalarized views place ticks at 1, 2, 2.5, or 5 times a power of ten,
   as DesignOptRs does. Whole tick and color-key labels of the point result views keep the
   decimals of their axis ("0.00, 0.25, 0.50", not "0, 0.25, 0.50").
-- The search-path lesson figure writes "background: objective (lighter = lower)" as a note
-  below the axes.
+- The search-path lesson figure draws contour lines only, as DesignOptRs does. The analytical
+  minima are plus signs above the paths, and an earlier run has larger markers, so runs that end
+  at one design stay visible as nested shapes.
 - A column legend that would pass the right figure edge ends at that edge.
 - The gradient arrow of `plot_point_optimization_results` starts at the start design. It shows
   the gradient when at least half of it fits in the domain, otherwise the negative gradient. The
@@ -27,7 +29,12 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The 3D surface panel has a smooth edge, 1, 2, 2.5, or 5 tick steps, and tick labels next to
   their ticks.
 - The labeled level edges of a color key share one decimal count.
-- A legend line marker is at most one text size high, so the markers of two rows do not touch.
+- A legend line marker, its edge included, is at most one text size high, so the markers of two
+  rows do not touch.
+- Stage figures: the marker inside a highlight square keeps the size of its class, and the
+  single-width survivor stage keeps the name "4. survivor selection".
+- The line-search view gives its trial markers a white halo, so two close trials stay apart. The
+  gradient-progress local-view label has an opaque box, as in DesignOptRs.
 - The new-design diamond of `plot_bayesian` is larger and lighter, so an earlier design under it
   stays visible.
 - The Box X-Ray projection note wraps into lines of balanced width, and a one-letter word or
@@ -71,11 +78,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   same place stays visible.
 - The scalarized-objectives figure draws the scalar history in its free projection cell, and a
   line that equals an earlier one is dashed with open markers.
-- The 3D objective-progress figure (`plot_objective_value_progress_nd`) sets its legend in two
-  columns, so the projections take more height.
 - The search-paths figure of `point_lessons.py` is square, names its title "Best-design paths
   on objective contours", and puts its legend under the title. The legend title states that a
-  marker is the best design of an iteration and that lighter contours are lower.
+  marker is the best design of an iteration.
 - The result dashboard (`plot_point_optimization_results`) gives the design-variable history at
   least three ticks and moves the 3D z label clear of its tick labels. The secondary headings
   and notes of the result views use the shared note color #444 instead of #555.

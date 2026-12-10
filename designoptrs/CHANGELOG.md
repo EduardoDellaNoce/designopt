@@ -7,7 +7,19 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Markers outside a zoomed stage or population view are edge triangles in their marker color
   (filled or open), not gray. The zoom note and the stack-count note use the DesignOptPy
   sentences.
-- Stage legend entries wrap inside a single-width figure.
+- Stage legend entries wrap inside a single-width figure. At the single width, the four stages
+  form a 2 × 2 grid with compact panel margins, as in DesignOptPy, not a 19-inch column. Each
+  stage heading keeps one line of space from the axis label above it. A stack count at a named
+  ring is the second line of that name.
+- The static 3D objective progress view draws the earlier populations in light gray, and its key
+  names them and the design bounds.
+- `contour_overlay_svg` takes a `key_title` argument: a muted line above the legend that says
+  what a series marker is. Its line-and-marker series nest: an earlier series has larger markers.
+  The lesson search-path figure uses both, draws the analytical minima as plus signs above the
+  paths, and gives the shape cycle only to series without an explicit shape.
+- The final stack-count note of a projection panel also avoids the recorded-order line.
+- Examples: the constraint-progress views take 9.6 × 6.8 inches and the line-search view 6.4 ×
+  3.96 inches, as in DesignOptPy. The gradient-progress design panel has seven tick intervals.
 - The objective progress view of a population method names its markers "best design of an
   iteration". The lesson path figures are titled "Best-design paths on objective contours".
 - The line-search view has five tick intervals on a linear step axis, and constraint design
