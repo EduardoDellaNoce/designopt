@@ -1537,7 +1537,7 @@ fn panel_need(row: &PanelRow) -> f64 {
 }
 
 /// Return the height in pixels that [`render`] gives a figure with its row heights.
-fn total_height(figure: &FigureSpec) -> f64 {
+pub(crate) fn total_height(figure: &FigureSpec) -> f64 {
     let text = FrameText::of(figure.text);
     let mut top = 8.0;
     if !figure.title.is_empty() {

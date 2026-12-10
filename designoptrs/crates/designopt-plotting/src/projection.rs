@@ -286,8 +286,8 @@ const OUTSIDE_EDGE: [u8; 3] = [0xB3, 0xB3, 0xB3];
 const PIXELS_PER_POINT: f64 = 100.0 / 72.0;
 
 /// One drawn layer: rows, label, shape, color, open flag, whether the caller removed the face
-/// (`MarkerOptions::filled` is `Some(false)`), the caller outline switch, radius, default edge
-/// width, the caller edge width (both in pixels), and opacity.
+/// (`MarkerOptions::filled` is `Some(false)`), the caller outline switch, the radius of the marks
+/// and of the legend key, default edge width, the caller edge width (both in pixels), and opacity.
 struct Layer {
     rows: Vec<usize>,
     label: String,
@@ -297,11 +297,16 @@ struct Layer {
     faceless: bool,
     outline: Option<bool>,
     radius: f64,
+    key_radius: f64,
     width: f64,
     edge_width: Option<f64>,
     edge_shade: Option<f64>,
     opacity: f64,
 }
+
+/// Smallest density factor of the default marker areas, as the smallest automatic marker scale of
+/// DesignOptPy.
+const DENSITY_FLOOR: f64 = 0.45;
 
 /// Share of the axis span within which a failure outside a box without failures counts as touching
 /// the box outline: about one marker radius in a projection figure.
@@ -372,7 +377,8 @@ pub(crate) fn matplotlib_area_factor(shape: MarkerShape) -> f64 {
 /// also violates a requirement shows both marks. A rejected row has an unavailable model response
 /// (a positive-infinity deficit), which is not a finite requirement violation, so it draws no
 /// requirement mark. Default markers shrink above 400 rows (density factor
-/// `max(0.15, min(1, 400 / n))`), so a dense projection stays readable. Default markers have the
+/// `max(0.45, min(1, 400 / n))`), so a dense projection stays readable; the legend keys keep the
+/// area without this factor. Default markers have the
 /// size of the DesignOptPy marks. The dashed interval guides lie below the marks.
 /// [`ProjectionData::grid_svg`] draws several pairs below one legend.
 ///
@@ -491,7 +497,7 @@ pub fn projection_svg(
         title: figure.title.clone(),
         legend,
         rows: vec![PanelRow::single(200.0, drawn.panel)],
-        notes: style.notes.clone(),
+        notes: balanced_notes(&style.notes, f64::from(figure.width), &text),
         items: style.items,
         plotted: drawn.plotted,
         skipped: drawn.skipped,
@@ -521,8 +527,9 @@ impl ProjectionData<'_> {
     ///
     /// Inputs: `panels`, one to 64 pairs; `labels`, one pair of axis labels per panel; `columns`,
     /// in `1..=panels.len()`; `style`, the style of every panel (its `axes_labels` must be `None`,
-    /// because `labels` names the axes); `figure`, whose `width` and `height` are the size of the
-    /// whole figure. Output: the figure; `plotted` counts the rows with finite coordinates of all
+    /// because `labels` names the axes); `figure`, whose `width` is the figure width and whose
+    /// `height` is the largest figure height: squares that fill the width at a lower height make
+    /// the figure as low as its drawing, so no empty band lies above or below the panels. Output: the figure; `plotted` counts the rows with finite coordinates of all
     /// panels and `skipped` the others.
     ///
     /// # Errors
@@ -593,6 +600,18 @@ impl ProjectionData<'_> {
                             TickSpec::Fixed(ticks.values.into_iter().zip(ticks.labels).collect());
                     }
                 }
+                // The last tick label of the last panel of a row is centered on the right end of
+                // its axis; room for half of it keeps the label inside the figure.
+                if offset + 1 == chunk.len()
+                    && let TickSpec::Fixed(ticks) = &drawn.panel.x.ticks
+                {
+                    let text = legend_text(style, figure);
+                    let widest = ticks
+                        .iter()
+                        .map(|(_, label)| text_width(&tick_markup(label), text.axes))
+                        .fold(0.0, f64::max);
+                    drawn.panel.right_room = (widest / 2.0 + 2.0 - 14.0).max(0.0);
+                }
                 plotted += drawn.plotted;
                 skipped += drawn.skipped;
                 for key in drawn.keys {
@@ -633,7 +652,11 @@ impl ProjectionData<'_> {
             title: figure.title.clone(),
             legend,
             rows: panel_rows,
-            notes: style.notes.clone(),
+            notes: balanced_notes(
+                &style.notes,
+                f64::from(figure.width),
+                &legend_text(style, figure),
+            ),
             items: "samples",
             plotted,
             skipped,
@@ -644,7 +667,7 @@ impl ProjectionData<'_> {
                 legend_columns: None,
             },
         };
-        render_square_grid(&spec)
+        render_square_grid(&spec, true)
     }
 }
 
@@ -655,10 +678,12 @@ impl ProjectionData<'_> {
 /// the height of the largest square that fits the width of all panels. The frame keeps these rows
 /// and centers the drawing in `spec.fixed_height`, or shrinks the squares when the drawing is
 /// taller (see [`crate::sso_frame::render`]). The legend then stays directly above the panels.
+/// With `lower`, a drawing lower than `spec.fixed_height` sets the figure height instead, so the
+/// figure has no empty band above or below the drawing.
 /// A row of several panels without weights of its own gets the cells of [`balanced_weights`], so
 /// the gaps between its squares are equal also when only the first panel has tick labels. A
 /// figure that has a panel that is not square renders as [`crate::sso_frame::render`] renders it.
-pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
+pub(crate) fn render_square_grid(spec: &FigureSpec, lower: bool) -> Result<SvgPlot> {
     let Some(height) = spec.fixed_height else {
         return crate::sso_frame::render(spec);
     };
@@ -711,7 +736,11 @@ pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
         }
     }
     balance(&mut natural.rows);
-    natural.fixed_height = Some(height);
+    natural.fixed_height = Some(if lower {
+        height.min(crate::sso_frame::total_height(&natural))
+    } else {
+        height
+    });
     crate::sso_frame::render(&natural)
 }
 
@@ -760,7 +789,11 @@ impl LayerKey {
                 radius,
                 ..
             } => Key::Glyph {
-                text: format!("{} ({})", self.label, self.count),
+                text: format!(
+                    "{} ({})",
+                    self.label,
+                    crate::sso_text::thousands(self.count as f64)
+                ),
                 shape: *shape,
                 paint: *paint,
                 radius: *radius,
@@ -799,6 +832,52 @@ fn share_text(part: usize, whole: usize) -> String {
     } else {
         format!("{share:.0} %")
     }
+}
+
+/// Return the notes of a figure `width` pixels wide with their line breaks chosen: each note keeps
+/// the line count of a greedy wrap at the note width of the frame, but takes the narrowest width
+/// with that count, so its lines have about one length and the last line is not a single word.
+/// A one-letter word or "the" stays on the line of the word after it. A note with its own line
+/// breaks keeps them.
+fn balanced_notes(notes: &[String], width: f64, text: &crate::FigureText) -> Vec<String> {
+    // The frame wraps notes at this width; see `sso_frame::render`.
+    let limit = width - 16.0;
+    notes
+        .iter()
+        .map(|note| {
+            if note.contains('\n') {
+                return note.clone();
+            }
+            let glued = note
+                .split(' ')
+                .map(|word| {
+                    if word.chars().count() == 1 || word.eq_ignore_ascii_case("the") {
+                        format!("{word}\u{a0}")
+                    } else {
+                        format!("{word} ")
+                    }
+                })
+                .collect::<String>();
+            let glued = glued.trim_end().replace("\u{a0} ", " ");
+            let count = wrap(&glued, limit, text.legend).len();
+            if count < 2 {
+                return note.clone();
+            }
+            // The narrowest width with the same line count, to half a pixel.
+            let (mut low, mut high) = (limit / count as f64, limit);
+            while high - low > 0.5 {
+                let middle = 0.5 * (low + high);
+                if wrap(&glued, middle, text.legend).len() == count {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            wrap(&glued, high, text.legend)
+                .join("\n")
+                .replace('\u{a0}', " ")
+        })
+        .collect()
 }
 
 /// Return the figure text of a projection: the text of `figure`, with the legend size of the style
@@ -926,7 +1005,10 @@ fn projection_panel(
     if !ordered(data.design_lower, data.design_upper) || !ordered(data.box_lower, data.box_upper) {
         return Err(invalid("design and box bounds must be finite and ordered"));
     }
-    let d = (400.0 / n.max(1) as f64).clamp(0.15, 1.0);
+    // The density factor of the default marker areas. Its floor is the smallest DesignOptPy Auto
+    // factor at which the shapes can still be read, so a dense projection keeps the shape cue of
+    // each class; overlapping marks are then counted by the class shares of `box_shares`.
+    let d = (400.0 / n.max(1) as f64).clamp(DENSITY_FLOOR, 1.0);
     let finite: Vec<bool> = (0..n)
         .map(|r| data.points[[r, 0]].is_finite() && data.points[[r, 1]].is_finite())
         .collect();
@@ -945,6 +1027,14 @@ fn projection_panel(
             outline: options.outline,
             radius: radius_of(
                 options.area.unwrap_or(area * matplotlib_area_factor(shape))
+                    * options.size.unwrap_or(1.0),
+            ),
+            // The legend key keeps the area without the density factor, as the fixed legend
+            // marker area of DesignOptPy, so its shape stays readable in a dense projection.
+            key_radius: radius_of(
+                options
+                    .area
+                    .unwrap_or(area / d * matplotlib_area_factor(shape))
                     * options.size.unwrap_or(1.0),
             ),
             width: width * PIXELS_PER_POINT,
@@ -1205,7 +1295,7 @@ fn projection_panel(
                         }),
                         ..paint
                     },
-                    radius: layer.radius,
+                    radius: layer.key_radius,
                 },
                 label: layer.label.clone(),
                 count: points.len(),
