@@ -12,6 +12,9 @@ use crate::{
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
+/// Width, in pixels, of the members in [`truss_svg`].
+const MEMBER_WIDTH: f64 = 3.0;
+
 /// Project population objective rows onto two distinct objective columns.
 ///
 /// Optional zero-based `ranks` color the points; the figure computes no dominance or ranking.
@@ -788,6 +791,8 @@ pub fn truss_svg(
             .filter(|v| v.is_finite())
             .fold(0.0_f64, |largest, v| largest.max(v.abs()));
     let dashed = |value: f64| member_values.is_some() && value < -zero_limit;
+    // The undeformed reference uses the width rule of the other truss figures.
+    let reference_width = crate::truss_structure::REFERENCE_WIDTH_FACTOR * MEMBER_WIDTH;
     let mut decor = Decor {
         equal_aspect: true,
         center_under_title: true,
@@ -800,8 +805,8 @@ pub fn truss_svg(
                 text: "undeformed".into(),
                 handle: Handle::PatternLine {
                     color: PHASE_COLOR,
-                    width: 1.6,
-                    dash: LinePattern::Dotted.dash_array(1.6),
+                    width: reference_width,
+                    dash: LinePattern::Dotted.dash_array(reference_width),
                 },
             },
             LegendEntry {
@@ -810,13 +815,13 @@ pub fn truss_svg(
                 handle: if member_values.is_some() {
                     Handle::Ramp {
                         map,
-                        width: 3.0,
+                        width: MEMBER_WIDTH,
                         dash: None,
                     }
                 } else {
                     Handle::Line {
                         color: BLUE,
-                        width: 3.0,
+                        width: MEMBER_WIDTH,
                         dash: None,
                         marker: None,
                         open: false,
@@ -849,14 +854,14 @@ pub fn truss_svg(
             (
                 format!("{} (dashed)", sign_names[1]),
                 0.0,
-                LinePattern::Dashed.dash_array(3.0),
+                LinePattern::Dashed.dash_array(MEMBER_WIDTH),
             ),
         ] {
             decor.legend.push(LegendEntry {
                 text,
                 handle: Handle::PatternLine {
                     color: map.color(fraction),
-                    width: 3.0,
+                    width: MEMBER_WIDTH,
                     dash,
                 },
             });
@@ -883,9 +888,9 @@ pub fn truss_svg(
         }
         write!(
             canvas.svg,
-            "<path d=\"{reference}\" stroke=\"{}\" stroke-width=\"1.6\"{} fill=\"none\"/>",
+            "<path d=\"{reference}\" stroke=\"{}\" stroke-width=\"{reference_width}\"{} fill=\"none\"/>",
             hex(crate::frame::line_color(PHASE_COLOR)),
-            LinePattern::Dotted.stroke(1.6)
+            LinePattern::Dotted.stroke(reference_width)
         )
         .unwrap();
     }
@@ -923,9 +928,9 @@ pub fn truss_svg(
         let (x2, y2) = canvas.point(projected[pair[1]].0, projected[pair[1]].1);
         write!(
             canvas.svg,
-            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"3\"{}><title>member {index}: {value}</title></path>",
+            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"{MEMBER_WIDTH}\"{}><title>member {index}: {value}</title></path>",
             hex(color),
-            pattern.stroke(3.0)
+            pattern.stroke(MEMBER_WIDTH)
         )
         .unwrap();
         plotted += 1;

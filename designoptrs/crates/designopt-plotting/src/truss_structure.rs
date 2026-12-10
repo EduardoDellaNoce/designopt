@@ -27,8 +27,8 @@ use std::fmt::Write;
 /// off, so dense trusses stay legible (short dots of many bars break up into speckle).
 const DENSE_MEMBER_COUNT: usize = 60;
 /// Width factor of the undeformed reference layer: three quarters of the area-scaled widths, so
-/// the dots stay visible next to the deformed bars.
-const REFERENCE_WIDTH_FACTOR: f64 = 0.75;
+/// the dots stay visible next to the deformed bars. The other truss figures use the same factor.
+pub(crate) const REFERENCE_WIDTH_FACTOR: f64 = 0.75;
 /// Default width, in pixels, of the largest area of the initial truss (2 points at 1.4 pixels per
 /// point): thinner than the optimized and sampled trusses (3 points), so line width tells the
 /// initial truss apart also when the colors look alike (grayscale, color vision deficiency).

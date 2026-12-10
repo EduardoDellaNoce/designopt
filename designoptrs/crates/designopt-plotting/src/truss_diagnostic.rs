@@ -14,10 +14,6 @@ use crate::{
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
-/// Width of the undeformed reference lines when no style sets one, as a fraction of the widest
-/// displayed member: the factor of the planar truss figures and of DesignOptPy.
-const REFERENCE_WIDTH_FACTOR: f64 = 0.75;
-
 /// Radius, in pixels, of the open circle that [`TrussPlotOptions::mark_zero`] draws.
 const ZERO_MARKER_RADIUS: f64 = 3.5;
 
@@ -443,7 +439,7 @@ pub fn truss_diagnostic_svg(
     let reference_color = undeformed_style.color.unwrap_or(PHASE_COLOR);
     let reference_width = undeformed_style
         .linewidth
-        .unwrap_or(REFERENCE_WIDTH_FACTOR * displayed.linewidth.unwrap_or(style.maximum_linewidth));
+        .unwrap_or(crate::truss_structure::REFERENCE_WIDTH_FACTOR * displayed.linewidth.unwrap_or(style.maximum_linewidth));
     let reference_pattern = undeformed_style.linestyle.unwrap_or(LinePattern::Dotted);
     let displayed_pattern = displayed.linestyle.unwrap_or(LinePattern::Solid);
     // Pattern of each displayed member: negative responses beyond the zero tolerance
