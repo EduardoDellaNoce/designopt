@@ -3392,16 +3392,17 @@ def _sensitivity_figures(
                     path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
                 )
         # Equal totals of the joined runs form a flat line: its value is written once, above
-        # the last joined point, so it reads without an estimate between the ticks.
+        # the last joined point, so it reads without an estimate between the ticks. The text
+        # ends at that point, so a "+n" note, which starts at the reference marker, stays clear.
         costs = np.append(individual_values[2], reference_values[2])
         if costs.size > 2 and np.all(np.isfinite(costs)) and np.all(costs == costs[0]):
             last = int(np.nanargmax(individual_values[0]))
             axes[1].annotate(
                 "all: " + _count_texts(np.append(all_values[2], costs[0]))[-1],
                 xy=(float(individual_values[0][last]), float(costs[0])),
-                xytext=(0.0, 6.0),
+                xytext=(-6.0, 5.0),
                 textcoords="offset points",
-                ha="center",
+                ha="right",
                 va="bottom",
                 fontsize=text_size("text"),
                 color="#222222",

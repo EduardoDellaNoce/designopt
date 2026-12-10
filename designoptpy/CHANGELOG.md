@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The "all: N" total of the option sensitivity figures (`plot_batch_box_metrics`,
+  `plot_batch_component_metrics`) ends at the last joined point. It no longer overlaps the "+n"
+  note beside a reference marker at the same option value.
 - The candidate-region stage figures (`candidate_region_growth_and_update.py`) break a panel
   title wider than its panel into two lines. The right-column title "planar-trimming: updated
   with the second batch" ran past the figure edge.

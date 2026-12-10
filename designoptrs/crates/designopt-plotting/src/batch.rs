@@ -3023,7 +3023,8 @@ fn sensitivity_figure(
         }
     }
     // Equal totals of the joined runs form a flat line: its value is written once, above the
-    // last joined point, so it reads without an estimate between the ticks.
+    // last joined point, so it reads without an estimate between the ticks. The text ends at
+    // that point, so a "+n" note, which starts at the reference marker, stays clear of it.
     let costs: Vec<f64> = individual
         .iter()
         .map(|p| p[2])
@@ -3041,10 +3042,10 @@ fn sensitivity_figure(
         panels[1].marks.push(Mark::Text {
             x: Pos::Data(last[0]),
             y: Pos::Data(costs[0]),
-            dx: 0.0,
-            dy: -8.0,
+            dx: -6.0,
+            dy: -5.0,
             text: format!("all: {text}"),
-            anchor: Anchor::Middle,
+            anchor: Anchor::End,
             color: DARK_TEXT,
             size: sizes.text,
             clip: false,

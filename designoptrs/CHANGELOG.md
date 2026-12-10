@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The "all: N" total of the option sensitivity view (`batch_sensitivity_svg`) ends at the last
+  joined point. It no longer overlaps the "+n" note beside a reference marker at the same option
+  value.
 - The Bayesian progress frame (`bayesian_frame_svg`) keeps the band above the acquisition panel
   when its tick labels share a ×10^k factor. The factor no longer touches the last title line,
   and the frame keeps its size.
