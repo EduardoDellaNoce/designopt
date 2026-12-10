@@ -1724,8 +1724,9 @@ pub struct CrossValidationPlotOptions {
     /// Largest number of panels per row, at least 1: measures with `Pooled`, folds with `PerFold`,
     /// where each measure starts a new row. Default: `5`, so five folds take one row per measure.
     pub max_columns: usize,
-    /// Width in pixels of one panel, at least 240. The data area is the largest square that fits
-    /// the panel. Default: `360`.
+    /// Width in pixels of one panel, at least 180. The data area is the largest square that fits
+    /// the panel, beside the tick labels (about 80 pixels) and the right margin (24 pixels).
+    /// Default: `360`.
     pub panel_width: u32,
     /// Height in pixels of one comparison panel, at least 200; a residual panel adds about half of
     /// the data height below it. Default: `360`.
@@ -1758,16 +1759,16 @@ impl CrossValidationPlotOptions {
     ///
     /// # Errors
     ///
-    /// [`DesignOptError::InvalidInput`] for a zero column limit, a panel narrower than 240 or
+    /// [`DesignOptError::InvalidInput`] for a zero column limit, a panel narrower than 180 or
     /// lower than 200 pixels, a zero marker limit, or a name longer than 4096 bytes or with a
     /// character that XML forbids.
     pub fn validate(&self) -> Result<()> {
         if self.max_columns == 0 {
             return Err(invalid("max_columns must be positive"));
         }
-        if self.panel_width < 240 || self.panel_height < 200 {
+        if self.panel_width < 180 || self.panel_height < 200 {
             return Err(invalid(
-                "panel_width must be at least 240 and panel_height at least 200",
+                "panel_width must be at least 180 and panel_height at least 200",
             ));
         }
         if self.max_points == 0 {
@@ -2142,6 +2143,8 @@ pub fn cross_validation_svg(
             name: Some(format!(
                 "{fold_name}predicted {name} against observed {name}"
             )),
+            // The figure writes one count note under all panels.
+            count_note: crate::frame::CountNote::InFigure,
             ..Decor::default()
         };
         let mut canvas = Canvas::new(&panel, &panel_axes, axis, axis, &decor)?;
@@ -2185,10 +2188,10 @@ pub fn cross_validation_svg(
                 omitted += 1;
             }
         }
-        let height = canvas.figure_height - NOTE_LINE;
+        let height = canvas.figure_height;
         let plot = canvas.finish(drawn, omitted);
         let mut stack = vec![GridCell {
-            content: panel_content(&plot, &count_note(items, drawn, omitted)) + &title,
+            content: panel_content(&plot, "") + &title,
             left: 0.0,
             top: 0.0,
             width: panel.width,
@@ -2227,6 +2230,7 @@ pub fn cross_validation_svg(
                 name: Some(format!(
                     "{fold_name}error in {name} against observed {name}"
                 )),
+                count_note: crate::frame::CountNote::InFigure,
                 ..Decor::default()
             };
             let mut canvas = Canvas::new(&panel, &panel_axes, axis, errors, &decor)?;
@@ -2253,10 +2257,10 @@ pub fn cross_validation_svg(
                     omitted += 1;
                 }
             }
-            let height = canvas.figure_height - NOTE_LINE;
+            let height = canvas.figure_height;
             let plot = canvas.finish(drawn, omitted);
             stack.push(GridCell {
-                content: panel_content(&plot, &count_note(items, drawn, omitted)),
+                content: panel_content(&plot, ""),
                 left: 0.0,
                 top: f64::from(stack[0].height),
                 width: panel.width,

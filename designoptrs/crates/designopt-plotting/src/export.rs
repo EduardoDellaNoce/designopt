@@ -248,7 +248,9 @@ mod raster {
             // The closure only reads the plot and the font database, and it owns the tree and the pixmap, which a
             // panic drops: no state that the exporter keeps is left half changed (hence `AssertUnwindSafe`).
             let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let tree = usvg::Tree::from_str(&plot.svg, &self.parser)
+                // The raster takes signs with a heavier rule (see `fonts::weight_signs`).
+                let svg = crate::fonts::weight_signs(plot.svg.clone());
+                let tree = usvg::Tree::from_str(&svg, &self.parser)
                     .map_err(|error| io("parse the SVG of PNG file", &error))?;
                 let mut pixmap = tiny_skia::Pixmap::new(raster[0], raster[1])
                     .ok_or_else(|| io("allocate PNG file", &"no pixmap of this size"))?;
