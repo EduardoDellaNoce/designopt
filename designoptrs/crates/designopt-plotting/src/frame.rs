@@ -504,6 +504,10 @@ pub(crate) struct Decor {
     /// parts; otherwise the note line decides. A rotation frame passes its note with the widest
     /// azimuth text, so every frame of a turn wraps alike.
     pub(crate) note_wrap_text: Option<String>,
+    /// Draw the note as a heading of the legend: in the text color at the axis-label size, not
+    /// muted at the legend size. For a note that names what the panel shows, such as one
+    /// iteration of a line search.
+    pub(crate) note_heading: bool,
     /// Upper bound of the data-area height in pixels; the figure becomes shorter. For views
     /// whose vertical extent carries little information, such as a few interval rows.
     pub(crate) max_data_height: Option<f64>,
@@ -569,6 +573,7 @@ impl Default for Decor {
             tick_count: None,
             note: String::new(),
             note_wrap_text: None,
+            note_heading: false,
             max_data_height: None,
             snap_capped_height: false,
             left_margin: None,
@@ -941,6 +946,11 @@ impl Canvas {
         // empty one, so views whose note changes from frame to frame can keep one line count.
         // The widths come from the same line of `note_wrap_text` when given.
         let mut note_lines: Vec<(f64, String)> = Vec::new();
+        let (note_size, note_color) = if decor.note_heading {
+            (text.label, TEXT)
+        } else {
+            (text.legend, MUTED_TEXT)
+        };
         if !decor.note.is_empty() {
             let wrap_lines: Vec<&str> = decor
                 .note_wrap_text
@@ -967,7 +977,7 @@ impl Canvas {
                 let mut pieces: Vec<(&str, &str, &str)> = Vec::new();
                 for (k, (part, measure)) in parts.iter().zip(&measured).enumerate() {
                     let separator = if k == 0 { "" } else { "; " };
-                    if part == measure && text_width(part, text.legend) > limit {
+                    if part == measure && text_width(part, note_size) > limit {
                         for (w, word) in markup_words(part).into_iter().enumerate() {
                             pieces.push((if w == 0 { separator } else { " " }, word, word));
                         }
@@ -979,8 +989,8 @@ impl Canvas {
                 let mut line_measure = String::new();
                 for (separator, piece, measure) in pieces {
                     let joined_measure = format!("{line_measure}{separator}{measure}");
-                    if !line.is_empty() && text_width(&joined_measure, text.legend) > limit {
-                        top += text.legend + 4.0;
+                    if !line.is_empty() && text_width(&joined_measure, note_size) > limit {
+                        top += note_size + 4.0;
                         note_lines.push((top, std::mem::take(&mut line)));
                         line = piece.to_string();
                         line_measure = measure.to_string();
@@ -989,7 +999,7 @@ impl Canvas {
                         line_measure = joined_measure;
                     }
                 }
-                top += text.legend + 4.0;
+                top += note_size + 4.0;
                 note_lines.push((top, line));
             }
         }
@@ -1311,9 +1321,8 @@ impl Canvas {
         for (baseline, line) in &note_lines {
             write!(
                 svg,
-                "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{line}</text>",
+                "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{note_size}\" fill=\"{note_color}\">{line}</text>",
                 figure_width / 2.0,
-                text.legend
             )
             .unwrap();
         }
