@@ -1908,7 +1908,7 @@ fn spatial_scene(
         // The undeformed truss under a deformed one is reference geometry.
         let layers = back
             .iter()
-            .map(|layer| (layer, LineLayer::Reference))
+            .map(|layer| (layer, LineLayer::ReferenceShape))
             .chain([(&front, LineLayer::Data)]);
         for (layer, line_layer) in layers {
             for (&[a, b], &width) in data.connectivity.iter().zip(&layer.widths) {

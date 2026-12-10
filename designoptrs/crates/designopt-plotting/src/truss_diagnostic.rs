@@ -730,7 +730,7 @@ pub fn truss_diagnostic_svg(
                 width: reference_width,
                 pattern: reference_pattern,
                 opacity: 1.0,
-                layer: LineLayer::Reference,
+                layer: LineLayer::ReferenceShape,
             });
         }
         // Every drawn member gets its number, also a member without a response, as in 2D.

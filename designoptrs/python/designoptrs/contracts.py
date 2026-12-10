@@ -5719,7 +5719,7 @@ class Line3d(TypedDict, total=False):
     width: float
     pattern: Literal['solid', 'dashed', 'dotted']
     opacity: float
-    layer: Literal['data', 'reference']
+    layer: Literal['data', 'reference', 'reference-shape']
 
 class Triangle3d(TypedDict, total=False):
     """One triangle with a constant face color."""
