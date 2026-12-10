@@ -7069,9 +7069,7 @@ def _metric_views(
                 if stacked and iteration_time is not None and attributed is not None
                 else np.zeros(count)
             )
-            show_unattributed = bool(
-                stacked and float(np.sum(unattributed_time)) > 1e-6 * run_time
-            )
+            show_unattributed = bool(stacked and float(np.sum(unattributed_time)) > 1e-6 * run_time)
             unattributed_sum = float(np.sum(unattributed_time))
             unattributed_factor, unattributed_unit = _time_unit(unattributed_sum)
             unattributed_label = (
