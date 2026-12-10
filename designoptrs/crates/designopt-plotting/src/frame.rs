@@ -76,8 +76,7 @@ impl Shape {
 /// One legend sample: what the reader matches with the data.
 #[derive(Clone, Debug)]
 pub(crate) enum Handle {
-    /// A short line with an optional dash pattern and optional marker, drawn as
-    /// [`handle_spots`] places it.
+    /// A short line with an optional dash pattern and an optional marker at its middle.
     Line {
         color: [u8; 3],
         width: f64,
@@ -488,9 +487,9 @@ pub(crate) struct Decor {
     /// keys and mark keys; a grid wider than the figure lists its groups one after the other (see
     /// [`legend_groups`]). `None` takes the most columns that fit the figure width.
     pub(crate) legend_columns: Option<usize>,
-    /// Radius and opacity of the plotted scatter markers. Legend markers copy them exactly; a
-    /// small radius draws three markers (see [`handle_spots`]). `None` draws opaque legend markers
-    /// of the table radius of the legend size.
+    /// Radius and opacity of the plotted scatter markers. Legend markers copy them exactly, one
+    /// marker per key (see [`handle_center`]). `None` draws opaque legend markers of the table
+    /// radius of the legend size.
     pub(crate) legend_marker: Option<(f64, f64)>,
     /// Bin count of both axes (see [`Ticks::new`]), instead of the automatic count of
     /// [`auto_bins`]. Matrix panels use it, so one variable has the same ticks as a row and as a
@@ -2355,13 +2354,13 @@ pub(crate) fn handle_width(size: f64) -> f64 {
     LEGEND_HANDLE_LENGTH * size
 }
 
-/// Return the centers of the marker glyphs of a legend handle at `x`, centered on `middle`, for
-/// entry text of `size` pixels: one glyph at the middle of the handle.
+/// Return the horizontal center of a legend handle at `x` for entry text of `size` pixels, where
+/// a key draws its one marker glyph.
 ///
 /// Every marker key shows one glyph, as one plotted marker is one item. A key with several glyphs
 /// would suggest a count or a line style that the data do not have.
-pub(crate) fn handle_spots(x: f64, middle: f64, _radius: f64, size: f64) -> Vec<(f64, f64)> {
-    vec![(x + handle_width(size) / 2.0, middle)]
+pub(crate) fn handle_center(x: f64, size: f64) -> f64 {
+    x + handle_width(size) / 2.0
 }
 
 /// Return the start offset and the drawn length of a dashed key line in a handle of `length`
@@ -2483,12 +2482,11 @@ fn draw_handle(
 ) {
     // Every handle spans the legend handle length; a single marker sits at its middle. Keys copy
     // the plotted markers exactly; without plotted markers, a key takes the table marker of its
-    // legend size (see `handle_spots`).
+    // legend size.
     let length = handle_width(size);
-    let center = x + length / 2.0;
+    let center = handle_center(x, size);
     let table_radius = TABLE_KEY_RADIUS * size;
     let (radius, alpha) = marker.unwrap_or((table_radius, 1.0));
-    let spots = handle_spots(x, middle, radius, size);
     match handle {
         Handle::Line {
             color,
@@ -2507,9 +2505,7 @@ fn draw_handle(
             )
             .unwrap();
             if let Some(shape) = marker {
-                for &(sx, sy) in &spots {
-                    marker_svg(svg, *shape, sx, sy, radius, *color, 1.0);
-                }
+                marker_svg(svg, *shape, center, middle, radius, *color, 1.0);
             }
         }
         Handle::Outline { color, dashed } => {
@@ -2548,9 +2544,7 @@ fn draw_handle(
             }
         }
         Handle::Marker { color, shape } => {
-            for &(sx, sy) in &spots {
-                marker_svg(svg, *shape, sx, sy, radius, *color, alpha);
-            }
+            marker_svg(svg, *shape, center, middle, radius, *color, alpha);
         }
         Handle::Ring => {
             write!(
@@ -2563,9 +2557,7 @@ fn draw_handle(
         }
         Handle::OutlinedMarker { color, shape } => {
             let edge = Some(crate::style::darker_color(*color, 0.6));
-            for &(sx, sy) in &spots {
-                marker_with_edge(svg, *shape, sx, sy, radius, *color, alpha, edge);
-            }
+            marker_with_edge(svg, *shape, center, middle, radius, *color, alpha, edge);
         }
         Handle::OpenMarker {
             color,

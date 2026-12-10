@@ -5,7 +5,7 @@
 
 use crate::fonts::text_width;
 use crate::frame::{
-    GlyphPaint, LegendGrid, Ticks, column_groups, glyph_svg, handle_spots, line_color,
+    GlyphPaint, LegendGrid, Ticks, column_groups, glyph_svg, handle_center, line_color,
     scale_by_power_of_ten,
 };
 use crate::style::{
@@ -730,11 +730,10 @@ impl PanelRow {
 
 /// One legend entry. Every handle is [`LEGEND_HANDLE_LENGTH`] legend sizes long, so the texts
 /// of a legend column align. A glyph takes the radius of the glyphs that it keys in the panels,
-/// so the key and the data look alike (see [`handle_spots`] for small radii).
+/// so the key and the data look alike; a key draws one glyph (see [`handle_center`]).
 #[derive(Clone, Debug)]
 pub(crate) enum Key {
-    /// A short line with an optional glyph: shape, paint, and radius in pixels, drawn as
-    /// [`handle_spots`] places it.
+    /// A short line with an optional glyph at its middle: shape, paint, and radius in pixels.
     Line {
         text: String,
         stroke: Stroke,
@@ -1216,9 +1215,14 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
             )
             .unwrap();
             if let Some((shape, paint, radius)) = glyph {
-                for (spot_x, spot_y) in handle_spots(x, middle, *radius, text.legend) {
-                    glyph_svg(svg, *shape, spot_x, spot_y, *radius, *paint);
-                }
+                glyph_svg(
+                    svg,
+                    *shape,
+                    handle_center(x, text.legend),
+                    middle,
+                    *radius,
+                    *paint,
+                );
             }
         }
         Key::Arrow { stroke, .. } => {
@@ -1243,9 +1247,14 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
             radius,
             ..
         } => {
-            for (spot_x, spot_y) in handle_spots(x, middle, *radius, text.legend) {
-                glyph_svg(svg, *shape, spot_x, spot_y, *radius, *paint);
-            }
+            glyph_svg(
+                svg,
+                *shape,
+                handle_center(x, text.legend),
+                middle,
+                *radius,
+                *paint,
+            );
         }
         Key::Patch { fill, .. } => {
             let rect = Rect {
