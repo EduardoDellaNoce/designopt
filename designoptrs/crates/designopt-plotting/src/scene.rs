@@ -9,7 +9,7 @@ use crate::fonts::text_width;
 use crate::frame::{Colorbar, Handle, LegendEntry, Shape, Ticks, marker_svg, open_marker_svg};
 use crate::style::{AXIS, darker_color};
 use crate::{
-    AxesOptions, Axis, Canvas, Decor, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
+    AxesOptions, Axis, Canvas, Decor, FigureOptions, FigureText, Result, SvgPlot, invalid,
 };
 use std::fmt::Write;
 
@@ -272,8 +272,8 @@ pub struct Triangle3d {
 pub struct Label3d {
     /// Position; a nonfinite coordinate omits the label and counts it as skipped.
     pub position: [f64; 3],
-    /// Plain text, escaped when drawn. It must not be too long or hold characters that XML
-    /// forbids.
+    /// Text with the markup of [`crate::TextInterpreter::Tex`], such as `"$d$"`. It must not be
+    /// too long or hold characters that XML forbids.
     pub text: String,
 }
 
@@ -1419,7 +1419,11 @@ pub(crate) fn render_scene(
                 .map(|(index, label)| {
                     let q = project(label.position);
                     let size = label_style(index).font_size;
-                    let half = crate::fonts::text_width(&escape(&label.text), size) / 2.0 + 4.0;
+                    let half = crate::fonts::text_width(
+                        &crate::label_markup(&label.text, crate::TextInterpreter::Tex),
+                        size,
+                    ) / 2.0
+                        + 4.0;
                     let beside = scene.points.iter().any(|p| p.position == label.position);
                     let chip = (size + 3.0) / 2.0;
                     let dx = if beside { 2.0 * half + 5.0 } else { half };
@@ -1882,7 +1886,11 @@ pub(crate) fn render_scene(
             Primitive::Label(p, label, style) => {
                 let (mut px, mut py) = canvas.point(p[0], p[1]);
                 let size = style.font_size;
-                let half = crate::fonts::text_width(&escape(&label.text), size) / 2.0 + 4.0;
+                let half = crate::fonts::text_width(
+                    &crate::label_markup(&label.text, crate::TextInterpreter::Tex),
+                    size,
+                ) / 2.0
+                    + 4.0;
                 // A label at a point marker moves beside it, so it does not cover it: to the
                 // diagonal place (upper right, upper left, lower right, lower left) that the
                 // fewest segment samples cross, one label size above or below the marker.
@@ -1921,7 +1929,7 @@ pub(crate) fn render_scene(
                         &mut canvas.svg,
                         px,
                         py,
-                        &escape(&label.text),
+                        &crate::label_markup(&label.text, crate::TextInterpreter::Tex),
                         style.color,
                         size,
                     );
@@ -1930,7 +1938,7 @@ pub(crate) fn render_scene(
                         &mut canvas.svg,
                         px,
                         py,
-                        &escape(&label.text),
+                        &crate::label_markup(&label.text, crate::TextInterpreter::Tex),
                         style.color,
                         size,
                     );
@@ -2324,8 +2332,8 @@ fn draw_box_axes(
             drawn.push(label);
         }
     }
-    // One decimal rule per axis: the fewest decimals that write every drawn label exactly, and
-    // none for a whole number, as on the flat axes ("−5, −2.5, 0").
+    // One decimal rule per axis: the fewest decimals that write every drawn label exactly, for
+    // every label of the axis, as on the flat axes ("−5.0, −2.5, 0.0").
     for axis in 0..3 {
         let decimals = drawn
             .iter()
@@ -2601,12 +2609,12 @@ fn exact_decimals(text: &str) -> usize {
 }
 
 /// Return the tick label `text` with `decimals` decimals, where `decimals` is at least
-/// [`exact_decimals`] of `text`: trailing zeros are removed or added. A whole number, and any
-/// label with `decimals` 0, loses its decimal point.
+/// [`exact_decimals`] of `text`: trailing zeros are removed or added. A label with `decimals` 0
+/// has no decimal point.
 fn with_decimals(text: &str, decimals: usize) -> String {
     let (whole, fraction) = text.split_once('.').unwrap_or((text, ""));
     let fraction = fraction.trim_end_matches('0');
-    if decimals == 0 || fraction.is_empty() {
+    if decimals == 0 {
         return whole.to_string();
     }
     format!("{whole}.{fraction:0<decimals$}")
