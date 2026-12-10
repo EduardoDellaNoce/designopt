@@ -494,6 +494,36 @@ fn value_range(values: &[f64], margin: f64, spanned: &[f64], extra: &[f64]) -> [
             range[1] = value + pad;
         }
     }
+    // A limit just outside a tick puts the grid line of that tick beside the axis line, where the
+    // two read as a double line. A limit within 3.5 % of the span from a multiple of the tick step
+    // (five intervals, the steps of `nice_ticks`) moves onto that multiple, when no value lies
+    // beyond it.
+    let span = range[1] - range[0];
+    let raw = span / 5.0;
+    if raw.is_finite() && raw > 0.0 {
+        let magnitude = 10f64.powf(raw.log10().floor());
+        let step = [1.0, 2.0, 2.5, 5.0, 10.0]
+            .iter()
+            .map(|m| m * magnitude)
+            .find(|s| *s >= raw * (1.0 - 1e-9))
+            .unwrap_or(10.0 * magnitude);
+        let inside = values
+            .iter()
+            .chain(extra)
+            .copied()
+            .filter(|v| v.is_finite());
+        let (Some(low), Some(high)) = (finite_min(inside.clone()), finite_max(inside)) else {
+            return range;
+        };
+        let low_tick = (range[0] / step).ceil() * step;
+        if low_tick - range[0] < 0.035 * span && low_tick <= low {
+            range[0] = low_tick;
+        }
+        let high_tick = (range[1] / step).floor() * step;
+        if range[1] - high_tick < 0.035 * span && high_tick >= high {
+            range[1] = high_tick;
+        }
+    }
     range
 }
 
@@ -860,11 +890,14 @@ fn pure_dash() -> Vec<f64> {
 }
 
 /// Direct labels of points: the marks, the positions (in the input order) left without a label,
-/// and each cluster letter with the positions of its points, from the highest point down.
+/// each cluster letter with the positions of its points, from the highest point down, and whether
+/// a stacked label names an open point ("°") and whether any label is stacked.
 pub(crate) struct PointLabels {
     pub(crate) marks: Vec<Mark>,
     pub(crate) unlabeled: Vec<usize>,
     pub(crate) clusters: Vec<(char, Vec<usize>)>,
+    pub(crate) marked: bool,
+    pub(crate) stacked: bool,
 }
 
 /// Gap in pixels (2.4 points at 100 pixels per inch) between the outer edge of a drawn mark and a
@@ -878,9 +911,11 @@ const LABEL_GAP: f64 = 3.3;
 /// data area size in pixels.
 ///
 /// Points whose markers overlap (closer than one marker diameter, 8.4 pixels, chained) form a
-/// cluster with one capital letter, run from left to right; the caller lists the members (a
-/// key). Reference runs merge too, so a run under a reference marker does not get a label of its
-/// own that points at the reference marker. A label first tries the places beside, above, below,
+/// cluster. With `letters`, a cluster gets one capital letter, run from left to right, and the
+/// caller lists the members (a key). Otherwise its label stacks the names from the highest point
+/// down, as in DesignOptPy, each name of an `open` point with "°". Reference runs merge too, so a
+/// run under a reference marker does not get a label of its own that points at the reference
+/// marker. A label first tries the places beside, above, below,
 /// and diagonal to its point (the center of a cluster), then farther places with a thin leader.
 /// The near places keep [`LABEL_GAP`] from the outer edge of the largest drawn mark of the group
 /// (`radii`, in pixels; a run of the front carries its ring), and at least 9 pixels from the
@@ -903,6 +938,8 @@ const LABEL_GAP: f64 = 3.3;
 pub(crate) fn label_points(
     panel: &Panel,
     points: &[([f64; 2], String)],
+    open: &[bool],
+    letters: bool,
     radii: &[f64],
     extra: &[[f64; 2]],
     lines: &[Vec<[f64; 2]>],
@@ -989,7 +1026,11 @@ pub(crate) fn label_points(
         marks: Vec::new(),
         unlabeled: Vec::new(),
         clusters: Vec::new(),
+        marked: false,
+        stacked: false,
     };
+    // Baseline step of the lines of a stacked label.
+    let step = 1.2 * size;
     let mut segments = Vec::new();
     for group in &groups {
         let anchor: Vec<(f64, f64)> = group.iter().filter_map(|&m| screens[m]).collect();
@@ -998,16 +1039,34 @@ pub(crate) fn label_points(
         let first = center_of(group);
         let mut ranked = group.clone();
         ranked.sort_by(|&a, &b| points[b].0[1].total_cmp(&points[a].0[1]));
-        let letter = (group.len() > 1).then(|| letter_of(group)).flatten();
-        let label = match letter {
-            Some(letter) => letter.to_string(),
-            None if group.len() == 1 => points[group[0]].1.clone(),
+        let letter = (letters && group.len() > 1)
+            .then(|| letter_of(group))
+            .flatten();
+        let label: Vec<String> = match letter {
+            Some(letter) => vec![letter.to_string()],
+            None if group.len() == 1 => vec![points[group[0]].1.clone()],
+            None if !letters => ranked
+                .iter()
+                .map(|&m| {
+                    let degree = if open.get(m).copied().unwrap_or(false) {
+                        "°"
+                    } else {
+                        ""
+                    };
+                    format!("{}{degree}", points[m].1)
+                })
+                .collect(),
             None => {
                 result.unlabeled.extend(ranked);
                 continue;
             }
         };
-        let w = text_width(&crate::escape(&label), size);
+        let w = label
+            .iter()
+            .map(|line| text_width(&crate::escape(line), size))
+            .fold(0.0, f64::max);
+        // The box height of the label: one text size, and one step per further line.
+        let label_height = size + step * (label.len() - 1) as f64;
         let others: Vec<(f64, f64)> = screens
             .iter()
             .enumerate()
@@ -1053,10 +1112,10 @@ pub(crate) fn label_points(
             };
             let top = match v {
                 -1 => y,
-                1 => y - size,
-                _ => y - 0.5 * size,
+                1 => y - label_height,
+                _ => y - 0.5 * label_height,
             };
-            let b = [left, top, left + w, top + size];
+            let b = [left, top, left + w, top + label_height];
             if b[0] < 0.0 || b[2] > width || b[1] < 0.0 || b[3] > height {
                 return None;
             }
@@ -1180,7 +1239,7 @@ pub(crate) fn label_points(
             let (dx, dy) = (center.0 - first.0, center.1 - first.1);
             let length = dx.hypot(dy);
             let (ux, uy) = (dx / length, dy / length);
-            let reach = (0.5 * w / ux.abs().max(1e-9)).min(0.5 * size / uy.abs().max(1e-9));
+            let reach = (0.5 * w / ux.abs().max(1e-9)).min(0.5 * label_height / uy.abs().max(1e-9));
             leaders.push([first, center]);
             segments.push([
                 to_data((first.0 + radius * ux, first.1 + radius * uy)),
@@ -1188,18 +1247,24 @@ pub(crate) fn label_points(
             ]);
         }
         let point = to_data(first);
-        result.marks.push(Mark::Text {
-            x: Pos::Data(point[0]),
-            y: Pos::Data(point[1]),
-            dx: b[0] - first.0,
-            // The baseline lies a quarter font size above the bottom of the box.
-            dy: b[3] - 0.25 * size - first.1,
-            text: label,
-            anchor: Anchor::Start,
-            color: VALUE_TEXT,
-            size,
-            clip: false,
-        });
+        if label.len() > 1 {
+            result.stacked = true;
+            result.marked |= label.iter().any(|line| line.ends_with('°'));
+        }
+        for (k, line) in label.into_iter().enumerate() {
+            result.marks.push(Mark::Text {
+                x: Pos::Data(point[0]),
+                y: Pos::Data(point[1]),
+                dx: b[0] - first.0,
+                // The baseline lies a quarter font size above the bottom of its line.
+                dy: b[1] + 0.75 * size + step * k as f64 - first.1,
+                text: line,
+                anchor: Anchor::Start,
+                color: VALUE_TEXT,
+                size,
+                clip: false,
+            });
+        }
         if let Some(letter) = letter {
             result.clusters.push((letter, ranked));
         }
@@ -1598,16 +1663,16 @@ pub fn batch_comparison_svgs(
     let column = options.column;
     let single = column == FigureColumn::Single;
     let mut views = Vec::new();
-    // `build` draws one view with the given factor of its row heights; `square` asks for the
-    // 1:1 shape when the rows fit it.
-    let mut push = |name: &str, square: bool, build: &dyn Fn(f64) -> FigureSpec| -> Result<()> {
+    // `build` draws one view with the given factor of its row heights; `frame` says how the view
+    // takes its height.
+    let mut push = |name: &str, frame: Frame, build: &dyn Fn(f64) -> FigureSpec| -> Result<()> {
         let mut figure = build(column.height_scale());
-        // Every view takes a figure shape (see `shape_frame` and `fit_shape`): it is built again
-        // with its row heights scaled to fill the frame.
-        let frame = if square {
-            fit_shape(&figure, column, 1.0)
-        } else {
-            shape_frame(&figure, column, false)
+        // A framed view takes a figure shape (see `shape_frame` and `fit_shape`): it is built
+        // again with its row heights scaled to fill the frame.
+        let frame = match frame {
+            Frame::Square => fit_shape(&figure, column, 1.0),
+            Frame::Shape => shape_frame(&figure, column, false),
+            Frame::Natural => None,
         };
         if let Some((height, factor)) = frame {
             figure = build(column.height_scale() * factor);
@@ -1622,15 +1687,19 @@ pub fn batch_comparison_svgs(
         });
         Ok(())
     };
-    push("PerformanceComparison-Evaluations", true, &|height_scale| {
-        evaluations_view(
-            &prepared,
-            box_prepared.as_ref(),
-            scale,
-            column,
-            height_scale,
-        )
-    })?;
+    push(
+        "PerformanceComparison-Evaluations",
+        Frame::Square,
+        &|height_scale| {
+            evaluations_view(
+                &prepared,
+                box_prepared.as_ref(),
+                scale,
+                column,
+                height_scale,
+            )
+        },
+    )?;
     let mut costs: Vec<f64> = prepared
         .iter()
         .map(|run| run.last()[2])
@@ -1639,7 +1708,11 @@ pub fn batch_comparison_svgs(
     costs.sort_by(f64::total_cmp);
     costs.dedup();
     if costs.len() > 1 {
-        push("PerformanceComparison-Cost", true, &|height_scale| {
+        // One plot of six or so points reads best in the golden landscape, as in DesignOptPy. At
+        // one column, the plot keeps its height and the figure grows with its labels and notes,
+        // so overlapping points stay apart.
+        let frame = if single { Frame::Natural } else { Frame::Shape };
+        push("PerformanceComparison-Cost", frame, &|height_scale| {
             cost_view(
                 &prepared,
                 box_prepared.as_ref(),
@@ -1649,10 +1722,21 @@ pub fn batch_comparison_svgs(
             )
         })?;
     }
-    push("PerformanceComparisonFinal", false, &|_| {
+    push("PerformanceComparisonFinal", Frame::Shape, &|_| {
         final_view(&prepared, box_prepared.as_ref(), scale, single)
     })?;
     Ok(views)
+}
+
+/// How a batch view takes its figure height.
+#[derive(Clone, Copy)]
+enum Frame {
+    /// The 1:1 shape when the rows fit it, else the frame of [`shape_frame`].
+    Square,
+    /// The frame of [`shape_frame`]: the nearest figure shape.
+    Shape,
+    /// The rows at their own heights; the figure grows with its title, legend, and notes.
+    Natural,
 }
 
 /// View 1, `PerformanceComparison-Evaluations`: measure and sample purity over the evaluations.
@@ -2238,12 +2322,16 @@ fn cost_view(
         .iter()
         .map(|i| if front.contains(i) { 8.6 } else { 4.2 })
         .collect();
+    // Up to MANY_RUNS runs, overlapping points get a stacked label, as in DesignOptPy; more runs
+    // get cluster letters and a key.
     let placed = label_points(
         &panel,
         &priority
             .iter()
             .map(|&i| ([evaluations[i], measure[i]], runs[i].name.clone()))
             .collect::<Vec<_>>(),
+        &priority.iter().map(|&i| runs[i].open()).collect::<Vec<_>>(),
+        runs.len() > MANY_RUNS,
         &radii,
         &extra,
         &lines,
@@ -2338,15 +2426,29 @@ fn cost_view(
         }
     }
     figure.notes.extend(scale.notes.iter().cloned());
-    figure.notes.push(
-        "non-dominated: no other run has at least its measure at no more cost, one strictly better"
-            .into(),
-    );
+    // The members are named: a ring can enclose the markers of two runs at one cost.
+    let mut front_names: Vec<&str> = front.iter().map(|&i| runs[i].name.as_str()).collect();
+    front_names.sort_unstable();
+    figure.notes.push(format!(
+        "non-dominated ({}): no other run has at least its measure at no more cost, one strictly better",
+        front_names.join(", ")
+    ));
     if pure_points == 1 && pure_front != front {
         let names: Vec<&str> = pure_front.iter().map(|&i| runs[i].name.as_str()).collect();
         figure.notes.push(format!(
             "front of the runs with purity 1: {} alone",
             names.join(", ")
+        ));
+    }
+    if placed.stacked {
+        // The merge rule and the degree sign are explained only when a label uses them.
+        figure.notes.push(format!(
+            "merged labels: overlapping points from top to bottom{}",
+            if placed.marked {
+                "; °: last sample purity below 1"
+            } else {
+                ""
+            }
         ));
     }
     if !unlabeled.is_empty() {
@@ -2957,15 +3059,19 @@ fn sensitivity_figure(
         });
     }
     // Points of every panel.
-    // An open context point has a white face, as the open markers of the runs, and a wider edge,
-    // so the small open marker still reads as open.
+    // An open context point has a white face, as the open markers of the runs, and a darker, wider
+    // edge, as in DesignOptPy: the white face of a small open marker is the only cue of its purity.
     let context_paint = |is_open: bool| GlyphPaint {
         fill: Some(if is_open {
             crate::style::BACKGROUND_COLOR
         } else {
             CONTEXT_COLOR
         }),
-        edge: Some((GUIDE_COLOR, if is_open { 1.0 } else { 0.6 })),
+        edge: Some(if is_open {
+            (NEUTRAL_COLOR, 1.0)
+        } else {
+            (GUIDE_COLOR, 0.6)
+        }),
         opacity: 1.0,
     };
     let blue = item_color(0);
@@ -3072,37 +3178,68 @@ fn sensitivity_figure(
         }
         figure.rows.push(panel_row);
     }
-    // "+n": other runs hidden under the reference marker, per panel, in screen pixels.
+    // "+n": other runs hidden under a marker, per panel, in screen pixels, as in DesignOptPy. An
+    // other run is hidden when its point lies within 1 pixel of a marker: the marker, which is at
+    // least as large, covers it completely. A marker that only overlaps another one stays partly
+    // visible, so it is not counted. The reference and the joined runs cover other runs first;
+    // other runs that cover each other form a stack under the first of them.
     let width = stacked_width(&figure);
-    let tolerance = if single { 5.2 } else { 5.5 };
+    const HIDDEN_DISTANCE: f64 = 1.0;
+    /// One marker that covers other runs.
+    struct Stack {
+        /// The covering point: option value, then the three panel values.
+        top: [f64; 4],
+        /// Screen position of the covering marker, in pixels.
+        at: (f64, f64),
+        /// Panel values of the hidden runs.
+        hidden: Vec<f64>,
+    }
     let mut hidden_note = false;
     for (row, k) in (0..3).zip(1..4) {
         let panel = &figure.rows[row].panels[0];
-        let Some((rx, ry)) = screen(panel, [reference[0], reference[k]], width, heights[row])
-        else {
-            continue;
-        };
-        let hidden: Vec<f64> = others
-            .iter()
-            .filter(|p| {
-                screen(panel, [p[0], p[k]], width, heights[row])
-                    .is_some_and(|(x, y)| (x - rx).abs() < tolerance && (y - ry).abs() < tolerance)
+        let at = |p: &[f64; 4]| screen(panel, [p[0], p[k]], width, heights[row]);
+        let mut stacks: Vec<Stack> = std::iter::once(&reference)
+            .chain(&individual)
+            .filter_map(|p| {
+                at(p).map(|xy| Stack {
+                    top: *p,
+                    at: xy,
+                    hidden: Vec::new(),
+                })
             })
-            .map(|p| p[k])
             .collect();
-        if !hidden.is_empty() {
+        for p in &others {
+            let Some((x, y)) = at(p) else {
+                continue;
+            };
+            match stacks
+                .iter_mut()
+                .find(|stack| (x - stack.at.0).hypot(y - stack.at.1) < HIDDEN_DISTANCE)
+            {
+                Some(stack) => stack.hidden.push(p[k]),
+                None => stacks.push(Stack {
+                    top: *p,
+                    at: (x, y),
+                    hidden: Vec::new(),
+                }),
+            }
+        }
+        let mut counts = Vec::new();
+        for Stack { top, at, hidden } in &stacks {
+            let sx = at.0;
+            if hidden.is_empty() {
+                continue;
+            }
             hidden_note = true;
-            // Hidden runs whose values read differently from the reference value give their
+            // Hidden runs whose values read differently from the covering value give their
             // range, so "+n" never hides a different value (such as a purity below 1).
-            let texts = hidden_value_texts(k, &hidden, reference[k]);
-            let (reference_text, hidden_texts) = texts.split_last().expect("reference text");
+            let texts = hidden_value_texts(k, hidden, top[k]);
+            let (top_text, hidden_texts) = texts.split_last().expect("covering text");
             let text = match (
                 hidden_texts.iter().min_by(|a, b| a.1.total_cmp(&b.1)),
                 hidden_texts.iter().max_by(|a, b| a.1.total_cmp(&b.1)),
             ) {
-                (Some(low), Some(high))
-                    if hidden_texts.iter().any(|(t, _)| t != &reference_text.0) =>
-                {
+                (Some(low), Some(high)) if hidden_texts.iter().any(|(t, _)| t != &top_text.0) => {
                     if low.0 == high.0 {
                         format!("+{}: {}", hidden.len(), low.0)
                     } else {
@@ -3114,10 +3251,10 @@ fn sensitivity_figure(
             // The note starts right of the marker; when it would pass the right margin, it ends
             // left of the marker instead.
             let room = width + right_margin(panel, heights[row], FrameText::of(figure.text));
-            let fits_right = rx + 6.0 + text_width(&crate::escape(&text), sizes.text) <= room;
-            figure.rows[row].panels[0].marks.push(Mark::Text {
-                x: Pos::Data(reference[0]),
-                y: Pos::Data(reference[k]),
+            let fits_right = sx + 6.0 + text_width(&crate::escape(&text), sizes.text) <= room;
+            counts.push(Mark::Text {
+                x: Pos::Data(top[0]),
+                y: Pos::Data(top[k]),
                 dx: if fits_right { 6.0 } else { -6.0 },
                 dy: -5.0,
                 text,
@@ -3132,6 +3269,7 @@ fn sensitivity_figure(
                 clip: false,
             });
         }
+        figure.rows[row].panels[0].marks.extend(counts);
     }
     if let Some((value, name)) = &scale.measure_reference {
         let drawn: Vec<[f64; 2]> = related
@@ -3198,19 +3336,18 @@ fn sensitivity_figure(
     figure.notes.extend(mark_notes);
     if hidden_note {
         figure.notes.push(
-            "+n: n more runs hidden under the reference marker, with their values where they differ"
-                .into(),
+            "+n: n more runs hidden under the marker, with their values where they differ".into(),
         );
     }
     figure
 }
 
-/// Return the texts of the values of runs hidden under the reference marker in panel `k` (1
-/// measure, 2 evaluations, 3 purity), with the reference value last, each with its value. The
+/// Return the texts of the values of runs hidden under a marker in panel `k` (1 measure, 2
+/// evaluations, 3 purity), with the value of the covering marker last, each with its value. The
 /// texts use the precision of the panel labels: three decimals for purity, the count rule for
 /// evaluations, and three significant digits for the measure.
-fn hidden_value_texts(k: usize, hidden: &[f64], reference: f64) -> Vec<(String, f64)> {
-    let values: Vec<f64> = hidden.iter().copied().chain([reference]).collect();
+fn hidden_value_texts(k: usize, hidden: &[f64], covering: f64) -> Vec<(String, f64)> {
+    let values: Vec<f64> = hidden.iter().copied().chain([covering]).collect();
     let texts: Vec<String> = match k {
         3 => values.iter().map(|v| format!("{v:.3}")).collect(),
         2 => count_texts(&values),

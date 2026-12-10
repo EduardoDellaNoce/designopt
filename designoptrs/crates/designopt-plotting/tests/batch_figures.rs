@@ -359,7 +359,7 @@ fn export_component_matches_the_reference_vector() {
 fn cost_view_names_keep_clear_of_the_front_rings() {
     let ids = ["a", "b", "c"];
     // First, runs a and c are ringed apart. Second, runs a and b are ringed and close enough to
-    // share one label, although their centers differ.
+    // share one stacked label, one name per line, although their centers differ.
     let scenarios = [
         (
             [
@@ -375,7 +375,7 @@ fn cost_view_names_keep_clear_of_the_front_rings() {
                 one_iteration(10, 1.0, 1.505),
                 one_iteration(100, 1.0, 1.0),
             ],
-            vec![("A", 8.0)],
+            vec![("a", 5.0), ("b", 5.0)],
         ),
     ];
     for (runs, labels) in &scenarios {
