@@ -45,7 +45,7 @@ use designopt_plotting::{
     SsoRunKind, SsoStage, StageTimeSeries, candidate_slice, component_evolution_legend_height,
     component_evolution_scene, component_evolution_svg, contours_2d, scene3d_svg, svg_grid,
 };
-use designopt_regions::{CandidateRegion, Region};
+use designopt_regions::{CandidateRegion, CornerRemovalRegion, Region};
 use designopt_sso::batch::{
     BoxRunMetrics, ComponentRunMetrics, postprocess_box, postprocess_components,
 };
@@ -704,9 +704,10 @@ fn acceptability_rule(space: RequirementSpace) -> &'static str {
 /// not a cut through it. The grid covers `envelope`, or the plot envelope of the region
 /// (`CandidateRegion::plot_envelope`) when `envelope` is `None`. Each axis has
 /// `ceil(1 / step_size)` equal segments. The region's own `classify` labels every grid node and
-/// gives the signed score that places the boundary between two nodes (a corner-removal region
-/// takes the sign of its label, so its edges stay axis-aligned) (`candidate_slice` with
-/// `CandidatePlotOptions { step_size: Some(step_size), ..Default::default() }`). A shared
+/// gives the signed score that places the boundary between two nodes (`candidate_slice` with
+/// `CandidatePlotOptions { step_size: Some(step_size), ..Default::default() }`). A
+/// two-coordinate corner-removal region gets exact filled triangles instead: its edges lie on its
+/// cut coordinates, so the outline has right angles at the cut anchors. A shared
 /// envelope lets several regions use one grid and therefore one set of axes; it need not lie
 /// inside the bounds of the region, because only fixed coordinates must, and this slice fixes
 /// none.
@@ -764,7 +765,7 @@ pub fn region_slice(
         };
         Ok((classification.is_inside.to_vec(), scores))
     };
-    candidate_slice(
+    let mut slice = candidate_slice(
         region.bounds(),
         plot,
         &displayed,
@@ -774,7 +775,67 @@ pub fn region_slice(
             step_size: Some(step_size),
             ..CandidatePlotOptions::default()
         },
-    )
+    )?;
+    if let Region::CornerRemoval(corner) = region
+        && dimension == 2
+    {
+        slice.filled_triangles = rectilinear_triangles(region, corner, plot)?;
+    }
+    Ok(slice)
+}
+
+/// Return the exact filled triangles of a two-coordinate corner-removal region inside `plot`.
+///
+/// A corner-removal region is the bounds box without open axis-aligned corners, so every edge
+/// lies on a bound or on a cut-anchor coordinate. These coordinates split the box into cells that
+/// lie wholly inside or wholly outside; the region classifies the center of each cell, and each
+/// inside cell gives two triangles. Neighbor cells share their corner coordinates exactly, so
+/// the outline of the triangles is the exact region boundary. Errors: `Evaluation` when the region
+/// cannot classify a cell center.
+fn rectilinear_triangles(
+    region: &Region,
+    corner: &CornerRemovalRegion,
+    plot: &DesignBox,
+) -> Result<Vec<[[f64; 2]; 3]>> {
+    let bounds = region.bounds();
+    let edges = |axis: usize| -> Vec<f64> {
+        let low = bounds.lower()[axis].max(plot.lower()[axis]);
+        let high = bounds.upper()[axis].min(plot.upper()[axis]);
+        let mut values: Vec<f64> = corner
+            .cuts()
+            .iter()
+            .map(|cut| cut.anchor()[axis])
+            .filter(|&value| low < value && value < high)
+            .chain([low, high])
+            .collect();
+        values.sort_by(f64::total_cmp);
+        values.dedup();
+        values
+    };
+    let (xs, ys) = (edges(0), edges(1));
+    let cells: Vec<(usize, usize)> = (1..xs.len())
+        .flat_map(|i| (1..ys.len()).map(move |j| (i, j)))
+        .collect();
+    let centers = Array2::from_shape_fn((cells.len(), 2), |(row, axis)| {
+        let (i, j) = cells[row];
+        if axis == 0 {
+            0.5 * (xs[i - 1] + xs[i])
+        } else {
+            0.5 * (ys[j - 1] + ys[j])
+        }
+    });
+    let inside = region.classify(centers.view()).map_err(|error| {
+        DesignOptError::Evaluation(format!("region classification failed: {error}"))
+    })?;
+    let mut triangles = Vec::new();
+    for (&(i, j), &is_inside) in cells.iter().zip(&inside.is_inside) {
+        if is_inside {
+            let (x0, x1, y0, y1) = (xs[i - 1], xs[i], ys[j - 1], ys[j]);
+            triangles.push([[x0, y0], [x1, y0], [x1, y1]]);
+            triangles.push([[x0, y0], [x1, y1], [x0, y1]]);
+        }
+    }
+    Ok(triangles)
 }
 
 /// Return the outline of a two-coordinate candidate region as polylines, for figures that draw
@@ -1354,6 +1415,7 @@ pub fn component_evolution(
                         states: None,
                         classes: None,
                         region_label: None,
+                        class_labels: Vec::new(),
                         notes: Vec::new(),
                     };
                     let plot = draw_separate(result, panel, &legend, options, (j, *i), &mut work)?;
@@ -1439,6 +1501,7 @@ pub fn component_evolution(
                     states: Some(states.clone()),
                     classes: Some(classes.clone()),
                     region_label: None,
+                    class_labels: Vec::new(),
                     notes: Vec::new(),
                 };
                 let columns = if d == 1 {
