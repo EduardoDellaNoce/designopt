@@ -11,7 +11,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Greek letters in math spans are upright. The italic α of the bundled Computer Modern face has
   the shape of the letter "a", so "$α d$" read as "ad".
 - All tick labels of one axis use the same number of decimals ("0.0, 0.5, 1.0", not
-  "0, 0.50, 1"). A color key end beside such ticks uses the same decimals.
+  "0, 0.50, 1"), also on the evaluation axis of the SSO batch views ("0.0, 2.5, 5.0"). A color
+  key end beside such ticks uses the same decimals.
 - The root `<title>` of every figure, the accessible name of `role="img"`, holds the plain figure
   title, or a description of the figure when it has no title. It was empty for several figures.
 - A legend key shows one marker per entry, centered in the key. A dashed key ends on a whole dash.
