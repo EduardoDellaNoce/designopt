@@ -4,6 +4,17 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The gradient arrow of `plot_point_optimization_results` starts at the start design. It shows
+  the gradient when at least half of it fits in the domain, otherwise the negative gradient. The
+  key names the drawn direction.
+- A linear-program history without constraint records rings its feasible designs and crosses
+  its infeasible ones, from one batch evaluation of the constraints.
+- The 3D surface panel has a smooth edge, 1, 2, 2.5, or 5 tick steps, and tick labels next to
+  their ticks.
+- The labeled level edges of a color key share one decimal count.
+- A legend line marker is at most one text size high, so the markers of two rows do not touch.
+- The new-design diamond of `plot_bayesian` is larger and lighter, so an earlier design under it
+  stays visible.
 - New `column` option of `plot_point_optimization_results` and
   `plot_objective_value_progress_nd`. `column="single"` stacks the panels in one 3.4-inch
   column with the single-column text sizes, as DesignOptRs does. The default

@@ -79,7 +79,7 @@ from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
-from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, MultipleLocator
+from matplotlib.ticker import FixedLocator, Formatter, FuncFormatter, MaxNLocator, MultipleLocator
 from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.mplot3d.art3d import Line3D
 from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -102,6 +102,7 @@ from designoptpy.core.plotting.style import (
     text_size,
 )
 from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.methods.simplex import SimplexIteration
 from designoptpy.point.problem import (
     ConstraintValues,
     _as_real_scalar,
@@ -1749,8 +1750,8 @@ def _field_colorbar(
 
     The inset follows the box of an equal-aspect panel. The bands have equal height. The ticks name
     every band limit when the labels are one text line apart, otherwise every second one or the
-    smallest larger stride that keeps them apart (see :class:`_LevelLocator`), in the number form
-    of :func:`_tick_number`.
+    smallest larger stride that keeps them apart (see :class:`_LevelLocator`), with one decimal
+    count (see :class:`_LevelFormatter`).
 
     Parameters
     ----------
@@ -1783,7 +1784,7 @@ def _field_colorbar(
         colorbar.set_ticks(_LevelLocator(filled.levels, label_size))
     colorbar.outline.set_edgecolor("#9A9A9A")
     colorbar.outline.set_linewidth(0.5)
-    colorbar.ax.yaxis.set_major_formatter(FuncFormatter(_tick_number))
+    colorbar.ax.yaxis.set_major_formatter(_LevelFormatter())
 
 
 def _background_note(name: str, detail: str = "") -> str:
@@ -2247,8 +2248,10 @@ def _show_legend_symbols(legend: Legend) -> None:
     A legend symbol copies the visibility of its artist, and an empty marker set waits hidden for
     its first frame, so the function makes each symbol visible. Scatter symbols take their plotted
     size, clipped to 24 to 70 square points, so the small markers of a large population still show
-    and large markers stay compact.
+    and large markers stay compact. A line marker is at most one text size high, so the markers
+    of two rows do not touch.
     """
+    text_size_points = legend.prop.get_size_in_points()
     for symbol in legend.legend_handles:
         if symbol is None:
             continue
@@ -2257,6 +2260,11 @@ def _show_legend_symbols(legend: Legend) -> None:
             sizes = symbol.get_sizes()
             plotted = float(sizes[0]) if len(sizes) else 30.0
             symbol.set_sizes([float(np.clip(plotted, 24.0, 70.0))])
+        elif isinstance(symbol, Line2D):
+            # The diamond "D" is a square of side markersize turned by 45 degrees.
+            extent = symbol.get_markersize() * (np.sqrt(2.0) if symbol.get_marker() == "D" else 1.0)
+            if extent > text_size_points:
+                symbol.set_markersize(symbol.get_markersize() * text_size_points / extent)
 
 
 def _figure_legend_above(
@@ -3163,6 +3171,30 @@ def _tick_number(value: float, _position: int | None) -> str:
     return _number(value, trailing_zeros=False)
 
 
+class _LevelFormatter(Formatter):
+    """Write the labels of a level key with one decimal count.
+
+    Each label keeps three significant digits, as :func:`_tick_number` writes it, and all labels
+    take the largest decimal count of them, so the key reads ``-1.94, -2.80, -10.90`` and not
+    ``-1.94, -2.8, -10.9``. The extra digits are those of the level value, so every label stays
+    true. A key with a label in power form keeps :func:`_tick_number` for each label.
+    """
+
+    def __call__(self, x: float, pos: int | None = None) -> str:
+        """Return the label of level ``x``; ``pos`` is not used by this formatter."""
+        values = [float(v) for v in self.locs if np.isfinite(v)]
+        rounded = [abs(float(f"{v:.2e}")) for v in values]
+        if not values or any(m != 0.0 and (m < 1e-3 or m >= 1e5) for m in rounded):
+            return _tick_number(x, pos)
+        decimals = max(
+            (max(0, 2 - int(np.floor(np.log10(m)))) for m in rounded if m != 0.0), default=0
+        )
+        text = f"{x:.{decimals}f}"
+        if float(text) == 0.0:
+            text = text.lstrip("-")
+        return f"${text}$" if text.startswith("-") else text
+
+
 def _whole_number_tick(value: float, _position: int | None) -> str:
     """Return a tick label rounded to a whole number, such as ``"12"``.
 
@@ -3258,8 +3290,9 @@ def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathColl
     "infeasible design". The ring differs from the history marker in shape, so the status does
     not rest on color alone. When the first record is not iteration 0 and the problem has
     constraints, the initial design is evaluated once with ``evaluate_constraints`` and gets a
-    ring or a cross. This call runs the constraint callbacks again (see Plot evaluations in the
-    module docstring).
+    ring or a cross. The simplex pivots of a linear program hold no constraint values, so the
+    initial design and every pivot are evaluated once, in one batch. These calls run the
+    constraint callbacks again (see Plot evaluations in the module docstring).
 
     Parameters
     ----------
@@ -3279,6 +3312,20 @@ def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathColl
     constraint. The cross keeps the reader from reading that dip as progress.
     """
     records = [item for item in result.history if isinstance(item, ConstrainedIteration)]
+    if (
+        result.history
+        and all(isinstance(item, SimplexIteration) for item in result.history)
+        and result.problem.has_constraints
+    ):
+        # Simplex pivots hold no constraint values: judge the designs with one batch call.
+        verdicts = np.asarray(
+            result.problem.evaluate_constraints(result.point_history).feasible()
+        ).reshape(-1)
+        iterations = [0.0, *(float(item.iteration) for item in result.history)]
+        pairs = list(zip(iterations, map(float, result.objective_history), strict=True))
+        good_rows = [pair for pair, ok in zip(pairs, verdicts, strict=True) if bool(ok)]
+        bad_rows = [pair for pair, ok in zip(pairs, verdicts, strict=True) if not bool(ok)]
+        return _draw_feasibility_marks(axis, good_rows, bad_rows)
     bad = [
         (float(item.iteration), float(item.objective_value))
         for item in records
@@ -3296,6 +3343,26 @@ def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathColl
             good.insert(0, initial)
         else:
             bad.insert(0, initial)
+    return _draw_feasibility_marks(axis, good, bad)
+
+
+def _draw_feasibility_marks(
+    axis: Axes, good: list[tuple[float, float]], bad: list[tuple[float, float]]
+) -> PathCollection | None:
+    """Draw green rings at the feasible and red crosses at the infeasible history points.
+
+    Parameters
+    ----------
+    axis : Axes
+        Objective-history axes.
+    good, bad : list of tuple[float, float]
+        (iteration, objective value) of the feasible and the infeasible designs.
+
+    Returns
+    -------
+    PathCollection | None
+        The red crosses, or None when no design is infeasible.
+    """
     if good:
         # A green ring around the history marker: its shape, not only its color, tells it from
         # the marker of an unclassified record.
