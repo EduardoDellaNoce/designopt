@@ -153,7 +153,7 @@ fn entity_character(body: &str) -> Option<char> {
 /// Call `visit(character, italic, factor)` for every visible character of SVG text markup whose
 /// base text is italic when `italic` is true.
 ///
-/// `factor` is the product of the relative sizes (`font-size="85%"`) of the open `tspan`
+/// `factor` is the product of the relative sizes (`font-size="70%"`) of the open `tspan`
 /// elements, and `italic` tells whether the base text or an open `tspan` sets
 /// `font-style="italic"`. Entities are decoded. The text of a `<title>` element, which a viewer
 /// shows only on hover, is skipped. A `tspan` with a horizontal shift in em (`dx="0.05em"`) calls

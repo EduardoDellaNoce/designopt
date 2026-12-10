@@ -97,6 +97,13 @@ pub(crate) enum Handle {
         shape: Shape,
         width: f64,
     },
+    /// An open circle `scale` times the legend-marker radius, for a ring that a plot draws
+    /// around its data markers, such as the ring of a support vector.
+    RingAround {
+        color: [u8; 3],
+        width: f64,
+        scale: f64,
+    },
     /// A short arrow with a filled head, as [`arrow_svg`] draws it.
     Arrow { color: [u8; 3] },
     /// An open circle with a vertical error bar over it, for values with an uncertainty interval.
@@ -563,6 +570,10 @@ pub(crate) struct Decor {
     /// logarithmic axis) is left out. The history views use it for a capped set of retained
     /// iteration numbers (as a Matplotlib `FixedLocator` does).
     pub(crate) x_ticks: Option<Vec<f64>>,
+    /// Plain name of the root `<title>` of an untitled panel, such as "fold 2: predicted f₁
+    /// against observed f₁". `None` takes [`crate::axes_name`] of the visible axis labels, which
+    /// is incomplete when a shared axis hides a label.
+    pub(crate) name: Option<String>,
 }
 
 impl Default for Decor {
@@ -599,6 +610,7 @@ impl Default for Decor {
             grid: true,
             axis_scales: false,
             x_ticks: None,
+            name: None,
         }
     }
 }
@@ -1083,9 +1095,9 @@ impl Canvas {
         let colorbar_columns = key_layout.map(|c| {
             if let Some(edges) = &c.bands {
                 // A banded key labels its edges and has no data marks on its left.
-                let width = edges
+                let width = level_labels(edges)
                     .iter()
-                    .map(|&edge| text_width(&number(edge), text.axes))
+                    .map(|label| text_width(label, text.axes))
                     .fold(0.0, f64::max);
                 return (width, 0.0);
             }
@@ -1324,7 +1336,10 @@ impl Canvas {
             figure.width,
             figure_height,
             crate::figure_name(&figure.title, || {
-                format!("{} against {}", axes.y_label, axes.x_label)
+                decor
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| crate::axes_name(&axes.y_label, &axes.x_label))
             }),
             text.axes,
         );
@@ -2384,13 +2399,15 @@ pub(crate) fn handle_center(x: f64, size: f64) -> f64 {
     x + handle_width(size) / 2.0
 }
 
-/// Return the start offset and the drawn length of a dashed key line in a handle of `length`
-/// pixels, for an SVG dash pattern `dash` ("6 3" or "1.3,2.6").
+/// Return the start offset, the drawn length, and the SVG dash pattern of a dashed key line in a
+/// handle of `length` pixels, for an SVG dash pattern `dash` ("6 3" or "1.3,2.6").
 ///
 /// The drawn line holds whole dash periods and ends on a dash, centered in the handle, so the key
-/// shows no short dash fragment that reads as another line style. A pattern without a positive
-/// period, or a period longer than the handle, keeps the full handle.
-pub(crate) fn dashed_key_span(length: f64, dash: &str) -> (f64, f64) {
+/// shows no short dash fragment that reads as another line style. A key shows at least two whole
+/// dashes, so it reads as dashed and not as a short solid line: when two periods do not fit, the
+/// pattern shrinks, with the same ratio of dash to gap, until two dashes fill the handle. A
+/// pattern without a positive period keeps the full handle and the pattern.
+pub(crate) fn dashed_key_span(length: f64, dash: &str) -> (f64, f64, String) {
     let mut values: Vec<f64> = dash
         .split([' ', ','])
         .filter_map(|v| v.trim().parse().ok())
@@ -2403,14 +2420,25 @@ pub(crate) fn dashed_key_span(length: f64, dash: &str) -> (f64, f64) {
     let last_gap = values.last().copied().unwrap_or(0.0);
     // With every value finite and nonnegative, the period is finite and at least zero.
     if values.iter().any(|v| !v.is_finite() || *v < 0.0) || period <= 0.0 {
-        return (0.0, length);
+        return (0.0, length, dash.to_string());
     }
     let periods = ((length + last_gap) / period).floor();
-    if periods < 1.0 {
-        return (0.0, length);
+    if periods < 2.0 {
+        let scale = length / (2.0 * period - last_gap);
+        let scaled: Vec<String> = values.iter().map(|v| format!("{:.2}", v * scale)).collect();
+        return (0.0, length, scaled.join(" "));
     }
     let drawn = periods * period - last_gap;
-    ((length - drawn) / 2.0, drawn)
+    ((length - drawn) / 2.0, drawn, dash.to_string())
+}
+
+/// Return the attribute ` stroke-dasharray="pattern"`, or nothing for an empty pattern.
+fn dash_attribute(pattern: &str) -> String {
+    if pattern.is_empty() {
+        String::new()
+    } else {
+        format!(" stroke-dasharray=\"{pattern}\"")
+    }
 }
 
 /// Radius of a legend marker without plotted markers to copy, in legend sizes: the marker of the
@@ -2516,14 +2544,14 @@ fn draw_handle(
             marker,
             open,
         } => {
-            let (offset, drawn) = dash.map_or((0.0, length), |d| dashed_key_span(length, d));
+            let (offset, drawn, pattern) =
+                dash.map_or((0.0, length, String::new()), |d| dashed_key_span(length, d));
             write!(
                 svg,
                 "<path d=\"M{:.2},{middle:.2}h{drawn:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
                 x + offset,
                 hex(line_color(*color)),
-                dash.map(|d| format!(" stroke-dasharray=\"{d}\""))
-                    .unwrap_or_default()
+                dash_attribute(&pattern)
             )
             .unwrap();
             match marker {
@@ -2552,9 +2580,9 @@ fn draw_handle(
         }
         Handle::Ramp { map, width, dash } => {
             let third = length / 3.0;
-            let (offset, drawn) = dash
+            let (offset, drawn, pattern) = dash
                 .as_ref()
-                .map_or((0.0, third), |d| dashed_key_span(third, d));
+                .map_or((0.0, third, String::new()), |d| dashed_key_span(third, d));
             for (i, fraction) in [0.1, 0.5, 0.9].into_iter().enumerate() {
                 write!(
                     svg,
@@ -2562,9 +2590,7 @@ fn draw_handle(
                     x + third * i as f64 + offset,
                     drawn,
                     hex(map.color(fraction)),
-                    dash.as_ref()
-                        .map(|d| format!(" stroke-dasharray=\"{d}\""))
-                        .unwrap_or_default()
+                    dash_attribute(&pattern)
                 )
                 .unwrap();
             }
@@ -2596,6 +2622,23 @@ fn draw_handle(
                 center,
                 middle,
                 table_radius,
+                *color,
+                *width,
+                None,
+                1.0,
+            );
+        }
+        Handle::RingAround {
+            color,
+            width,
+            scale,
+        } => {
+            open_marker_svg(
+                svg,
+                Shape::Circle,
+                center,
+                middle,
+                radius * scale,
                 *color,
                 *width,
                 None,
@@ -2708,17 +2751,15 @@ fn draw_handle(
             } else {
                 line_color(*color)
             };
-            let (offset, drawn) = dash
+            let (offset, drawn, pattern) = dash
                 .as_ref()
-                .map_or((0.0, length), |d| dashed_key_span(length, d));
+                .map_or((0.0, length, String::new()), |d| dashed_key_span(length, d));
             write!(
                 svg,
                 "<path d=\"M{:.2},{middle:.2}h{drawn:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
                 x + offset,
                 hex(stroke),
-                dash.as_ref()
-                    .map(|d| format!(" stroke-dasharray=\"{d}\""))
-                    .unwrap_or_default()
+                dash_attribute(&pattern)
             )
             .unwrap();
         }
@@ -2901,7 +2942,7 @@ fn draw_colorbar(
             taken.push(y);
             write!(
                 svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\" fill=\"{MUTED_TEXT}\">{label}</text>",
+                "<text x=\"{:.2}\" y=\"{:.2}\">{label}</text>",
                 x + 21.0,
                 y + text.axes * 0.35
             )
@@ -2925,7 +2966,7 @@ fn draw_colorbar(
             }
             write!(
                 svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\" fill=\"{MUTED_TEXT}\">{label}</text>",
+                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\">{label}</text>",
                 x - 7.0,
                 label_y + text.axes * 0.35
             )
@@ -2987,6 +3028,32 @@ fn draw_colorbar(
     }
 }
 
+/// Return the labels of the levels of a banded key with one decimal count.
+///
+/// Each label keeps the three significant digits of [`number`], and all labels take the largest
+/// decimal count of them, so a key reads "−1.94, −2.80, −10.90" and not "−1.94, −2.8, −10.9".
+/// The extra digits are those of the level value, so every label stays true. A key with a value
+/// that [`number`] writes in power form, or a nonfinite value, keeps [`number`] for each label.
+fn level_labels(values: &[f64]) -> Vec<String> {
+    let magnitudes: Vec<f64> = values
+        .iter()
+        .map(|v| format!("{v:.2e}").parse::<f64>().map_or(f64::NAN, f64::abs))
+        .collect();
+    if magnitudes
+        .iter()
+        .any(|&m| !m.is_finite() || (m != 0.0 && !(1e-3..1e5).contains(&m)))
+    {
+        return values.iter().map(|&v| number(v)).collect();
+    }
+    let decimals = magnitudes
+        .iter()
+        .filter(|&&m| m != 0.0)
+        .map(|&m| (2 - m.log10().floor() as i32).max(0) as usize)
+        .max()
+        .unwrap_or(0);
+    values.iter().map(|&v| signed(v, decimals)).collect()
+}
+
 /// Draw the blocks, inner edge lines, and edge labels of a banded key (see [`Colorbar::bands`]).
 ///
 /// Every band has the same height. Band `b` of `B` takes `map.color(b / max(B - 1, 1))`. Each
@@ -2995,7 +3062,8 @@ fn draw_colorbar(
 /// when the edges are one text line apart, otherwise every second edge or the smallest larger
 /// stride that keeps one text line between labels. A text line is the tick-label size `size`
 /// plus 4 pixels. The highest edge is always labeled; a strided label closer to it than one text
-/// line is left out. Tick marks go to `path`.
+/// line is left out. The labels share one decimal count ([`level_labels`]). Tick marks go to
+/// `path`.
 #[allow(
     clippy::too_many_arguments,
     reason = "The output buffers, the map, the edges, the key rectangle, and the text size are distinct inputs of one key."
@@ -3059,20 +3127,20 @@ fn draw_bands(
     let spacing = size + 4.0;
     let stride = ((spacing / block).ceil() as usize).max(1);
     let last = edges.len().saturating_sub(1);
-    for (index, &edge) in edges.iter().enumerate() {
-        let labeled =
-            index == last || (index % stride == 0 && (last - index) as f64 * block >= spacing);
-        if !labeled {
-            continue;
-        }
+    let labeled: Vec<usize> = (0..edges.len())
+        .filter(|&index| {
+            index == last || (index % stride == 0 && (last - index) as f64 * block >= spacing)
+        })
+        .collect();
+    let values: Vec<f64> = labeled.iter().map(|&index| edges[index]).collect();
+    for (&index, label) in labeled.iter().zip(level_labels(&values)) {
         let y = top + height - index as f64 * block;
         write!(path, "M{:.2},{y:.2}h4", x + 14.0).unwrap();
         write!(
             svg,
-            "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
+            "<text x=\"{:.2}\" y=\"{:.2}\">{label}</text>",
             x + 21.0,
-            y + size * 0.35,
-            number(edge)
+            y + size * 0.35
         )
         .unwrap();
     }

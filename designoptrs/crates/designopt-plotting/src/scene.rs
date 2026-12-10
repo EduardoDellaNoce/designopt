@@ -1385,6 +1385,10 @@ pub(crate) fn render_scene(
             labels => Some(left_out_note(labels)),
         },
         count_note: crate::frame::CountNote::Known(count_text.clone()),
+        name: Some(format!(
+            "{} over {} and {} (3D view)",
+            camera.axis_labels[2], camera.axis_labels[0], camera.axis_labels[1]
+        )),
         ..Decor::default()
     };
     let shared_label = SceneLabelStyle {

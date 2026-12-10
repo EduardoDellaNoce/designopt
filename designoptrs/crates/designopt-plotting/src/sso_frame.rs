@@ -1208,12 +1208,16 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
     let length = LEGEND_HANDLE_LENGTH * text.legend;
     match key {
         Key::Line { stroke, glyph, .. } => {
-            // A dashed key ends on a whole dash, so no dash fragment reads as another line style.
+            // A dashed key ends on a whole dash and shows at least two dashes (see
+            // `dashed_key_span`), so it reads as the line style that it keys.
+            let mut stroke = stroke.clone();
             let (offset, drawn) = if stroke.dash.is_empty() {
                 (0.0, length)
             } else {
                 let dash: Vec<String> = stroke.dash.iter().map(f64::to_string).collect();
-                dashed_key_span(length, &dash.join(" "))
+                let (offset, drawn, pattern) = dashed_key_span(length, &dash.join(" "));
+                stroke.dash = pattern.split(' ').filter_map(|v| v.parse().ok()).collect();
+                (offset, drawn)
             };
             write!(
                 svg,
@@ -1608,7 +1612,7 @@ fn figure_description(figure: &FigureSpec) -> String {
         .or_else(|| {
             panels()
                 .next()
-                .map(|panel| format!("{} against {}", panel.y.label, panel.x.label))
+                .map(|panel| crate::axes_name(&panel.y.label, &panel.x.label))
         })
         .unwrap_or_else(|| "Figure".into())
 }

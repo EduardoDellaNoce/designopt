@@ -179,6 +179,36 @@ pub fn surrogate_svg(
     figure: &FigureOptions,
     axes: &AxesOptions,
 ) -> Result<SvgPlot> {
+    identity_view(
+        observed,
+        predicted,
+        standard_deviation,
+        figure,
+        axes,
+        PanelText::Own,
+    )
+}
+
+/// Text choices of one surrogate validation panel: its own note and legend layout, or those of a
+/// panel in [`surrogate_validation_svg`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelText {
+    /// The panel writes the statistics note above its legend.
+    Own,
+    /// The figure writes the statistics once; the panel writes no note and one legend entry per
+    /// row, so the two panels have equal legend heights.
+    Shared,
+}
+
+/// Draw the identity view of [`surrogate_svg`] with the text choices `text`.
+fn identity_view(
+    observed: &[f64],
+    predicted: &[f64],
+    standard_deviation: Option<&[f64]>,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+    text: PanelText,
+) -> Result<SvgPlot> {
     figure.validate()?;
     axes.validate()?;
     if observed.len() != predicted.len()
@@ -241,11 +271,15 @@ pub fn surrogate_svg(
     });
     // One screen scale on both axes draws the identity line at 45 degrees.
     let decor = Decor {
-        note: escape(&surrogate_note(
-            &points,
-            standard_deviation.is_some(),
-            crate::frame::label_unit(&axes.y_label),
-        )),
+        note: match text {
+            PanelText::Own => escape(&surrogate_note(
+                &points,
+                standard_deviation.is_some(),
+                crate::frame::label_unit(&axes.y_label),
+            )),
+            PanelText::Shared => String::new(),
+        },
+        legend_columns: (text == PanelText::Shared).then_some(1),
         legend,
         equal_aspect: axes.equal_aspect.unwrap_or(true),
         items: "samples",
@@ -265,7 +299,7 @@ pub fn surrogate_svg(
         let (x2, y2) = canvas.point(high, high);
         write!(
             canvas.svg,
-            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"1.4\" stroke-dasharray=\"1.5 3.5\" stroke-linecap=\"round\"/>",
+            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"1.4\" stroke-dasharray=\"1.5 3.5\"/>",
             hex(NEUTRAL_COLOR)
         )
         .unwrap();
@@ -404,6 +438,25 @@ pub fn surrogate_residual_svg(
     figure: &FigureOptions,
     axes: &AxesOptions,
 ) -> Result<SvgPlot> {
+    residual_view(
+        observed,
+        predicted,
+        standard_deviation,
+        figure,
+        axes,
+        PanelText::Own,
+    )
+}
+
+/// Check the inputs of a surrogate validation view and return its finite samples
+/// `(observation, prediction, standard deviation)` with a finite residual and interval.
+fn residual_points(
+    observed: &[f64],
+    predicted: &[f64],
+    standard_deviation: Option<&[f64]>,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+) -> Result<Vec<(f64, f64, f64)>> {
     figure.validate()?;
     axes.validate()?;
     if observed.len() != predicted.len()
@@ -415,7 +468,7 @@ pub fn surrogate_residual_svg(
     if standard_deviation.is_some_and(|s| s.iter().any(|v| v.is_finite() && *v < 0.0)) {
         return Err(invalid("surrogate standard deviations must be nonnegative"));
     }
-    let points: Vec<(f64, f64, f64)> = observed
+    Ok(observed
         .iter()
         .zip(predicted)
         .enumerate()
@@ -430,7 +483,19 @@ pub fn surrogate_residual_svg(
                 && (residual + sigma).is_finite())
             .then_some((x, y, sigma))
         })
-        .collect();
+        .collect())
+}
+
+/// Draw the residual view of [`surrogate_residual_svg`] with the text choices `text`.
+fn residual_view(
+    observed: &[f64],
+    predicted: &[f64],
+    standard_deviation: Option<&[f64]>,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+    text: PanelText,
+) -> Result<SvgPlot> {
+    let points = residual_points(observed, predicted, standard_deviation, figure, axes)?;
     let x = Axis::from_values(points.iter().map(|p| p.0), axes.x_limits);
     let reach = points
         .iter()
@@ -473,11 +538,15 @@ pub fn surrogate_residual_svg(
     });
     let decor = Decor {
         legend,
-        note: escape(&surrogate_note(
-            &points,
-            standard_deviation.is_some(),
-            crate::frame::label_unit(&axes.y_label),
-        )),
+        note: match text {
+            PanelText::Own => escape(&surrogate_note(
+                &points,
+                standard_deviation.is_some(),
+                crate::frame::label_unit(&axes.y_label),
+            )),
+            PanelText::Shared => String::new(),
+        },
+        legend_columns: (text == PanelText::Shared).then_some(1),
         items: "samples",
         ..Decor::default()
     };
@@ -491,7 +560,7 @@ pub fn surrogate_residual_svg(
     let (x1, _) = canvas.point(canvas.x.high, 0.0);
     write!(
         canvas.svg,
-        "<path d=\"M{x0:.3},{zero:.3}L{x1:.3},{zero:.3}\" stroke=\"{}\" stroke-width=\"1.4\" stroke-dasharray=\"1.5 3.5\" stroke-linecap=\"round\"/>",
+        "<path d=\"M{x0:.3},{zero:.3}L{x1:.3},{zero:.3}\" stroke=\"{}\" stroke-width=\"1.4\" stroke-dasharray=\"1.5 3.5\"/>",
         hex(NEUTRAL_COLOR)
     )
     .unwrap();
@@ -506,6 +575,59 @@ pub fn surrogate_residual_svg(
         figure.text(),
     );
     Ok(canvas.finish(points.len(), observed.len() - points.len()))
+}
+
+/// Draw the validation of a surrogate in two panels side by side: the identity view of
+/// [`surrogate_svg`] left, the residual view of [`surrogate_residual_svg`] right, under `title`.
+///
+/// The statistics of the note of [`surrogate_svg`] (root-mean-square error, mean residual, and,
+/// with standard deviations, the share within one standard deviation) appear once, centered below
+/// both panels, and not above each panel. The standard deviations are drawn in the residual view
+/// only: on the identity view, whose axes span the whole response range, an interval is often
+/// shorter than its marker. Each legend has one entry per row, so both plots start at one height.
+/// `panels` gives the size and text of the left and right panels, with their panel titles;
+/// `axes` gives their axes. The unit of the note is that of the left vertical-axis label. The
+/// samples of the note are those of the residual view.
+///
+/// # Errors
+///
+/// The errors of [`surrogate_svg`] for each panel, and those of [`crate::svg_grid_with_title`].
+pub fn surrogate_validation_svg(
+    observed: &[f64],
+    predicted: &[f64],
+    standard_deviation: Option<&[f64]>,
+    title: &str,
+    panels: [&FigureOptions; 2],
+    axes: [&AxesOptions; 2],
+) -> Result<SvgPlot> {
+    let points = residual_points(observed, predicted, standard_deviation, panels[1], axes[1])?;
+    let identity = identity_view(
+        observed,
+        predicted,
+        None,
+        panels[0],
+        axes[0],
+        PanelText::Shared,
+    )?;
+    let residual = residual_view(
+        observed,
+        predicted,
+        standard_deviation,
+        panels[1],
+        axes[1],
+        PanelText::Shared,
+    )?;
+    let grid =
+        crate::svg_grid_with_title(&[identity, residual], 2, title, panels[0].title_font_size)?;
+    // One line per statistic in a panel; separators in the wider footer, which wraps at them.
+    let note = surrogate_note(
+        &points,
+        standard_deviation.is_some(),
+        crate::frame::label_unit(&axes[0].y_label),
+    )
+    .replace("\n(", " (")
+    .replace('\n', "; ");
+    crate::panels::with_footer_note(grid, &escape(&note), panels[0].text().legend)
 }
 
 /// Project a truss onto the two coordinate columns `projection` and draw indexed members.

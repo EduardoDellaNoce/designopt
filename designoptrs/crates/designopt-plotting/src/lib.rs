@@ -106,7 +106,8 @@ pub use diagnostic::{
     Band2d, CoordinateOrder, ReferenceLine, Series2d, SeriesStyle, diagnostic_svg,
 };
 pub use engineering::{
-    population_svg, surrogate_calibration_svg, surrogate_residual_svg, surrogate_svg, truss_svg,
+    population_svg, surrogate_calibration_svg, surrogate_residual_svg, surrogate_svg,
+    surrogate_validation_svg, truss_svg,
 };
 pub use evolution::{
     EvolutionLegend, EvolutionPanel, EvolutionRegion, EvolutionSampleClass, RegionState,
@@ -1006,12 +1007,15 @@ fn escape(text: &str) -> String {
 /// A root with `role="img"` needs a name, or a screen reader announces an unnamed image.
 pub(crate) fn figure_name(title: &str, fallback: impl FnOnce() -> String) -> String {
     let plain = |text: &str| {
-        text.replace("\\mathrm", "")
-            .replace("\\,", " ")
-            .replace("\\ ", " ")
-            .chars()
-            .filter(|c| !matches!(c, '$' | '{' | '}' | '_' | '^'))
-            .collect::<String>()
+        plain_scripts(
+            &text
+                .replace("\\mathrm", "")
+                .replace("\\,", " ")
+                .replace("\\ ", " "),
+        )
+        .chars()
+        .filter(|c| !matches!(c, '$' | '{' | '}'))
+        .collect::<String>()
     };
     let name = plain(title);
     let name = if name.trim().is_empty() {
@@ -1020,6 +1024,67 @@ pub(crate) fn figure_name(title: &str, fallback: impl FnOnce() -> String) -> Str
         name
     };
     escape(name.trim())
+}
+
+/// Return `text` with each script of TeX notation (`_1`, `_{12}`, `^{-2}`) written in Unicode
+/// subscript or superscript characters, so a plain name reads "x₁" and not "x1". A script with a
+/// character that has no such form, such as `_{box}`, stays as its plain characters.
+fn plain_scripts(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if (c == '_' || c == '^') && i + 1 < chars.len() {
+            let (argument, next): (String, usize) = if chars[i + 1] == '{' {
+                let close = chars[i + 1..]
+                    .iter()
+                    .position(|&d| d == '}')
+                    .map_or(chars.len(), |k| i + 1 + k);
+                (
+                    chars[i + 2..close].iter().collect(),
+                    (close + 1).min(chars.len()),
+                )
+            } else {
+                (chars[i + 1].to_string(), i + 2)
+            };
+            let script: Option<String> = argument
+                .chars()
+                .map(|d| match (d, c == '_') {
+                    ('0'..='9', true) => char::from_u32(0x2080 + (d as u32 - '0' as u32)),
+                    ('0'..='9', false) => Some(
+                        ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹']
+                            [d as usize - '0' as usize],
+                    ),
+                    ('+', true) => Some('₊'),
+                    ('-' | '\u{2212}', true) => Some('₋'),
+                    ('+', false) => Some('⁺'),
+                    ('-' | '\u{2212}', false) => Some('⁻'),
+                    _ => None,
+                })
+                .collect();
+            out.push_str(&script.unwrap_or(argument));
+            i = next;
+            continue;
+        }
+        out.push(c);
+        i += 1;
+    }
+    out
+}
+
+/// Return the plain name "`y` against `x`" of a plot from its axis names; a single name when the
+/// other is empty, and "Plot" when both are empty.
+///
+/// The root `<title>` of a panel uses it when the panel has no title. Panels that hide a shared
+/// axis label pass the hidden name here, so the `<title>` names both axes.
+pub(crate) fn axes_name(y: &str, x: &str) -> String {
+    match (y.trim().is_empty(), x.trim().is_empty()) {
+        (false, false) => format!("{y} against {x}"),
+        (false, true) => y.to_string(),
+        (true, false) => x.to_string(),
+        (true, true) => "Plot".into(),
+    }
 }
 
 /// Reverse [`escape`] for the five entities that it writes.
@@ -1157,11 +1222,9 @@ fn power_markup(text: &str) -> String {
                 let letter = out.pop().expect("the letter before the subscript");
                 out.push_str(&format!("<tspan font-style=\"italic\">{letter}</tspan>"));
             }
-            out.push_str(&format!(
-                "<tspan baseline-shift=\"{}\" font-size=\"{}\">{run}</tspan>",
-                if sub { "sub" } else { "super" },
-                if sub { "85%" } else { "75%" }
-            ));
+            out.push_str(&script_open(sub));
+            out.push_str(&run);
+            out.push_str("</tspan>");
             i += run.chars().count();
             continue;
         }
@@ -1175,7 +1238,8 @@ fn power_markup(text: &str) -> String {
             if digits > 0 {
                 let power: String = chars[start..start + digits].iter().collect();
                 out.push_str(&format!(
-                    "<tspan baseline-shift=\"super\" font-size=\"75%\">{}{power}</tspan>",
+                    "{}{}{power}</tspan>",
+                    script_open(false),
                     if sign { "\u{2212}" } else { "" }
                 ));
                 i = start + digits;
@@ -1209,6 +1273,37 @@ fn math_markup(math: &str) -> String {
 
 /// Space after a subscript or superscript in em: `\scriptspace` of TeX, 0.5 pt at 10 pt.
 const SCRIPT_SPACE: f64 = 0.05;
+
+/// Size of a subscript or superscript relative to its base text: the script size of TeX and
+/// Matplotlib.
+const SCRIPT_SIZE: f64 = 0.7;
+
+/// Drop of a subscript below the baseline in em of the base text: `sub1` of the Computer
+/// Modern symbol font (cmsy10), as Matplotlib sets it.
+const SUBSCRIPT_DROP: f64 = 0.15;
+
+/// Space before a subscript in em of the base text, as Matplotlib sets it for Computer Modern
+/// (`delta` times the x-height). The text italic face of CMU Serif has narrower letters than a
+/// mathematics italic face, so without this space a subscript touches the letter ("x1").
+const SUBSCRIPT_KERN: f64 = 0.057;
+
+/// Return the start tag of a subscript (`sub` true) or superscript `tspan` at [`SCRIPT_SIZE`].
+///
+/// A subscript takes [`SUBSCRIPT_KERN`] before it and drops by [`SUBSCRIPT_DROP`]; both lengths
+/// are written in em of the script, which SVG resolves at the script size. A superscript takes
+/// the superscript offset of the font (`baseline-shift="super"`).
+fn script_open(sub: bool) -> String {
+    let percent = SCRIPT_SIZE * 100.0;
+    if sub {
+        format!(
+            "<tspan baseline-shift=\"{:.3}em\" dx=\"{:.3}em\" font-size=\"{percent:.0}%\">",
+            -SUBSCRIPT_DROP / SCRIPT_SIZE,
+            SUBSCRIPT_KERN / SCRIPT_SIZE
+        )
+    } else {
+        format!("<tspan baseline-shift=\"super\" font-size=\"{percent:.0}%\">")
+    }
+}
 
 /// Return the markup of a mathematics text; `upright` keeps single letters upright.
 fn math_span(math: &str, upright: bool) -> String {
@@ -1267,8 +1362,8 @@ fn math_span(math: &str, upright: bool) -> String {
             };
             write!(
                 out,
-                "<tspan baseline-shift=\"{}\" font-size=\"85%\">{}</tspan>",
-                if c == '_' { "sub" } else { "super" },
+                "{}{}</tspan>",
+                script_open(c == '_'),
                 math_span(&argument, upright)
             )
             .unwrap();
@@ -1287,7 +1382,7 @@ fn math_span(math: &str, upright: bool) -> String {
                             .nth(1)
                             .is_some_and(|e| e.is_alphabetic())
                 });
-                let space = SCRIPT_SPACE + last.map_or(0.0, fonts::italic_correction) * 0.85;
+                let space = SCRIPT_SPACE + last.map_or(0.0, fonts::italic_correction) * SCRIPT_SIZE;
                 write!(out, "<tspan dx=\"{space:.3}em\">\u{200B}</tspan>").unwrap();
             }
             i = next;

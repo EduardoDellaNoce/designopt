@@ -357,7 +357,7 @@ fn literal_interpreter_keeps_carets_as_text() {
     };
     assert!(
         label(TextInterpreter::Tex)
-            .contains("volume (m<tspan baseline-shift=\"super\" font-size=\"75%\">3</tspan>)")
+            .contains("volume (m<tspan baseline-shift=\"super\" font-size=\"70%\">3</tspan>)")
     );
     let literal = label(TextInterpreter::None);
     assert!(!literal.contains("baseline-shift"));
@@ -386,7 +386,7 @@ fn escaped_dollar_sign_keeps_the_next_mathematics_span() {
         .unwrap()
         .svg;
     assert!(svg.contains(
-        "Cost ($) and <tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">1</tspan>"
+        "Cost ($) and <tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"-0.214em\" dx=\"0.081em\" font-size=\"70%\">1</tspan>"
     ));
 }
 
@@ -400,14 +400,19 @@ fn unclosed_subscript_group_keeps_its_last_character() {
     let svg = history_svg(&[1.0, 2.0, 3.0], &FigureOptions::default(), &axes)
         .unwrap()
         .svg;
-    assert!(svg.contains("<tspan baseline-shift=\"sub\" font-size=\"85%\">abc</tspan>"));
+    assert!(svg.contains(
+        "<tspan baseline-shift=\"-0.214em\" dx=\"0.081em\" font-size=\"70%\">abc</tspan>"
+    ));
 }
 
 /// Mathematics spans draw subscripts in every figure, and default names are italic with a subscript.
 #[test]
 fn mathematics_spans_draw_subscripts_in_axis_labels_legends_and_default_names() {
-    let sub =
-        |text: &str| format!("<tspan baseline-shift=\"sub\" font-size=\"85%\">{text}</tspan>");
+    let sub = |text: &str| {
+        format!(
+            "<tspan baseline-shift=\"-0.214em\" dx=\"0.081em\" font-size=\"70%\">{text}</tspan>"
+        )
+    };
     let italic = |text: &str| format!("<tspan font-style=\"italic\">{text}</tspan>");
     let series = Series2d {
         label: "$x_{r1}$".into(),
@@ -1132,7 +1137,7 @@ fn scalarized_color_key_follows_the_interpreter() {
     };
     assert!(
         draw(TextInterpreter::Tex)
-            .contains("recorded f<tspan baseline-shift=\"super\" font-size=\"75%\">2</tspan>")
+            .contains("recorded f<tspan baseline-shift=\"super\" font-size=\"70%\">2</tspan>")
     );
     let literal = draw(TextInterpreter::None);
     assert!(!literal.contains("recorded f<tspan"));
