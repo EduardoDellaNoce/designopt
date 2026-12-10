@@ -99,7 +99,7 @@ pub(crate) enum Handle {
     },
     /// A short arrow with a filled head, as [`arrow_svg`] draws it.
     Arrow { color: [u8; 3] },
-    /// A marker with a vertical error bar, for values with an uncertainty interval.
+    /// An open circle with a vertical error bar over it, for values with an uncertainty interval.
     ErrorBar { color: [u8; 3] },
     /// A line in three tones of a color map, for lines colored by value, such as truss members,
     /// with an optional dash pattern.
@@ -2612,6 +2612,17 @@ fn draw_handle(
             );
         }
         Handle::ErrorBar { color } => {
+            open_marker_svg(
+                svg,
+                Shape::Circle,
+                center,
+                middle,
+                radius.min(4.0),
+                *color,
+                1.2,
+                None,
+                alpha,
+            );
             write!(
                 svg,
                 "<path d=\"M{:.2},{:.2}v18\" stroke=\"{}\" stroke-width=\"1.1\"/>",
@@ -2620,15 +2631,6 @@ fn draw_handle(
                 hex(*color)
             )
             .unwrap();
-            marker_svg(
-                svg,
-                Shape::Circle,
-                center,
-                middle,
-                radius.min(4.0),
-                *color,
-                alpha,
-            );
         }
         Handle::Patch {
             fill,

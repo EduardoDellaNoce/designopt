@@ -94,6 +94,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The plane truss views (`truss_svg`, `truss_diagnostic_svg`, `truss_structure_svg`) put a
   narrow drawing under the title, at the figure center, so in a figure grid a panel with a color
   key keeps its title over its axes.
+- `surrogate_svg` and `surrogate_residual_svg` with standard deviations draw open circles under
+  the ±1 standard deviation bars, so a bar shorter than the marker stays visible. Their note puts
+  each statistic on its own line and leads with the count: "8 of 8 observations (100 %) within ±1
+  standard deviation". The surrogate regression example adds the residual view beside the identity
+  view, where the bars have their own force scale.
 - `LineLayer::ReferenceShape` ("reference-shape") draws reference lines below the data in one
   tone. The undeformed shape of a 3D truss view uses it, so all undeformed bars have one gray;
   bars behind the box center were lighter before.
