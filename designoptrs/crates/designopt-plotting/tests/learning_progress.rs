@@ -434,7 +434,7 @@ fn violation_area(svg: &str) -> f64 {
 /// Return the width and height in pixels of the closed frame rectangle of a map.
 fn frame_size(svg: &str) -> (f64, f64) {
     let end = svg
-        .find(" fill=\"none\" stroke=\"#444444\" stroke-width=\"1.11\"/>")
+        .find(" fill=\"none\" stroke=\"#000000\" stroke-width=\"1.11\"/>")
         .expect("closed map frame");
     let start = svg[..end].rfind("<rect").expect("frame rectangle");
     let attribute = |name: &str| -> f64 {

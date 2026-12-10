@@ -17,6 +17,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - All tick labels of one axis use the same number of decimals ("0.0, 0.5, 1.0", not
   "0, 0.50, 1"), also on the evaluation axis of the SSO batch views ("0.0, 2.5, 5.0"). A color
   key end beside such ticks uses the same decimals.
+- The item-size axis of the SSO metric views (`IntervalSizeNormalized`, `ComponentMeasures`) has
+  four tick intervals at every figure width, as in DesignOptPy ("0.0, 0.2, 0.4, 0.6"). Before,
+  the full-width figure had a step of 0.1.
+- Text and axis lines are black, as in DesignOptPy; they were #222222 and #444444. The values and
+  names of the SSO batch views use the same text ink.
 - The root `<title>` of every figure, the accessible name of `role="img"`, holds the plain figure
   title, or a description of the figure when it has no title. It was empty for several figures.
 - A legend key shows one marker per entry, centered in the key. A dashed key ends on a whole dash.

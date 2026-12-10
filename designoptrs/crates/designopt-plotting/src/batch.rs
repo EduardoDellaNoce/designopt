@@ -231,10 +231,9 @@ const PURE_FRONT_COLOR: [u8; 3] = NEUTRAL_COLOR;
 const FRONT_COLOR: [u8; 3] = [0xC4, 0xC4, 0xC4];
 /// Width of the line of the front that ignores purity, in pixels.
 const FRONT_WIDTH: f64 = 5.0;
-/// Text of the values beside dots (#444444).
-pub(crate) const VALUE_TEXT: [u8; 3] = [0x44, 0x44, 0x44];
-/// Text of point names and of the other figure texts (#222222).
-const DARK_TEXT: [u8; 3] = [0x22, 0x22, 0x22];
+/// Text of the values beside dots, of point names, and of the other figure texts: the text ink
+/// of the figure (black).
+pub(crate) const VALUE_TEXT: [u8; 3] = [0x00, 0x00, 0x00];
 /// Legend text of the open-marker key.
 const OPEN_KEY: &str = "open: last sample purity below 1";
 /// Relative and absolute tolerance of a clipped growth rate: a run started at a clipped rate when
@@ -1197,7 +1196,7 @@ pub(crate) fn label_points(
             dy: b[3] - 0.25 * size - first.1,
             text: label,
             anchor: Anchor::Start,
-            color: DARK_TEXT,
+            color: VALUE_TEXT,
             size,
             clip: false,
         });
@@ -1886,7 +1885,7 @@ fn evaluations_view(
                 None => number(value),
             },
             anchor: Anchor::Middle,
-            color: DARK_TEXT,
+            color: VALUE_TEXT,
             size: sizes.text,
             clip: false,
         });
@@ -3028,7 +3027,7 @@ fn sensitivity_figure(
                 dy: 19.0,
                 text: format!("{:.3}", point[3]),
                 anchor: Anchor::Middle,
-                color: DARK_TEXT,
+                color: VALUE_TEXT,
                 size: sizes.text,
                 clip: false,
             });
@@ -3059,7 +3058,7 @@ fn sensitivity_figure(
             dy: -5.0,
             text: format!("joined runs: {text}"),
             anchor: Anchor::End,
-            color: DARK_TEXT,
+            color: VALUE_TEXT,
             size: sizes.text,
             clip: false,
         });

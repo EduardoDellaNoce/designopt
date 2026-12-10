@@ -2059,7 +2059,7 @@ enum NameForm {
 /// placed first, so every labeled axis keeps at least two labels: a kept label that touches one
 /// placed before moves outward in 2-pixel steps, at most 40 pixels, until it is clear. The other
 /// labels follow and are left out where they touch a placed label. Each axis then writes its
-/// labels with the fewest decimals that write all of them exactly; a whole number has none. Only
+/// labels with one number of decimals, the fewest that write all of them exactly ("0.0, 0.5, 1.0"). Only
 /// labeled ticks get a tick mark and a grid line; the grid line of a tick runs across the two
 /// panes along its axis, as in Matplotlib. With `normalize_axes`, the ticks keep the original units, so they show the unequal
 /// scales. Each axis name sits beyond its tick labels in the form `names`; a name whose text box
