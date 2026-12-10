@@ -3185,9 +3185,16 @@ class _LevelFormatter(Formatter):
     true. A key with a label in power form keeps :func:`_tick_number` for each label.
     """
 
+    _levels: tuple[float, ...] = ()
+    """Finite level values of the key, set by :meth:`set_locs`."""
+
+    def set_locs(self, locs: Sequence[float]) -> None:
+        """Keep the finite level values; the decimal count of every label depends on all of them."""
+        self._levels = tuple(float(v) for v in locs if np.isfinite(v))
+
     def __call__(self, x: float, pos: int | None = None) -> str:
         """Return the label of level ``x``; ``pos`` is not used by this formatter."""
-        values = [float(v) for v in self.locs if np.isfinite(v)]
+        values = list(self._levels)
         rounded = [abs(float(f"{v:.2e}")) for v in values]
         if not values or any(m != 0.0 and (m < 1e-3 or m >= 1e5) for m in rounded):
             return _tick_number(x, pos)
