@@ -1195,18 +1195,13 @@ fn script_character(c: char, sub: bool) -> Option<char> {
 /// Unicode subscript and superscript characters become the same smaller, shifted `tspan`s as
 /// `$x_{1}$` and "^2", because the bundled faces lack most of their glyphs. A single letter right
 /// before a subscript, outside a word, is a variable and turns italic (Greek letters excepted),
-/// so "x₁" draws as `$x_{1}$`. A nabla "∇" takes the markup of [`fonts::nabla_markup`].
+/// so "x₁" draws as `$x_{1}$`. A nabla "∇" stays one character, which [`fonts::nabla_face`] draws.
 fn power_markup(text: &str) -> String {
     let escaped = escape(text);
     let chars: Vec<char> = escaped.chars().collect();
     let mut out = String::with_capacity(escaped.len());
     let mut i = 0;
     while i < chars.len() {
-        if chars[i] == '\u{2207}' {
-            out.push_str(fonts::nabla_markup());
-            i += 1;
-            continue;
-        }
         if let Some(sub) = [true, false]
             .into_iter()
             .find(|&sub| script_character(chars[i], sub).is_some())
@@ -1414,7 +1409,6 @@ fn math_span(math: &str, upright: bool) -> String {
         match c {
             '-' => out.push('\u{2212}'),
             '{' | '}' => {}
-            '\u{2207}' => out.push_str(fonts::nabla_markup()),
             _ => out.push_str(&escape(&c.to_string())),
         }
         i += 1;
