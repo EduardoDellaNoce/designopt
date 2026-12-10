@@ -437,9 +437,10 @@ pub fn truss_diagnostic_svg(
     };
     // The undeformed reference, drawn only with a displacement.
     let reference_color = undeformed_style.color.unwrap_or(PHASE_COLOR);
-    let reference_width = undeformed_style
-        .linewidth
-        .unwrap_or(crate::truss_structure::REFERENCE_WIDTH_FACTOR * displayed.linewidth.unwrap_or(style.maximum_linewidth));
+    let reference_width = undeformed_style.linewidth.unwrap_or(
+        crate::truss_structure::REFERENCE_WIDTH_FACTOR
+            * displayed.linewidth.unwrap_or(style.maximum_linewidth),
+    );
     let reference_pattern = undeformed_style.linestyle.unwrap_or(LinePattern::Dotted);
     let displayed_pattern = displayed.linestyle.unwrap_or(LinePattern::Solid);
     // Pattern of each displayed member: negative responses beyond the zero tolerance
