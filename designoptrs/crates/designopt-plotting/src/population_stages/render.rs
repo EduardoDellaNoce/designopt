@@ -1354,7 +1354,12 @@ fn place_note(
                 } else {
                     (point.0 - dx, "end", point.0 - dx - width)
                 };
-                let rect = [left, baseline - ascent, left + width, baseline + descent + extra];
+                let rect = [
+                    left,
+                    baseline - ascent,
+                    left + width,
+                    baseline + descent + extra,
+                ];
                 let outside = (area[0] - rect[0]).max(0.0)
                     + (rect[2] - area[2]).max(0.0)
                     + (area[1] - rect[1]).max(0.0)

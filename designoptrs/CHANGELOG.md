@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- A ring name of the population stage views (`population_stage_svg`) that is wider than its plot
+  area breaks into two lines, as in DesignOptPy, and stays inside its panel. The differential
+  evolution step name "r1, donor: step (...)" ran past the figure edge.
 - The title of the population progress view (`population_progress_svg`) wraps to the figure
   width. A narrow figure no longer clips it at both edges. Animation frames reserve the most
   title lines of any frame, so they keep one size.
