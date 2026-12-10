@@ -25,6 +25,22 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The root `<title>` of every figure, the accessible name of `role="img"`, holds the plain figure
   title, or a description of the figure when it has no title. It was empty for several figures.
 - A legend key shows one marker per entry, centered in the key. A dashed key ends on a whole dash.
+- A dashed legend key shows at least two whole dashes. A short key scales its dash pattern.
+- Subscripts in labels use the TeX script size (70 %), drop and kern, so they no longer touch the
+  letter. Superscripts also use 70 %.
+- Color-key end labels use the tick-label ink, and the labeled level edges of a color key share
+  one decimal count.
+- Every panel of the surrogate views, the Bayesian progress view, and the 3D scene has a full
+  accessible name, such as "fold 2: predicted f against observed f".
+- `surrogate_validation_svg` draws the identity and residual panels of a regression under one
+  title, with the error statistics once, below both panels.
+- The support-vector key ring has the size of the drawn ring. The single-column SVM legend uses
+  one column.
+- The gradient arrow of the point-optimization views starts at the start design. It shows the
+  gradient when at least half of it fits in the domain, otherwise the negative gradient. The key
+  names the drawn direction. `GradientArrow::label` is now the name of the gradient.
+- The new-design diamond of the Bayesian progress view is larger and lighter, so an earlier
+  design under it stays visible.
 - A view whose y tick labels share a ×10^k factor reserves a band for the factor above the data
   area. The factor no longer touches the legend or the title.
 - The gradient-step views name the arrows "∇f" and "d" with italic variables, and split the norm

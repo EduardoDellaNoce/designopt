@@ -648,12 +648,13 @@ pub fn bayesian_frame_svg(
             plotted += 1;
             let (x, y) = upper.point(p[0], p[1]);
             if new {
-                // A translucent face with a dark edge: an earlier design at nearly the same
-                // place shows through the diamond.
-                let half = 5.0 * 1.253;
+                // A light tint with a dark edge, about twice the diameter of an earlier-design
+                // circle: an earlier design at nearly the same place shows inside the diamond with
+                // its white edge.
+                let half = 8.5;
                 write!(
                     upper.svg,
-                    "<path d=\"M{x:.2},{:.2}L{:.2},{y:.2}L{x:.2},{:.2}L{:.2},{y:.2}Z\" fill=\"{}\" fill-opacity=\"0.6\" stroke=\"{}\" stroke-width=\"1.0\"/>",
+                    "<path d=\"M{x:.2},{:.2}L{:.2},{y:.2}L{x:.2},{:.2}L{:.2},{y:.2}Z\" fill=\"{}\" fill-opacity=\"0.3\" stroke=\"{}\" stroke-width=\"1.0\"/>",
                     y - half,
                     x + half,
                     y + half,
@@ -704,6 +705,7 @@ pub fn bayesian_frame_svg(
         grid: acquisition.values.is_some(),
         left_margin: Some(left),
         items: "points",
+        name: Some(crate::axes_name(&acquisition.name, &lower_axes.x_label)),
         ..Decor::default()
     };
     let acquisition_axis = Axis {

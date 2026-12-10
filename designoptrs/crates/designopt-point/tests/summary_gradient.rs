@@ -103,10 +103,7 @@ fn retained_policy_matches_the_selection_vectors() {
                 assert!((a - w).abs() <= 1e-12, "{name}: {a} differs from {w}");
             }
         }
-        assert_eq!(
-            selected.legend_label(),
-            "retained gradient, iteration 4 (ascent, schematic)"
-        );
+        assert_eq!(selected.legend_label(), "retained gradient, iteration 4");
     }
 }
 
@@ -142,10 +139,7 @@ fn reference_policy_returns_the_central_difference_gradient_of_a_quadratic() {
         assert!((arrow.gradient[1] + 1.5).abs() <= tolerance, "{arrow:?}");
         assert_eq!((arrow.evaluations, calls.get()), (rows, rows));
         assert_eq!(arrow.iteration, None);
-        assert_eq!(
-            arrow.legend_label(),
-            "gradient at the start (ascent, schematic)"
-        );
+        assert_eq!(arrow.legend_label(), "gradient at the start");
     }
 }
 

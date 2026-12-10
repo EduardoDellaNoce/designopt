@@ -688,7 +688,7 @@ fn design_variable_summaries_return_one_figure_per_variable() {
         // The default name $x_{k}$: an italic x with the subscript k.
         let name = |k: usize| {
             format!(
-                "<tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">{k}</tspan>"
+                "<tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"-0.214em\" dx=\"0.081em\" font-size=\"70%\">{k}</tspan>"
             )
         };
         assert!(
@@ -700,7 +700,7 @@ fn design_variable_summaries_return_one_figure_per_variable() {
     }
     assert!(figures[2].svg.contains(&format!(
         "normalized {} (history range)",
-        "<tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">3</tspan>"
+        "<tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"-0.214em\" dx=\"0.081em\" font-size=\"70%\">3</tspan>"
     )));
     assert!(!figures[0].svg.contains("final minus current x2"));
     let logarithmic = design_variable_summaries_svg(

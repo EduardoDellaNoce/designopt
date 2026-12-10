@@ -416,13 +416,13 @@ pub struct SummaryGradient {
 }
 
 impl SummaryGradient {
-    /// Return the legend text of the arrow:
-    /// `"retained gradient, iteration {k} (ascent, schematic)"` for a retained gradient, and
-    /// `"gradient at the start (ascent, schematic)"` for the reference gradient.
+    /// Return the legend name of the arrow: `"retained gradient, iteration {k}"` for a retained
+    /// gradient, and `"gradient at the start"` for the reference gradient. The result figure
+    /// adds the drawn direction (ascent or descent) to it.
     pub fn legend_label(&self) -> String {
         match self.iteration {
-            Some(k) => format!("retained gradient, iteration {k} (ascent, schematic)"),
-            None => "gradient at the start (ascent, schematic)".into(),
+            Some(k) => format!("retained gradient, iteration {k}"),
+            None => "gradient at the start".into(),
         }
     }
 }

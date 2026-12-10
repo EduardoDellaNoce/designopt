@@ -106,7 +106,9 @@ pub struct GradientArrow {
     pub origin: [f64; 2],
     /// Finite gradient of the drawn scalar at `origin`. A zero vector draws no arrow.
     pub gradient: [f64; 2],
-    /// Legend text, such as "gradient at the start (ascent, schematic)". Empty gives no entry.
+    /// Legend name of the gradient, such as "gradient at the start". The legend adds the drawn
+    /// direction: "{label} (ascent, schematic)" for the gradient, or "negative {label} (descent,
+    /// schematic)" when the arrow shows the negative gradient. Empty gives no entry.
     pub label: String,
 }
 
@@ -384,11 +386,12 @@ pub struct PointResultFigure {
 /// `Some(b)` overrides that rule); without it, the axes fit the grid box and the path, with one
 /// scale only for `style.equal_aspect: Some(true)`.
 ///
-/// Gradient arrow: with grid box corner `low` and side lengths `span`, the displacement is
-/// `d = gradient_arrow_scale * span * g / ||g||` (componentwise), shortened so its head stays in the
-/// grid box. When less than half of it fits, the arrow ends just before the start design and comes
-/// from inside the box instead. The arrow is a schematic direction cue; its displacement is not a
-/// recorded solver step.
+/// Gradient arrow: the arrow starts at its origin. With grid box corner `low` and side lengths
+/// `span`, its displacement is `d = gradient_arrow_scale * span * g / ||g||` (componentwise),
+/// shortened so its head stays in the grid box. When less than half of it fits and more of the
+/// negative gradient `-g` fits, such as at a start in a corner where the ascent leaves the box, the
+/// arrow shows `-g` and the legend says "descent". The arrow is a schematic direction cue; its
+/// displacement is not a recorded solver step.
 ///
 /// Surface panel: two triangles per landscape cell, shaded by the mean height between light and
 /// dark slate, opacity 0.85, under the default camera with normalized axes, in an open wire box. A cell with an
@@ -1323,41 +1326,33 @@ pub(crate) fn arrow_displacement(
     delta.map(|d| ratio * d)
 }
 
-/// Gap between the head of an incoming gradient arrow and its origin, as a fraction of each grid
-/// side. The gap keeps the head outside the start marker, so the arrow does not read as a pin.
-const ARROW_GAP: f64 = 0.035;
-
-/// Return the tail and the displacement of the schematic gradient arrow inside the grid box.
+/// Return the displacement of the schematic gradient arrow that starts at `origin`, and whether
+/// it shows the gradient (`true`, ascent) or the negative gradient (`false`, descent).
 ///
-/// The arrow starts at `origin` with [`arrow_displacement`] when at least half of its length fits
-/// in the box. Otherwise, such as at a start in a corner where the ascent leaves the box, it ends
-/// [`ARROW_GAP`] before `origin` and comes from inside the box, so it stays visible and still
-/// points in the gradient direction. Inputs as for [`arrow_displacement`], with positive spans.
+/// The arrow shows the gradient with [`arrow_displacement`] when at least half of its length fits
+/// in the box. Otherwise, such as at a start in a corner where the ascent leaves the box, it shows
+/// the negative gradient when more of that fits. So the arrow always starts at the design where
+/// the gradient was evaluated, as a vector is read, and stays visible. Inputs as for
+/// [`arrow_displacement`], with positive spans.
 fn arrow_placement(
     origin: [f64; 2],
     gradient: [f64; 2],
     low: [f64; 2],
     span: [f64; 2],
     scale: f64,
-) -> ([f64; 2], [f64; 2]) {
+) -> ([f64; 2], bool) {
     // The fraction of the full length `scale` (in box units) that a displacement keeps.
     let fraction = |d: [f64; 2]| (d[0] / span[0]).hypot(d[1] / span[1]) / scale;
-    let forward = arrow_displacement(origin, gradient, low, span, scale);
-    if fraction(forward) >= 0.5 {
-        return (origin, forward);
+    let ascent = arrow_displacement(origin, gradient, low, span, scale);
+    if fraction(ascent) >= 0.5 {
+        return (ascent, true);
     }
-    let norm = gradient[0].hypot(gradient[1]);
-    let head = [0, 1].map(|i| {
-        (origin[i] - ARROW_GAP * span[i] * gradient[i] / norm).clamp(low[i], low[i] + span[i])
-    });
-    let backward = arrow_displacement(head, [-gradient[0], -gradient[1]], low, span, scale);
-    if fraction(backward) <= fraction(forward) {
-        return (origin, forward);
+    let descent = arrow_displacement(origin, [-gradient[0], -gradient[1]], low, span, scale);
+    if fraction(descent) > fraction(ascent) {
+        (descent, false)
+    } else {
+        (ascent, true)
     }
-    (
-        [head[0] + backward[0], head[1] + backward[1]],
-        [-backward[0], -backward[1]],
-    )
 }
 
 /// One history curve of a panel.
@@ -2177,14 +2172,14 @@ fn draw_contour_panel(
     let arrow = data.gradient.as_ref().and_then(|arrow| {
         let norm = arrow.gradient[0].hypot(arrow.gradient[1]);
         (norm > 0.0 && style.gradient_arrow_scale > 0.0).then(|| {
-            let (tail, displacement) = arrow_placement(
+            let (displacement, ascent) = arrow_placement(
                 arrow.origin,
                 arrow.gradient,
                 grid_low,
                 span,
                 style.gradient_arrow_scale,
             );
-            (arrow, tail, displacement)
+            (arrow, displacement, ascent)
         })
     });
     // Limits and scaling.
@@ -2225,11 +2220,16 @@ fn draw_contour_panel(
         },
     }];
     legend.extend(path_end_entries([true, true]));
-    if let Some((arrow, _, _)) = &arrow
+    if let Some((arrow, _, ascent)) = &arrow
         && !arrow.label.is_empty()
     {
+        let label = if *ascent {
+            format!("{} (ascent, schematic)", arrow.label)
+        } else {
+            format!("negative {} (descent, schematic)", arrow.label)
+        };
         legend.push(LegendEntry {
-            text: figure.text().markup(&arrow.label),
+            text: figure.text().markup(&label),
             handle: Handle::Arrow {
                 color: NEUTRAL_COLOR,
             },
@@ -2416,7 +2416,8 @@ fn draw_contour_panel(
         screen.first().copied().flatten(),
         screen.last().copied().flatten(),
     );
-    if let Some((_, tail, displacement)) = &arrow {
+    if let Some((arrow, displacement, _)) = &arrow {
+        let tail = arrow.origin;
         let start = canvas.point(tail[0], tail[1]);
         let end = canvas.point(tail[0] + displacement[0], tail[1] + displacement[1]);
         arrow_svg(&mut canvas.svg, start, end, NEUTRAL_COLOR, 2.0);
