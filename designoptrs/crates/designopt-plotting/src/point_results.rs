@@ -339,8 +339,10 @@ pub struct PointResultFigure {
 /// | `Surface` | two columns and `show_surface` | the objective surface over the landscape grid, optionally with the recorded designs at their recorded values |
 ///
 /// Layout: two columns (`Grid`), one row (`Horizontal`), or one column (`Vertical`). Each panel
-/// takes the size of `figure`; `Grid` at `FigureColumn::Single` stacks the panels in one column,
-/// so the figure keeps the single-column width. At most 64
+/// takes the width of `figure`. A grid of several rows keeps the height of `figure` per row on
+/// average and gives a row with a pairwise, contour, or surface panel 1.6 times the height of a
+/// row of histories, so the equal-scale views get the room. `Grid` at `FigureColumn::Single`
+/// stacks the panels in one column, so the figure keeps the single-column width. At most 64
 /// panels: every pair of `n >= 12` variables exceeds that limit together with the history
 /// panels, so `selected_pairs` keeps a large design inside it.
 ///
@@ -500,6 +502,13 @@ pub fn point_optimization_results_svg(
         }),
         true,
     );
+    let columns = match style.subplot_structure {
+        SubplotStructure::Grid if figure.column == FigureColumn::Single => 1,
+        SubplotStructure::Grid => 2.min(plan.panels.len()),
+        SubplotStructure::Horizontal => plan.panels.len(),
+        SubplotStructure::Vertical => 1,
+    };
+    let row_heights = dashboard_row_heights(&plan.panels, columns, figure.height);
     let mut plots = Vec::with_capacity(plan.panels.len());
     // One omission reason per record, over all panels, and the grid values of the surface.
     let mut records = vec![None; history.iterations.len()];
@@ -512,6 +521,7 @@ pub fn point_optimization_results_svg(
         };
         let panel_figure = FigureOptions {
             title,
+            height: row_heights[index / columns],
             ..figure.clone()
         };
         let history_panel = |curves: Vec<Curve>, y_label: &str| HistoryPanel {
@@ -664,15 +674,9 @@ pub fn point_optimization_results_svg(
         };
         plots.push(plot);
     }
-    let columns = match style.subplot_structure {
-        SubplotStructure::Grid if figure.column == FigureColumn::Single => 1,
-        SubplotStructure::Grid => 2.min(plots.len()),
-        SubplotStructure::Horizontal => plots.len(),
-        SubplotStructure::Vertical => 1,
-    };
     Ok(PointResultFigure {
         figure: with_count_note(
-            svg_grid(&plots, columns)?,
+            stacked_rows(&plots, columns)?,
             &[
                 Some(ItemCount::of("records", &records, plan.panels.len() > 1)),
                 grid,
@@ -683,6 +687,104 @@ pub fn point_optimization_results_svg(
             figure,
         )?,
         panels: plan.panels,
+    })
+}
+
+/// Height of a dashboard row with a spatial panel (pairwise, contour, or surface), relative to a
+/// row of histories.
+///
+/// A spatial panel draws an equal-scale design slice or a box with its legend and color key, so
+/// it needs the height; a history reads well wider and flatter. DesignOptPy uses the same ratio.
+const SPATIAL_ROW_HEIGHT: f64 = 1.6;
+
+/// Return the panel height of each row of the dashboard grid: the `rows * height` pixels of the
+/// figure, split so that a row with a spatial panel is [`SPATIAL_ROW_HEIGHT`] times as high as a
+/// row of histories. A single row keeps `height`. Each row is at least 200 pixels, the minimum of
+/// [`FigureOptions::validate`].
+fn dashboard_row_heights(panels: &[ResultPanel], columns: usize, height: u32) -> Vec<u32> {
+    let rows: Vec<&[ResultPanel]> = panels.chunks(columns).collect();
+    let ratios: Vec<f64> = rows
+        .iter()
+        .map(|row| {
+            let spatial = row.iter().any(|panel| {
+                matches!(
+                    panel,
+                    ResultPanel::Pairwise(_) | ResultPanel::Contour | ResultPanel::Surface
+                )
+            });
+            if spatial && rows.len() > 1 {
+                SPATIAL_ROW_HEIGHT
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let total = f64::from(height) * rows.len() as f64;
+    let sum: f64 = ratios.iter().sum();
+    ratios
+        .iter()
+        .map(|ratio| ((total * ratio / sum).round() as u32).max(200))
+        .collect()
+}
+
+/// Compose the dashboard panels in rows of `columns`: [`svg_grid`] when all panels have one
+/// height, otherwise one grid per row, stacked with each row at its own height.
+fn stacked_rows(plots: &[SvgPlot], columns: usize) -> Result<SvgPlot> {
+    let heights: Vec<u32> = plots
+        .iter()
+        .map(|plot| {
+            crate::panels::dimension(&plot.svg[..plot.svg.find('>').unwrap_or(0)], "height")
+        })
+        .collect::<Result<_>>()?;
+    if heights.windows(2).all(|pair| pair[0] == pair[1]) {
+        return svg_grid(plots, columns);
+    }
+    let rows: Vec<SvgPlot> = plots
+        .chunks(columns)
+        .map(|row| svg_grid(row, columns.min(row.len())))
+        .collect::<Result<_>>()?;
+    let sizes: Vec<(usize, u32, u32)> = rows
+        .iter()
+        .map(|row| {
+            let end = row.svg.find('>').unwrap_or(0);
+            let root = &row.svg[..end];
+            Ok((
+                end,
+                crate::panels::dimension(root, "width")?,
+                crate::panels::dimension(root, "height")?,
+            ))
+        })
+        .collect::<Result<_>>()?;
+    let width = sizes.iter().map(|s| s.1).max().unwrap_or(0);
+    let height: u32 = sizes.iter().map(|s| s.2).sum();
+    let name = rows
+        .iter()
+        .filter_map(|row| crate::root_title(&row.svg))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{name}</title><rect width=\"100%\" height=\"100%\" fill=\"{}\"/>",
+        hex(BACKGROUND_COLOR)
+    );
+    let mut top = 0;
+    for (index, (row, &(end, w, h))) in rows.iter().zip(&sizes).enumerate() {
+        crate::panels::nest(
+            &mut svg,
+            &row.svg[end + 1..row.svg.len() - 6],
+            index,
+            f64::from(width - w) / 2.0,
+            f64::from(top),
+            (w, h),
+            (w, h),
+        );
+        top += h;
+    }
+    svg.push_str("</svg>");
+    Ok(SvgPlot {
+        svg: crate::coordinate_band::bound_coordinates(svg),
+        plotted: rows.iter().map(|row| row.plotted).sum(),
+        skipped: rows.iter().map(|row| row.skipped).sum(),
+        hidden_back_faces: rows.iter().map(|row| row.hidden_back_faces).sum(),
     })
 }
 
@@ -2391,11 +2493,15 @@ fn draw_contour_panel(
             );
         }
     }
+    // The start and final markers stay whole at a corner of the bounds, where the 3 % margin is
+    // narrower than a marker: they are drawn outside the clip of the data area.
+    canvas.svg.push_str("</g>");
     draw_path_ends(
         &mut canvas,
         screen.first().copied().flatten(),
         screen.last().copied().flatten(),
     );
+    canvas.svg.push_str("<g clip-path=\"url(#data)\">");
     if let Some((arrow, displacement, _)) = &arrow {
         let tail = arrow.origin;
         let start = canvas.point(tail[0], tail[1]);
