@@ -1071,7 +1071,7 @@ fn draw_growth(lessons: &[GrowthLesson]) -> Result<SvgPlot> {
             .all(|item| item.growth_rate == first.growth_rate)
     {
         legend_title.push('\n');
-        legend_title.push_str(&growth_note(first.growth_rate, 1.0));
+        legend_title.push_str(&growth_note(first.growth_rate, 0.0, 1.0));
     }
     stage_figure(&stages, ["$x_{1}$", "$x_{2}$"], [0.0, 1.0], &legend_title)
 }
@@ -1084,13 +1084,17 @@ fn short_number(value: f64) -> String {
 }
 
 /// Return the legend line that states the growth distance of `rate` (a nonnegative fraction of the design-space
-/// width) for the design-space `width` of the drawn coordinates: the rate as a percentage of the width and the
-/// distance in axis units. The panel titles give the distance alone, so a reader can read it against the axes.
-fn growth_note(rate: f64, width: f64) -> String {
+/// width) for the design-space interval `[lower, upper]` of the drawn coordinates: the rate as a percentage of the
+/// width, the interval (the axes can show less of it), and the distance in axis units. The panel titles give the
+/// distance alone, so a reader can read it against the axes.
+fn growth_note(rate: f64, lower: f64, upper: f64) -> String {
+    let width = upper - lower;
     format!(
-        "grown by: {}% of the design-space width of {}, or {}",
+        "grown by: {}% of the design-space width {} (from {} to {}), or {}",
         short_number(100.0 * rate),
         short_number(width),
+        short_number(lower),
+        short_number(upper),
         short_number(rate * width)
     )
 }
@@ -1132,13 +1136,14 @@ fn draw_update(lessons: &[UpdateLesson]) -> Result<SvgPlot> {
 /// Draw the first component (zero-based index 0, named "component 1" in the titles) at the three stages of the trim,
 /// grow, and trim-again lesson: trimmed with the first batch, grown, and trimmed again with the second batch. The
 /// samples are projected on the full-design columns of that component (`x1` and `x3`), and the axes span `[-4, 4]^2`. A projected not acceptable sample can lie inside the drawn region
-/// when component 1 excludes it: the product of the component regions decides membership.
+/// when component 2 excludes it: the product of the component regions decides membership.
 fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
     let columns = &lesson.layout.indices()[0];
     let points = columns_of(&lesson.samples, columns);
     // The growth rate is a fraction of the design-space width of the component.
     let bounds = lesson.candidates[0].bounds();
-    let width = bounds.upper()[0] - bounds.lower()[0];
+    let (lower, upper) = (bounds.lower()[0], bounds.upper()[0]);
+    let width = upper - lower;
     let stages = [
         Stage {
             points: points.clone(),
@@ -1171,9 +1176,10 @@ fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
         [names[0].as_str(), names[1].as_str()],
         [-4.0, 4.0],
         &format!(
-            "acceptable: distance of ($x_{{1}}$, $x_{{2}}$, $x_{{3}}$) from the origin at most {}\n{}",
+            "acceptable: distance of ($x_{{1}}$, $x_{{2}}$, $x_{{3}}$) from the origin at most {}\n{}\n\
+             a design is in the candidate region only when every component region holds it, so a not acceptable sample here can lie outside component 2 ($x_{{2}}$)",
             lesson.acceptance_radius,
-            growth_note(lesson.growth_rate, width)
+            growth_note(lesson.growth_rate, lower, upper)
         ),
     )
 }

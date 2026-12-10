@@ -103,15 +103,10 @@ fn stage_series(kind: SsoRunKind, timings: &[&IterationTimings]) -> Vec<StageTim
         .collect()
 }
 
-/// Return the display name of a zero-based design variable: "x" with the one-based index in Unicode subscript
-/// digits, such as "x₁" for index 0, as the Python figures write `$x_1$`.
+/// Return the display name of a zero-based design variable in the TeX markup of the figures: an italic "x" with
+/// the one-based index as a subscript, such as `$x_{1}$` for index 0, as the Python figures write `$x_1$`.
 pub fn variable_name(index: usize) -> String {
-    let digits: String = (index + 1)
-        .to_string()
-        .chars()
-        .map(|digit| char::from_u32(0x2080 + digit.to_digit(10).unwrap_or(0)).unwrap_or(digit))
-        .collect();
-    format!("x{digits}")
+    format!("$x_{{{}}}$", index + 1)
 }
 
 /// Return the height of a figure of [`designopt_plotting::EvolutionPanel::grid_svg`] at the nearest figure shape.
@@ -508,7 +503,7 @@ pub struct ComponentEvolutionOptions {
     /// Positive maximum number of panel columns of a series; one coordinate uses one column. Default 3: six
     /// iterations then fill a 3 x 2 grid near the golden ratio.
     pub columns: usize,
-    /// Labels by design variable; `None` gives [`variable_name`] ("x₁" for index 0). They must cover every selected
+    /// Labels by design variable; `None` gives [`variable_name`] (`$x_{1}$` for index 0). They must cover every selected
     /// coordinate. Default `None`.
     pub variable_names: Option<Vec<String>>,
     /// Draw the retained samples of each iteration. Default true.
