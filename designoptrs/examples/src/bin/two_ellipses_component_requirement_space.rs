@@ -69,9 +69,7 @@ use designopt_examples::lesson_records::{bounds_record, component_reason_text};
 use designopt_examples::run_results::{number, numbers, optional_number, unavailable};
 use designopt_examples::sso_figures::{component_run_history, region_outline_2d};
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{
-    BLUE, FigureColumn, FigureShape, NEUTRAL_COLOR, PURPLE, item_color,
-};
+use designopt_plotting::style::{FigureColumn, FigureShape, NEUTRAL_COLOR, PURPLE, item_color};
 use designopt_plotting::{
     AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, SsoMetricOptions,
     diagnostic_svg, sso_metric_views,
@@ -442,16 +440,14 @@ fn main() -> Result<()> {
     // metric views of the search.
     if out.folder().is_some() {
         let mut series = ellipse_series(&ellipses)?;
-        // For one-variable components, the sampling box is the interval of the component, so the
-        // box is the product of the component requirement spaces. Each interval also gets a bar
-        // just inside its axis, in the component color of the metric views.
-        let one_variable = groups.iter().all(|group| group.len() == 1);
+        // A one-variable component region is an interval: a bar just inside the axis of its
+        // variable, in the component color of the metric views.
         for (index, group) in groups.iter().enumerate() {
             if let [variable] = group[..] {
                 let edge = DESIGN_SPACE.0[1 - variable] + 0.3;
                 let ends = [lower[variable], upper[variable]];
                 series.push(Series2d {
-                    label: format!("component {}: $x_{{{}}}$ interval", index + 1, variable + 1),
+                    label: format!("component {} ($x_{{{}}}$)", index + 1, variable + 1),
                     points: ends
                         .iter()
                         .map(|&end| {
@@ -467,11 +463,7 @@ fn main() -> Result<()> {
             }
         }
         series.push(Series2d {
-            label: if one_variable {
-                "product of the component requirement spaces".into()
-            } else {
-                "product of the component sampling boxes".into()
-            },
+            label: "product of the component sampling boxes".into(),
             points: vec![
                 [lower[0], lower[1]],
                 [upper[0], lower[1]],
@@ -479,7 +471,8 @@ fn main() -> Result<()> {
                 [lower[0], upper[1]],
                 [lower[0], lower[1]],
             ],
-            color: BLUE,
+            // Purple: the colors of the metric views name the components.
+            color: PURPLE,
             style: SeriesStyle::Line(CoordinateOrder::AsProvided),
             dashed: false,
         });

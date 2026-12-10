@@ -285,6 +285,10 @@ pub struct EvolutionLegend {
     /// "candidate region" for a figure whose panel titles name the region stage. The key takes the
     /// style of the first drawn region of two coordinates. `None` names the states. Default: `None`.
     pub region_label: Option<String>,
+    /// Notes below the panels, in the note style of the figure, such as the label rule of the
+    /// samples. A note wraps at the figure width; a line break starts a new line. Notes are drawn
+    /// also when `show` is false. Default: none.
+    pub notes: Vec<String>,
 }
 
 /// Validate a panel for `coordinates` displayed coordinates.
@@ -573,6 +577,9 @@ impl EvolutionPanel {
             ));
         }
         crate::diagnostic::label_check(&legend.title)?;
+        for note in &legend.notes {
+            crate::diagnostic::label_check(note)?;
+        }
         let mut k = 0;
         for panel in panels {
             let count = validate_panel(panel)?;
@@ -637,7 +644,7 @@ impl EvolutionPanel {
             title: figure.title.clone(),
             legend: legend_keys(panels, legend, k == 2, figure),
             rows: panel_rows,
-            notes: Vec::new(),
+            notes: legend.notes.clone(),
             // Panels can show the same samples again (one batch at several stages), so the sum
             // over the panels counts drawn marks, not distinct samples.
             items: "marks",

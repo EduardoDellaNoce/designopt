@@ -37,12 +37,14 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - `TrussStructureOptions::fit_height` lowers a plane structure figure to its drawing. The
   movable-node truss figures use it, so they have no blank bands above and below the truss.
 - Examples: the ellipse figures label their axes $x_1$ and $x_2$ in math italics; the component
-  ellipse figure draws each one-variable component interval beside its axis and names the box
-  "product of the component requirement spaces". `sso_figures::variable_name` returns TeX
-  markup (`$x_{1}$`). The truss case panels take the axis-label size for their titles. The
-  candidate-region growth figure states the design-space bounds of the growth width and why a
-  not acceptable sample can lie inside a component region. The solution-box projections name the
-  rule that picks the requirement of a bad sample.
+  ellipse figure draws each one-variable component interval as a bar beside its axis in the
+  component color and the "product of the component sampling boxes" in purple, as in
+  DesignOptPy. `sso_figures::variable_name` returns TeX markup (`$x_{1}$`). The truss case
+  panels take the axis-label size for their titles. The candidate-region figures write their
+  label rules as notes below the panels; the growth note states the design-space bounds, and the
+  trim-grow-trim note says why a not acceptable sample can lie inside the drawn region. The
+  solution-box projections name the rule that picks the requirement of a bad sample.
+- `EvolutionLegend::notes` writes notes below the panels of an evolution figure.
 - A view without axes that has a color key, such as a 3D truss or scene view, keeps room below
   the data area for the lowest key label. The "−20" label of the twelve-bar truss touched the
   figure edge.

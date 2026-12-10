@@ -93,6 +93,7 @@ fn legend() -> EvolutionLegend {
         states: None,
         classes: None,
         region_label: None,
+        notes: Vec::new(),
     }
 }
 
