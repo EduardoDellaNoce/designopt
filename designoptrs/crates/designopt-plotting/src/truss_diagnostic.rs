@@ -608,6 +608,7 @@ pub fn truss_diagnostic_svg(
             colorbar,
             note: escape(&note),
             equal_aspect: true,
+            center_under_title: true,
             items: "bars",
             ..crate::Decor::default()
         };

@@ -543,6 +543,10 @@ pub(crate) struct Decor {
     /// Reserve the band of the title also when the title is empty, so the panels of one stack,
     /// of which only the first carries the title, get the same data height.
     pub(crate) reserve_title: bool,
+    /// Put a narrow equal-aspect data area under the title, at the figure center as far as the
+    /// margins allow, instead of centered between the margins. A panel of a figure grid with a
+    /// color key then keeps its title over its axes.
+    pub(crate) center_under_title: bool,
     /// Upper bound of the color-key height in pixels; a shorter key is centered beside the data
     /// area. For 3D scenes, whose data area is much taller than the drawn structure.
     pub(crate) colorbar_max_height: Option<f64>,
@@ -590,6 +594,7 @@ impl Default for Decor {
             reserve_x_label: false,
             reserved_note: None,
             reserve_title: false,
+            center_under_title: false,
             colorbar_max_height: None,
             grid: true,
             axis_scales: false,
@@ -914,7 +919,8 @@ impl Canvas {
     /// empty bands above and below it. Unless both ranges are explicit, the data area keeps at
     /// least the height that it has in a 200-pixel figure (and 110 pixels beside a color key),
     /// and the vertical range grows to fill it. Tall content gets a narrower data area, centered
-    /// between the margins, so text keeps one size in every figure of the same width. The tick
+    /// between the margins (or under the title with [`Decor::center_under_title`]), so text keeps
+    /// one size in every figure of the same width. The tick
     /// labels and axis labels move with the data area; the title, method note, and legend stay at
     /// the top, and the count note at the bottom. `max_data_height` caps the data area and makes
     /// the figure lower than `figure.height`. With `snap_capped_height`, the lower figure then
@@ -1239,8 +1245,15 @@ impl Canvas {
                     ));
                 }
                 let narrowest = if both { content } else { 80.0 };
-                left += (width - content.max(narrowest)) / 2.0;
-                width = content.max(narrowest);
+                let drawn = content.max(narrowest);
+                left = if decor.center_under_title {
+                    // Under the title, as far as the margins allow; otherwise at the margin on
+                    // the side that limits it.
+                    ((figure_width - drawn) / 2.0).clamp(left, left + width - drawn)
+                } else {
+                    left + (width - drawn) / 2.0
+                };
+                width = drawn;
                 if !both {
                     x = base_x.around_center(units_per_pixel * width);
                 }

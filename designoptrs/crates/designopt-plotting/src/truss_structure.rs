@@ -1646,6 +1646,7 @@ fn draw_plane(
     let decor = Decor {
         legend,
         equal_aspect: true,
+        center_under_title: true,
         pad: false,
         axes: style.show_axes,
         // Without axes, no tick labels need a left band.

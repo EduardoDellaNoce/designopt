@@ -81,6 +81,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - `truss_svg` takes `sign_names`; the keys read "<positive name> (solid)" and
   "<negative name> (dashed)". The truss application example writes "tension (solid)" and
   "compression (dashed)".
+- The plane truss views (`truss_svg`, `truss_diagnostic_svg`, `truss_structure_svg`) put a
+  narrow drawing under the title, at the figure center, so in a figure grid a panel with a color
+  key keeps its title over its axes.
 - `TrussStructureOptions::fit_height` lowers a plane structure figure to its drawing. The
   movable-node truss figures use it, so they have no blank bands above and below the truss.
 - Examples: the ellipse figures label their axes $x_1$ and $x_2$ in math italics; the component

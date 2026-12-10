@@ -667,6 +667,7 @@ pub fn truss_svg(
     let dashed = |value: f64| member_values.is_some() && value < -zero_limit;
     let mut decor = Decor {
         equal_aspect: true,
+        center_under_title: true,
         items: "bars",
         ..Decor::default()
     };
