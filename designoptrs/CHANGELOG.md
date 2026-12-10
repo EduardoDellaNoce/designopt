@@ -54,6 +54,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   pixels on the result and 2.5 on the reference (were 2.8 and 2.0), as in DesignOptPy.
 - New `TrussStructureOptions::key_room`: a 3D truss scene keeps the room of a color key without
   drawing it, so a deformation panel lines up with the response panels beside it.
+- At a 3D box corner, a tick label of a flat axis moves out of the way of the label column of a
+  steep axis, so the z labels stay aligned beside their ticks.
 - New `EvolutionLegend::class_labels`: replaces the legend text of chosen sample classes.
 - `projection_svg` draws the solution box in two layers: the full outline below the samples and a
   0.6-point centerline above them. The box edge stays continuous and hides no sample. The white

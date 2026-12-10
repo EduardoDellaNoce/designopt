@@ -2380,7 +2380,9 @@ fn draw_box_axes(
     let mut tick_boxes: Vec<[f64; 4]> = Vec::new();
     let mut name_boxes: Vec<(usize, [f64; 4])> = Vec::new();
     // The end ticks and zero of every axis come first, so each labeled axis keeps at least two
-    // labels and its zero, also at a box corner that two labeled edges share. A kept label that
+    // labels and its zero, also at a box corner that two labeled edges share. The labels of a
+    // steep edge (a column, as the z labels) are placed before those of a flat edge, so a corner
+    // label of a flat edge gives way and the column stays aligned. A kept label that
     // touches a placed one moves outward along its own direction until it is clear, at most 40
     // pixels; one that is still not clear stays at its first place. The other labels follow and
     // are left out where they touch a placed label.
@@ -2391,8 +2393,15 @@ fn draw_box_axes(
         text: label.text.clone(),
         ..*label
     };
-    let (kept, others): (Vec<TickLabel>, Vec<TickLabel>) =
+    let (mut kept, others): (Vec<TickLabel>, Vec<TickLabel>) =
         candidates.into_iter().partition(|label| label.kept);
+    let flat = |label: &TickLabel| {
+        chosen_edges
+            .iter()
+            .find(|c| c.axis == label.axis)
+            .is_none_or(|c| c.horizontal)
+    };
+    kept.sort_by_key(flat);
     let mut drawn: Vec<TickLabel> = Vec::new();
     for label in kept {
         let shift = (0..=20)
