@@ -17,7 +17,8 @@ use crate::style::{
 use crate::{
     AxesOptions, Axis, Camera3d, CandidateSliceData, Canvas, Decor, FigureOptions, Label3d, Line3d,
     LineLayer, LinePattern, Point3d, PointRole, Result, Scene3d, SceneLegendEntry, SceneMarker,
-    SceneSymbol, SvgPlot, Triangle3d, TrussLineStyle, TrussTextStyle, escape, invalid,
+    SceneSymbol, SvgPlot, Triangle3d, TrussLineStyle, TrussTextStyle, escape, frame::Colorbar,
+    invalid,
 };
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3, Axis as ArrayAxis};
 use std::fmt::Write;
@@ -316,6 +317,12 @@ pub struct TrussStructureOptions {
     /// Use it for a figure that stands alone; a panel of a figure grid keeps its size. Not used
     /// in 3D. Default: `false`.
     pub fit_height: bool,
+    /// Response range `(low, high)` and label of a color key whose room a 3D scene keeps right of
+    /// the truss without drawing the key: the key of a
+    /// [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) panel with these response extremes.
+    /// A figure grid sets it on its structure panel, so the scenes of the grid take one offset in
+    /// their cells. Not used on 2D axes. Default: `None`.
+    pub key_room: Option<((f64, f64), String)>,
 }
 
 impl Default for TrussStructureOptions {
@@ -344,6 +351,7 @@ impl Default for TrussStructureOptions {
             camera: None,
             scene_limits: None,
             fit_height: false,
+            key_room: None,
         }
     }
 }
@@ -2105,6 +2113,17 @@ fn draw_spatial(
         axes,
         SceneRenderExtras {
             legend,
+            colorbar_room: style.key_room.as_ref().map(|((low, high), label)| {
+                let (axis, map) = crate::frame::scalar_key([*low, *high].into_iter(), None);
+                Colorbar {
+                    axis,
+                    label: figure.text().markup(label),
+                    map,
+                    integer: false,
+                    data: None,
+                    bands: None,
+                }
+            }),
             // A structure figure omits nothing, so it writes no count note.
             count_note: Some(String::new()),
             supports,

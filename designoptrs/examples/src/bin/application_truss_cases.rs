@@ -629,9 +629,23 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         scene_limits,
         ..Default::default()
     };
+    // A 3D deformation panel keeps the room of the strain key, so its scene takes the offset of
+    // the response scenes and the two scenes of a grid column line up.
+    let microstrain = &case.geometric_strain * 1e6;
     let deformation = truss_structure_svg(
         &structure,
-        &structure_style,
+        &TrussStructureOptions {
+            key_room: spatial.then(|| {
+                (
+                    (
+                        microstrain.fold(f64::INFINITY, |m, &v| m.min(v)),
+                        microstrain.fold(f64::NEG_INFINITY, |m, &v| m.max(v)),
+                    ),
+                    "geometric strain (10^-6)".to_owned(),
+                )
+            }),
+            ..structure_style.clone()
+        },
         &panel_figure("Deformation"),
         &panel_axes,
     )?;
@@ -693,7 +707,6 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
             &panel_axes,
         )
     };
-    let microstrain = &case.geometric_strain * 1e6;
     let strain = response(
         &microstrain,
         "geometric strain (10^-6)",

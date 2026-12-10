@@ -14,8 +14,9 @@ use crate::{
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
-/// Width, in pixels, of the undeformed reference lines when no style sets one.
-const REFERENCE_WIDTH: f64 = 1.6;
+/// Width of the undeformed reference lines when no style sets one, as a fraction of the widest
+/// displayed member: the factor of the planar truss figures and of DesignOptPy.
+const REFERENCE_WIDTH_FACTOR: f64 = 0.75;
 
 /// Radius, in pixels, of the open circle that [`TrussPlotOptions::mark_zero`] draws.
 const ZERO_MARKER_RADIUS: f64 = 3.5;
@@ -242,8 +243,8 @@ impl Default for TrussPlotOptions {
 /// Without displacements, the undeformed layer is the displayed truss. With displacements, the
 /// deformed layer is the displayed truss, and the undeformed layer is the reference. The layer
 /// defaults are `BLUE`, area-scaled widths, and solid lines for the displayed truss, and
-/// `PHASE_COLOR`, 1.6 pixels, and dotted lines for the reference; dotted, because dashes mark
-/// negative responses (compression). [`TrussLineStyle`] fields
+/// `PHASE_COLOR`, 0.75 times the widest displayed member, and dotted lines for the reference;
+/// dotted, because dashes mark negative responses (compression). [`TrussLineStyle`] fields
 /// replace these defaults. With responses, a member with a finite response keeps its response
 /// color, so a style color applies only to the reference. A member without a finite response is
 /// a dotted grey line: 1.2 pixels in 2D, and 2.2 pixels in 3D, where it sorts with the data so
@@ -254,9 +255,9 @@ impl Default for TrussPlotOptions {
 /// # Legend and counts
 ///
 /// With displacements, the legend names the reference ("undeformed") and the displayed truss
-/// ("deformed, displacement × s"). These keys copy the effective styles, with 1.6 and 3 pixels
-/// when no width is set. On 2D axes, "positive" and "negative" keys name the sign patterns (see
-/// [`TrussPlotOptions::sign_key`]). With unequal areas and no explicit width of the displayed truss, two keys
+/// ("deformed, displacement × s"). These keys copy the effective styles; the key of the displayed
+/// truss is 3 pixels wide when no width is set. On 2D axes, "positive" and "negative" keys name
+/// the sign patterns (see [`TrussPlotOptions::sign_key`]). With unequal areas and no explicit width of the displayed truss, two keys
 /// show the widths of the smallest and the largest area. A "response unavailable (k)" key counts
 /// the members without a finite response. In the returned [`SvgPlot`], `plotted` counts the
 /// members with a finite response (every member without responses), and `skipped` counts the
@@ -440,7 +441,9 @@ pub fn truss_diagnostic_svg(
     };
     // The undeformed reference, drawn only with a displacement.
     let reference_color = undeformed_style.color.unwrap_or(PHASE_COLOR);
-    let reference_width = undeformed_style.linewidth.unwrap_or(REFERENCE_WIDTH);
+    let reference_width = undeformed_style
+        .linewidth
+        .unwrap_or(REFERENCE_WIDTH_FACTOR * displayed.linewidth.unwrap_or(style.maximum_linewidth));
     let reference_pattern = undeformed_style.linestyle.unwrap_or(LinePattern::Dotted);
     let displayed_pattern = displayed.linestyle.unwrap_or(LinePattern::Solid);
     // Pattern of each displayed member: negative responses beyond the zero tolerance
@@ -477,14 +480,14 @@ pub fn truss_diagnostic_svg(
     };
     let mut legend = Vec::new();
     if data.node_displacements.is_some() {
-        // The keys copy the effective styles. Without an explicit width they keep their own
-        // widths, 1.6 pixels for the reference and 3 pixels for the displayed truss.
+        // The keys copy the effective styles. Without an explicit width the displayed truss
+        // keeps a 3-pixel key.
         legend.push(LegendEntry {
             text: "undeformed".into(),
             handle: Handle::PatternLine {
                 color: reference_color,
-                width: undeformed_style.linewidth.unwrap_or(1.6),
-                dash: reference_pattern.dash_array(undeformed_style.linewidth.unwrap_or(1.6)),
+                width: reference_width,
+                dash: reference_pattern.dash_array(reference_width),
             },
         });
         let width = displayed.linewidth.unwrap_or(3.0);
