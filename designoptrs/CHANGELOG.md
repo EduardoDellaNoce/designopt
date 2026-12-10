@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The Bayesian progress frame (`bayesian_frame_svg`) keeps the band above the acquisition panel
+  when its tick labels share a ×10^k factor. The factor no longer touches the last title line,
+  and the frame keeps its size.
 - A ring name of the population stage views (`population_stage_svg`) that is wider than its plot
   area breaks into two lines, as in DesignOptPy, and stays inside its panel. The differential
   evolution step name "r1, donor: step (...)" ran past the figure edge.

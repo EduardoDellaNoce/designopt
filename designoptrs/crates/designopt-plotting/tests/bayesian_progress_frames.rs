@@ -176,6 +176,11 @@ fn initial_and_iteration_frames_have_one_size() {
     assert!(initial.svg.contains(">acquisition<"));
     assert!(iteration.svg.contains(">dotted line: selected design"));
     assert_eq!(root(&initial.svg), root(&iteration.svg));
+    // Small acquisition values share a ×10^k factor above the lower panel; the size stays.
+    let small =
+        bayesian_frame_svg(&small_frame(0.1, Some(vec![0.001, 0.002])), &options, &plot).unwrap();
+    assert!(small.svg.contains("×10<tspan"));
+    assert_eq!(root(&initial.svg), root(&small.svg));
 }
 
 /// A band edge `mean ± 1.96 standard_deviation` that overflows is an input error.

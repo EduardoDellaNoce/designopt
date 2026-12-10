@@ -29,8 +29,12 @@ const TITLE_LINES: usize = 2;
 /// overlaps. A panel without title or legend has a 26-pixel band above its data area; 12 pixels
 /// of it stay, about one text line between the title lines and the data area. The lower panel
 /// is this much taller, so the figure keeps its size. A lower panel that writes a ×10^k factor
-/// above its data area keeps the whole band for the factor, and the figure grows instead.
+/// above its data area keeps the whole band for the factor and is drawn without the extra
+/// height, so the figure keeps its size too.
 const LOWER_BAND_OVERLAP: f64 = 14.0;
+
+/// Start of the ×10^k factor text that tick labels share (see [`crate::frame`]).
+const AXIS_FACTOR: &str = "×10<tspan";
 
 /// Multiplication sign of the score texts (U+00D7).
 const TIMES: &str = "\u{d7}";
@@ -695,16 +699,32 @@ pub fn bayesian_frame_svg(
         items: "points",
         ..Decor::default()
     };
+    let acquisition_axis = Axis {
+        low: 0.0,
+        high: acquisition.upper_limit(),
+    };
     let mut lower = Canvas::new(
         &lower_options,
         &lower_axes,
         x_axis,
-        Axis {
-            low: 0.0,
-            high: acquisition.upper_limit(),
-        },
+        acquisition_axis,
         &lower_decor,
     )?;
+    if lower.svg.contains(AXIS_FACTOR) {
+        // A ×10^k factor fills the band that the stack would overlap, so the stack keeps the
+        // band and the panel is drawn without the extra height: every frame keeps one size.
+        let shorter = FigureOptions {
+            height: lower_options.height - LOWER_BAND_OVERLAP as u32,
+            ..lower_options.clone()
+        };
+        lower = Canvas::new(
+            &shorter,
+            &lower_axes,
+            x_axis,
+            acquisition_axis,
+            &lower_decor,
+        )?;
+    }
     if let Some(values) = curve {
         let color = hex(item_color(3));
         let mut path = String::new();
@@ -936,8 +956,12 @@ fn stacked_figure(
     // The lower panel has no title or legend, so its band above the data area is empty; the
     // stack overlaps part of it, and about one text line stays between the title lines and the
     // data area. A ×10^k factor of the tick labels fills that line, so the stack keeps it.
-    let factor = lower.document.contains("×10<tspan");
-    let overlap = if factor { 0.0 } else { LOWER_BAND_OVERLAP.min(lower.data_box.0) };
+    let factor = lower.document.contains(AXIS_FACTOR);
+    let overlap = if factor {
+        0.0
+    } else {
+        LOWER_BAND_OVERLAP.min(lower.data_box.0)
+    };
     let lower_top = upper.height + title_band - overlap;
     let height = (lower_top + lower.height + 4.0).round();
     let mut svg = format!(
