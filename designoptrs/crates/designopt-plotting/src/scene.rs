@@ -1140,6 +1140,7 @@ pub(crate) fn render_scene(
                         color: entry.color,
                         shape: Shape::Circle,
                         width: RING_WIDTH,
+                        radius: None,
                     },
                     SceneMarker::Disc => Handle::Marker {
                         color: entry.color,
