@@ -2577,11 +2577,11 @@ class _EndTickFormatter(Formatter):
     """Label the round ticks of a colorbar with one exact decimal count, and pad the end labels.
 
     The ticks of :class:`_EndLocator` are the two ends, first and last, and the round ticks
-    between them. All round ticks share the fewest decimals that write every one of them
-    exactly: ``0.00, 0.25, 0.50``, never ``0`` or ``0.5`` beside ``0.25``. An end label is a
+    between them. The round ticks take the fewest decimals that write each of them exactly, and
+    a whole number has none: ``0, 0.25, 0.50``, never ``0.5`` beside ``0.25``. An end label is a
     data value, not a round tick: it has the form of :func:`_scale_text`, padded with zeros to
     the decimals of the round ticks (``1.80``, not ``1.8``), so an end value does not look
-    rounded.
+    rounded. A whole end value has no decimals.
 
     When the largest round tick is below 0.001 or at least 100000, all labels are mantissas of
     one common power of ten, which shows once at the end of the colorbar as its offset text:
@@ -2623,8 +2623,10 @@ class _EndTickFormatter(Formatter):
             decimals += 1
 
         def fixed(value: float) -> str:
-            """Return ``value`` with the round-tick decimals."""
+            """Return ``value`` with the round-tick decimals, or none for a whole number."""
             text = f"{value:.{decimals}f}"
+            if not text.partition(".")[2].strip("0"):
+                text = text.partition(".")[0]
             text = text.lstrip("-") if float(text) == 0.0 else text
             # Math text has the minus sign that the Computer Modern text font lacks.
             return f"${text}$" if text.startswith("-") else text
@@ -2633,7 +2635,7 @@ class _EndTickFormatter(Formatter):
             """Return the end label, padded to the round-tick decimals in fixed-point form."""
             text = _scale_text(value)
             shown = text.strip("$").partition(".")[2]
-            if "times" in text or len(shown) >= decimals:
+            if "times" in text or len(shown) >= decimals or value == round(value):
                 return text
             return fixed(value)
 

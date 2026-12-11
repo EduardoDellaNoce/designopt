@@ -918,12 +918,13 @@ fn any_missing(matrix: &ndarray::Array2<f64>) -> Vec<f64> {
         .collect()
 }
 
-/// Ticks of a fraction axis from 0 to 1, with one decimal on every label.
+/// Ticks of a fraction axis from 0 to 1: "0", "0.5", "1", as the tick rule of the module
+/// documentation of `frame` writes them.
 fn fraction_ticks() -> TickSpec {
     TickSpec::Fixed(vec![
-        (0.0, "0.0".into()),
+        (0.0, "0".into()),
         (0.5, "0.5".into()),
-        (1.0, "1.0".into()),
+        (1.0, "1".into()),
     ])
 }
 

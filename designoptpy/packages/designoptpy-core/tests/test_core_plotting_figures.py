@@ -112,11 +112,11 @@ def _exact_labels(
 @pytest.mark.parametrize(
     ("ticks", "limits", "expected"),
     [
-        ([0.0, 0.5, 1.0, 1.5], (0.0, 1.5), ["0.0", "0.5", "1.0", "1.5"]),
+        ([0.0, 0.5, 1.0, 1.5], (0.0, 1.5), ["0", "0.5", "1", "1.5"]),
         ([0.0, 5.0, 10.0], (0.0, 10.0), ["0", "5", "10"]),
         ([1.7, 1.75, 1.8], (1.7, 1.8), ["1.70", "1.75", "1.80"]),
         # ScalarFormatter alone writes "1" for 1.0001 on this range.
-        ([1.0, 1.0001, 2.0], (0.0, 2.0), ["1.0000", "1.0001", "2.0000"]),
+        ([1.0, 1.0001, 2.0], (0.0, 2.0), ["1", "1.0001", "2"]),
         # More than 20 decimals: each label gets its own significant digits, never "0.000...".
         ([0.0, 1e-25, 1.0], (0.0, 1.0), ["0", "1e\N{MINUS SIGN}25", "1"]),
     ],
@@ -124,7 +124,7 @@ def _exact_labels(
 def test_exact_decimal_formatter_writes_every_tick_exactly_with_one_decimal_count(
     figure: Figure, ticks: list[float], limits: tuple[float, float], expected: list[str]
 ) -> None:
-    """An axis writes one decimal count ("0.0, 0.5, 1.0"; "1.75, 1.80") and never rounds a tick."""
+    """An axis writes "0" and "1", not "0.0", never "1.8" beside "1.75", and never rounds a tick."""
     assert _exact_labels(figure, ticks, limits) == expected
 
 
@@ -154,7 +154,7 @@ def test_exact_decimal_ticks_keep_a_forced_numeric_offset(figure: Figure) -> Non
     use_exact_decimal_ticks(figure)
     formatter = axis.xaxis.get_major_formatter()
     assert isinstance(formatter, ExactDecimalFormatter)
-    assert formatter.format_ticks([1000.0, 1000.25, 1000.5]) == ["0.00", "0.25", "0.50"]
+    assert formatter.format_ticks([1000.0, 1000.25, 1000.5]) == ["0", "0.25", "0.50"]
     assert formatter.get_offset() == "+1e3"
 
 
@@ -173,7 +173,7 @@ def test_exact_decimal_formatter_keeps_the_locale_separators(figure: Figure) -> 
         labels = _exact_labels(figure, [1000.0, 1000.25, 1000.5], (1000.0, 1000.5), use_locale=True)
     finally:
         locale.setlocale(locale.LC_NUMERIC, previous)
-    assert labels == ["1.000,00", "1.000,25", "1.000,50"]
+    assert labels == ["1.000", "1.000,25", "1.000,50"]
 
 
 def test_redraw_request_returns_the_supplied_axes(figure: Figure) -> None:

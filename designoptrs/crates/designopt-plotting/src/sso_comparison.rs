@@ -520,12 +520,13 @@ pub(crate) fn nice_ticks(low: f64, high: f64, bins: usize) -> TickSpec {
     TickSpec::Fixed(values.into_iter().zip(texts).collect())
 }
 
-/// Return the ticks of a sample purity axis from 0 to 1.05, written with one decimal.
+/// Return the ticks of a sample purity axis from 0 to 1.05: "0", "0.5", "1", as the tick rule of
+/// the module documentation of `frame` writes them.
 pub(crate) fn purity_ticks() -> TickSpec {
     TickSpec::Fixed(vec![
-        (0.0, "0.0".into()),
+        (0.0, "0".into()),
         (0.5, "0.5".into()),
-        (1.0, "1.0".into()),
+        (1.0, "1".into()),
     ])
 }
 

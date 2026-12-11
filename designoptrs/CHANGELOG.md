@@ -280,8 +280,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   the slash touched the subscript before.
 - Greek letters in math spans are upright. The italic α of the bundled Computer Modern face has
   the shape of the letter "a", so "$α d$" read as "ad".
-- All tick labels of one axis use the same number of decimals ("0.0, 0.5, 1.0", not
-  "0, 0.50, 1"), also on the evaluation axis of the SSO batch views ("0.0, 2.5, 5.0").
+- Tick labels of one axis share one decimal count, the fewest that write every tick exactly, and
+  a whole number has none: "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75".
+  The sample purity and fraction axes of the SSO views read "0, 0.5, 1".
 - The item-size axis of the SSO metric views (`IntervalSizeNormalized`, `ComponentMeasures`) has
   four tick intervals at every figure width, as in DesignOptPy ("0.0, 0.2, 0.4, 0.6"). Before,
   the full-width figure had a step of 0.1.
@@ -297,7 +298,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Subscripts in labels use the TeX script size (70 %), drop and kern, so they no longer touch the
   letter. Superscripts also use 70 %.
 - Color-key end labels use the tick-label ink, and the labeled level edges of a color key share
-  one decimal count. When two different levels would get the same label, the labels take more
+  one decimal count; a whole level has none ("1.50, 2, 2.25"). When two different levels would get the same label, the labels take more
   digits until they differ, so levels on a large offset no longer all read "1×10⁶".
 - Every panel of the surrogate views, the Bayesian progress view, and the 3D scene has a full
   accessible name, such as "fold 2: predicted f against observed f".
@@ -940,8 +941,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - 3D scenes draw an open box as Matplotlib does: three grey back panes with grid lines at the
   labeled ticks, no near edges, and the labeled edges that Matplotlib chooses.
 - 3D scene ticks keep zero and the end ticks, also at a box corner that two axes share, and each
-  axis writes its labels with one number of decimals, the fewest that write all of them exactly
-  ("−5.0, −2.5, 0.0"). An axis whose box edge projects to less than 40 pixels has no
+  axis writes its labels with the fewest decimals that write all of them exactly, and none for a
+  whole number ("−5, −2.5, 0"). An axis whose box edge projects to less than 40 pixels has no
   ticks and no name.
 - 3D scenes paint each translucent surface in depth order with the markers, segments, and other
   surfaces that it overlaps on screen, by an exact overlap test of their footprints: a face is
