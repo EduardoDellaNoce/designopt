@@ -499,10 +499,10 @@ class DecadeLocator(Locator):
 class ExactDecimalFormatter(ScalarFormatter):
     """Tick formatter that writes the labels of one axis with one exact decimal count.
 
-    All labels of one axis use the same number of decimals: the fewest that write every tick
-    exactly. An axis reads ``0.0, 0.5, 1.0``, ``0, 5, 10``, and ``1.75, 1.80``, never
-    ``0, 0.5, 1`` or ``1.8`` beside ``1.75``. The parameters, the offset, the shared power of
-    ten, math text, and the locale are those of :class:`~matplotlib.ticker.ScalarFormatter`.
+    The labels use the fewest decimals that write every tick exactly, and a whole number has
+    no decimals: an axis reads ``0, 0.5, 1`` and ``1.75, 1.80``, never ``0.0`` or ``1.8``
+    beside ``1.75``. The parameters, the offset, the shared power of ten, math text, and the
+    locale are those of :class:`~matplotlib.ticker.ScalarFormatter`.
 
     When more than 20 decimals would be needed, as for ticks 0, 1e-25, and 1, each label
     instead gets the fewest significant digits that write it exactly (``0, 1e-25, 1``). A
@@ -554,14 +554,12 @@ class ExactDecimalFormatter(ScalarFormatter):
             return ""
         scaled = (x - self.offset) / 10.0**self._orderOfMagnitude
         tolerance = self._tolerance
-        # A rounded zero has no minus sign.
-        if abs(scaled) <= tolerance:
-            scaled = 0.0
-        if self._decimals is not None:
-            return self._text(f"%1.{self._decimals}f", scaled)
         whole = round(scaled)
         if abs(scaled - whole) <= tolerance:
-            return self._text("%1.0f", float(whole))
+            # A whole number is exact without decimals; a rounded zero has no minus sign.
+            return self._text("%1.0f", float(whole) if whole else 0.0)
+        if self._decimals is not None:
+            return self._text(f"%1.{self._decimals}f", scaled)
         # 17 significant digits write every float64 value exactly, so the loop ends.
         digits = 1
         while digits < 17 and abs(float(f"%.{digits}g" % scaled) - scaled) > tolerance:
@@ -586,7 +584,7 @@ def use_exact_decimal_ticks(figure: Figure | SubFigure, *, use_offset: bool | No
 
     Each plain :class:`~matplotlib.ticker.ScalarFormatter` becomes an
     :class:`ExactDecimalFormatter` with the same math-text, ``usetex``, and locale settings, so
-    the labels of one axis share one decimal count (``0.0, 0.5, 1.0``, not ``0, 0.5, 1``). Other
+    the labels of one axis share one decimal count (``0, 0.5, 1``, not ``0.0, 0.5, 1.0``). Other
     formatters stay, including an installed :class:`ExactDecimalFormatter`. A repeated call,
     also outside the style context, therefore changes nothing.
 

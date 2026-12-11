@@ -356,13 +356,15 @@ pub(crate) fn count_axis(
     narrow: bool,
 ) -> AxisSpec {
     let thousands = largest >= 1e4;
-    let values = count_ticks(top, bins);
-    let shown: Vec<f64> = values
-        .iter()
-        .map(|&value| if thousands { value / 1000.0 } else { value })
+    let ticks = count_ticks(top, bins)
+        .into_iter()
+        .map(|value| {
+            (
+                value,
+                general(if thousands { value / 1000.0 } else { value }),
+            )
+        })
         .collect();
-    // One decimal count for the axis: "0.0, 2.5, 5.0", not "0, 2.5, 5".
-    let ticks = values.into_iter().zip(tick_texts(&shown)).collect();
     let text = match (thousands, narrow) {
         (true, true) => format!("{label}\n(thousands)"),
         (true, false) => format!("{label} (thousands)"),

@@ -3474,9 +3474,9 @@ def _scaled_tick_formatter(axis: Axis, factor: float) -> FuncFormatter:
     -------
     FuncFormatter
         Formatter that writes ``value * factor`` with the decimal rule of
-        :class:`~designoptpy.core.plotting.figures.ExactDecimalFormatter`: all labels of the
-        axis have the fewest decimals that write every scaled tick exactly (``0.00, 0.25,
-        0.50`` and ``0, 5, 10``).
+        :class:`~designoptpy.core.plotting.figures.ExactDecimalFormatter`: the labels of the
+        axis have the fewest decimals that write every scaled tick exactly, and a whole number
+        has none (``0, 0.25, 0.50`` and ``0, 5, 10``).
 
     Notes
     -----
@@ -3505,7 +3505,7 @@ def _scaled_tick_text(value: float, _position: int | None, *, axis: Axis, factor
     -------
     str
         ``value * factor`` with the fewest decimals, at most 12, that write every visible
-        scaled tick within a thousandth of the smallest tick gap.
+        scaled tick within a thousandth of the smallest tick gap; a whole number has none.
     """
     low, high = sorted(axis.get_view_interval())
     locations = np.asarray(axis.get_majorticklocs(), dtype=float)
@@ -3518,6 +3518,9 @@ def _scaled_tick_text(value: float, _position: int | None, *, axis: Axis, factor
     while decimals < 12 and np.any(np.abs(scaled - np.round(scaled, decimals)) > tolerance):
         decimals += 1
     text = f"{value * factor:.{decimals}f}"
+    # A whole number is exact without decimals: "0", "0.25", "0.50", "1".
+    if not text.partition(".")[2].strip("0"):
+        text = text.partition(".")[0]
     # A rounded zero has no minus sign.
     return text.lstrip("-") if float(text) == 0.0 else text
 
@@ -5479,7 +5482,7 @@ def _metric_views(
                 and str(handle.get_marker()).lower() in ("none", "")
             )
 
-        # "0.0, 0.5, 1.0", not "0, 0.5, 1" (see use_exact_decimal_ticks).
+        # "0, 0.5, 1" and "1.75, 1.80" (see use_exact_decimal_ticks).
         use_exact_decimal_ticks(figure)
         notes = [handle for group in groups for handle in group if is_note(handle)]
         entries = [handle for group in groups for handle in group if not is_note(handle)]

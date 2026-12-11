@@ -11,8 +11,8 @@
 //! Matplotlib's `AutoLocator`, which DesignOptPy uses: the axis length in tick-label heights sets
 //! the number of bins, so ticks keep one spacing at one text size, and every tick is labeled.
 //! The labels of one axis share one decimal count, the fewest that write every tick exactly, so
-//! no label looks rounded beside another ("1.80" beside "1.75") and every label of the axis has
-//! one form ("0.0", "0.5", "1.0", not "0", "0.5", "1"). Very large or very small values share one
+//! no label looks rounded beside another ("1.80" beside "1.75"); a whole number is exact as
+//! written and has no decimals ("0", "0.5", "1"). Very large or very small values share one
 //! power-of-ten factor written at the end of the axis, instead of an exponent on every label.
 //!
 //! Logarithmic axes ([`AxisScale::Log`]) put labeled ticks at the decades `10^k` inside the
@@ -1958,7 +1958,7 @@ pub(crate) struct Ticks {
     pub(crate) factor: Option<String>,
     /// Unlabeled minor tick positions in scaled values, for logarithmic axes. Empty otherwise.
     pub(crate) minor: Vec<f64>,
-    /// Decimals of every label, for linear ticks at multiples of a
+    /// Decimals of the labels that are not whole numbers, for linear ticks at multiples of a
     /// step, in the units of the labels (after the factor). `None` for logarithmic and explicit
     /// ticks, and for the two-end fallback.
     pub(crate) decimals: Option<usize>,
@@ -2047,7 +2047,7 @@ impl Ticks {
     }
 
     /// Label tick values at multiples of `step` with the decimals of the step, which write every
-    /// multiple exactly; whole numbers take the same decimals (see the module documentation). Values with
+    /// multiple exactly; a whole number has none (see the module documentation). Values with
     /// magnitude from 10^-3 to below 10^5 are written plainly; others share one ×10^k factor
     /// shown at the axis end.
     fn labeled(axis: Axis, values: Vec<f64>, step: f64, integer: bool) -> Self {
@@ -2086,7 +2086,11 @@ impl Ticks {
         };
         let labels = values
             .iter()
-            .map(|&value| signed(value / scale, decimals))
+            .map(|&value| {
+                let scaled = value / scale;
+                let whole = (scaled - scaled.round()).abs() <= 1e-6 * scaled_step;
+                signed(scaled, if whole { 0 } else { decimals })
+            })
             .collect();
         Self {
             values,
@@ -2357,8 +2361,8 @@ pub(crate) fn number_form(value: f64, power: impl Fn(&str, &str) -> String) -> S
 /// the tick labels. On a key with a factor, the end is a mantissa of that factor, as the ticks
 /// are, so the key shows one factor: "1.80" beside the ticks "1.55" and "×10^−5". An end "1.8"
 /// beside the ticks "1.75" would look rounded; "1.80" does not. The padding applies only to a
-/// plain end that shows fewer decimals, so an end such as 7.5 beside whole ticks stays "7.5", and
-/// an end 2 beside the ticks "0.5" and "1.5" reads "2.0".
+/// plain end that shows fewer decimals and is not a whole number, so an end such as 7.5 beside
+/// whole ticks stays "7.5".
 fn key_end_number(value: f64, ticks: &Ticks) -> String {
     let scaled = scale_by_power_of_ten(value, -ticks.exponent);
     let text = number(scaled);
@@ -2368,7 +2372,8 @@ fn key_end_number(value: f64, ticks: &Ticks) -> String {
     let shown = text
         .split_once('.')
         .map_or(0, |(_, fraction)| fraction.len());
-    if text.contains('×') || shown >= decimals {
+    let whole = (scaled - scaled.round()).abs() <= 1e-9 * scaled.abs().max(1.0);
+    if text.contains('×') || shown >= decimals || whole {
         return text;
     }
     signed(scaled, decimals)
@@ -3308,11 +3313,12 @@ fn draw_colorbar(
 ///
 /// Each label keeps the three significant digits of [`number`], and all labels take the largest
 /// decimal count of them, so a key reads "−1.94, −2.80, −10.90" and not "−1.94, −2.8, −10.9".
-/// The extra digits are those of the level value, so every label stays true. A key with a value
-/// that [`number`] writes in power form, or a nonfinite value, keeps [`number`] for each label.
-/// If two different levels would get the same label, all labels take more digits until they
-/// differ, so levels on a large offset, such as 1000001 and 1000002, keep distinct labels.
-/// Levels that 16 decimals do not tell apart take the power form with up to 17 significant digits.
+/// A whole level has no decimals ("2" beside "2.25"), as on the tick labels. The extra digits
+/// are those of the level value, so every label stays true. A key with a value that [`number`]
+/// writes in power form, or a nonfinite value, keeps [`number`] for each label. If two different
+/// levels would get the same label, all labels take more digits until they differ, so levels on
+/// a large offset, such as 1000001 and 1000002, keep distinct labels. Levels that 16 decimals do
+/// not tell apart take the power form with up to 17 significant digits.
 fn level_labels(values: &[f64]) -> Vec<String> {
     let magnitudes: Vec<f64> = values
         .iter()
@@ -3336,7 +3342,16 @@ fn level_labels(values: &[f64]) -> Vec<String> {
         .any(|&m| m != 0.0 && !(1e-3..1e5).contains(&m));
     if !power_form {
         let fixed = |decimals: usize| -> Vec<String> {
-            values.iter().map(|&v| signed(v, decimals)).collect()
+            values
+                .iter()
+                .map(|&v| {
+                    let text = signed(v, decimals);
+                    let whole = text
+                        .split_once('.')
+                        .is_none_or(|(_, f)| f.trim_matches('0').is_empty());
+                    if whole { signed(v, 0) } else { text }
+                })
+                .collect()
         };
         let mut decimals = magnitudes
             .iter()

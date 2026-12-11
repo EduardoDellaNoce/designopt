@@ -365,24 +365,26 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The cross-validation markers and the other sparse surrogate scatters have the shared marker
   size (4.5-point diameter); they stay translucent. The SSO interval-width markers also base
   on it (were 6 points), and their light-line underlays scale with the single-column layout.
-- New `ExactDecimalFormatter` in `designoptpy.core.plotting`: a `ScalarFormatter` that writes
-  all labels of one axis with one decimal count, the fewest that write every tick exactly, so an
-  axis reads "0.0, 0.5, 1.0" and "1.75, 1.80", never "0, 0.5, 1" or "1.8" beside "1.75". The SSO
-  time and thousands axes and the round ticks of the truss color keys use it. When more than 20
-  decimals would be needed, each label gets its own exact significant digits, so a nonzero tick
-  never reads as zero. The offset, power of ten, math text, and locale stay those of
-  `ScalarFormatter`.
+- New `ExactDecimalFormatter` in `designoptpy.core.plotting`: a `ScalarFormatter` whose labels
+  use the fewest decimals that write every tick exactly, with no decimals on a whole number, so
+  an axis reads "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75", and ticks 1
+  and 1.0001 read "1" and "1.0001". The SSO time and thousands axes and the round ticks of the
+  truss color keys use it. When more than 20 decimals would be needed, each label gets its own
+  exact significant digits, so a nonzero tick never reads as zero. The offset, power of ten,
+  math text, and locale stay those of `ScalarFormatter`.
 - New `use_exact_decimal_ticks` in `designoptpy.core.plotting` gives every plain scalar axis of a
   figure an `ExactDecimalFormatter` with the same offset (also a forced numeric offset), math
   text, `usetex`, and locale settings. The point, surrogate, SSO, and SSO batch figures use it, and
   the X-ray projections and class-share profiles use the formatter, so the SSO purity axis reads
-  "0.0, 0.5, 1.0". A layout call outside the style context keeps the math-text minus sign.
-- Point-result coordinate ticks and colorbar labels share the decimals of their step, whole
-  numbers too ("0.00, 0.25, 0.50"); ticks below 0.001 share one power of ten. The colorbar end
-  labels are padded to the tick decimals, also for a negative range and in power form: "$-1.80$"
-  beside "$-1.75$" (#34). The labeled level edges of a contour key share one decimal count. A
-  contour key adds digits when two levels would get the same label, up to 17 significant digits,
-  so levels on a large offset read "1.0000002 × 10⁶, 1.0000004 × 10⁶" and not "1 × 10⁶" for each.
+  "0, 0.5, 1". A layout call outside the style context keeps the math-text minus sign.
+- Point-result coordinate ticks and colorbar labels write a whole number without decimals
+  ("0, 0.25, 0.50, 0.75, 1"), also below a tick step of 0.001 ("1, 1.00025, 1.00050"); ticks below
+  0.001 share one power of ten. The colorbar end labels are padded to the tick decimals, also
+  for a negative range and in power form: "$-1.80$" beside "$-1.75$" (#34). The labeled level
+  edges of a contour key share one decimal count, and a whole level has none ("1.50, 2, 2.25").
+  A contour key adds digits when two levels would get the same label, up to 17 significant
+  digits, so levels on a large offset read "1.0000002 × 10⁶, 1.0000004 × 10⁶" and not "1 × 10⁶"
+  for each.
 - Truss colorbar ticks share one decimal count, and the end labels have at least that count.
   When the round ticks are below 0.001 or at least 100000, all labels are mantissas of one
   common factor, shown once at the colorbar end: "1.50, 1.55, ..., 1.80" with "×10⁻⁵".
@@ -447,7 +449,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   the bottom edge, draws open direction heads, and explains the iteration colors in a caption note
   instead of a colorbar.
 - plot_box_metrics: stage colors follow the stage identity; legends fill left-aligned rows in a
-  centered block; iteration axes have no tick at 0; fraction ticks read 0.0, 0.5, 1.0.
+  centered block; iteration axes have no tick at 0; fraction ticks read 0, 0.5, 1.
 - plot_box_metrics: sample-count bars are light grey with a thin edge, with nested markers; the
   legend lists acceptable and useful counts before their combined count.
 - plot_box_metrics: full-width one-axes views take the golden landscape unless the axes would be

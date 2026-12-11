@@ -3224,11 +3224,12 @@ class _LevelFormatter(Formatter):
 
     Each label keeps three significant digits, as :func:`_tick_number` writes it, and all labels
     take the largest decimal count of them, so the key reads ``-1.94, -2.80, -10.90`` and not
-    ``-1.94, -2.8, -10.9``. The extra digits are those of the level value, so every label stays
-    true. A key with a label in power form keeps :func:`_tick_number` for each label. If two
-    different levels would get the same label, all labels take more digits until they differ, so
-    levels on a large offset, such as ``1000001`` and ``1000002``, keep distinct labels. Levels
-    that 16 decimals do not tell apart take the power form with up to 17 significant digits.
+    ``-1.94, -2.8, -10.9``. A whole level has no decimals (``2`` beside ``2.25``), as on the
+    tick labels. The extra digits are those of the level value, so every label stays true. A key
+    with a label in power form keeps :func:`_tick_number` for each label. If two different
+    levels would get the same label, all labels take more digits until they differ, so levels
+    on a large offset, such as ``1000001`` and ``1000002``, keep distinct labels. Levels that 16
+    decimals do not tell apart take the power form with up to 17 significant digits.
     """
 
     _levels: tuple[float, ...] = ()
@@ -3251,6 +3252,8 @@ class _LevelFormatter(Formatter):
                 decimals += 1
             if len({f"{v:.{decimals}f}" for v in values}) == distinct:
                 text = f"{x:.{decimals}f}"
+                if not text.partition(".")[2].strip("0"):
+                    text = text.partition(".")[0]
                 if float(text) == 0.0:
                     text = text.lstrip("-")
                 return f"${text}$" if text.startswith("-") else text

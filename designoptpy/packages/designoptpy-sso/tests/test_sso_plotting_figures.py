@@ -803,8 +803,8 @@ def test_box_metric_series_are_rendered() -> None:
         assert any(axis.lines or axis.containers or axis.collections for axis in figure.axes)
 
 
-def test_metric_fraction_axes_share_one_decimal_count() -> None:
-    """The sample-purity axis reads "0.0, 0.5, 1.0", not "0, 0.5, 1" (#41)."""
+def test_metric_fraction_axes_write_whole_ticks_without_decimals() -> None:
+    """The sample-purity axis reads "0, 0.5, 1", not "0.0, 0.5, 1.0" (#36)."""
     figures = plot_box_metrics(_box_metrics())
     purity_axes = [
         axis for figure in figures for axis in figure.axes if axis.get_ylabel() == "sample purity"
@@ -813,7 +813,7 @@ def test_metric_fraction_axes_share_one_decimal_count() -> None:
     for axis in purity_axes:
         axis.figure.draw_without_rendering()
         labels = [label.get_text() for label in axis.get_yticklabels()]
-        expected = ["${0.0}$", "${0.5}$", "${1.0}$"]
+        expected = ["${0}$", "${0.5}$", "${1}$"]
         assert [label.replace(r"\mathdefault", "") for label in labels] == expected
 
 
