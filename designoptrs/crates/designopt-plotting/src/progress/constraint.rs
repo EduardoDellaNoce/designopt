@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, Captions, Placed, arrow_svg, at_end, bottom_aligned, check_background,
-    check_records, compose, coordinate_limits, draw_bounds_outline, end_result, entry,
-    fitted_canvas, group, pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame,
-    snapped_cell, unavailable_entry, variable_names,
+    ARROW_HEAD, Captions, Placed, arrow_svg, at_end, check_background, check_records, compose,
+    coordinate_limits, draw_bounds_outline, end_result, entry, fitted_canvas, group,
+    pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame, snapped_cell,
+    unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::{FieldLimits, contours_2d};
@@ -621,7 +621,8 @@ pub fn constraint_progress_svg(
             figure.title.clone()
         };
         let objective = history_objective_panel(data, options, figure, size)?;
-        let violation = violation_panel(data, options, &axis, figure, size, None, None, true)?;
+        let (violation, _) =
+            violation_panel(data, options, &axis, figure, size, None, None, true, None)?;
         // The history panels draw the start and the rows of the constraint records.
         let rows: Vec<usize> = std::iter::once(0)
             .chain(
@@ -677,23 +678,40 @@ pub fn constraint_progress_svg(
     // landscape (sqrt 2), as in DesignOptPy.
     let size = shaped_cell(figure, 0, 2, 2, crate::style::FigureShape::IsoLandscape);
     let design_size = (size.0, size.1 * 2);
-    // The design panel sits at the bottom of its two cells, so its x axis lies on the line of the
-    // x axis of the violation history.
-    let design = bottom_aligned(
-        design_panel(data, options, &names, k, animated, figure, design_size)?,
-        design_size.1,
-    )?;
-    let objective = objective_panel(data, options, k, animated, figure, size, iteration_axis)?;
-    let violation = violation_panel(
-        data,
-        options,
-        &axis,
-        figure,
-        size,
-        frame,
-        Some(iteration_axis),
-        false,
-    )?;
+    // The design panel sits at the top of its two cells, so its note and legend start on the line
+    // of the legend of the objective history; the free height stays below the square plot.
+    let design = design_panel(data, options, &names, k, animated, figure, design_size)?;
+    // The two history panels share one left margin, the wider of the two, so their axis lines
+    // and iteration ticks line up in the column.
+    let histories = |margin: Option<f64>| -> Result<_> {
+        Ok((
+            objective_panel(
+                data,
+                options,
+                k,
+                animated,
+                figure,
+                size,
+                iteration_axis,
+                margin,
+            )?,
+            violation_panel(
+                data,
+                options,
+                &axis,
+                figure,
+                size,
+                frame,
+                Some(iteration_axis),
+                false,
+                margin,
+            )?,
+        ))
+    };
+    let ((mut objective, objective_left), (mut violation, violation_left)) = histories(None)?;
+    if objective_left != violation_left {
+        ((objective, _), (violation, _)) = histories(Some(objective_left.max(violation_left)))?;
+    }
     // The records only grow with the frame, so the last frame has the most.
     let counts = [record_count(data, &(0..=k).collect::<Vec<_>>())];
     let bound = [record_count(data, &(0..rows).collect::<Vec<_>>())];
@@ -1261,10 +1279,11 @@ fn history_entries(final_value: Option<f64>, animated: bool) -> Vec<LegendEntry>
     entries
 }
 
-/// Draw the objective panel of a two-variable run through frame `k`.
+/// Draw the objective panel of a two-variable run through frame `k`; `left_margin` fixes the left
+/// margin (`None`: measured). Output: the panel and its left margin in pixels.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Data, options, frame, frame kind, figure options, size, and the shared iteration axis are distinct panel inputs."
+    reason = "Data, options, frame, frame kind, figure options, size, the shared iteration axis, and margin are distinct panel inputs."
 )]
 fn objective_panel(
     data: &ConstraintProgressData<'_>,
@@ -1274,7 +1293,8 @@ fn objective_panel(
     figure: &FigureOptions,
     size: (u32, u32),
     iteration_axis: Axis,
-) -> Result<SvgPlot> {
+    left_margin: Option<f64>,
+) -> Result<(SvgPlot, f64)> {
     let rows = data.path.nrows();
     let final_value = Some(data.objective[rows - 1]).filter(|v| v.is_finite());
     // A wide positive history gets a logarithmic axis, chosen from the whole record.
@@ -1311,9 +1331,11 @@ fn objective_panel(
         // The figure writes one count note for all panels.
         count_note: crate::frame::CountNote::InFigure,
         axis_scales: true,
+        left_margin,
         ..Decor::default()
     };
     let mut canvas = Canvas::new(&panel, &panel_axes, iteration_axis, y, &decor)?;
+    let left = canvas.left;
     if let Some(value) = final_value {
         final_value_line(&mut canvas, value);
     }
@@ -1339,16 +1361,17 @@ fn objective_panel(
         group(&mut canvas.svg, "current-design", &ring);
     }
     let plotted = records.iter().filter(|(_, y)| y.is_finite()).count();
-    Ok(canvas.finish(plotted, records.len() - plotted))
+    Ok((canvas.finish(plotted, records.len() - plotted), left))
 }
 
 /// Draw the violation panel on the axis decision `axis` of the whole record. `frame` reveals the
 /// records of rows `0..=frame` and rings the newest one (`None`: the static view with every record
 /// and no ring); `iteration_axis` shares the horizontal axis of the objective panel;
-/// `history_only` selects the legend texts of the history-only view.
+/// `history_only` selects the legend texts of the history-only view; `left_margin` fixes the left
+/// margin (`None`: measured). Output: the panel and its left margin in pixels.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Data, options, axis decision, figure options, size, frame, shared axis, and view kind are distinct panel inputs."
+    reason = "Data, options, axis decision, figure options, size, frame, shared axis, view kind, and margin are distinct panel inputs."
 )]
 fn violation_panel(
     data: &ConstraintProgressData<'_>,
@@ -1359,7 +1382,8 @@ fn violation_panel(
     frame: Option<usize>,
     iteration_axis: Option<Axis>,
     history_only: bool,
-) -> Result<SvgPlot> {
+    left_margin: Option<f64>,
+) -> Result<(SvgPlot, f64)> {
     let x = iteration_axis.unwrap_or_else(|| {
         Axis::from_values(
             data.records
@@ -1440,9 +1464,11 @@ fn violation_panel(
         // `SymmetricalLogLocator` places them in DesignOptPy: two neighboring ticks then bracket
         // each violation.
         y_tick_count: matches!(axis.scale, AxisScale::SymmetricLog { .. }).then_some(15),
+        left_margin,
         ..Decor::default()
     };
     let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
+    let left = canvas.left;
     if let AxisScale::SymmetricLog { linear_threshold } = axis.scale {
         symmetric_scale_note(&mut canvas, linear_threshold);
     }
@@ -1505,7 +1531,7 @@ fn violation_panel(
         group(&mut canvas.svg, "current-design", &ring);
     }
     let plotted = reached.iter().filter(|r| r.violation.is_finite()).count();
-    Ok(canvas.finish(plotted, reached.len() - plotted))
+    Ok((canvas.finish(plotted, reached.len() - plotted), left))
 }
 
 /// Draw the objective panel of the history-only view: the record objectives, the start, and the

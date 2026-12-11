@@ -1332,9 +1332,9 @@ def plot_constraint_optimization_progress(
         spatial_axis = figure.add_subplot(grid[:, 0])
         history_axis = figure.add_subplot(grid[0, 1])
         violation_axis = figure.add_subplot(grid[1, 1])
-        # The equal-scaled design panel sits at the bottom of its column, so its x axis lies on
-        # the line of the x axis of the violation history.
-        spatial_axis.set_anchor("S")
+        # The equal-scaled design panel sits at the top of its column, so its note and legend
+        # start on the line of the legend of the objective history; the free height stays below.
+        spatial_axis.set_anchor("N")
         axes = (spatial_axis, history_axis, violation_axis)
         if show_contour or show_constraint_boundaries:
             # The boundaries use the constraint values that the merit batch of the grid observes.

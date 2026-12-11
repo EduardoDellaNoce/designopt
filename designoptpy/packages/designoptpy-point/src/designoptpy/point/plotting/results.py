@@ -77,6 +77,7 @@ from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import ItemCount, set_omission_note, tick_locator
 from designoptpy.core.plotting.style import (
     COLUMN_LAYOUTS,
+    GRID_WIDTH,
     ISO_RATIO,
     NEUTRAL_COLOR,
     PHASE_COLOR,
@@ -157,9 +158,6 @@ from .base import (
     _variable_names,
 )
 from .stages import (
-    HIGHLIGHT_COLOR,
-    LEADER_COLOR,
-    LEADER_WIDTH,
     _line_samples,
     _marker_circles,
     _Obstacles,
@@ -209,9 +207,7 @@ SCALARIZED_KEY_WIDTH = 0.06
 SCALARIZED_COLUMN_PAD = 0.04
 """Padding in inches around each panel of the scalarized view; the style default is wider."""
 
-NORMALIZED_OBJECTIVES_NOTE = (
-    "each objective scaled to [0, 1]\nby its own recorded minimum and maximum"
-)
+NORMALIZED_OBJECTIVES_NOTE = "each objective scaled to [0, 1]\nover its recorded range"
 """Note above the normalized panels of the scalarized view: the reference range of each column."""
 
 SCALARIZED_STACK_GID = "scalarized-final-stack"
@@ -2975,15 +2971,16 @@ def _note_final_stack(
         xy=(float(points[-1, 0]), float(points[-1, 1])),
         xytext=(0.0, 0.0),
         textcoords="offset points",
-        fontsize=text_size("text"),
-        color=HIGHLIGHT_COLOR,
-        # A white text halo, not a box, and a thin leader, as for the stack counts of the stage
-        # views; the leader stops at the edge of the final diamond.
+        fontsize=text_size("note"),
+        color=NEUTRAL_COLOR,
+        # A white text halo, not a box; the leader stops at the edge of the final diamond. The
+        # leader takes the note color at twice the grid width: a light grey line parallel to an
+        # axis would read as a grid line.
         path_effects=[patheffects.withStroke(linewidth=2.5, foreground="white")],
         arrowprops={
             "arrowstyle": "-",
-            "color": LEADER_COLOR,
-            "linewidth": LEADER_WIDTH,
+            "color": NEUTRAL_COLOR,
+            "linewidth": 2.0 * GRID_WIDTH,
             "shrinkA": 1.0,
             "shrinkB": 5.0,
         },

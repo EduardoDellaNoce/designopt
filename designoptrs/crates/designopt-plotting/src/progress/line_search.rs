@@ -8,7 +8,7 @@ use super::{
     shown_frame,
 };
 use crate::diagnostic::label_check;
-use crate::frame::{Handle, OpenShape, Shape, marker_svg, number};
+use crate::frame::{Handle, Shape, marker_svg, number};
 use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, NEUTRAL_COLOR, PHASE_COLOR, hex, item_color};
 use crate::{Axis, AxisScale, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
 use std::fmt::Write;
@@ -277,14 +277,15 @@ fn phase_marker(category: &str) -> (Shape, [u8; 3]) {
 /// sectioning yellow squares, backtracking purple downward triangles, and other phases grey
 /// diamonds. A faint dotted vertical guide marks each trial step ("trial step size"). The selected
 /// trial leaves its phase group:
-/// - [`LineSearchSelection::Accepted`]: a large open green ring and a green dashed line
-///   "accepted step, {α}";
-/// - [`LineSearchSelection::CriterionUnmet`]: a large dashed green ring and a grey line "selected
-///   step, {α}";
+/// - [`LineSearchSelection::Accepted`]: a large open green ring with a green center dot and a
+///   green dashed line "accepted step, {α}";
+/// - [`LineSearchSelection::CriterionUnmet`]: a large dashed green ring with a green center dot
+///   and a grey line "selected step, {α}";
 /// - [`LineSearchSelection::NoMotionFallback`]: a red cross and a grey line "selected no-motion
 ///   step, {α}".
 ///
-/// The selection ring is open, so the phase marker of its trial stays visible; the entry of an accepted trial
+/// The selection ring is open, so the trial markers under and beside it stay visible, and its
+/// center dot marks the selected step among them; the entry of an accepted trial
 /// names the phase category, for example "accepted trial, quadratic interpolation". Without a
 /// matching trial, the selection marker sits at the selected step and the record objective. The blue curve is "objective along the search direction". The legend heading, in the
 /// text color at the axis-label size, is "iteration {k}: {n} trials". Frame `j` reveals trials `0..=j`, rings the newest finite trial,
@@ -655,22 +656,8 @@ pub fn line_search_progress_svg(
         let (px, py) = canvas.point(at(step), y_at(value));
         match selection {
             // Open rings: the trial markers under and beside the selected trial stay visible.
-            LineSearchSelection::Accepted => {
-                write!(
-                    marks,
-                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"8.2\" fill=\"none\" stroke=\"{}\" stroke-width=\"2.0\"/>",
-                    hex(GOOD_COLOR)
-                )
-                .unwrap();
-            }
-            LineSearchSelection::CriterionUnmet => {
-                write!(
-                    marks,
-                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"8.2\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.6\" stroke-dasharray=\"4 2.5\"/>",
-                    hex(GOOD_COLOR)
-                )
-                .unwrap();
-            }
+            LineSearchSelection::Accepted => selection_ring(&mut marks, px, py, false),
+            LineSearchSelection::CriterionUnmet => selection_ring(&mut marks, px, py, true),
             LineSearchSelection::NoMotionFallback => {
                 marker_svg(&mut marks, Shape::Cross, px, py, 6.0, BAD_COLOR, 1.0);
             }
@@ -692,22 +679,42 @@ pub fn line_search_progress_svg(
 /// Return the legend symbol of a selection kind: an open green circle, dashed as on the plot when
 /// the criterion is unmet, or a red cross.
 fn selection_handle(selection: LineSearchSelection) -> Handle {
+    // The key of a ring is the plotted ring and its center dot, scaled to the key limit.
+    let ring = |dashed: bool| {
+        let mut markup = String::new();
+        selection_ring(&mut markup, 0.0, 0.0, dashed);
+        Handle::Mark {
+            markup,
+            half_height: SELECTION_RING_RADIUS + 1.0,
+        }
+    };
     match selection {
-        LineSearchSelection::Accepted => Handle::OpenShapeMarker {
-            edge: GOOD_COLOR,
-            shape: OpenShape::Circle,
-            dash: None,
-        },
-        // The ring of the plot has 8.2 pixels of radius and dashes of 4 and 2.5 pixels; the key
-        // ring is about 0.4 times as large, so its dashes are too.
-        LineSearchSelection::CriterionUnmet => Handle::OpenShapeMarker {
-            edge: GOOD_COLOR,
-            shape: OpenShape::Circle,
-            dash: Some("1.6 1"),
-        },
+        LineSearchSelection::Accepted => ring(false),
+        LineSearchSelection::CriterionUnmet => ring(true),
         LineSearchSelection::NoMotionFallback => Handle::Marker {
             color: BAD_COLOR,
             shape: Shape::Cross,
         },
     }
+}
+
+/// Radius in pixels of the selection ring of a line-search view.
+const SELECTION_RING_RADIUS: f64 = 8.2;
+
+/// Draw the green selection ring at `(px, py)` (dashed when the criterion was unmet) and a small
+/// green dot at its center. The ring is wide enough to surround the neighboring trial markers;
+/// the dot marks the selected step itself among them.
+fn selection_ring(svg: &mut String, px: f64, py: f64, dashed: bool) {
+    let (width, dash) = if dashed {
+        (1.6, " stroke-dasharray=\"4 2.5\"")
+    } else {
+        (2.0, "")
+    };
+    write!(
+        svg,
+        "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{SELECTION_RING_RADIUS}\" fill=\"none\" stroke=\"{0}\" stroke-width=\"{width}\"{dash}/><circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"2.2\" fill=\"{0}\" stroke=\"{1}\" stroke-width=\"0.8\"/>",
+        hex(GOOD_COLOR),
+        hex(crate::style::BACKGROUND_COLOR),
+    )
+    .unwrap();
 }

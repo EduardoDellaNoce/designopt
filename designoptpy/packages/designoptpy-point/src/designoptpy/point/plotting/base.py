@@ -1835,6 +1835,10 @@ def _scalar_name(result: OptimizationResult) -> str:
     return "merit" if constraint_term else "objective"
 
 
+class _OverlaidHandles(tuple[Artist, ...]):
+    """Legend symbols that one entry draws on top of each other, such as a ring and its dot."""
+
+
 def _legend_above(
     axis: Axes,
     handles: Sequence[Artist] | None = None,
@@ -2017,8 +2021,11 @@ def _build_legend(
         # Explicit, because animation frames rebuild legends outside the style context.
         **LEGEND_SPACING,
         # A tuple of symbols shows them side by side, for example the first and the last color
-        # of an order.
-        handler_map={tuple: HandlerTuple(ndivide=None, pad=0.2)},
+        # of an order; an overlay draws them on top of each other.
+        handler_map={
+            tuple: HandlerTuple(ndivide=None, pad=0.2),
+            _OverlaidHandles: HandlerTuple(ndivide=1),
+        },
     )
     if title is not None:
         legend.set_title(
