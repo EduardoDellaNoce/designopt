@@ -35,9 +35,9 @@ pub struct ContourLayer<'a> {
 /// Every coordinate is in the units of the axis labels. The axes cover `axes.x_limits` and
 /// `axes.y_limits`, or else every layer point and finite series record with 4 % margins; the
 /// screen scale follows the spatial-view rule of [`AxesOptions::equal_aspect`]. Each axis has at
-/// most five tick intervals. The legend above
-/// the axes lists the labeled layers as line keys in input order, then the labeled series. Each
-/// layer is one SVG `path` element in the exact layer color, with its label as a `title`. Omitted
+/// most five tick intervals. The legend above the axes lists the labeled layers as line keys in
+/// input order, then the labeled series. Each layer is one SVG `path` element in the exact layer
+/// color, with its label as a `title`. Omitted
 /// cells of the layer fields get a grey hatch and the legend entry "no finite value (N cells)".
 /// `key_title`, when not empty, is a muted line under the figure title, above the legend, that
 /// says what a series marker is (for example "marker: best design of an iteration").
