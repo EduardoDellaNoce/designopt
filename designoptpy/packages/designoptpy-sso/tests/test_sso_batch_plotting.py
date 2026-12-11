@@ -316,7 +316,7 @@ def test_clipped_growth_rate_is_marked_in_the_sensitivity_view() -> None:
 
 
 def test_run_under_the_reference_diamond_is_counted_with_its_fill() -> None:
-    """A run fully under the reference diamond gets "+1" with its value and its other fill."""
+    """A run under the reference diamond gets "+1 hidden" with its value and its other fill."""
     figure, axes = plt.subplots(3, figsize=(4.0, 3.0))
     try:
         for axis, limits in zip(axes, ((0.0, 400.0), (0.0, 10000.0), (0.0, 1.05)), strict=True):
@@ -332,8 +332,8 @@ def test_run_under_the_reference_diamond_is_counted_with_its_fill() -> None:
         assert counted
         assert fills == {"open"}
         assert [text.get_text() for text in axes[0].texts] == []
-        assert [text.get_text() for text in axes[1].texts] == ["+1 (1 open)"]
-        assert [text.get_text() for text in axes[2].texts] == ["+1: 0.980 (1 open)"]
+        assert [text.get_text() for text in axes[1].texts] == ["+1 hidden (1 open)"]
+        assert [text.get_text() for text in axes[2].texts] == ["+1 hidden: 0.980 (1 open)"]
     finally:
         plt.close(figure)
 

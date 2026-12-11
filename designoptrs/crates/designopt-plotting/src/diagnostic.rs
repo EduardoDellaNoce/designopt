@@ -117,6 +117,8 @@ pub enum ReferenceLine {
 /// uses; `AsProvided` curves and scatters can use such records as breaks.
 /// `axes.equal_aspect == Some(true)` draws one screen scale on both axes, for geometry in one
 /// physical unit such as ellipses or boundaries; `None` and `Some(false)` keep independent scales.
+/// A data area that one scale makes narrower than the figure stands under the centered title, as
+/// far as the axis margins allow.
 ///
 /// `axes.x_scale` and `axes.y_scale` select the [`crate::AxisScale`]. On a logarithmic axis,
 /// a series record or a band row whose value on that axis is zero or negative (for a band: its x,
@@ -593,6 +595,9 @@ pub(crate) fn diagnostic_layout(
         note: extras.note.clone(),
         reserved_note: (!extras.footer.is_empty()).then(|| extras.footer.clone()),
         axis_scales: extras.axis_scales,
+        // A data area narrowed by one screen scale stands under the centered title, legend, and
+        // note, as far as the margins allow, not off center between unequal margins.
+        center_under_title: extras.equal_aspect,
         ..Decor::default()
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;

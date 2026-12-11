@@ -2246,16 +2246,30 @@ fn cost_view(
         });
     }
     let groups = run_groups(runs);
+    // A white halo of 0.8 pixels past the outline of each marker, drawn with that marker, keeps two
+    // runs at almost one point two marks: the later one cuts its outline into the earlier one, as
+    // in DesignOptPy.
+    let halo = GlyphPaint {
+        fill: Some(crate::style::BACKGROUND_COLOR),
+        edge: None,
+        opacity: 1.0,
+    };
     for (members, shape, color, is_open) in &groups {
-        panel.marks.push(Mark::Glyphs {
-            points: members
-                .iter()
-                .map(|&i| [evaluations[i], measure[i]])
-                .collect(),
-            shape: *shape,
-            radius: GROUP_MARKER,
-            paint: marker_paint(*color, *is_open),
-        });
+        for &i in members {
+            let point = vec![[evaluations[i], measure[i]]];
+            panel.marks.push(Mark::Glyphs {
+                points: point.clone(),
+                shape: *shape,
+                radius: GROUP_MARKER + 0.5 + 0.8,
+                paint: halo,
+            });
+            panel.marks.push(Mark::Glyphs {
+                points: point,
+                shape: *shape,
+                radius: GROUP_MARKER,
+                paint: marker_paint(*color, *is_open),
+            });
+        }
     }
     if let Some(last) = box_last {
         panel.marks.push(Mark::Glyphs {
@@ -2766,9 +2780,9 @@ fn final_view(
 /// individual runs and the other runs), open below purity 1; the legend key `other runs (other
 /// options differ)` appears when some other run exists. Blue points joined by a line show the
 /// individual runs (`only <option> changed`), with the purity written below a point below 1. A dark
-/// diamond marks the reference run (`reference run <ID>`). `+n` beside the reference marker counts
-/// the other runs whose point lies within 5.5 pixels (`Full`) or 5.2 pixels (`Single`) of it in
-/// both directions, per panel. The option axis is logarithmic when all related option values are
+/// diamond marks the reference run (`reference run <ID>`). `+n hidden` below left of a marker counts
+/// the other runs whose marker lies inside its outline, per panel, with their values where they
+/// differ and the number of hidden runs of the other fill (`+1 hidden (1 open)`). The option axis is logarithmic when all related option values are
 /// positive and span more than a factor of 100; on a linear axis, ticks stand at the tested values
 /// when 2 to 8 distinct values are far enough apart. The horizontal label is `option <name>
 /// (<source>)`, or `option growth_rate (<source>, before clipping)` when an individual run started
@@ -3200,7 +3214,7 @@ fn sensitivity_figure(
     }
     // Equal totals of the joined runs form a flat line: its value is written once, above the
     // last joined point, so it reads without an estimate between the ticks. The text ends at
-    // that point, so a "+n" note, which starts at the reference marker, stays clear of it.
+    // that point, so a "+n hidden" count, below left of the marker, stays clear of it.
     let costs: Vec<f64> = individual
         .iter()
         .map(|p| p[2])
@@ -3231,8 +3245,8 @@ fn sensitivity_figure(
     for (row, panel) in panels.into_iter().enumerate() {
         let mut panel_row = PanelRow::single(heights[row], panel);
         if row == 2 {
-            // The purity panel stands a little apart, so a "+n" note above a reference marker
-            // near purity 1 stays clear of the tick marks of the evaluation panel.
+            // The purity panel stands a little apart, so a reference marker near purity 1
+            // stays clear of the tick marks of the evaluation panel.
             panel_row.gap = 8.0;
         }
         figure.rows.push(panel_row);
@@ -3334,12 +3348,12 @@ fn sensitivity_figure(
             ) {
                 (Some(low), Some(high)) if hidden_texts.iter().any(|(t, _)| t != &top_text.0) => {
                     if low.0 == high.0 {
-                        format!("+{}: {}", hidden.len(), low.0)
+                        format!("+{} hidden: {}", hidden.len(), low.0)
                     } else {
-                        format!("+{}: {} to {}", hidden.len(), low.0, high.0)
+                        format!("+{} hidden: {} to {}", hidden.len(), low.0, high.0)
                     }
                 }
-                _ => format!("+{}", hidden.len()),
+                _ => format!("+{} hidden", hidden.len()),
             };
             // The fill encodes the purity in every panel: hidden runs of the other fill are
             // counted, so the covering marker does not stand for them.
@@ -3354,24 +3368,23 @@ fn sensitivity_figure(
             } else {
                 text
             };
-            // The note stands above right of the marker; when it would leave the panel on the
-            // right, it stands below left of the marker instead, as in DesignOptPy.
-            let fits_right = sx + 6.0 + text_width(&crate::escape(&text), sizes.text) <= width;
+            // The count stands below left of its marker, as in DesignOptPy, so one rule names
+            // its owner; when it would leave the panel on the left, it stands below right. The
+            // word "hidden" ties its values to the covered runs, not to a visible marker beside
+            // the count.
+            let left = sx - 6.0 - text_width(&crate::escape(&text), sizes.text);
+            let fits_left = left >= 0.0;
             counts.push(Mark::Text {
                 x: Pos::Data(top[0]),
                 y: Pos::Data(top[k]),
-                dx: if fits_right { 6.0 } else { -6.0 },
-                // Baseline offsets: 5 pixels above the point, or the text top 5 pixels below it.
-                dy: if fits_right {
-                    -5.0
-                } else {
-                    5.0 + 0.75 * sizes.text
-                },
+                dx: if fits_left { -6.0 } else { 6.0 },
+                // Baseline offset: the text top 5 pixels below the point.
+                dy: 5.0 + 0.75 * sizes.text,
                 text,
-                anchor: if fits_right {
-                    Anchor::Start
-                } else {
+                anchor: if fits_left {
                     Anchor::End
+                } else {
+                    Anchor::Start
                 },
                 color: NEUTRAL_COLOR,
                 // The general text size, as the value labels of the purity panel.
@@ -3446,7 +3459,7 @@ fn sensitivity_figure(
     figure.notes.extend(mark_notes);
     if hidden_note {
         figure.notes.push(
-            "+n: n more runs hidden under the marker, with their values where they differ".into(),
+            "+n hidden: n more runs under the marker, with their values where they differ".into(),
         );
     }
     if fills.contains(&"open") {

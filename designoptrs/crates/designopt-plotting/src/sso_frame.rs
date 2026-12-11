@@ -751,8 +751,14 @@ pub(crate) enum Key {
         radius: f64,
     },
     /// A short line with a small open arrowhead at its middle, pointing right: the key of a path
-    /// with [`Mark::Heads`].
-    Arrow { text: String, stroke: Stroke },
+    /// with [`Mark::Heads`]. With `late`, the line is two-tone, the stroke color left of the head
+    /// and `late` right of it, and the head is a middle grey: the key of a path that darkens from
+    /// early to late iterations.
+    Arrow {
+        text: String,
+        stroke: Stroke,
+        late: Option<[u8; 3]>,
+    },
     /// A filled patch.
     Patch { text: String, fill: Fill },
     /// Adjoining patches that share the width of one patch, one per fill: one key for the same
@@ -896,14 +902,16 @@ fn lines(text: &str) -> usize {
     }
 }
 
-/// Return the widest tick label of an axis in pixels, at the tick-label size of `text`.
+/// Return the widest tick label of an axis in pixels, at the tick-label size of `text`. A label
+/// with line breaks counts its widest line.
 fn tick_width(axis: &AxisSpec, count: usize, text: FrameText) -> f64 {
     if !axis.tick_labels {
         return 0.0;
     }
     axis.ticks(count)
         .iter()
-        .map(|(_, label)| text_width(&tick_markup(label), text.ticks))
+        .flat_map(|(_, label)| label.split('\n'))
+        .map(|line| text_width(&tick_markup(line), text.ticks))
         .fold(0.0, f64::max)
 }
 
@@ -1108,14 +1116,19 @@ fn bottom_band(panel: &Panel, text: FrameText) -> f64 {
 /// Return the lines of a caption note of a figure `width` pixels wide, at the note `size`.
 ///
 /// A note with its own line breaks keeps them and wraps at spaces within `width - 16` pixels.
-/// Another note wraps within 85 % of the figure width, so it stays about as wide as the plot.
-/// A line breaks after a "; " clause separator when it can, so each clause stays whole; a
-/// clause too wide breaks after its commas, and a part still too wide at spaces. A comma inside
-/// parentheses or a mathematics span is not a break. Of the widths with the same line count
-/// and the same clause breaks, the narrowest one is taken, so the lines have about one length.
+/// A note that fits in `width - 16` pixels stays one line. Another note wraps within 85 % of the
+/// figure width, so it stays about as wide as the plot. A line breaks after a "; " clause
+/// separator when it can, so each clause stays whole; a clause too wide breaks after its
+/// commas, and a part still too wide at spaces, but not after a short function word such as
+/// "at" or "no" ([`SHORT_WORDS`]). A comma inside parentheses or a mathematics span is not a
+/// break. Of the widths with the same line count and the same clause breaks, the narrowest one
+/// is taken, so the lines have about one length.
 pub(crate) fn note_lines(note: &str, width: f64, size: f64) -> Vec<String> {
     if note.contains('\n') {
         return wrap(note, width - 16.0, size);
+    }
+    if text_width(&label_markup(note, TextInterpreter::Tex), size) <= width - 16.0 {
+        return vec![note.to_string()];
     }
     let limit = (width - 16.0).min(0.85 * width);
     let (lines, broken) = clause_lines(note, limit, size);
@@ -1143,7 +1156,7 @@ pub(crate) fn note_lines(note: &str, width: f64, size: f64) -> Vec<String> {
 /// Return `text` packed into lines of at most `limit` pixels, and the number of parts that broke
 /// further: parts after each "; " first, a part too wide after each ", ", and a part still too
 /// wide at spaces ([`wrap`]).
-fn clause_lines(text: &str, limit: f64, size: f64) -> (Vec<String>, usize) {
+pub(crate) fn clause_lines(text: &str, limit: f64, size: f64) -> (Vec<String>, usize) {
     let fits = |line: &str| text_width(&label_markup(line, TextInterpreter::Tex), size) <= limit;
     let pack = |parts: Vec<String>, deeper: &dyn Fn(&str) -> (Vec<String>, usize)| {
         let mut lines: Vec<String> = Vec::new();
@@ -1164,9 +1177,44 @@ fn clause_lines(text: &str, limit: f64, size: f64) -> (Vec<String>, usize) {
         }
         (lines, broken)
     };
-    let words = |part: &str| (wrap(part, limit, size), 0);
+    let words = |part: &str| {
+        let lines = wrap(&glue_short_words(part), limit, size);
+        (
+            lines
+                .into_iter()
+                .map(|l| l.replace('\u{a0}', " "))
+                .collect(),
+            0,
+        )
+    };
     let commas = |part: &str| pack(split_clauses(part, ','), &words);
     pack(split_clauses(text, ';'), &commas)
+}
+
+/// Short function words that a note line does not end with: each stays with the next word.
+const SHORT_WORDS: [&str; 12] = [
+    "a", "an", "the", "at", "of", "to", "in", "on", "by", "no", "as", "per",
+];
+
+/// Return `text` with a no-break space after each word of [`SHORT_WORDS`] outside mathematics
+/// spans, so [`wrap`] keeps it with the next word ("at least", "no more").
+fn glue_short_words(text: &str) -> String {
+    let words: Vec<&str> = text.split(' ').collect();
+    let mut glued = String::with_capacity(text.len());
+    let mut math = false;
+    for (index, word) in words.iter().enumerate() {
+        glued.push_str(word);
+        let open_before = math;
+        if crate::math_delimiters(word) % 2 == 1 {
+            math = !math;
+        }
+        if index + 1 < words.len() {
+            let short =
+                !open_before && !math && SHORT_WORDS.contains(&word.to_lowercase().as_str());
+            glued.push(if short { '\u{a0}' } else { ' ' });
+        }
+    }
+    glued
 }
 
 /// Split `text` after each `mark` followed by a space, outside parentheses and mathematics
@@ -1371,21 +1419,35 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
                 );
             }
         }
-        Key::Arrow { stroke, .. } => {
-            write!(
-                svg,
-                "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" fill=\"none\"{}/>",
-                stroke.attributes()
-            )
-            .unwrap();
-            direction_head(
-                svg,
-                (x, middle),
-                (x + length, middle),
-                &[],
-                0.0,
-                stroke.color,
-            );
+        Key::Arrow { stroke, late, .. } => {
+            let head = match late {
+                Some(late) => {
+                    let half = 0.5 * length;
+                    let late_stroke = Stroke {
+                        color: *late,
+                        ..stroke.clone()
+                    };
+                    write!(
+                        svg,
+                        "<path d=\"M{x:.2},{middle:.2}h{half:.2}\" fill=\"none\"{}/><path d=\"M{:.2},{middle:.2}h{half:.2}\" fill=\"none\"{}/>",
+                        stroke.attributes(),
+                        x + half,
+                        late_stroke.attributes()
+                    )
+                    .unwrap();
+                    [0x80; 3]
+                }
+                None => {
+                    write!(
+                        svg,
+                        "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" fill=\"none\"{}/>",
+                        stroke.attributes()
+                    )
+                    .unwrap();
+                    stroke.color
+                }
+            };
+            direction_head(svg, (x, middle), (x + length, middle), &[], 0.0, head);
         }
         Key::Glyph {
             shape,
@@ -2338,18 +2400,19 @@ fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) ->
 /// screen positions of the vertical and horizontal grid lines; the sizes; and the text rule.
 /// Output: the placed callouts, without the ones whose point has no place.
 ///
-/// This is the placement of DesignOptPy (`_label_iterations`), in pixels. A callout tries twelve
+/// This is the placement of DesignOptPy (`_label_iterations`), in pixels. A callout tries sixteen
 /// directions at six leader lengths from 36 to 152 pixels. Positions rank first by whether the
 /// text box stays inside the axes, then by their weighted violations, then by their clearance.
 /// Text on a path segment, on another callout or leader, or on a marker weighs 3, because it
 /// hides words. A leader that crosses a segment not ending at its point, or another leader,
 /// weighs 2, because it can point to the wrong place. A leader that passes through a marker
 /// weighs 3 per marker, and one that only grazes a marker weighs 1 per marker, without a cap, so
-/// a leader through a dense cluster costs more than a leader past one marker. Markers under the
-/// ring of the callout point do not count, and coincident markers count once. Among positions of
-/// equal weight, the callout takes the one whose box lies farthest from the path and the placed
-/// callouts, with a small preference for short leaders off the major grid lines and for text
-/// that no grid line crosses. A second pass, which DesignOptPy does not make, places each
+/// a leader through a dense cluster costs more than a leader past one marker. Markers centered
+/// inside the ring of the callout point do not count, and coincident markers count once. Text
+/// that a horizontal major grid line crosses weighs 1. Among positions of equal weight, the
+/// callout takes the one whose box lies farthest from the path and the placed callouts, with a
+/// small preference for short leaders off the major grid lines and for text that no vertical
+/// grid line crosses. A second pass, which DesignOptPy does not make, places each
 /// callout again against all the others, so an early callout does not keep a place that a later
 /// one can only reach by crossing its leader.
 fn place_callouts(
@@ -2373,15 +2436,19 @@ fn place_callouts(
             .fold(f64::INFINITY, f64::min)
     };
     let marker = style.marker;
-    // Twelve directions (right and up positive) with their horizontal anchors and whether the
+    // Sixteen directions (right and up positive) with their horizontal anchors and whether the
     // text sits above (1), beside (0), or below (-1) the leader end.
-    let directions: [(f64, f64, &[CalloutSide], i32); 12] = [
+    let directions: [(f64, f64, &[CalloutSide], i32); 16] = [
         (1.0, 0.7, &[CalloutSide::Left], 1),
         (-1.0, 0.7, &[CalloutSide::Right], 1),
         (1.0, -0.7, &[CalloutSide::Left], -1),
         (-1.0, -0.7, &[CalloutSide::Right], -1),
         (1.2, 0.0, &[CalloutSide::Left], 0),
         (-1.2, 0.0, &[CalloutSide::Right], 0),
+        (1.0, 0.35, &[CalloutSide::Left], 0),
+        (-1.0, 0.35, &[CalloutSide::Right], 0),
+        (1.0, -0.35, &[CalloutSide::Left], 0),
+        (-1.0, -0.35, &[CalloutSide::Right], 0),
         (0.35, 1.0, &[CalloutSide::Left, CalloutSide::Center], 1),
         (-0.35, 1.0, &[CalloutSide::Right, CalloutSide::Center], 1),
         (0.35, -1.0, &[CalloutSide::Left, CalloutSide::Center], -1),
@@ -2417,13 +2484,15 @@ fn place_callouts(
             .filter(|(i, _)| i != index)
             .filter_map(|(_, p)| *p)
             .collect();
-        // A leader starts at the ring edge; markers under the ring do not count against it.
+        // A leader starts at the ring edge; markers centered inside the ring do not count
+        // against it. A marker centered outside the ring counts even when its disk overlaps the
+        // ring: a leader that leaves the ring through it reads as a leader to that marker.
         // Coincident markers draw as one, so they count once.
         let mut outside_ring: Vec<(f64, f64)> = Vec::new();
         for p in others
             .iter()
             .copied()
-            .filter(|p| (p.0 - anchor.0).hypot(p.1 - anchor.1) > style.ring + marker)
+            .filter(|p| (p.0 - anchor.0).hypot(p.1 - anchor.1) > style.ring)
         {
             if !outside_ring
                 .iter()
@@ -2554,10 +2623,12 @@ fn place_callouts(
                         clearance -= 7.0;
                     }
                     // A grid line through the text shows between the glyphs, past the halo, and
-                    // reads as strokes of the text.
-                    let text_on_grid = grid.1.iter().any(|y| (y - center.1).abs() < half.1 - 2.0)
-                        || grid.0.iter().any(|x| (x - center.0).abs() < half.0 - 2.0);
-                    if text_on_grid {
+                    // reads as strokes of the text. A horizontal one runs along the text: a near
+                    // miss. A vertical one crosses it only briefly: a small preference.
+                    if grid.1.iter().any(|y| (y - center.1).abs() < half.1 - 2.0) {
+                        violations += 1;
+                    }
+                    if grid.0.iter().any(|x| (x - center.0).abs() < half.0 - 2.0) {
                         clearance -= 7.0;
                     }
                     let inside = center.0 - half.0 >= rect.left
@@ -3249,14 +3320,20 @@ fn draw_panel(
     if panel.y.tick_labels {
         for (value, label) in &y_ticks {
             if let Some(y) = py(*value) {
-                write!(
-                    svg,
-                    "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\">{}</text>",
-                    rect.left - 8.0,
-                    y + text.ticks * 0.35,
-                    tick_markup(label)
-                )
-                .unwrap();
+                // A category label with line breaks, such as a long row name, stands centered
+                // on its tick, one line per text size.
+                let lines: Vec<&str> = label.split('\n').collect();
+                let first = y - 0.5 * (lines.len() - 1) as f64 * text.ticks;
+                for (index, line) in lines.iter().enumerate() {
+                    write!(
+                        svg,
+                        "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\">{}</text>",
+                        rect.left - 8.0,
+                        first + index as f64 * text.ticks + text.ticks * 0.35,
+                        tick_markup(line)
+                    )
+                    .unwrap();
+                }
             }
         }
     }
