@@ -132,6 +132,7 @@ from .base import (
     _history_omissions,
     _history_renderer,
     _iteration_axis,
+    _keep_markers_inside,
     _landscape_batches,
     _landscape_settings,
     _LandscapeKeywords,
@@ -148,6 +149,7 @@ from .base import (
     _scalar_name,
     _set_design_axis_limits,
     _set_grid,
+    _set_log_scale,
     _show_legend_symbols,
     _target_axes,
     _tick_number,
@@ -164,6 +166,10 @@ SURFACE_COLORMAP = LinearSegmentedColormap.from_list("designopt_surface", ["#E8E
 
 QUICK_SUMMARY_LEVELS = 10
 """Contour levels of the quick-summary landscape: the dashboard default, so both show one key."""
+
+SINGLE_COLUMN_LEVELS = 5
+"""Default number of contour levels of a single-column dashboard: few enough that its color key
+labels every level."""
 
 LANDSCAPE_COLUMN_WIDTH = 1.3
 """Width of the landscape column of the quick summary, relative to a history column."""
@@ -413,6 +419,7 @@ def plot_results(
                 width_factor=1.6,
             )
     _finish_owned_figure(figure)
+    _keep_markers_inside(axes[1])
     _center_legends(axes)
     return PlotResult(figure=figure, axes=axes)
 
@@ -423,11 +430,11 @@ def plot_point_optimization_results(
     *,
     design_variable_names: tuple[str, ...] | None = None,
     show_contour: bool = True,
-    show_surface: bool = True,
+    show_surface: bool | None = None,
     show_surface_scatter: bool = False,
     show_constraints: bool = True,
     constraint_function: Callable[[np.ndarray], object] | None = None,
-    contour_levels: int | Sequence[float] = 10,
+    contour_levels: int | Sequence[float] | None = None,
     contour_resolution: int = 100,
     contour_use_design_space_limits: bool = True,
     max_landscape_evaluations: int | None = DEFAULT_MAX_LANDSCAPE_EVALUATIONS,
@@ -466,9 +473,11 @@ def plot_point_optimization_results(
         One label per design variable; None gives ``$x_{1}$``, ``$x_{2}$``, and so on.
     show_contour : bool
         True draws the objective landscape on the contour panel.
-    show_surface : bool
+    show_surface : bool | None
         True adds a three-dimensional objective surface for a two-variable problem. Unavailable
-        values leave holes in it.
+        values leave holes in it. None adds it to a full-width figure only: at one column, the
+        surface box fits the row height and takes about a third of the width, and the contour
+        panel shows the same landscape.
     show_surface_scatter : bool
         True draws the recorded designs at their recorded values on the surface panel.
     show_constraints : bool
@@ -478,11 +487,13 @@ def plot_point_optimization_results(
     constraint_function : Callable[[np.ndarray], object] | None
         Callback that returns the inequalities, or an ``(inequality, equality)`` pair, of grid
         rows. None uses the problem constraints.
-    contour_levels : int | Sequence[float]
+    contour_levels : int | Sequence[float] | None
         Positive number of contour levels, placed at evenly spaced quantiles of the sampled
         values, or the level values in increasing order. The colorbar says "levels at quantiles"
         only when the quantile rule set the levels. A constant field, or one whose rounded
-        quantiles leave fewer than two levels, leaves the choice to Matplotlib.
+        quantiles leave fewer than two levels, leaves the choice to Matplotlib. None gives 10
+        levels at full width and :data:`SINGLE_COLUMN_LEVELS` at one column, where the shorter
+        key labels every level only when there are fewer.
     contour_resolution : int
         Grid points per plotted coordinate, at least 2. A ``landscape_grid`` replaces it.
     contour_use_design_space_limits : bool
@@ -623,6 +634,10 @@ def plot_point_optimization_results(
     names = _variable_names(dimension, design_variable_names)
     renderer = _history_renderer(line_type)
     column = parse_choice(column, ("full", "single"), name="column")
+    if show_surface is None:
+        show_surface = column == "full"
+    if contour_levels is None:
+        contour_levels = 10 if column == "full" else SINGLE_COLUMN_LEVELS
     normalized_structure = parse_choice(
         subplot_structure or ("vertical" if column == "single" else "grid"),
         ("horizontal", "vertical", "grid"),
@@ -1183,6 +1198,9 @@ def plot_point_optimization_results(
             ],
         )
     _finish_owned_figure(figure)
+    for axis, (panel, _) in zip(axes_list, panels, strict=True):
+        if panel == "objective_history":
+            _keep_markers_inside(axis)
     _center_legends([axis for axis in axes_list if axis not in row_legend_axes])
     return _finalize_plot(
         PlotResult(figure=figure, axes=axes), plot_options, "optimization_results.png"
@@ -3282,7 +3300,7 @@ def plot_point_scalarized_objective_results(
                 gid="scalarized-scalar-history",
             )
             if isinstance(scale.norm, LogNorm):
-                scalar_axis.set_yscale("log")
+                _set_log_scale(scalar_axis)
             scalar_axis.set_ylabel(scalar_label)
             _scalarized_iteration_axis(scalar_axis)
             _set_grid(scalar_axis, show_grid)

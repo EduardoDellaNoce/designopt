@@ -529,19 +529,22 @@ fn section_grid(
         }
         .into(),
         // The key is a training point as the panels draw it: size, color, and opacity.
-        handle: Handle::Mark({
-            let mut mark = String::new();
-            marker_svg(
-                &mut mark,
-                Shape::Circle,
-                0.0,
-                0.0,
-                radius,
-                NEUTRAL_COLOR,
-                opacity,
-            );
-            mark
-        }),
+        handle: Handle::Mark {
+            markup: {
+                let mut mark = String::new();
+                marker_svg(
+                    &mut mark,
+                    Shape::Circle,
+                    0.0,
+                    0.0,
+                    radius,
+                    NEUTRAL_COLOR,
+                    opacity,
+                );
+                mark
+            },
+            half_height: radius,
+        },
     });
     // The training data are finite, so nothing is omitted and the figure has no count note. The
     // figure is wide enough for the longest legend entry, also with one narrow panel.

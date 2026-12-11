@@ -53,7 +53,7 @@ from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure, SubFigure
 from matplotlib.legend import Legend
 from matplotlib.text import Text
-from matplotlib.ticker import MaxNLocator, ScalarFormatter
+from matplotlib.ticker import Locator, LogLocator, MaxNLocator, ScalarFormatter
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
@@ -438,6 +438,62 @@ def tick_locator(
         min_n_ticks=min_n_ticks,
         symmetric=symmetric,
     )
+
+
+DECADE_STEPS: Final = (1, 2, 5)
+"""Allowed exponent steps of labeled decades, times a power of ten: :data:`TICK_STEPS` in whole
+numbers (2.5 is not a whole exponent)."""
+
+
+class DecadeLocator(Locator):
+    """Tick locator of a logarithmic axis that labels decades at one round exponent step.
+
+    The major ticks are the decades ``10**k`` whose exponents ``k`` are multiples of a step of
+    :data:`DECADE_STEPS` times a power of ten. The step is the smallest that keeps at most
+    ``bins + 1`` ticks, as :func:`tick_locator` keeps at most ``bins + 1`` ticks on a linear
+    axis. An axis reads ``10^0, 10^-2, 10^-4``, never ``10^1, 10^-2, 10^-5``, so the reader
+    counts decades from a round anchor. With fewer than two decades inside the axis,
+    Matplotlib's :class:`~matplotlib.ticker.LogLocator` places the ticks.
+
+    Parameters
+    ----------
+    minor : bool, default=False
+        False places the labeled decades. True places the unlabeled ticks ``j * 10**k``,
+        ``j = 2, ..., 9``, when the step is one decade, and no ticks for a longer step, so no
+        decade between two labels carries an unlabeled mark.
+    """
+
+    def __init__(self, *, minor: bool = False) -> None:
+        self._minor = minor
+
+    def __call__(self) -> Sequence[float]:
+        """Return the ticks of the current view of the axis."""
+        if self.axis is None:
+            raise RuntimeError("DecadeLocator has no axis. Use tick_values with explicit bounds.")
+        low, high = self.axis.get_view_interval()
+        return self.tick_values(float(low), float(high))
+
+    def tick_values(self, vmin: float, vmax: float) -> Sequence[float]:
+        """Return the ticks from ``vmin`` to ``vmax``, positive bounds in any order."""
+        low, high = sorted((vmin, vmax))
+        fallback = LogLocator(subs="auto") if self._minor else LogLocator()
+        fallback.set_axis(self.axis)
+        if not (low > 0.0 and np.isfinite(high)):
+            return fallback.tick_values(vmin, vmax)
+        # A tolerance of 1e-9 decades keeps a decade on an axis end despite rounding.
+        first = ceil(float(np.log10(low)) - 1e-9)
+        last = int(np.floor(float(np.log10(high)) + 1e-9))
+        if last - first < 1:
+            return fallback.tick_values(vmin, vmax)
+        # Intervals that fit the axis, as ``MaxNLocator(nbins="auto")`` counts them.
+        bins = int(np.clip(self.axis.get_tick_space(), 1, 9)) if self.axis is not None else 9
+        steps = (factor * 10**power for power in range(400) for factor in DECADE_STEPS)
+        step = next(s for s in steps if len(range(-(-first // s) * s, last + 1, s)) <= bins + 1)
+        if not self._minor:
+            return [10.0**k for k in range(-(-first // step) * step, last + 1, step)]
+        if step > 1:
+            return []
+        return [j * 10.0**k for k in range(first - 1, last + 1) for j in range(2, 10)]
 
 
 class ExactDecimalFormatter(ScalarFormatter):

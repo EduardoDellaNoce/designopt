@@ -950,6 +950,66 @@ impl SvgPlot {
             ..self.clone()
         })
     }
+
+    /// Return a copy with an accessible name and description that state what the figure shows.
+    ///
+    /// A figure names itself from its title or its axis labels, which state the topic but not the
+    /// result. A caller that knows the result, such as the training counts of a classifier, writes
+    /// it here. A non-empty `title` replaces the text of the root `<title>`. A non-empty
+    /// `description` becomes a `<desc>` element after it, which the root references with
+    /// `aria-describedby`, so a screen reader reads it with the name. Both are plain text, one
+    /// line each; the method escapes them. The drawing and the counts stay the same.
+    ///
+    /// # Errors
+    ///
+    /// [`DesignOptError::InvalidInput`] when the text does not start with an `<svg` element
+    /// followed by its `<title>`, when the figure already has a description, or when `title` or
+    /// `description` holds a line break or a character that XML 1.0 forbids.
+    pub fn with_description(&self, title: &str, description: &str) -> Result<Self> {
+        for text in [title, description] {
+            if text.contains(['\n', '\r']) || text.chars().any(invalid_xml_character) {
+                return Err(invalid(
+                    "a figure title or description must be one line of valid XML text",
+                ));
+            }
+        }
+        let root_end = self
+            .svg
+            .find('>')
+            .filter(|_| self.svg.starts_with("<svg "))
+            .ok_or_else(|| invalid("the plot is not a generated SVG document"))?;
+        let root = &self.svg[..root_end];
+        if root.contains("aria-describedby") {
+            return Err(invalid("the figure already has a description"));
+        }
+        let rest = &self.svg[root_end + 1..];
+        let name_end = rest
+            .strip_prefix("<title>")
+            .and_then(|after| after.find("</title>"))
+            .ok_or_else(|| invalid("the figure root has no <title> element"))?;
+        let name = &rest["<title>".len()..][..name_end];
+        let after_title = &rest["<title>".len() + name_end + "</title>".len()..];
+        let name = if title.trim().is_empty() {
+            name.to_string()
+        } else {
+            escape(title.trim())
+        };
+        let (attribute, desc) = if description.trim().is_empty() {
+            ("", String::new())
+        } else {
+            (
+                " aria-describedby=\"figure-description\"",
+                format!(
+                    "<desc id=\"figure-description\">{}</desc>",
+                    escape(description.trim())
+                ),
+            )
+        };
+        Ok(Self {
+            svg: format!("{root}{attribute}><title>{name}</title>{desc}{after_title}"),
+            ..self.clone()
+        })
+    }
 }
 
 /// Persist a complete temporary file at `path`, and retry a rename that Windows refuses for a short time.

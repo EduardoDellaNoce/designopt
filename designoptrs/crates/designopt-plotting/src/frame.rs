@@ -93,8 +93,10 @@ pub(crate) enum Handle {
     /// A marker alone.
     Marker { color: [u8; 3], shape: Shape },
     /// The SVG of one plotted mark drawn around the point (0, 0), placed at the handle center,
-    /// so the key is the mark as the plot draws it: size, fill, and edge.
-    Mark(String),
+    /// so the key is the mark as the plot draws it: size, fill, and edge. `half_height` is the
+    /// extent of the mark above and below (0, 0) in pixels, stroke included; a mark taller than
+    /// the key limit ([`KEY_HALF_HEIGHT`]) is scaled down to it.
+    Mark { markup: String, half_height: f64 },
     /// A marker with a darker outline of its own color, whatever its lightness.
     OutlinedMarker { color: [u8; 3], shape: Shape },
     /// A translucent marker: a face of `color` at `opacity` with a 1-pixel `edge`, for a marker
@@ -1918,8 +1920,9 @@ pub(crate) struct Ticks {
 impl Ticks {
     /// Choose the ticks of `scale` for `count` bins inside `axis`, whose ends are scaled values.
     ///
-    /// `Linear` gives [`Ticks::new`]. `Log` gives the decades `10^k`, thinned to at most `count`
-    /// by the smallest stride of exponents that fits (at least two ticks), with minor ticks at
+    /// `Linear` gives [`Ticks::new`]. `Log` gives the decades `10^k`, thinned to at most
+    /// `count + 1` by the smallest stride of exponents of 1, 2, or 5 times a power of ten that
+    /// fits (at least two ticks), at exponents that are multiples of the stride, with minor ticks at
     /// `2, ..., 9 × 10^k` for stride one; with fewer than two decades, the values `1, 2, 5 × 10^k`;
     /// with fewer than two of those, the linear rule on the data range. `SymmetricLog` gives 0
     /// and `±10^k` for `10^k` at or above the threshold, thinned with one stride on both signs,
@@ -2109,7 +2112,10 @@ fn logarithmic_ticks(scale: AxisScale, axis: Axis, count: usize, integer: bool) 
     }
     let decade_count = decades.len() + usize::from(zero);
     if decade_count >= 2 {
-        // The smallest stride of exponents that keeps at most `count` ticks, and at least two.
+        // The smallest stride of exponents, 1, 2, or 5 times a power of ten, that keeps at most
+        // `count + 1` ticks (as the linear rule keeps at most `count + 1` for `count` bins), and
+        // at least two. Exponents at multiples of the stride give a round anchor: 10^0, 10^-2,
+        // 10^-4, never 10^1, 10^-2, 10^-5.
         let kept = |stride: i32| -> Vec<(f64, i32, bool)> {
             decades
                 .iter()
@@ -2119,8 +2125,9 @@ fn logarithmic_ticks(scale: AxisScale, axis: Axis, count: usize, integer: bool) 
         };
         let mut stride = 1;
         let mut chosen = decades.clone();
-        for candidate in 2..=(last - first + 1).max(1) {
-            if chosen.len() + usize::from(zero) <= count {
+        let strides = (0..9).flat_map(|power| [2, 5, 10].map(|factor| factor * 10i32.pow(power)));
+        for candidate in strides.take_while(|&s| s <= (last - first + 1).max(1)) {
+            if chosen.len() + usize::from(zero) <= count + 1 {
                 break;
             }
             let next = kept(candidate);
@@ -2576,6 +2583,12 @@ fn dash_attribute(pattern: &str) -> String {
 /// full-width size table (4.5 points across) at its legend size (10 points).
 pub(crate) const TABLE_KEY_RADIUS: f64 = 0.225;
 
+/// Largest extent of a marker key above and below its row middle, in legend sizes: half of a text
+/// line of 1.1 legend sizes. A key that copies a larger plotted marker is drawn at this size, so
+/// no key is taller than its text line or reaches into the next row. The radius of a marker shape
+/// is limited to this extent over 1.25, the largest extent of a shape of that radius (a diamond).
+pub(crate) const KEY_HALF_HEIGHT: f64 = 0.55;
+
 /// Return the text lines of a legend entry: its markup split at line breaks. An abbreviated label
 /// (its complete text in a `<title>` element) stays one line, so the element stays whole.
 fn entry_lines(entry: &LegendEntry) -> Vec<&str> {
@@ -2676,6 +2689,7 @@ fn draw_handle(
     let center = handle_center(x, size);
     let table_radius = TABLE_KEY_RADIUS * size;
     let (radius, alpha) = marker.unwrap_or((table_radius, 1.0));
+    let radius = radius.min(KEY_HALF_HEIGHT * size / 1.25);
     match handle {
         Handle::Line {
             color,
@@ -2745,10 +2759,19 @@ fn draw_handle(
         Handle::Marker { color, shape } => {
             marker_svg(svg, *shape, center, middle, radius, *color, alpha);
         }
-        Handle::Mark(markup) => {
+        Handle::Mark {
+            markup,
+            half_height,
+        } => {
+            let limit = KEY_HALF_HEIGHT * size;
+            let scale = if *half_height > limit {
+                format!(" scale({:.3})", limit / half_height)
+            } else {
+                String::new()
+            };
             write!(
                 svg,
-                "<g transform=\"translate({center:.2},{middle:.2})\">{markup}</g>"
+                "<g transform=\"translate({center:.2},{middle:.2}){scale}\">{markup}</g>"
             )
             .unwrap();
         }
@@ -2807,7 +2830,7 @@ fn draw_handle(
                 Shape::Circle,
                 center,
                 middle,
-                radius * scale,
+                (radius * scale).min(KEY_HALF_HEIGHT * size),
                 *color,
                 *width,
                 None,

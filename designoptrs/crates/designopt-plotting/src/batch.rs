@@ -2448,7 +2448,7 @@ fn cost_view(
     let mut front_names: Vec<&str> = front.iter().map(|&i| runs[i].name.as_str()).collect();
     front_names.sort_unstable();
     figure.notes.push(format!(
-        "non-dominated ({}): no other run has at least its measure at no more cost, one strictly better",
+        "non-dominated ({}): no other run has at least its measure at no more cost and is strictly better in one",
         front_names.join(", ")
     ));
     if pure_points == 1 && pure_front != front {
@@ -3278,6 +3278,8 @@ fn sensitivity_figure(
         outline: (MarkerShape, f64),
         /// Panel values and purities of the hidden runs.
         hidden: Vec<(f64, f64)>,
+        /// Whether the covering marker is the reference run, which the count then names.
+        reference: bool,
     }
     let edge = |paint: GlyphPaint| paint.edge.map_or(0.0, |(_, w)| 0.5 * w);
     // Inner radius of the reference diamond and of the joined circles; outer radius of the other
@@ -3306,6 +3308,7 @@ fn sensitivity_figure(
                     at: xy,
                     outline: shown_outline(p, is_reference),
                     hidden: Vec::new(),
+                    reference: is_reference,
                 })
             })
             .collect();
@@ -3329,12 +3332,17 @@ fn sensitivity_figure(
                     at: (x, y),
                     outline: (MarkerShape::Circle, CONTEXT_MARKER + edge(paint)),
                     hidden: Vec::new(),
+                    reference: false,
                 }),
             }
         }
         let mut counts = Vec::new();
         for Stack {
-            top, at, hidden, ..
+            top,
+            at,
+            hidden,
+            reference,
+            ..
         } in &stacks
         {
             let sx = at.0;
@@ -3346,6 +3354,13 @@ fn sensitivity_figure(
             // range, so "+n" never hides a different value (such as a purity below 1).
             let values: Vec<f64> = hidden.iter().map(|h| h.0).collect();
             let texts = hidden_value_texts(k, &values, top[k]);
+            // A count under the reference marker names it, so a visible marker beside the
+            // count does not read as its owner.
+            let count = if *reference {
+                format!("+{} hidden under {reference_name}", hidden.len())
+            } else {
+                format!("+{} hidden", hidden.len())
+            };
             let (top_text, hidden_texts) = texts.split_last().expect("covering text");
             let text = match (
                 hidden_texts.iter().min_by(|a, b| a.1.total_cmp(&b.1)),
@@ -3353,12 +3368,12 @@ fn sensitivity_figure(
             ) {
                 (Some(low), Some(high)) if hidden_texts.iter().any(|(t, _)| t != &top_text.0) => {
                     if low.0 == high.0 {
-                        format!("+{} hidden: {}", hidden.len(), low.0)
+                        format!("{count}: {}", low.0)
                     } else {
-                        format!("+{} hidden: {} to {}", hidden.len(), low.0, high.0)
+                        format!("{count}: {} to {}", low.0, high.0)
                     }
                 }
-                _ => format!("+{} hidden", hidden.len()),
+                _ => count,
             };
             // The fill encodes the purity in every panel: hidden runs of the other fill are
             // counted, so the covering marker does not stand for them.

@@ -12,10 +12,34 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   and a label such as "3 nodes" marks optimized nodes that lie at one point.
 - In 3D scenes, tick labels of two different axes keep half a text line more apart, so a corner
   label no longer stands directly under the label column of another axis.
+- The SSO purity view adds a caption note when consolidation iterations share points, such as
+  "consolidation: 20 iterations at 14 distinct points", because the markers of a shared point
+  draw as one.
+- The SSO item views (component measures, interval widths) draw an earlier item larger, around
+  a later item at about the same value, in place of its normal marker, for open and filled
+  markers. A run of close neighbors keeps the enlarged form, and a note explains it
+  ("enlarged marker: two components at about one value").
+- The SSO purity view draws each callout on an opaque white box, so a gridline does not show
+  between its glyphs.
+- The batch sensitivity view names the reference run in a count under its marker
+  ("+3 hidden under S001: 0.995 to 1.000").
+- The non-dominated note of the batch cost view reads "no other run has at least its measure at
+  no more cost and is strictly better in one".
+- An SSO caption note stays on one line only when it fits in 90 % of the figure width; a longer
+  note wraps into balanced lines.
 - Objective histories leave room for a feasibility ring at the lowest and highest value, so no
   ring is cut or touches an axis. Design-variable histories show at least three value ticks.
 - Design-variable histories draw a larger open marker of an earlier variable where a later
-  variable has the same value, so a shared start value keeps both markers visible.
+  variable has the same value, so a shared start value keeps both markers visible. The legend
+  names it "same value as the marker inside".
+- Logarithmic axes label decades at exponents that are multiples of 1, 2, or 5 times a power of
+  ten, and keep at most one tick more than their bin count, as linear axes do.
+- A marker key is at most one text line high (1.1 legend sizes), also when it copies a larger
+  plotted mark.
+- New `SvgPlot::with_description`: sets the accessible name and adds a `<desc>` that states the
+  result. The surrogate examples describe their results, and the solution-box projections name
+  the box and the fitted model.
+- The residual panel of the surrogate regression example has the y label "residual (N)".
 - Legend keys show the plotted mark: the training points of the model sections, the marks of the
   population progress pair panels, box and bounds outlines (their stroke width), the casing of a
   light line, and the filled square of the trim-grow-trim view.

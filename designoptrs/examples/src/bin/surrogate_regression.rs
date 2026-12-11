@@ -131,6 +131,32 @@ fn main() -> Result<()> {
             height,
             ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         };
+        // The accessible description states the result: the error, the bias, and the share of
+        // observations inside one predictive standard deviation.
+        let residuals: Vec<f64> = predicted
+            .iter()
+            .zip(&observed)
+            .map(|(p, o)| p - o)
+            .collect();
+        let bias = residuals.iter().sum::<f64>() / residuals.len() as f64;
+        let mut description = format!(
+            "The Gaussian process predicts {} validation forces with a root-mean-square error of {:.3e} N \
+             and a mean residual of {bias:.3e} N",
+            observed.len(),
+            gaussian_metrics.rmse[0]
+        );
+        if let Some(deviation) = &deviation {
+            let within = residuals
+                .iter()
+                .zip(deviation)
+                .filter(|(residual, deviation)| residual.abs() <= **deviation)
+                .count();
+            description.push_str(&format!(
+                "; {within} of {} residuals lie within one predictive standard deviation (68 % if calibrated and Gaussian)",
+                residuals.len()
+            ));
+        }
+        description.push('.');
         out.write_svg(
             "surrogate_validation.svg",
             &surrogate_validation_svg(
@@ -150,11 +176,12 @@ fn main() -> Result<()> {
                     },
                     &AxesOptions {
                         x_label: "observed force (N)".into(),
-                        y_label: "prediction minus observation (N)".into(),
+                        y_label: "residual (N)".into(),
                         ..AxesOptions::default()
                     },
                 ],
-            )?,
+            )?
+            .with_description("", &description)?,
         )?;
     }
     out.finish()

@@ -298,7 +298,26 @@ fn main() -> Result<()> {
                 ..Default::default()
             },
         )?;
-        out.write_svg("cross_validation_predictions.svg", &predictions)?;
+        // The accessible description states the pooled out-of-fold fit of each measure.
+        let pooled: Vec<String> = measure_names
+            .iter()
+            .enumerate()
+            .map(|(column, name)| {
+                format!(
+                    "{name} root-mean-square error {:.3}, R² {:.3}",
+                    overall.rmse[column], overall.r_squared[column]
+                )
+            })
+            .collect();
+        let description = format!(
+            "Held-out predictions of {NUMBER_SAMPLES} rows in {} folds against the observed values; pooled out-of-fold fit: {}.",
+            result.fold_metrics.len(),
+            pooled.join("; ")
+        );
+        out.write_svg(
+            "cross_validation_predictions.svg",
+            &predictions.with_description("", &description)?,
+        )?;
 
         // One panel per measure and design variable through the training means of the all-rows model.
         let training = model.training_data().ok_or_else(|| {
@@ -320,12 +339,35 @@ fn main() -> Result<()> {
             &mut predict,
             &SectionPlotOptions {
                 interpolation_points: INTERPOLATION_POINTS,
-                design_variable_names: Some(design_names),
-                measure_names: Some(measure_names),
+                design_variable_names: Some(design_names.clone()),
+                measure_names: Some(measure_names.clone()),
                 ..Default::default()
             },
         )?;
-        out.write_svg("model_sections.svg", &sections)?;
+        // The accessible description states the slope of each response along each design
+        // variable: the sections of a linear model are straight lines.
+        let slopes: Vec<String> = measure_names
+            .iter()
+            .enumerate()
+            .map(|(column, name)| {
+                let along: Vec<String> = design_names
+                    .iter()
+                    .enumerate()
+                    .map(|(row, variable)| {
+                        format!("{:.3} along {variable}", coefficients[[row + 1, column]])
+                    })
+                    .collect();
+                format!("{name} changes by {} per unit", along.join(", "))
+            })
+            .collect();
+        let description = format!(
+            "Straight sections of the linear model through the training mean: {}.",
+            slopes.join("; ")
+        );
+        out.write_svg(
+            "model_sections.svg",
+            &sections.with_description("", &description)?,
+        )?;
     }
 
     // About five standard errors for f2 and ten for f1: a larger error means wrong data or a wrong fit.
