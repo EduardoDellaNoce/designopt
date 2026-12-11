@@ -1108,10 +1108,12 @@ def _note_single_band(figure: Figure, axes: Sequence[Axes]) -> None:
         )
         # Each path is one filled band. A level line can cross the window with no band vertex
         # inside it, so the test counts the bands whose area meets the window.
-        bands = sum(
-            1
-            for path in contours.get_paths()
-            if len(path.vertices) and path.intersects_bbox(window, filled=True)
+        bands = len(
+            [
+                path
+                for path in contours.get_paths()
+                if np.asarray(path.vertices).size and path.intersects_bbox(window, filled=True)
+            ]
         )
         if bands >= 2:
             # A level boundary crosses the window, so two or more bands show.

@@ -3397,7 +3397,7 @@ def _same_values(axis: Axes, first: np.ndarray, second: np.ndarray, tolerance: f
     """
     equal = (first == second) | (np.isnan(first) & np.isnan(second))
     distance = np.abs(_value_positions(axis, first) - _value_positions(axis, second))
-    return equal | (np.nan_to_num(distance, nan=np.inf) <= tolerance)
+    return np.asarray(equal | (np.nan_to_num(distance, nan=np.inf) <= tolerance), dtype=bool)
 
 
 def _nest_coincident_markers(
@@ -3578,33 +3578,44 @@ MARKER_EDGE_GAP = 2.0
 """Smallest gap, in points, between a history marker and the top or bottom of its axes."""
 
 
-def _keep_markers_inside(axis: Axes) -> None:
-    """Widen an autoscaled y range until every marker ends :data:`MARKER_EDGE_GAP` inside it.
+def _keep_markers_inside(axis: Axes, *, design_space: bool = False) -> None:
+    """Widen an axis range until every marker ends :data:`MARKER_EDGE_GAP` inside it.
 
     Matplotlib pads the y range by a share of the data range, so a large marker at the lowest
     or highest value, such as a feasibility ring, can touch the axis line. The markers of lines
     and of scatter collections in data coordinates count, with their radius and half their edge
-    width. Call it when the layout is final, because the room is measured in pixels. An axes
-    with explicit y limits stays unchanged.
+    width. Call it when the layout is final, because the room is measured in pixels.
 
     Parameters
     ----------
     axis : Axes
-        Two-dimensional axes; another y scale than linear or logarithmic stays unchanged.
+        Two-dimensional axes; a range of another scale than linear or logarithmic stays
+        unchanged.
+    design_space : bool
+        False widens an autoscaled y range only; an axes with explicit y limits stays unchanged.
+        True widens both ranges of a design-space panel, whose explicit limits are the design
+        bounds with a display margin, so a start ring on a bound stays clear of the axis lines.
     """
     figure = axis.get_figure(root=True)
-    if figure is None or not axis.get_autoscaley_on():
+    if figure is None:
+        return
+    coordinates = (0, 1) if design_space else (1,)
+    if not design_space and not axis.get_autoscaley_on():
         return
     figure.draw_without_rendering()
-    height = axis.get_window_extent().height
-    if height <= 0.0:
-        return
-    # (y data values, radius in points) of each marker group.
+    extent = axis.get_window_extent()
+    # (x and y data values, radius in points) of each marker group.
     marks: list[tuple[np.ndarray, float]] = []
     for line in axis.get_lines():
         if line.get_visible() and line.get_marker() not in {"None", None, "", " "}:
             radius = 0.5 * float(line.get_markersize()) + 0.5 * float(line.get_markeredgewidth())
-            marks.append((np.asarray(line.get_ydata(), dtype=np.float64), radius))
+            xy = np.column_stack(
+                [
+                    np.asarray(line.get_xdata(), dtype=np.float64),
+                    np.asarray(line.get_ydata(), dtype=np.float64),
+                ]
+            )
+            marks.append((xy, radius))
     for collection in axis.collections:
         if not (
             isinstance(collection, PathCollection)
@@ -3617,32 +3628,37 @@ def _keep_markers_inside(axis: Axes) -> None:
             radius = 0.5 * float(np.sqrt(np.max(collection.get_sizes()))) + 0.5 * float(
                 np.max(collection.get_linewidth(), initial=0.0)
             )
-            marks.append((offsets[:, 1], radius))
-    if axis.get_yscale() not in {"linear", "log"}:
-        return
-    log = axis.get_yscale() == "log"
-
-    def scaled(values: np.ndarray) -> np.ndarray:
-        return np.log10(values) if log else values
-
-    # (scaled value, room as a share of the axes height) of every marker that the axis can show.
-    points: list[tuple[float, float]] = []
-    for values, radius in marks:
-        shown = values[np.isfinite(values) & ((values > 0.0) if log else True)]
-        share = (radius + MARKER_EDGE_GAP) * figure.dpi / 72.0 / height
-        points.extend((float(value), share) for value in scaled(shown))
-    if not points:
-        return
-    low, high = (float(value) for value in scaled(np.asarray(axis.get_ylim())))
-    new_low, new_high = low, high
-    # The room grows with the span, so a few passes settle the limits.
-    for _ in range(5):
-        span = new_high - new_low
-        new_low = min(new_low, *(value - share * span for value, share in points))
-        new_high = max(new_high, *(value + share * span for value, share in points))
-    if (new_low, new_high) != (low, high):
-        limits = np.asarray([new_low, new_high])
-        axis.set_ylim(*(10.0**limits if log else limits))
+            marks.append((offsets.reshape(-1, 2), radius))
+    for coordinate in coordinates:
+        scale = axis.get_yscale() if coordinate else axis.get_xscale()
+        pixels = extent.height if coordinate else extent.width
+        if scale not in {"linear", "log"} or pixels <= 0.0:
+            continue
+        log = scale == "log"
+        # (scaled value, room as a share of the axis length) of every marker the axis can show.
+        points: list[tuple[float, float]] = []
+        for xy, radius in marks:
+            values = xy[:, coordinate]
+            shown = values[np.isfinite(values) & ((values > 0.0) if log else True)]
+            share = (radius + MARKER_EDGE_GAP) * figure.dpi / 72.0 / pixels
+            points.extend((float(value), share) for value in (np.log10(shown) if log else shown))
+        if not points:
+            continue
+        limits = np.asarray(axis.get_ylim() if coordinate else axis.get_xlim())
+        low, high = (float(value) for value in (np.log10(limits) if log else limits))
+        new_low, new_high = low, high
+        # The room grows with the span, so a few passes settle the limits.
+        for _ in range(5):
+            span = new_high - new_low
+            new_low = min(new_low, *(value - share * span for value, share in points))
+            new_high = max(new_high, *(value + share * span for value, share in points))
+        if (new_low, new_high) != (low, high):
+            widened = np.asarray([new_low, new_high])
+            widened = 10.0**widened if log else widened
+            if coordinate:
+                axis.set_ylim(*widened)
+            else:
+                axis.set_xlim(*widened)
 
 
 def _plot_objective_history(

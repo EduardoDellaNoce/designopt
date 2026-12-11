@@ -724,10 +724,10 @@ mod tests {
     /// A level segment that crosses the window with both ends outside it meets the window.
     #[test]
     fn crossing_segment_meets_the_window() {
-        let window = ((0.45, 0.55), (0.6, 0.9));
-        assert!(segment_meets_window([[0.5, 0.5], [0.5, 1.0]], window.0, window.1));
-        assert!(segment_meets_window([[0.0, 0.0], [1.0, 1.5]], window.0, window.1));
-        assert!(!segment_meets_window([[0.0, 0.0], [1.0, 0.5]], window.0, window.1));
-        assert!(!segment_meets_window([[0.6, 0.0], [0.6, 1.0]], window.0, window.1));
+        let (x, y) = ((0.45, 0.55), (0.6, 0.9));
+        assert!(segment_meets_window([[0.5, 0.5], [0.5, 1.0]], x, y));
+        assert!(segment_meets_window([[0.0, 0.0], [1.0, 1.5]], x, y));
+        assert!(!segment_meets_window([[0.0, 0.0], [1.0, 0.5]], x, y));
+        assert!(!segment_meets_window([[0.6, 0.0], [0.6, 1.0]], x, y));
     }
 }

@@ -427,6 +427,8 @@ def plot_results(
     _finish_owned_figure(figure)
     for axis in axes[:2]:
         _keep_markers_inside(axis)
+    if panel_count == 3:
+        _keep_markers_inside(axes[2], design_space=True)
     _center_legends(axes)
     return PlotResult(figure=figure, axes=axes)
 
@@ -1205,9 +1207,12 @@ def plot_point_optimization_results(
             ],
         )
     _finish_owned_figure(figure)
-    # Every history panel keeps its markers, nested rings, and feasibility rings off the axes.
+    # Every history panel keeps its markers, nested rings, and feasibility rings off the axes;
+    # the contour panel keeps its start ring and final diamond off both axis lines.
     for axis, (panel, _) in zip(axes_list, panels, strict=True):
-        if panel not in {"pairwise", "contour", "surface"}:
+        if panel == "contour":
+            _keep_markers_inside(axis, design_space=True)
+        elif panel not in {"pairwise", "surface"}:
             _keep_markers_inside(axis)
     _center_legends([axis for axis in axes_list if axis not in row_legend_axes])
     return _finalize_plot(

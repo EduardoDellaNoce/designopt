@@ -2108,6 +2108,9 @@ const START_RING: (f64, f64) = (5.5, 1.5);
 /// Radius-equivalent of the final diamond of a design path and its stroke width, in pixels.
 const FINAL_DIAMOND: (f64, f64) = (5.0, 1.6);
 
+/// Gap in pixels between the largest mark at a panel edge and the axis line.
+const MARK_GAP: f64 = 3.0;
+
 /// Return the room in pixels between an end value of a history panel and its data-area edge:
 /// the largest mark of the panel (a history marker, an open marker around an equal marker, or a
 /// feasibility ring when `verdicts` holds), stroke included, and a gap of 3 pixels, so no mark
@@ -2127,7 +2130,7 @@ fn history_mark_room(panel: &HistoryPanel<'_>, dense: bool, verdicts: bool) -> f
     if verdicts {
         reach = reach.max(FEASIBLE_RING + FEASIBLE_RING_WIDTH / 2.0);
     }
-    if reach > 0.0 { reach + 3.0 } else { 0.0 }
+    if reach > 0.0 { reach + MARK_GAP } else { 0.0 }
 }
 
 /// Return the radius in pixels of the open marker of curve `earlier` around the equal marker of
@@ -2506,7 +2509,7 @@ fn draw_contour_panel(
         note: notes.join("; "),
         ..Decor::default()
     };
-    let panel_axes = AxesOptions {
+    let mut panel_axes = AxesOptions {
         x_label: plan.names[0].clone(),
         y_label: plan.names[1].clone(),
         x_limits: x_axis,
@@ -2514,6 +2517,32 @@ fn draw_contour_panel(
         ..AxesOptions::default()
     };
     let mut canvas = Canvas::new(figure, &panel_axes, x, y, &decor)?;
+    // The display margin of the bounds keeps the start ring and the final diamond of a design
+    // on a bound clear of the axis lines, by the gap of the history panels. A margin of `f`
+    // times the span on each side gives `f / (1 + 2 f)` of the data length, so `room` pixels
+    // need `f = room / (length - 2 room)`.
+    if style.use_design_space_as_axis_limits {
+        let room = (START_RING.0 + START_RING.1 / 2.0)
+            .max(FINAL_DIAMOND.0 * Shape::Diamond.reach() + FINAL_DIAMOND.1 / 2.0)
+            + MARK_GAP;
+        let widen = |(low, high): (f64, f64), length: f64| {
+            let fraction = room / (length - 2.0 * room);
+            (fraction.is_finite() && fraction > DESIGN_MARGIN).then(|| {
+                let span = high - low;
+                (low - fraction * span, high + fraction * span)
+            })
+        };
+        let wider = [
+            widen(plan.display_limits[0], canvas.width).or(panel_axes.x_limits),
+            widen(plan.display_limits[1], canvas.height).or(panel_axes.y_limits),
+        ];
+        if wider != [panel_axes.x_limits, panel_axes.y_limits] {
+            [panel_axes.x_limits, panel_axes.y_limits] = wider;
+            let x = Axis::from_values(std::iter::empty(), panel_axes.x_limits);
+            let y = Axis::from_values(std::iter::empty(), panel_axes.y_limits);
+            canvas = Canvas::new(figure, &panel_axes, x, y, &decor)?;
+        }
+    }
     // The field: one path per band, each cell in the band of its corner mean.
     if let Some((values, edges, resolved)) = &field {
         let bands = edges.len() - 1;

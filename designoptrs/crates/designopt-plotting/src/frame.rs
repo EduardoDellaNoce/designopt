@@ -2549,7 +2549,10 @@ fn legend_grid_or_rows(
     let items: Vec<(usize, f64)> = if groups {
         column_groups(&items, count, filler).concat()
     } else {
-        items.into_iter().filter(|&(index, _)| !filler(index)).collect()
+        items
+            .into_iter()
+            .filter(|&(index, _)| !filler(index))
+            .collect()
     };
     LegendGrid::new(&items, available, LEGEND_COLUMN_GAP * size)
 }
