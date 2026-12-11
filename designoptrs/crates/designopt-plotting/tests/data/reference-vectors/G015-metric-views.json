@@ -87,7 +87,7 @@
      "panel": 0
     },
     {
-     "label": "not attributed\nto a stage",
+     "label": "time not attributed\nto a stage",
      "total": 0.10000000000000002,
      "text": "100 ms (20.0 %)",
      "panel": 0
@@ -136,7 +136,7 @@
      "12.5 ms (2.50 %)",
      "count labels",
      "100 ms (20.0 %)",
-     "not attributed to a stage",
+     "time not attributed",
      "12.5 ms (2.50 %)",
      "3 minor stages",
      "run time 500 ms over 5 iterations",
@@ -241,7 +241,7 @@
      "panel": 0
     },
     {
-     "label": "not attributed\nto a stage",
+     "label": "time not attributed\nto a stage",
      "total": 0.09949999999999994,
      "text": "99.5 ms (19.9 %)",
      "panel": 0
@@ -310,7 +310,7 @@
      "10.5 ms (2.10 %)",
      "shape",
      "99.5 ms (19.9 %)",
-     "not attributed to a stage",
+     "time not attributed",
      "13.5 ms (2.70 %)",
      "6 minor stages",
      "run time 500 ms over 5 iterations",

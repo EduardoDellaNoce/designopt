@@ -404,6 +404,10 @@ fn main() -> Result<()> {
             &[],
             &FigureOptions {
                 title: format!("{}: box requirement space", rule.as_str()),
+                // The square shape, 35 pixels (0.35 inch) taller for the three lines of the
+                // note, so the plot keeps about two thirds of the width (as in DesignOptPy).
+                height: FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full).height
+                    + 35,
                 ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
             },
             &AxesOptions {

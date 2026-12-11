@@ -63,6 +63,7 @@ from designoptpy.core.io.outputs import staged_output_files
 from designoptpy.core.plotting.style import (
     FONT_SIZE,
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     RASTER_DPI,
     RASTER_MAX_SIDE,
     figure_style,
@@ -288,8 +289,9 @@ def set_omission_note(
 
     The note (:func:`omission_note`) is the figure footer label (``Figure.supxlabel``):
     centered, dark grey (:data:`~designoptpy.core.plotting.style.NEUTRAL_COLOR`), at the legend
-    size, and wrapped to the figure width. The constrained layout reserves its room. A second
-    call replaces the text of the same label, so an animation updates one note per frame.
+    size and the note line spacing (:data:`~designoptpy.core.plotting.style.NOTE_LINE_SPACING`),
+    and wrapped to the figure width. The constrained layout reserves its room. A second call
+    replaces the text of the same label, so an animation updates one note per frame.
 
     Parameters
     ----------
@@ -310,7 +312,11 @@ def set_omission_note(
         The footer label, or None when there is no footer, no omission, and no reserved line.
     """
     label = figure.supxlabel(
-        footer or " ", fontsize=text_size("legend"), color=NEUTRAL_COLOR, ha="center"
+        footer or " ",
+        fontsize=text_size("legend"),
+        color=NEUTRAL_COLOR,
+        ha="center",
+        linespacing=NOTE_LINE_SPACING,
     )
     # A margin of 16 points keeps the widest line off the figure edges.
     width = figure.bbox.width - 16.0 * figure.dpi / 72.0
