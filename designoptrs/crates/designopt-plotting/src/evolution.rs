@@ -281,10 +281,12 @@ pub struct EvolutionLegend {
     pub states: Option<Vec<RegionState>>,
     /// Classes to name; `None` names the classes drawn in this panel. Default: `None`.
     pub classes: Option<Vec<EvolutionSampleClass>>,
-    /// One key under this label for every drawn region, in place of the state keys, such as
-    /// "candidate region" for a figure whose panel titles name the region stage. The key takes the
-    /// style of the first drawn region of two coordinates. `None` names the states. Default: `None`.
-    pub region_label: Option<String>,
+    /// Keys of the region layers, in place of the state keys: entry `i` names the region at
+    /// index `i` of the panels, such as "candidate region" for a figure whose panel titles name
+    /// the region stage, and "previous stage" for an outline of the region before the stage. Each
+    /// key takes the style of the first panel of two coordinates that draws a region at that
+    /// index. Empty names the states. Default: empty.
+    pub region_labels: Vec<String>,
     /// Labels that replace the default label of a class, such as a stage figure whose region is
     /// not a trimmed region. A class without an entry keys with [`EvolutionSampleClass::label`].
     /// Default: none.
@@ -749,22 +751,25 @@ fn legend_keys(
         }
     }
     // The rows of one coordinate name the region states, so its legend lists no region key.
-    let region_label = legend.region_label.as_ref().filter(|_| two);
-    if let Some(label) = region_label
-        && let Some(region) = panels.iter().find_map(|panel| panel.regions.first())
-    {
-        keys.push(Key::Patch {
-            text: label.clone(),
-            fill: Fill {
-                color: (region.style.fill_alpha > 0.0).then_some(region.style.fill),
-                opacity: region.style.fill_alpha.max(0.0),
-                hatch: None,
-                hatch_color: region.style.edge,
-                edge: Some(edge_stroke(&region.style)),
-            },
-        });
+    let layer_keys = two && !legend.region_labels.is_empty();
+    if layer_keys {
+        for (index, label) in legend.region_labels.iter().enumerate() {
+            let Some(region) = panels.iter().find_map(|panel| panel.regions.get(index)) else {
+                continue;
+            };
+            keys.push(Key::Patch {
+                text: label.clone(),
+                fill: Fill {
+                    color: (region.style.fill_alpha > 0.0).then_some(region.style.fill),
+                    opacity: region.style.fill_alpha.max(0.0),
+                    hatch: None,
+                    hatch_color: region.style.edge,
+                    edge: Some(edge_stroke(&region.style)),
+                },
+            });
+        }
     }
-    if two && region_label.is_none() {
+    if two && !layer_keys {
         for (text, style) in region_keys(panels, legend, two) {
             keys.push(Key::Patch {
                 text,
@@ -779,7 +784,7 @@ fn legend_keys(
         }
     }
     // A single region key shares its row with the sample classes.
-    if two && region_label.is_none() {
+    if two && !layer_keys {
         keys.push(Key::Break);
     }
     // A key glyph has the size of the markers of the first panel.

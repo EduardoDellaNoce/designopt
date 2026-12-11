@@ -845,9 +845,12 @@ _CLASS_ORDER = (
 )
 """Legend labels of the sample classes of a stage panel, in legend order."""
 
-type _Stage = tuple[FloatArray, BoolArray, CandidateRegion | None, str, BoolArray | None]
-"""One stage panel: samples, their labels, the region (None for samples only), a title, and
-which samples the regions of the other components hold (None when no other component exists)."""
+type _Stage = tuple[
+    FloatArray, BoolArray, CandidateRegion | None, str, BoolArray | None, CandidateRegion | None
+]
+"""One stage panel: samples, their labels, the region (None for samples only), a title,
+which samples the regions of the other components hold (None when no other component exists),
+and the region of the stage before (None for no outline)."""
 
 
 def _draw_stage(
@@ -860,6 +863,7 @@ def _draw_stage(
     limits: tuple[float, float],
     title: str,
     held_by_others: BoolArray | None = None,
+    previous: CandidateRegion | None = None,
 ) -> None:
     """Draw one stage: a region with its labeled samples, or the samples alone.
 
@@ -882,6 +886,9 @@ def _draw_stage(
     held_by_others : BoolArray or None, default=None
         Labels of shape ``(n,)``: true when the regions of every other component hold the
         sample. None when the drawn region is the only component.
+    previous : CandidateRegion or None, default=None
+        Region of the stage before, drawn as a dashed outline without fill, so that a small
+        change such as a growth step shows inside one panel. None draws no outline.
 
     Notes
     -----
@@ -893,11 +900,36 @@ def _draw_stage(
     every component region holds it, as in the component evolution figures. The samples lie
     above the outline. An empty class draws nothing and gets no legend entry.
     """
-    from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, darker_color
+    from matplotlib.colors import to_hex
+    from matplotlib.contour import QuadContourSet
+    from matplotlib.patches import PathPatch
+
+    from designoptpy.core.plotting.style import (
+        BAD_COLOR,
+        GOOD_COLOR,
+        ITEM_COLORS,
+        darker_color,
+    )
     from designoptpy.sso.plotting import plot_region
 
     if region is not None:
         plot_region(axes, region, step_size=_STAGE_STEP)
+    if previous is not None:
+        # The boundary of the fill that plot_region draws on the same grid, as a dashed line.
+        fill = plot_region(axes, previous, step_size=_STAGE_STEP, colors=ITEM_COLORS[0], alpha=0.0)
+        if isinstance(fill, QuadContourSet):
+            for path in fill.get_paths():
+                axes.add_patch(
+                    PathPatch(
+                        path,
+                        facecolor="none",
+                        edgecolor=to_hex(darker_color(ITEM_COLORS[0])),
+                        linestyle="--",
+                        linewidth=0.8,
+                        zorder=2,
+                    )
+                )
+            fill.remove()
     shown = samples[:, list(coordinates)]
     bad = ~labels
     excluded = np.zeros_like(labels)
@@ -1024,7 +1056,7 @@ def _stage_figure(
                 )
             }
             for row_axes, stages in zip(panels, rows, strict=True):
-                for axes, (samples, labels, region, title, held) in zip(
+                for axes, (samples, labels, region, title, held, previous) in zip(
                     row_axes, stages, strict=True
                 ):
                     _draw_stage(
@@ -1036,6 +1068,7 @@ def _stage_figure(
                         limits=limits,
                         title=title,
                         held_by_others=held,
+                        previous=previous,
                     )
                     axes.label_outer()
                     for handle, label in zip(*axes.get_legend_handles_labels(), strict=True):
@@ -1043,9 +1076,15 @@ def _stage_figure(
             # The sample classes follow the drawing order of _draw_stage, whichever panel
             # shows a class first.
             order = [key for key in _CLASS_ORDER if key in handles]
-            handles = {"candidate region": handles["candidate region"]} | {
-                key: handles[key] for key in order
-            }
+            regions = {"candidate region": handles["candidate region"]}
+            if any(stage[5] is not None for row in rows for stage in row):
+                regions["previous stage"] = Patch(
+                    facecolor="none",
+                    edgecolor=to_hex(darker_color(ITEM_COLORS[0])),
+                    linestyle="--",
+                    linewidth=0.8,
+                )
+            handles = regions | {key: handles[key] for key in order}
             figure.legend(
                 list(handles.values()),
                 list(handles),
@@ -1124,12 +1163,20 @@ def draw_growth(lessons: Sequence[GrowthLesson]) -> Figure:
         raise ValueError("lessons must hold at least one lesson")
     rows = [
         (
-            (item.samples, item.labels, None, f"{item.candidate_method}: labeled samples", None),
+            (
+                item.samples,
+                item.labels,
+                None,
+                f"{item.candidate_method}: labeled samples",
+                None,
+                None,
+            ),
             (
                 item.samples,
                 item.labels,
                 item.candidate,
                 f"{item.candidate_method}: fitted region",
+                None,
                 None,
             ),
             (
@@ -1137,6 +1184,7 @@ def draw_growth(lessons: Sequence[GrowthLesson]) -> Figure:
                 item.labels,
                 item.grown_candidate,
                 f"{item.candidate_method}: grown by {item.growth_rate:g}",
+                None,
                 None,
             ),
         )
@@ -1206,12 +1254,13 @@ def draw_update(lessons: Sequence[UpdateLesson]) -> Figure:
         raise ValueError("lessons must hold at least one lesson")
     rows = [
         (
-            (item.samples, item.labels, None, f"{item.candidate_method}: first batch", None),
+            (item.samples, item.labels, None, f"{item.candidate_method}: first batch", None, None),
             (
                 item.samples,
                 item.labels,
                 item.candidate,
                 f"{item.candidate_method}: fitted to the first batch",
+                None,
                 None,
             ),
             (
@@ -1219,6 +1268,7 @@ def draw_update(lessons: Sequence[UpdateLesson]) -> Figure:
                 item.new_labels,
                 item.updated_candidate,
                 f"{item.candidate_method}: updated with the second batch",
+                None,
                 None,
             ),
         )
@@ -1264,31 +1314,41 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
     width = float(bounds.upper[0] - bounds.lower[0])
     first, second = (int(index) for index in lesson.layout.indices[0])
     other = [int(index) for index in lesson.layout.indices[1]]
+    # Each later panel draws the outline of the stage before, so the growth step of 1 % of the
+    # width shows.
     stages = (
-        (lesson.samples, lesson.labels, lesson.candidates, "component 1: trimmed with batch 1"),
+        (
+            lesson.samples,
+            lesson.labels,
+            lesson.candidates,
+            "component 1: trimmed with batch 1",
+            None,
+        ),
         (
             lesson.samples,
             lesson.labels,
             lesson.grown_candidates,
             f"component 1: grown by {lesson.growth_rate * width:g}, batch 1",
+            lesson.candidates[0],
         ),
         (
             lesson.new_samples,
             lesson.new_labels,
             lesson.trimmed_candidates,
             "component 1: trimmed with batch 2",
+            lesson.grown_candidates[0],
         ),
     )
     # Component 2 holds a sample when its region of the same stage classifies it as inside.
     rows = [
         tuple(
-            (samples, labels, regions[0], title, _inside(regions[1], samples[:, other]))
-            for samples, labels, regions, title in stages
+            (samples, labels, regions[0], title, _inside(regions[1], samples[:, other]), previous)
+            for samples, labels, regions, title, previous in stages
         )
     ]
     # Not acceptable samples inside the drawn component-1 region, split by component 2.
     excluded, held = [], []
-    for samples, labels, region, _, held_by_others in rows[0]:
+    for samples, labels, region, _, held_by_others, _ in rows[0]:
         inside = ~labels & _inside(region, samples[:, [first, second]])
         excluded.append(int(np.count_nonzero(inside & ~held_by_others)))
         held.append(int(np.count_nonzero(inside & held_by_others)))

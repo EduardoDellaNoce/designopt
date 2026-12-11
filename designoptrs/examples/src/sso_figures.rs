@@ -1414,7 +1414,7 @@ pub fn component_evolution(
                         title: title_rule.clone(),
                         states: None,
                         classes: None,
-                        region_label: None,
+                        region_labels: Vec::new(),
                         class_labels: Vec::new(),
                         notes: Vec::new(),
                     };
@@ -1500,7 +1500,7 @@ pub fn component_evolution(
                     title: series_title.clone(),
                     states: Some(states.clone()),
                     classes: Some(classes.clone()),
-                    region_label: None,
+                    region_labels: Vec::new(),
                     class_labels: Vec::new(),
                     notes: Vec::new(),
                 };
