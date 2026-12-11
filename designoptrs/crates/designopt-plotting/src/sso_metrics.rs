@@ -2855,7 +2855,9 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
     // Consolidation iterations often repeat a point, whose markers draw as one: the caption counts
     // them, so a reader sees how long the run stayed, as in DesignOptPy.
     let settled: Vec<[f64; 2]> = (0..run.n)
-        .filter(|&k| run.history.phase.get(k) == Some(&SsoPhase::Consolidation) && !off.contains(&k))
+        .filter(|&k| {
+            run.history.phase.get(k) == Some(&SsoPhase::Consolidation) && !off.contains(&k)
+        })
         .map(|k| [run.purity[k], values[k]])
         .filter(|p| p.iter().all(|v| v.is_finite()))
         .collect();
