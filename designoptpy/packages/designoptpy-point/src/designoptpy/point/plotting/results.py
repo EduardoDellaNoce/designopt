@@ -68,7 +68,7 @@ from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.text import Annotation, Text
 from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
-from matplotlib.transforms import ScaledTranslation, blended_transform_factory
+from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
 
@@ -1081,11 +1081,21 @@ def plot_point_optimization_results(
                 # stubs are about 1 point long, so a label otherwise stands far from its tick.
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
                     coordinate_axis._axinfo["tick"].update(inward_factor=0.0, outward_factor=0.3)
+                    # Axis lines end at the box corners.
+                    coordinate_axis.line.set_solid_capstyle("butt")
                 axis.tick_params(pad=-3.0)
-                # The vertical-axis labels stand left of their stubs and level with them.
-                label_color = str(plt.rcParams["ytick.color"])
+                # The vertical axis, its stubs, and its labels lie above the wire box.
+                tick_color = str(plt.rcParams["ytick.color"])
+                axis.tick_params(axis="z", color=(0.0, 0.0, 0.0, 0.0))
                 axis.tick_params(axis="z", labelcolor=(0.0, 0.0, 0.0, 0.0))
-                axis.add_artist(_StubAlignedZLabels(axis, gap=3.0, color=label_color))
+                axis.add_artist(
+                    _VerticalAxisOverlay(
+                        axis,
+                        gap=3.0,
+                        length=float(plt.rcParams["xtick.major.size"]),
+                        color=tick_color,
+                    )
+                )
                 _secondary_heading(
                     axis.set_title(
                         f"orthographic view, azimuth ${SURFACE_VIEW[0]:g}^\\circ$, "
@@ -1340,53 +1350,77 @@ def _shaded_surface_colors(
     return colors
 
 
-class _StubAlignedZLabels(Artist):
-    """Vertical-axis tick labels of a 3D panel, right-aligned at a fixed gap from their stubs.
+class _VerticalAxisOverlay(Artist):
+    """Vertical axis of a 3D panel: line, tick stubs, and tick labels above the wire box.
 
-    Matplotlib moves a 3D tick label away from the box center along both other axes, so a
-    vertical-axis label lands below its tick and can cross the axis line. This artist draws each
-    label instead, right-aligned ``gap`` points left of the outer end of its stub and centered on
-    it. It reads the stubs after the axis has drawn them, so it follows the layout and the view.
-    The axis keeps its own labels, in a transparent color, so the layout reserves their room.
+    Matplotlib draws the axes of a 3D panel before its artists, so the gray wire box covers the
+    vertical axis line and only its projecting line caps show, as black marks beyond the box
+    corners. Matplotlib also points a vertical-axis stub along a horizontal data axis, so at the
+    surface view it is short and points into the box. This artist draws after the box: the axis
+    line again, a horizontal stub of the 2D tick length on the label side (left, the side of the
+    vertical axis at the surface view), and each label right-aligned ``gap`` points left of its
+    stub. It reads the line and the tick positions after the axis has drawn them, so it follows
+    the layout. The axis keeps its own stubs and labels in a transparent color, so the layout
+    reserves their room.
 
     Parameters
     ----------
     axis : Axes3D
-        Panel whose vertical-axis tick labels are drawn.
+        Panel whose vertical axis is drawn.
     gap : float
         Gap between the stub end and the right edge of a label, in points.
+    length : float
+        Stub length in points, the 2D major tick length of the style.
     color : str
-        Label color, the tick-label color of the style.
+        Stub and label color, the tick color of the style.
     """
 
-    def __init__(self, axis: Axes3D, gap: float, color: str) -> None:
+    def __init__(self, axis: Axes3D, gap: float, length: float, color: str) -> None:
         super().__init__()
         self._axis = axis
         self._gap = gap
+        self._length = length
         self._color = color
         self.set_in_layout(False)
+        # Above the wire box and the surface, as a 2D axis line.
+        self.set_zorder(10.0)
 
     def draw(self, renderer: RendererBase) -> None:
-        """Draw one label per tick inside the vertical limits, at the stub of that tick."""
-        low, high = sorted(self._axis.get_zlim())
+        """Draw the axis line, then one stub and one label per tick inside the vertical limits."""
         figure = self._axis.get_figure(root=True)
         assert figure is not None
-        shift = ScaledTranslation(-self._gap / 72.0, 0.0, figure.dpi_scale_trans)
-        for tick in self._axis.zaxis.get_major_ticks():
+        zaxis = self._axis.zaxis
+        zaxis.line.draw(renderer)
+        low, high = sorted(self._axis.get_zlim())
+        stub = self._length * figure.dpi / 72.0
+        gap = self._gap * figure.dpi / 72.0
+        width = zaxis.line.get_linewidth()
+        for tick in zaxis.get_major_ticks():
             text = tick.label1.get_text()
             if not text or not low <= tick.get_loc() <= high:
                 continue
-            # The first point of the stub is its outer end (Axis3D._draw_ticks).
+            # The second point of a Matplotlib stub lies on the axis line (no inward part).
             xs, ys = tick.tick1line.get_data()
+            x, y = tick.tick1line.get_transform().transform(
+                (float(np.asarray(xs)[1]), float(np.asarray(ys)[1]))
+            )
+            line = Line2D(
+                [x - stub, x],
+                [y, y],
+                color=self._color,
+                linewidth=width,
+                solid_capstyle="butt",
+            )
+            line.set_figure(figure)
+            line.draw(renderer)
             label = Text(
-                float(np.asarray(xs)[0]),
-                float(np.asarray(ys)[0]),
+                x - stub - gap,
+                y,
                 text,
                 horizontalalignment="right",
                 verticalalignment="center_baseline",
                 fontproperties=tick.label1.get_fontproperties(),
                 color=self._color,
-                transform=tick.tick1line.get_transform() + shift,
             )
             label.set_figure(figure)
             label.draw(renderer)
