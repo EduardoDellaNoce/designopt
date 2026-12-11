@@ -134,6 +134,7 @@ from designoptpy.core.plotting.style import (
     BAD_COLOR,
     MARKER_SIZE,
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     PHASE_COLOR,
     SHAPE_RATIOS,
     darker_color,
@@ -573,6 +574,7 @@ def _fit_height_to_content(figure: Figure, *, lower_shape: bool = True) -> None:
             va="bottom",
             fontsize=footer.get_fontsize(),
             color=footer.get_color(),
+            linespacing=footer.get_linespacing(),
         )
     left, _, rect_width, _ = engine.get()["rect"]
     engine.set(rect=(left, bottom / pixels, rect_width, (top - bottom) / pixels))
@@ -1501,6 +1503,7 @@ def plot_surrogate_sections(
                     + thin,
                     fontsize=text_size("note"),
                     color=NEUTRAL_COLOR,
+                    linespacing=NOTE_LINE_SPACING,
                 )
             _figure_legend(figure, handles, opaque_scatter_keys=False)
             figure.align_ylabels()
@@ -2900,6 +2903,7 @@ def _observation_figure(
             "no model snapshot: no predicted boundary",
             fontsize=text_size("note"),
             color=NEUTRAL_COLOR,
+            linespacing=NOTE_LINE_SPACING,
         )
     points, _, chosen = _draw_designs(
         axis, observed, np.zeros(observed.shape[0], dtype=bool), selected, *design_styles
@@ -3042,7 +3046,9 @@ def _slice_figure(
     )
     grid = figure.add_gridspec(rows, columns)
     # The projection caveat lies under the panels, in its own layout row.
-    figure.supxlabel(footer, fontsize=text_size("note"), color=NEUTRAL_COLOR)
+    figure.supxlabel(
+        footer, fontsize=text_size("note"), color=NEUTRAL_COLOR, linespacing=NOTE_LINE_SPACING
+    )
     # Wider gaps keep the end tick labels of neighbouring panels apart.
     engine = figure.get_layout_engine()
     if isinstance(engine, ConstrainedLayoutEngine):
@@ -3333,7 +3339,9 @@ def _draw_volume_view(
         artist.set_clip_on(False)
         artist.set_in_layout(False)
     # The legend shows the dimmed marks (a key, see _depth_key); the note explains the cuts.
-    figure.supxlabel(note, fontsize=text_size("note"), color=NEUTRAL_COLOR)
+    figure.supxlabel(
+        note, fontsize=text_size("note"), color=NEUTRAL_COLOR, linespacing=NOTE_LINE_SPACING
+    )
     return legend_artists, unreached
 
 
