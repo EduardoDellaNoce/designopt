@@ -1745,6 +1745,13 @@ def plot_point_line_search_progress(
             low, high = np.log10(float(finite.min())), np.log10(float(finite.max()))
             margin = 0.05 * (high - low)
             axis.set_ylim(10.0 ** min(np.floor(low), low - margin), 10.0 ** (high + margin))
+        else:
+            # The accepted-trial ring usually sits at the lowest objective. An 8 % margin below
+            # (5 % above) keeps the whole ring off the axis line, as in DesignOptRs.
+            finite = all_objectives[np.isfinite(all_objectives)]
+            if finite.size:
+                low, high = _finite_limits(float(finite.min()), float(finite.max()))
+                axis.set_ylim(low - 0.08 * (high - low), high + 0.05 * (high - low))
         _set_grid(axis, True)
         title = f"iteration {step.iteration}: {len(trace)} trials{scale_note}"
         # The reference line and the selected trial follow the curve, so the three longest
