@@ -6,9 +6,13 @@
 //! viewer closed, or `--no-save` to write no file. `--diagnostics` also prints one line per retained
 //! iteration record. `--help` lists the options.
 //!
-//! Problem: minimize the squared distance `(x1 - 1)^2 + (x2 + 2)^2` in `[-5, 5]^2` from `[4, 3]`, with an
-//! analytic gradient and at most 40 iterations. The minimum is `[1, -2]` with the objective 0. Projection
-//! keeps every trial design inside the box.
+//! Problem: minimize the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2` in `[-5, 5]^2` from `[4, 3]`, with
+//! an analytic gradient and at most 40 iterations. The minimum is `[1, -2]` with the objective 0. Projection
+//! keeps every trial design inside the box. The curvature along `x2` is twice the curvature along `x1`, so the
+//! gradient does not point at the minimum. Each line search ends where the path touches a contour, so
+//! consecutive steps are near perpendicular and the path zigzags. The objective falls by a near-constant
+//! factor per iteration (linear convergence), which the logarithmic objective history shows as a near-straight
+//! descent.
 //!
 //! Output: the returned point and objective, the status, success, box feasibility, and the projected gradient
 //! norm (the stationarity evidence), then the objective calls and gradient attempts. The run returns an error
@@ -60,11 +64,15 @@ fn main() -> Result<()> {
     let out = run.start()?;
     let bounds = PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?;
     let mut objective =
-        |point: ArrayView1<'_, f64>| Ok((point[0] - 1.0).powi(2) + (point[1] + 2.0).powi(2));
+        |point: ArrayView1<'_, f64>| Ok((point[0] - 1.0).powi(2) + 2.0 * (point[1] + 2.0).powi(2));
     let mut gradient =
-        |point: ArrayView1<'_, f64>| Ok(array![2.0 * (point[0] - 1.0), 2.0 * (point[1] + 2.0)]);
+        |point: ArrayView1<'_, f64>| Ok(array![2.0 * (point[0] - 1.0), 4.0 * (point[1] + 2.0)]);
     let options = LocalOptions {
         max_iterations: 40,
+        // The default objective tolerance 1e-6 stops the zigzag at an objective near 1e-8, where the
+        // gradient is still above its tolerance (status stalled). A smaller objective tolerance lets the
+        // gradient test decide convergence.
+        objective_tolerance: 1e-10,
         // A saved run draws the objective history, so it retains the history too.
         retain_history: out.diagnostics() || out.folder().is_some(),
         ..Default::default()
@@ -149,7 +157,7 @@ fn main() -> Result<()> {
                 },
                 &AxesOptions {
                     x_label: "Iteration".into(),
-                    y_label: "squared distance".into(),
+                    y_label: "objective".into(),
                     ..AxesOptions::default()
                 },
             )?,
