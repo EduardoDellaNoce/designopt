@@ -51,7 +51,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from itertools import combinations, pairwise
-from typing import Any, Literal, cast
+from typing import Any, Literal, NamedTuple, cast
 from weakref import WeakKeyDictionary, WeakSet
 
 import matplotlib.pyplot as plt
@@ -426,10 +426,8 @@ def _entry_labels(
     ]
 
 
-def _note_placement(
-    layout: ColumnLayout,
-) -> tuple[tuple[float, ...], tuple[float, ...], bool]:
-    """Return the candidate distances of the ring names and stack notes, and the note lines.
+def _note_placement(layout: ColumnLayout) -> tuple[tuple[float, ...], bool]:
+    """Return the label distances and the ``narrow`` option of :func:`_place_labels`.
 
     Parameters
     ----------
@@ -438,22 +436,38 @@ def _note_placement(
 
     Returns
     -------
-    tuple[tuple[float, ...], tuple[float, ...], bool]
-        Distances in points from a ring to its name and from a stack to its count note, nearest
-        first, and the ``narrow`` option of :func:`_place_note`. One column tries the full-width
-        distances at its text scale, then farther ones, and narrow placement.
-
-    Notes
-    -----
-    :func:`_place_note` tries each distance and keeps the position of the lowest cost. A small
-    panel holds its rings, names, and stacks close together, so the free room is often farther
-    away than the nearest distances reach. A count note such as ``"1 kept, 2 discarded here"`` is
-    about as wide as a one-column panel on two lines; on three lines, or in a free corner of the
-    panel, it fits.
+    tuple[tuple[float, ...], bool]
+        Distances in points from a ring or stack to its label, nearest first, and True for the
+        small panels of a one-column figure, whose labels also try three lines.
     """
     if _is_full_width(layout):
-        return (10.0, 18.0, 28.0, 40.0, 55.0), (12.0, 20.0, 28.0, 40.0, 55.0, 75.0), False
-    return (7.5, 13.5, 21.0, 30.0), (9.0, 15.0, 21.0, 30.0, 40.0, 55.0), True
+        return (6.0, 10.0, 15.0, 22.0, 30.0, 40.0, 52.0), False
+    return (4.5, 7.5, 11.0, 16.0, 22.0, 30.0, 40.0), True
+
+
+def _place_panel_labels(axes: Iterable[Axes], distances: tuple[float, ...], narrow: bool) -> None:
+    """Place the ring names and the stack count of each stage panel in one step.
+
+    Parameters
+    ----------
+    axes : Iterable[Axes]
+        Stage panels whose markers, rings, links, names, and counts are set for the frame.
+    distances : tuple[float, ...]
+        Label distances in points, nearest first, from :func:`_note_placement`.
+    narrow : bool
+        True for the small panels of a one-column figure.
+    """
+    for axis in axes:
+        notes = [
+            text
+            for text in axis.texts
+            if isinstance(text, Annotation)
+            and text.get_gid() in (NAME_GID, STACK_NOTE_GID)
+            and text.get_visible()
+            and text.get_text()
+        ]
+        if notes:
+            _place_labels(notes, _panel_obstacles(axis), distances, narrow)
 
 
 _CONNECTOR = PHASE_COLOR
@@ -583,32 +597,6 @@ HIGHLIGHT_COLOR = "#1A1A1A"
 """Ink of the rings and lines that trace one highlighted decision through the stages."""
 
 
-def _place_inward(note: Annotation, xy: tuple[float, float], *, flip: bool = False) -> None:
-    """Point a note at a design and place its text 7 points away, toward the panel center.
-
-    The text side toward the center keeps a note at the right or top edge inside the axes.
-
-    Parameters
-    ----------
-    note : Annotation
-        Note of a stage panel.
-    xy : tuple[float, float]
-        Design position in data coordinates.
-    flip : bool
-        True puts the text on the other vertical side, so the notes of neighboring rings
-        alternate above and below.
-    """
-    axis = note.axes
-    assert axis is not None
-    (x_low, x_high), (y_low, y_high) = axis.get_xlim(), axis.get_ylim()
-    right = (xy[0] - x_low) > 0.5 * (x_high - x_low)
-    top = ((xy[1] - y_low) > 0.5 * (y_high - y_low)) != flip
-    note.xy = xy
-    note.set_position((-7.0 if right else 7.0, -7.0 if top else 7.0))
-    note.set_horizontalalignment("right" if right else "left")
-    note.set_verticalalignment("top" if top else "bottom")
-
-
 def _panel_note(axis: Axes, *, boxed: bool) -> Annotation:
     """Create one hidden dark note of a stage panel, with a white outline and a thin leader.
 
@@ -622,7 +610,7 @@ def _panel_note(axis: Axes, *, boxed: bool) -> Annotation:
     Returns
     -------
     Annotation
-        Hidden note, placed later by :func:`_place_inward`.
+        Hidden note, placed later by :func:`_place_labels`.
     """
     note = axis.annotate(
         "",
@@ -646,19 +634,20 @@ def _panel_note(axis: Axes, *, boxed: bool) -> Annotation:
         },
         zorder=5.0,
         annotation_clip=False,
+        gid=NAME_GID,
     )
     note.set_visible(False)
     return note
 
+
+NAME_GID = "stage-ring-name"
+"""Identifier of the names of highlighted rings."""
 
 LEADER_COLOR = PHASE_COLOR
 """Color of the leaders from names and counts to their marks: the grey of the connectors."""
 
 LEADER_WIDTH = 0.4
 """Line width in points of the leaders, below the 0.6 points of the connector lines."""
-
-_OTHER = {"left": "right", "right": "left", "top": "bottom", "bottom": "top"}
-"""Opposite of each text alignment, for the placement search of ring names."""
 
 
 def _text_extent(note: Annotation, renderer: RendererBase) -> Bbox:
@@ -903,16 +892,15 @@ def _show_highlight(
     first: int,
     second: int,
     names: Sequence[str] = (),
-    distances: tuple[float, ...] = (10.0, 18.0, 28.0),
     unnamed_roles: tuple[str, ...] = (),
-    narrow: bool = False,
 ) -> None:
     """Fill the highlight artists of one panel with design rows.
 
     Each ring takes the shape and line style of its role (:data:`_ROLE_STYLES`). Rings that
-    coincide in this projection share one note, so names do not overprint. Each name is placed by
-    :func:`_place_note`. A ring on a square (a trial on its target) is drawn larger, so both
-    marks stay visible. An empty ring set and unused names stay hidden.
+    coincide in this projection share one note, so names do not overprint. The names point at
+    their rings; :func:`_place_panel_labels` places them. A ring on a square (a trial on its
+    target) is drawn larger, so both marks stay visible. An empty ring set and unused names stay
+    hidden.
 
     Parameters
     ----------
@@ -927,15 +915,9 @@ def _show_highlight(
     names : Sequence[str]
         Names of the first rings, in ring order, such as ``"target 1"`` or ``"6"``; unnamed
         rings are targets.
-    distances : tuple[float, ...]
-        Candidate distances in points between a ring and its name, nearest first (see
-        :func:`_note_placement`).
     unnamed_roles : tuple[str, ...]
         Roles whose rings keep their style but get no note, for a small panel whose rings
         another panel names at the same positions.
-    narrow : bool
-        True, for the small panels of a one-column figure, lets each name try three lines and
-        the panel corners (see :func:`_place_note`).
     """
     lines, rings, squares, notes = artists
     lines.set_segments([segment[:, [first, second]] for segment in segments])
@@ -950,12 +932,8 @@ def _show_highlight(
     axis = rings.axes
     assert axis is not None
     spans = np.array([np.ptp(axis.get_xlim()), np.ptp(axis.get_ylim())])
-    figure = axis.get_figure(root=True)
-    # Agg-based canvases (every backend that saves images) provide a renderer.
-    renderer = None if figure is None else getattr(figure.canvas, "get_renderer", lambda: None)()
-    # The equal-aspect box is applied first, so the measured box is the drawn one.
+    # The equal-aspect box is applied first, so the page positions are the drawn ones.
     axis.apply_aspect()
-    box = axis.get_window_extent(renderer)
     # The squares take SQUARE_AREA_RATIO of the ring area (see _highlight_artists).
     ring_area = float(squares.get_sizes()[0]) / SQUARE_AREA_RATIO
     ring_radius = 0.5 * float(np.sqrt(ring_area)) * axis.figure.dpi / 72.0
@@ -996,14 +974,6 @@ def _show_highlight(
                 step = shown[donor, [first, second]] - shown[base, [first, second]]
                 text = f"r1, donor: step ({_signed(step[0])}, {_signed(step[1])})"
         labels.append((text, members[0]))
-    # Each name takes the candidate position of lowest cost (see _place_note). The rings of the
-    # panel are obstacles too: a name must not cover another ring.
-    placed: list[Bbox] = [
-        Bbox.from_extents(x - ring_radius, y - ring_radius, x + ring_radius, y + ring_radius)
-        for x, y in ring_centers
-    ]
-    avoid = _marks_to_avoid(cast(Axes, axis))
-    leaders: list[np.ndarray] = []
     for slot, note in enumerate(notes):
         if slot >= len(labels):
             note.set_visible(False)
@@ -1011,18 +981,7 @@ def _show_highlight(
         text, index = labels[slot]
         note.set_text(text)
         note.set_visible(True)
-        xy = (float(shown[index, first]), float(shown[index, second]))
-        _place_inward(note, xy)
-        if renderer is not None:
-            # Later names avoid this leader too.
-            avoid = np.vstack(
-                (
-                    avoid,
-                    _place_note(
-                        note, renderer, box, placed, avoid, distances, narrow, leaders=leaders
-                    ),
-                )
-            )
+        note.xy = (float(shown[index, first]), float(shown[index, second]))
     _set_stage_offsets(rings, shown[~is_square], first, second)
     # A ring on a square (a trial on its target) is drawn larger, so a band of the ring shows
     # around the square corners and both marks stay visible.
@@ -1045,195 +1004,108 @@ def _show_highlight(
     _set_stage_offsets(squares, shown[is_square], first, second)
 
 
-CONNECTOR_WEIGHT = 0.2
-"""Cost weight of a grey connector-line point under a note, relative to a marker."""
+LABEL_INSET = 3.0
+"""Distance in points that a name or count keeps from the axes edges and the edge triangles."""
 
-HIGHLIGHT_LINK_WEIGHT = 4.0
-"""Cost weight of a highlight-link point under a note, relative to a marker.
+LABEL_GAP = 0.6
+"""Clear space between two labels, in font sizes, so two names never read as one phrase."""
 
-A highlight link traces the decision that the panel shows, such as the parent of a child. A name
-on this link hides that decision, so a link point costs more than a marker, and a name takes a
-longer leader or a more crowded position before it covers the link.
-"""
+_SAMPLE_SPACING = 3.0
+"""Distance in pixels between the points sampled along a line obstacle."""
 
 
-def _marks_to_avoid(axis: Axes, spacing: float = 4.0) -> np.ndarray:
-    """Return display points of the marks that a note should not cover.
+class _Obstacles(NamedTuple):
+    """Display-space obstacles of the labels of one panel, in pixels.
 
-    Parameters
+    Attributes
     ----------
-    axis : Axes
-        Stage panel whose marker sets and highlight lines are already set for the frame.
-    spacing : float
-        Distance in pixels between the points sampled along a line.
-
-    Returns
-    -------
-    np.ndarray
-        Shape (n_points, 3): display coordinates and a weight. Weight 1: the centers of the
-        visible markers (rings excluded; they are boxes of their own) and points along the step
-        and velocity arrows and the outline of the bounds, whose lines a note would hide. Weight
-        :data:`HIGHLIGHT_LINK_WEIGHT`: points along the highlight links. Weight
-        :data:`CONNECTOR_WEIGHT`: points along the grey connector lines, which a note may cross
-        when no clear position exists.
+    marks : np.ndarray
+        Shape (n, 3): center x, center y, and radius of each drawn marker.
+    rings : np.ndarray
+        Shape (n, 3): center and radius of each highlight ring or square.
+    lines : np.ndarray
+        Shape (n, 2): points along the lines that a label must not cover: highlight links,
+        arrows, and the bounds outline.
+    soft : np.ndarray
+        Shape (n, 2): points along the grey connector lines. A label covers them only when no
+        position is free of them.
     """
-    points: list[np.ndarray] = []
-    weights: list[np.ndarray] = []
 
-    def add(samples: np.ndarray, weight: float) -> None:
-        """Append display points, shape (n, 2), with one cost weight."""
-        points.append(samples)
-        weights.append(np.full(samples.shape[0], weight))
+    marks: np.ndarray
+    rings: np.ndarray
+    lines: np.ndarray
+    soft: np.ndarray
 
+
+def _line_samples(path: np.ndarray) -> np.ndarray:
+    """Return points every :data:`_SAMPLE_SPACING` pixels along a display polyline, shape (n, 2)."""
+    samples = [np.empty((0, 2))]
+    for start, stop in pairwise(np.asarray(path, dtype=np.float64).reshape(-1, 2)):
+        if np.all(np.isfinite(start)) and np.all(np.isfinite(stop)):
+            steps = max(2, int(np.hypot(*(stop - start)) / _SAMPLE_SPACING) + 1)
+            samples.append(start + np.linspace(0.0, 1.0, steps)[:, None] * (stop - start))
+    return np.vstack(samples)
+
+
+def _marker_circles(axis: Axes, collection: PathCollection) -> np.ndarray:
+    """Return the display centers and outer radii of the markers of a set, shape (n, 3)."""
+    offsets = np.asarray(collection.get_offsets(), dtype=np.float64).reshape(-1, 2)
+    sizes = np.asarray(collection.get_sizes(), dtype=np.float64)
+    paths = collection.get_paths()
+    if offsets.shape[0] == 0 or sizes.size == 0 or not paths:
+        return np.empty((0, 3))
+    # The marker path has unit size; its farthest vertex gives the outer radius (0.5 for a
+    # circle, 0.71 for a square).
+    reach = float(np.max(np.hypot(*paths[0].vertices.T)))
+    radii = reach * np.sqrt(np.resize(sizes, offsets.shape[0])) * axis.figure.dpi / 72.0
+    return np.column_stack((axis.transData.transform(offsets), radii))
+
+
+def _panel_obstacles(axis: Axes) -> _Obstacles:
+    """Collect the obstacles of the labels of a stage panel from its visible artists."""
+    marks, rings = [np.empty((0, 3))], [np.empty((0, 3))]
+    lines, soft = [np.empty((0, 2))], [np.empty((0, 2))]
     for collection in axis.collections:
-        if (
-            isinstance(collection, PathCollection)
-            and collection.get_visible()
-            and collection.get_gid() != HIGHLIGHT_GID
-            and np.asarray(collection.get_offsets()).size
-        ):
-            add(
-                axis.transData.transform(np.asarray(collection.get_offsets(), dtype=np.float64)),
-                1.0,
-            )
-    for collection in axis.collections:
-        if isinstance(collection, Quiver) and collection.get_visible():
-            # The step arrow of the highlighted design and the velocity arrows, from tail to
-            # head, so a note does not sit on an arrow shaft.
+        if not collection.get_visible():
+            continue
+        if isinstance(collection, PathCollection):
+            circles = _marker_circles(axis, collection)
+            (rings if collection.get_gid() == HIGHLIGHT_GID else marks).append(circles)
+        elif isinstance(collection, Quiver):
+            # The step arrow of the highlighted design and the velocity arrows, tail to head.
             tails = np.asarray(collection.get_offsets(), dtype=np.float64).reshape(-1, 2)
             heads = tails + np.column_stack((collection.U, collection.V))
             for tail, head in zip(tails, heads, strict=True):
-                path = axis.transData.transform(np.vstack((tail, head)))
-                steps = max(2, int(np.hypot(*(path[1] - path[0])) / spacing) + 1)
-                add(path[0] + np.linspace(0.0, 1.0, steps)[:, None] * (path[1] - path[0]), 1.0)
-        if isinstance(collection, LineCollection) and collection.get_visible():
-            weight = (
-                HIGHLIGHT_LINK_WEIGHT if collection.get_gid() == HIGHLIGHT_GID else CONNECTOR_WEIGHT
-            )
+                lines.append(_line_samples(axis.transData.transform(np.vstack((tail, head)))))
+        elif isinstance(collection, LineCollection):
+            target = lines if collection.get_gid() == HIGHLIGHT_GID else soft
             for segment in collection.get_segments():
                 path = axis.transData.transform(np.asarray(segment, dtype=np.float64))
-                for start, stop in pairwise(path):
-                    steps = max(2, int(np.hypot(*(stop - start)) / spacing) + 1)
-                    add(start + np.linspace(0.0, 1.0, steps)[:, None] * (stop - start), weight)
+                target.append(_line_samples(path))
     for patch in axis.patches:
         if patch.get_gid() == BOUNDS_GID and patch.get_visible():
             corners = patch.get_patch_transform().transform(
                 np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]])
             )
-            path = axis.transData.transform(corners)
-            for start, stop in pairwise(path):
-                steps = max(2, int(np.hypot(*(stop - start)) / spacing) + 1)
-                add(start + np.linspace(0.0, 1.0, steps)[:, None] * (stop - start), 1.0)
-    if not points:
-        return np.empty((0, 3))
-    return np.column_stack((np.vstack(points), np.concatenate(weights)))
+            lines.append(_line_samples(axis.transData.transform(corners)))
+    return _Obstacles(np.vstack(marks), np.vstack(rings), np.vstack(lines), np.vstack(soft))
 
 
-def _place_note(
-    note: Annotation,
-    renderer: RendererBase,
-    box: Bbox,
-    placed: list[Bbox],
-    avoid: np.ndarray,
-    distances: tuple[float, ...] = (10.0, 18.0, 28.0),
-    narrow: bool = False,
-    leaders: list[np.ndarray] | None = None,
-) -> np.ndarray:
-    """Place a note beside its point at the candidate position with the lowest cost.
+def _text_variants(text: str, narrow: bool) -> list[str]:
+    """Return a label text on one line and its line-broken forms, fewest lines first.
 
-    At each distance, the candidates are four diagonal positions, two centered positions (straight
-    above and below), and four positions beside the vertical through the point. A list note
-    (``"a, b"``) is also tried on one line per item, and another note of three or more words on
-    two lines. A narrow note also tries three lines, and six positions at the edge of ``box``.
-
-    Parameters
-    ----------
-    note : Annotation
-        Note whose point (``xy``) and inward alignment are set.
-    renderer : RendererBase
-        Renderer of the figure.
-    box : Bbox
-        Display box of the panel; the note should stay inside it.
-    placed : list[Bbox]
-        Display boxes to avoid (rings, names placed before); the box of the note is appended.
-    avoid : np.ndarray
-        Shape (n_points, 3), display points and weights from :func:`_marks_to_avoid`.
-    distances : tuple[float, ...]
-        Offsets in points from the point to the text corner. The default keeps the leader shorter
-        than about three label heights.
-    narrow : bool
-        True, for the small panels of a one-column figure, adds the narrower three-line text and
-        the corners and edge centers of ``box``, where a crowded panel often has its only free
-        room.
-    leaders : list[np.ndarray] | None
-        Leaders placed before, each shape (2, 2): start and end in display coordinates. The
-        leader of the note is appended. None counts no leader crossings.
-
-    Returns
-    -------
-    np.ndarray
-        Shape (n, 3): points along the chosen leader (display coordinates, weight 1), which the
-        caller adds to ``avoid``, so a later note does not cover this leader.
-
-    Notes
-    -----
-    The cost of a position adds, in square pixels:
-
-    - a very large cost for each pixel outside ``box``;
-    - a hundred times (a thousand times for a narrow note) the area shared with ``placed``, each
-      box widened by one character width, so two names never touch and read as one phrase; in a
-      small panel, a leader across a name is the lesser defect;
-    - ten times that weight again for the area shared with ``placed`` without the widening, so
-      two texts never print over each other;
-    - a marker footprint, times its weight, for each point of ``avoid`` under the text box
-      widened by a marker radius, so the note does not hide data, touch a marker, or lie on a
-      link;
-    - a marker footprint for each part of the leader (sampled every 3 pixels, except its first
-      12 pixels at the point) inside a box of ``placed``, so a leader does not cross another
-      name;
-    - a marker footprint for each point of ``avoid`` with weight 1 or more within a marker
-      radius of these leader parts, so a leader does not run through a marker or along a link;
-    - the overlap weight times one square text height for each crossing with one of
-      ``leaders`` and for each box of ``placed`` that the leader parts above enter, so two
-      leaders do not form an X that swaps their names, and a leader does not cut through a name;
-    - four marker footprints times the squared excess, in text heights, of a leader longer than
-      three text heights, so a long leader does not read as a data line;
-    - half the squared leader length, so a near position wins when the costs above are equal,
-      and the reader can match the note to its point.
+    A list of names breaks between names, not inside a numbered group such as "members 1, 2".
+    Another text of three or more words breaks at the space nearest its middle; math text is
+    never split. ``narrow`` adds a three-line form, for the small panels of a one-column figure.
     """
-    inward_h, inward_v = note.get_horizontalalignment(), note.get_verticalalignment()
-    # (horizontal alignment, vertical alignment, horizontal offset, vertical offset) in points.
-    options = [
-        (
-            horizontal,
-            vertical,
-            {"left": 1.0, "right": -1.0, "center": 0.0}[horizontal] * side,
-            distance if vertical == "bottom" else -distance,
-        )
-        for distance in distances
-        for vertical in (inward_v, _OTHER[inward_v])
-        for horizontal, side in (
-            (inward_h, distance),
-            (_OTHER[inward_h], distance),
-            ("center", 0.0),
-            (inward_h, 3.0),
-            (_OTHER[inward_h], 3.0),
-        )
-    ]
-    one_line = note.get_text()
-    texts = [one_line]
-    if re.search(r", (?=[A-Za-z])", one_line):
-        # A list of names breaks between names, not inside a numbered group such as
-        # "members 1, 2" or a pair of numbers.
-        texts.append(re.sub(r", (?=[A-Za-z])", ",\n", one_line))
-    elif one_line.count(" ") >= 2 and "$" not in one_line:
-        # A longer note breaks at the space nearest its middle (math text is never split).
-        spaces = [index for index, character in enumerate(one_line) if character == " "]
-        middle = min(spaces, key=lambda index: abs(index - len(one_line) / 2))
-        texts.append(one_line[:middle] + "\n" + one_line[middle + 1 :])
-    if narrow and len(texts) == 2 and "$" not in one_line:
-        # A narrow panel also tries three lines: the longest line of the two-line text breaks
-        # at the space nearest its middle.
+    texts = [text]
+    if re.search(r", (?=[A-Za-z])", text):
+        texts.append(re.sub(r", (?=[A-Za-z])", ",\n", text))
+    elif text.count(" ") >= 2 and "$" not in text:
+        spaces = [index for index, character in enumerate(text) if character == " "]
+        middle = min(spaces, key=lambda index: abs(index - len(text) / 2))
+        texts.append(text[:middle] + "\n" + text[middle + 1 :])
+    if narrow and len(texts) == 2 and "$" not in text:
         lines = texts[1].split("\n")
         longest = max(range(len(lines)), key=lambda index: len(lines[index]))
         line = lines[longest]
@@ -1242,140 +1114,348 @@ def _place_note(
             middle = min(spaces, key=lambda index: abs(index - len(line) / 2))
             lines[longest] = line[:middle] + "\n" + line[middle + 1 :]
             texts.append("\n".join(lines))
-    dpi = note.figure.dpi if note.figure else 72.0
-    pixels = float(note.get_fontsize()) * dpi / 72.0
-    gap = 0.6 * pixels
-    footprint = 5.0 * pixels**2
-    # The radius of a population marker (about 2.7 points), so a text does not touch a marker.
-    reach = 2.7 * dpi / 72.0
-    overlap_weight = 1000.0 if narrow else 100.0
-    # Marks and links that a leader must not run through (connector lines may be crossed).
-    solid = avoid[avoid[:, 2] >= 1.0, :2]
-    # The point of the note in display coordinates (notes use data coordinates for xy).
-    axes = note.axes
-    assert axes is not None
-    point = axes.transData.transform(np.asarray(note.xy, dtype=np.float64))
-    if narrow:
-        # The text sits 2 pixels inside each corner of the panel box, or centered at its top
-        # or bottom edge; the offsets are in points from the point of the note.
-        scale = 72.0 / dpi
-        edge_x = {"left": box.x0 + 2.0, "center": 0.5 * (box.x0 + box.x1), "right": box.x1 - 2.0}
-        options += [
-            (
-                horizontal,
-                vertical,
-                (edge_x[horizontal] - point[0]) * scale,
-                ((box.y0 + 2.0 if vertical == "bottom" else box.y1 - 2.0) - point[1]) * scale,
-            )
-            for horizontal in ("left", "center", "right")
-            for vertical in ("bottom", "top")
-        ]
-
-    def apply(text: str, horizontal: str, vertical: str, x_offset: float, y_offset: float) -> None:
-        """Set one candidate text, alignment, and offset in points of the note."""
-        note.set_text(text)
-        note.set_horizontalalignment(cast(Literal["left", "right", "center"], horizontal))
-        note.set_verticalalignment(cast(Literal["top", "bottom"], vertical))
-        note.set_position((x_offset, y_offset))
-
-    best: tuple[float, str, str, str, float, float] | None = None
-    for text, (horizontal, vertical, x_offset, y_offset) in (
-        (text, option) for text in texts for option in options
-    ):
-        apply(text, horizontal, vertical, x_offset, y_offset)
-        extent = _text_extent(note, renderer)
-        outside = (
-            max(0.0, box.x0 - extent.x0)
-            + max(0.0, extent.x1 - box.x1)
-            + max(0.0, box.y0 - extent.y0)
-            + max(0.0, extent.y1 - box.y1)
-        )
-        wide = extent.padded(gap)
-        shared = sum(
-            max(0.0, min(wide.x1, other.x1) - max(wide.x0, other.x0))
-            * max(0.0, min(wide.y1, other.y1) - max(wide.y0, other.y0))
-            for other in placed
-        )
-        # Text on text (without the widening) costs ten times more again, so a note moves
-        # away from a name before it covers a marker or takes a longer leader.
-        collided = sum(
-            max(0.0, min(extent.x1, other.x1) - max(extent.x0, other.x0))
-            * max(0.0, min(extent.y1, other.y1) - max(extent.y0, other.y0))
-            for other in placed
-        )
-        inside = (
-            (avoid[:, 0] >= extent.x0 - reach)
-            & (avoid[:, 0] <= extent.x1 + reach)
-            & (avoid[:, 1] >= extent.y0 - reach)
-            & (avoid[:, 1] <= extent.y1 + reach)
-        )
-        covered = float(np.sum(avoid[inside, 2]))
-        # The leader runs from the point to the nearest point of the text box.
-        end = np.clip(point, [extent.x0, extent.y0], [extent.x1, extent.y1])
-        length = float(np.hypot(*(end - point)))
-        samples = point + np.linspace(0.0, 1.0, max(2, int(length / 3.0) + 1))[:, None] * (
-            end - point
-        )
-        samples = samples[np.hypot(*(samples - point).T) > 12.0]
-        through = [
-            int(
-                np.count_nonzero(
-                    (samples[:, 0] >= other.x0)
-                    & (samples[:, 0] <= other.x1)
-                    & (samples[:, 1] >= other.y0)
-                    & (samples[:, 1] <= other.y1)
-                )
-            )
-            for other in placed
-        ]
-        crossed = sum(through)
-        # A leader through a name or ring costs as much as a leader crossing.
-        crossings = sum(count > 0 for count in through)
-        # The marks within a marker radius of the leader beyond its first 12 pixels, each
-        # counted once: the distance of each mark to that part of the leader.
-        near_leader = 0
-        if length > 12.0 and solid.size:
-            start = point + (12.0 / length) * (end - point)
-            along = end - start
-            fraction = np.clip((solid - start) @ along / float(along @ along), 0.0, 1.0)
-            nearest = start + fraction[:, None] * along
-            near_leader = int(np.count_nonzero(np.hypot(*(solid - nearest).T) <= reach))
-        crossings += sum(
-            _segments_cross(point, end, other[0], other[1]) for other in (leaders or [])
-        )
-        excess = max(0.0, length - 3.0 * pixels) / pixels
-        leader = float(np.hypot(x_offset, y_offset)) * dpi / 72.0
-        cost = (
-            1.0e6 * outside
-            + overlap_weight * (shared + 10.0 * collided + pixels**2 * crossings)
-            + footprint * (covered + crossed + near_leader + 4.0 * excess**2)
-            + 0.5 * leader**2
-        )
-        if best is None or cost < best[0]:
-            best = (cost, text, horizontal, vertical, x_offset, y_offset)
-    assert best is not None
-    apply(*best[1:])
-    extent = _text_extent(note, renderer)
-    placed.append(extent)
-    end = np.clip(point, [extent.x0, extent.y0], [extent.x1, extent.y1])
-    if leaders is not None:
-        leaders.append(np.vstack((point, end)))
-    steps = max(2, int(float(np.hypot(*(end - point))) / 3.0) + 1)
-    leader = point + np.linspace(0.0, 1.0, steps)[:, None] * (end - point)
-    return np.column_stack((leader, np.ones(steps)))
+    return texts
 
 
-def _segments_cross(a: np.ndarray, b: np.ndarray, c: np.ndarray, d: np.ndarray) -> bool:
-    """Return whether the segment from ``a`` to ``b`` properly crosses the one from ``c`` to ``d``.
+def _label_candidates(
+    point: np.ndarray, sizes: Sequence[tuple[float, float]], distances: np.ndarray, area: Bbox
+) -> np.ndarray:
+    """Return candidate text boxes of one label, shape (n, 6): x0, y0, x1, y1, text form, grid.
 
-    Segments that only touch at an end point (two leaders from one ring) do not cross.
+    Around the point, at each distance: right, left, above, below, the four diagonals, and four
+    places above or below beside the vertical through the point. Then a grid over the whole
+    area, one text height apart, for a crowded panel whose only free room is farther away.
     """
+    rows: list[tuple[float, float, float, float, float]] = []
+    px, py = float(point[0]), float(point[1])
+    for form, (width, height) in enumerate(sizes):
+        corners: list[tuple[float, float]] = []
+        for distance in distances:
+            diagonal = np.sqrt(0.5) * distance
+            corners += [
+                (px + distance, py - 0.5 * height),
+                (px - distance - width, py - 0.5 * height),
+                (px - 0.5 * width, py + distance),
+                (px - 0.5 * width, py - distance - height),
+                (px + diagonal, py + diagonal),
+                (px - diagonal - width, py + diagonal),
+                (px + diagonal, py - diagonal - height),
+                (px - diagonal - width, py - diagonal - height),
+                (px + 2.0, py + distance),
+                (px - 2.0 - width, py + distance),
+                (px + 2.0, py - distance - height),
+                (px - 2.0 - width, py - distance - height),
+            ]
+        rows += [(x, y, x + width, y + height, float(form), 0.0) for x, y in corners]
+        if area.width > width and area.height > height:
+            columns = max(2, int((area.width - width) / height) + 1)
+            lines = max(2, int((area.height - height) / height) + 1)
+            rows += [
+                (x, y, x + width, y + height, float(form), 1.0)
+                for x in np.linspace(area.x0, area.x1 - width, columns)
+                for y in np.linspace(area.y0, area.y1 - height, lines)
+            ]
+    return np.array(rows, dtype=np.float64)
 
-    def side(p: np.ndarray, q: np.ndarray, r: np.ndarray) -> float:
-        """Return the signed area of the triangle p, q, r (positive for a left turn)."""
-        return float((q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]))
 
-    return (side(a, b, c) * side(a, b, d) < 0.0) and (side(c, d, a) * side(c, d, b) < 0.0)
+def _leader_ends(boxes: np.ndarray, point: np.ndarray) -> np.ndarray:
+    """Return where Matplotlib starts the leader of each text box, shape (n, 2).
+
+    The leader leaves the box at the corner, edge center, or center nearest the point, on each
+    axis separately.
+    """
+    ends = np.empty((boxes.shape[0], 2))
+    for axis_index, (low, high) in enumerate(((0, 2), (1, 3))):
+        lower, upper = boxes[:, low], boxes[:, high]
+        middle = 0.5 * (lower + upper)
+        value = point[axis_index]
+        ends[:, axis_index] = np.where(
+            value < 0.5 * (lower + middle),
+            lower,
+            np.where(value < 0.5 * (middle + upper), middle, upper),
+        )
+    return ends
+
+
+def _segment_distances(starts: np.ndarray, ends: np.ndarray, points: np.ndarray) -> np.ndarray:
+    """Return the distance of each point to each segment, shape (n_segments, n_points)."""
+    along = ends - starts
+    length2 = np.maximum(np.sum(along**2, axis=1), 1e-12)
+    offset = points[None, :, :] - starts[:, None, :]
+    t = np.clip(np.einsum("nmk,nk->nm", offset, along) / length2[:, None], 0.0, 1.0)
+    nearest = starts[:, None, :] + t[:, :, None] * along[:, None, :]
+    return np.hypot(*(points[None, :, :] - nearest).transpose(2, 0, 1))
+
+
+def _segments_enter_box(starts: np.ndarray, ends: np.ndarray, box: np.ndarray) -> np.ndarray:
+    """Return whether each segment passes through the box ``[x0, y0, x1, y1]`` (Liang-Barsky)."""
+    low, high = np.zeros(starts.shape[0]), np.ones(starts.shape[0])
+    along = ends - starts
+    for axis_index, (lower, upper) in enumerate(((box[0], box[2]), (box[1], box[3]))):
+        step = along[:, axis_index]
+        start = starts[:, axis_index]
+        flat = np.abs(step) < 1e-12
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t0 = np.where(flat, -np.inf, (lower - start) / step)
+            t1 = np.where(flat, np.inf, (upper - start) / step)
+        enter, leave = np.minimum(t0, t1), np.maximum(t0, t1)
+        outside = flat & ((start < lower) | (start > upper))
+        low = np.where(outside, 2.0, np.maximum(low, enter))
+        high = np.minimum(high, leave)
+    return low < high
+
+
+def _cross_segment(
+    starts: np.ndarray, ends: np.ndarray, c: np.ndarray, d: np.ndarray
+) -> np.ndarray:
+    """Return whether each segment properly crosses the segment from ``c`` to ``d``."""
+
+    def side(p: np.ndarray, q: np.ndarray, r: np.ndarray) -> np.ndarray:
+        """Return the signed area of the triangles p, q, r (positive for a left turn)."""
+        return (q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (q[..., 1] - p[..., 1]) * (
+            r[..., 0] - p[..., 0]
+        )
+
+    return (side(starts, ends, c) * side(starts, ends, d) < 0.0) & (
+        side(c, d, starts) * side(c, d, ends) < 0.0
+    )
+
+
+def _label_costs(
+    boxes: np.ndarray,
+    point: np.ndarray,
+    obstacles: _Obstacles,
+    area: Bbox,
+    placed: Sequence[np.ndarray],
+    leaders: Sequence[np.ndarray],
+    pixels: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Return the conflicts and the ranking score of each candidate box of one label.
+
+    The conflicts count what the label must not touch (see :func:`_place_labels`); zero means a
+    free position. The score is the leader length, plus half a text height per covered point of
+    a grey connector and per extra text line.
+    """
+    x0, y0, x1, y1 = (boxes[:, k : k + 1] for k in range(4))
+    pad = 0.15 * pixels
+    outside = (
+        np.maximum(area.x0 - x0, 0.0)
+        + np.maximum(x1 - area.x1, 0.0)
+        + np.maximum(area.y0 - y0, 0.0)
+        + np.maximum(y1 - area.y1, 0.0)
+    )[:, 0]
+
+    def circles_under(circles: np.ndarray) -> np.ndarray:
+        """Count the circles that the text box, widened by its halo, touches."""
+        if circles.shape[0] == 0:
+            return np.zeros(boxes.shape[0])
+        cx, cy, radius = circles[:, 0], circles[:, 1], circles[:, 2]
+        dx = np.maximum(np.maximum(x0 - cx, 0.0), cx - x1)
+        dy = np.maximum(np.maximum(y0 - cy, 0.0), cy - y1)
+        return np.count_nonzero(dx**2 + dy**2 < (radius + pad) ** 2, axis=1)
+
+    def points_under(points: np.ndarray) -> np.ndarray:
+        """Count the line points under the text box widened by its halo."""
+        if points.shape[0] == 0:
+            return np.zeros(boxes.shape[0])
+        x, y = points[:, 0], points[:, 1]
+        return np.count_nonzero(
+            (x >= x0 - pad) & (x <= x1 + pad) & (y >= y0 - pad) & (y <= y1 + pad), axis=1
+        )
+
+    gap = LABEL_GAP * pixels
+    labels = np.zeros(boxes.shape[0])
+    for other in placed:
+        labels += (np.minimum(x1 + gap, other[2]) > np.maximum(x0 - gap, other[0]))[:, 0] & (
+            np.minimum(y1 + gap, other[3]) > np.maximum(y0 - gap, other[1])
+        )[:, 0]
+    # The marks and rings that cover the point belong to it: a leader starts beyond them.
+    own = [
+        circles[np.hypot(*(circles[:, :2] - point).T) < circles[:, 2]]
+        for circles in (obstacles.marks, obstacles.rings)
+    ]
+    reaches = [float(np.max(np.hypot(*(c[:, :2] - point).T) + c[:, 2])) for c in own if c.size]
+    skip = max([2.0 * pad, *reaches])
+    ends = _leader_ends(boxes, point)
+    lengths = np.hypot(*(ends - point).T)
+    # Conflict weights rank the positions of a label without a free position: text on text
+    # first, then text on a ring, a leader through a label or ring, crossing leaders, text on a
+    # marker, text on a line, a leader across a marker, and last a thin leader across a line.
+    text = (
+        1000.0 * (outside + labels)
+        + 300.0 * circles_under(obstacles.rings)
+        + 50.0 * circles_under(obstacles.marks)
+        + 20.0 * points_under(obstacles.lines)
+    )
+    score = lengths + 0.5 * pixels * (points_under(obstacles.soft) + boxes[:, 4])
+    # The leaders are checked only where the text is free; without a free text, the 64 best
+    # positions are checked, and the others count as blocked.
+    checked = text == 0.0
+    if not np.any(checked):
+        checked[np.argsort(text * 1.0e6 + score)[:64]] = True
+    long = checked & (lengths > skip + 1.0)
+    starts = point + (skip / np.maximum(lengths, 1e-12))[:, None] * (ends - point)
+    leader = np.where(checked, 0.0, 1.0e5)
+    if np.any(long):
+        s, e = starts[long], ends[long]
+        hits = np.zeros(s.shape[0])
+        for circles, weight in ((obstacles.marks, 30.0), (obstacles.rings, 200.0)):
+            circles = circles[np.hypot(*(circles[:, :2] - point).T) >= skip]
+            if circles.shape[0]:
+                hits += weight * np.count_nonzero(
+                    _segment_distances(s, e, circles[:, :2]) < circles[:, 2] + 0.5, axis=1
+                )
+        if obstacles.lines.shape[0]:
+            # Line points lie one sample spacing apart, so a crossing leader passes within half
+            # a spacing of one of them.
+            hits += 10.0 * np.count_nonzero(
+                _segment_distances(s, e, obstacles.lines) < 0.5 * _SAMPLE_SPACING + 0.5, axis=1
+            )
+        for box in placed:
+            hits += 200.0 * _segments_enter_box(s, e, box)
+        for other in leaders:
+            hits += 150.0 * _cross_segment(s, e, other[0], other[1])
+        leader[long] = hits
+    return text + leader, score
+
+
+def _place_labels(
+    notes: Sequence[Annotation],
+    obstacles: _Obstacles,
+    distances: Sequence[float],
+    narrow: bool = False,
+) -> int:
+    """Place the names and counts of one panel together, each at a free position near its point.
+
+    Parameters
+    ----------
+    notes : Sequence[Annotation]
+        Visible notes of one axes, with their text and point (``xy``) set, in priority order.
+    obstacles : _Obstacles
+        Marks and lines in display pixels that a label must not cover.
+    distances : Sequence[float]
+        Distances in points from a point to its text, nearest first; a grid over the panel
+        follows them.
+    narrow : bool
+        True, for the small panels of a one-column figure, adds a three-line form of each text.
+
+    Returns
+    -------
+    int
+        Number of labels without a free position; each takes its position of fewest conflicts.
+
+    Notes
+    -----
+    A position is free when the text box, widened by its white halo, lies inside the axes
+    (:data:`LABEL_INSET` from each edge), keeps :data:`LABEL_GAP` from every other label, and
+    covers no marker, ring, highlight link, arrow, or bounds outline; and when its leader, beyond
+    the marks of its own point, crosses no marker, ring, highlight link, label, or leader. Free
+    positions rank by leader length; covered grey connectors and extra text lines add to it.
+    The labels are placed one by one. When a label finds no free position, it moves to the front
+    and the placement starts again, so the most constrained label chooses first.
+    """
+    if not notes:
+        return 0
+    axes = notes[0].axes
+    figure = None if axes is None else axes.get_figure(root=True)
+    renderer = None if figure is None else getattr(figure.canvas, "get_renderer", lambda: None)()
+    if axes is None or figure is None or renderer is None:
+        return 0
+    axes.apply_aspect()
+    scale = figure.dpi / 72.0
+    inset = LABEL_INSET * scale
+    box = axes.get_window_extent(renderer)
+    area = Bbox.from_extents(box.x0 + inset, box.y0 + inset, box.x1 - inset, box.y1 - inset)
+    steps = np.asarray(distances, dtype=np.float64) * scale
+
+    def near_area(points: np.ndarray, margin: float = 0.0) -> np.ndarray:
+        """Keep the obstacles that reach the area of the axes."""
+        reach = margin + (points[:, 2] if points.shape[1] == 3 else 0.0)
+        return points[
+            (points[:, 0] >= box.x0 - reach)
+            & (points[:, 0] <= box.x1 + reach)
+            & (points[:, 1] >= box.y0 - reach)
+            & (points[:, 1] <= box.y1 + reach)
+        ]
+
+    obstacles = _Obstacles(*(near_area(points, 2.0) for points in obstacles))
+    labels = []
+    for note in notes:
+        texts = _text_variants(note.get_text(), narrow)
+        sizes = []
+        for text in texts:
+            note.set_text(text)
+            note.set_horizontalalignment("left")
+            note.set_verticalalignment("bottom")
+            extent = _text_extent(note, renderer)
+            sizes.append((extent.width, extent.height))
+        point = axes.transData.transform(np.asarray(note.xy, dtype=np.float64))
+        candidates = _label_candidates(point, sizes, steps, area)
+        labels.append((note, texts, point, candidates, float(note.get_fontsize()) * scale))
+
+    def attempt(order: list[int]) -> tuple[int, float, list[tuple[int, int]], int | None]:
+        """Place the labels in ``order``; return the failures, total score, and choices."""
+        placed: list[np.ndarray] = []
+        leaders: list[np.ndarray] = []
+        extra = obstacles
+        failed, total, chosen, first_failed = 0, 0.0, [], None
+        for index in order:
+            _, _, point, candidates, pixels = labels[index]
+            # The positions near the point come first; the grid over the panel only when none
+            # of them is free.
+            near = np.flatnonzero(candidates[:, 5] == 0.0)
+            conflicts, score = _label_costs(
+                candidates[near], point, extra, area, placed, leaders, pixels
+            )
+            costs = conflicts * 1.0e6 + score
+            best = int(near[np.argmin(costs)])
+            if np.min(conflicts) > 0.0:
+                conflicts, score = _label_costs(
+                    candidates, point, extra, area, placed, leaders, pixels
+                )
+                costs = conflicts * 1.0e6 + score
+                best = int(np.argmin(costs))
+            if np.min(conflicts) > 0.0:
+                failed += 1
+                if first_failed is None:
+                    first_failed = index
+            total += float(np.min(costs))
+            chosen.append((index, best))
+            placed.append(candidates[best, :4])
+            end = _leader_ends(candidates[best : best + 1], point)[0]
+            leaders.append(np.vstack((point, end)))
+            # Later labels do not cover this leader.
+            extra = extra._replace(
+                lines=np.vstack((extra.lines, _line_samples(np.vstack((point, end)))))
+            )
+        return failed, total, chosen, first_failed
+
+    order = list(range(len(labels)))
+    best_result = current = attempt(order)
+    for _ in range(len(labels) - 1):
+        failed_index = current[3]
+        if failed_index is None or order[0] == failed_index:
+            break
+        order = [failed_index, *(index for index in order if index != failed_index)]
+        current = attempt(order)
+        if (current[0], current[1]) < (best_result[0], best_result[1]):
+            best_result = current
+    for index, best in best_result[2]:
+        note, texts, point, candidates, _ = labels[index]
+        x0, y0, x1, _, form, _ = candidates[best]
+        # Text left of the point aligns right, text across the point centers, so the lines of
+        # a multi-line label justify toward the point.
+        if x1 <= point[0] + 1.0:
+            horizontal, anchor = "right", x1
+        elif x0 >= point[0] - 1.0:
+            horizontal, anchor = "left", x0
+        else:
+            horizontal, anchor = "center", 0.5 * (x0 + x1)
+        note.set_text(texts[int(form)])
+        note.set_horizontalalignment(cast(Literal["left", "right", "center"], horizontal))
+        note.set_verticalalignment("bottom")
+        note.set_position(((anchor - point[0]) / scale, (y0 - point[1]) / scale))
+    return best_result[0]
 
 
 def _flatten_artists(values: Iterable[object]) -> list[Artist]:
@@ -1590,15 +1670,13 @@ def _show_stack(
     first: int,
     second: int,
     ranges: np.ndarray,
-    distances: tuple[float, ...] = (12.0, 20.0, 28.0),
-    narrow: bool = False,
 ) -> None:
     """Count the designs that stack on the most crowded point of a panel.
 
     The note states how many designs of each named set lie there, for example ``"74 kept, 26
-    discarded here"``. It sits a short way from the point, first toward the panel corner with the
-    fewest markers, joined to it by a thin leader with a dot at the point. It stays hidden when no
-    point holds at least 3 designs and 5 percent of all designs.
+    discarded here"``. A thin leader with a dot at the point joins it to the stack;
+    :func:`_place_panel_labels` places it. It stays hidden when no point holds at least 3
+    designs and 5 percent of all designs.
 
     Parameters
     ----------
@@ -1610,12 +1688,6 @@ def _show_stack(
         Coordinates of the panel.
     ranges : np.ndarray
         Shape (n_variables,), the bound range (upper minus lower bound) of each design variable.
-    distances : tuple[float, ...]
-        Candidate distances in points between the stack and its note, nearest first (see
-        :func:`_note_placement`).
-    narrow : bool
-        True, for the small panels of a one-column figure, lets the note try three lines and the
-        panel corners (see :func:`_place_note`).
 
     Notes
     -----
@@ -1672,99 +1744,12 @@ def _show_stack(
         if count:
             parts.append(f"{count} {name}")
     center = stacked[np.all(np.abs(stacked - stacked[best]) <= tolerance, axis=1)].mean(axis=0)
-    # The count sits in the panel corner with the fewest markers (a corner zone of 65 % of
-    # the width and 20 % of the height), joined to the stack by a thin leader, so it covers
-    # no marker if any corner is free.
-    (x_low, x_high), (y_low, y_high) = axis.get_xlim(), axis.get_ylim()
-    markers = np.vstack(
-        [
-            np.asarray(collection.get_offsets(), dtype=np.float64).reshape(-1, 2)
-            for collection in axis.collections
-            if isinstance(collection, PathCollection) and collection.get_visible()
-        ]
-        or [np.empty((0, 2))]
-    )
-    # Highlighted rings weigh 100 markers: the box must never cover them.
-    weights = np.concatenate(
-        [
-            np.full(
-                np.asarray(collection.get_offsets()).reshape(-1, 2).shape[0],
-                100.0 if collection.get_gid() == HIGHLIGHT_GID else 1.0,
-            )
-            for collection in axis.collections
-            if isinstance(collection, PathCollection) and collection.get_visible()
-        ]
-        or [np.empty(0)]
-    )
-    relative = (markers - [x_low, y_low]) / [x_high - x_low, y_high - y_low]
-    corners = []
-    for right in (False, True):
-        for top in (True, False):
-            # The zone is wider than the box usually is, so a mark beside its end counts.
-            in_x = relative[:, 0] >= 0.35 if right else relative[:, 0] <= 0.65
-            in_y = relative[:, 1] >= 0.80 if top else relative[:, 1] <= 0.20
-            corners.append((float(np.sum(weights[in_x & in_y])), right, top))
-    _, right, top = min(corners, key=lambda item: item[0])
-    # The note sits a short way from the stack, first toward the emptiest corner, at the
-    # position that overlaps the ring names and highlighted marks least.
     note.xy = (float(center[0]), float(center[1]))
-    note.set_position((16.0 if right else -16.0, 16.0 if top else -16.0))
-    note.set_horizontalalignment("left" if right else "right")
-    note.set_verticalalignment("bottom" if top else "top")
     note.set_text(", ".join(parts) + " here")
     note.set_visible(True)
     if dot is not None:
         dot.set_data([float(center[0])], [float(center[1])])
         dot.set_visible(True)
-    figure = axis.get_figure(root=True)
-    renderer = None if figure is None else getattr(figure.canvas, "get_renderer", lambda: None)()
-    if renderer is not None:
-        obstacles = [
-            _text_extent(other, renderer)
-            for other in axis.texts
-            if isinstance(other, Annotation)
-            and other is not note
-            and other.get_visible()
-            and other.get_text()
-        ]
-        for collection in axis.collections:
-            if isinstance(collection, PathCollection) and collection.get_gid() == HIGHLIGHT_GID:
-                radius = 0.5 * float(np.sqrt(collection.get_sizes()[0])) * axis.figure.dpi / 72.0
-                for x, y in axis.transData.transform(
-                    np.asarray(collection.get_offsets()).reshape(-1, 2)
-                ):
-                    obstacles.append(
-                        Bbox.from_extents(x - radius, y - radius, x + radius, y + radius)
-                    )
-        axis.apply_aspect()
-        # The leaders of the ring names are marks too, so the count does not cover or cross them.
-        leaders = [np.empty((0, 3))]
-        segments: list[np.ndarray] = []
-        for other in axis.texts:
-            if (
-                isinstance(other, Annotation)
-                and other is not note
-                and other.get_visible()
-                and other.get_text()
-                and other.arrow_patch is not None
-            ):
-                point = axis.transData.transform(np.asarray(other.xy, dtype=np.float64))
-                extent = _text_extent(other, renderer)
-                end = np.clip(point, [extent.x0, extent.y0], [extent.x1, extent.y1])
-                steps = max(2, int(float(np.hypot(*(end - point))) / 3.0) + 1)
-                line = point + np.linspace(0.0, 1.0, steps)[:, None] * (end - point)
-                leaders.append(np.column_stack((line, np.ones(steps))))
-                segments.append(np.vstack((point, end)))
-        _place_note(
-            note,
-            renderer,
-            axis.get_window_extent(renderer),
-            obstacles,
-            np.vstack((_marks_to_avoid(cast(Axes, axis)), *leaders)),
-            distances,
-            narrow,
-            segments,
-        )
 
 
 def _highlight_step(axis: Axes) -> Quiver:
@@ -2812,7 +2797,7 @@ def _differential_evolution_stage_update(
     size = _marker_area(result) * layout.scale**2
     lines_scale = layout.scale
     title_size = _style_size("figure.titlesize")
-    name_distances, stack_distances, narrow_notes = _note_placement(layout)
+    label_distances, narrow_notes = _note_placement(layout)
     current_options = _stage_marker_options(
         styles, _member(size, line_scale=lines_scale), styles.current_population
     )
@@ -3106,11 +3091,9 @@ def _differential_evolution_stage_update(
                     first,
                     second,
                     names[stage_index],
-                    name_distances,
                     # At one column, the donor panel names the donor only: the first panel
                     # names r1, r2, r3 at the same positions.
                     ("member",) if stage_index == 1 and narrow_notes else (),
-                    narrow_notes,
                 )
             _show_stack(
                 panel["selection_stack"],
@@ -3118,8 +3101,6 @@ def _differential_evolution_stage_update(
                 first,
                 second,
                 ranges,
-                stack_distances,
-                narrow_notes,
             )
             _show_stack(
                 panel["survivor_stack"],
@@ -3130,10 +3111,15 @@ def _differential_evolution_stage_update(
                 first,
                 second,
                 ranges,
-                stack_distances,
+            )
+            # Names and counts are placed together, after every mark of the frame is set.
+            flat = _flatten_artists(panel.values())
+            _place_panel_labels(
+                dict.fromkeys(artist.axes for artist in flat if artist.axes is not None),
+                label_distances,
                 narrow_notes,
             )
-            updated.extend(_flatten_artists(panel.values()))
+            updated.extend(flat)
         # Counts in the survivor legend tell the decision also where markers stack.
         _count_survivors(axes[3], counted, accepted)
         _set_stage_title(
@@ -3196,7 +3182,7 @@ def _genetic_algorithm_stage_update(
     size = _marker_area(result) * layout.scale**2
     lines_scale = layout.scale
     title_size = _style_size("figure.titlesize")
-    name_distances, stack_distances, narrow_notes = _note_placement(layout)
+    label_distances, narrow_notes = _note_placement(layout)
     current_options = _stage_marker_options(
         styles, _member(size, line_scale=lines_scale), styles.current_population
     )
@@ -3544,9 +3530,7 @@ def _genetic_algorithm_stage_update(
                     first,
                     second,
                     names[stage_index],
-                    name_distances,
                     ("candidate",) if stage_index == 3 and shared_window else (),
-                    narrow_notes,
                 )
             _show_stack(
                 panel["selection_stack"],
@@ -3554,8 +3538,6 @@ def _genetic_algorithm_stage_update(
                 first,
                 second,
                 ranges,
-                stack_distances,
-                narrow_notes,
             )
             _show_stack(
                 panel["survivor_stack"],
@@ -3566,10 +3548,15 @@ def _genetic_algorithm_stage_update(
                 first,
                 second,
                 ranges,
-                stack_distances,
+            )
+            # Names and counts are placed together, after every mark of the frame is set.
+            flat = _flatten_artists(panel.values())
+            _place_panel_labels(
+                dict.fromkeys(artist.axes for artist in flat if artist.axes is not None),
+                label_distances,
                 narrow_notes,
             )
-            updated.extend(_flatten_artists(panel.values()))
+            updated.extend(flat)
         # A connector entry shows only while its lines have a visible length.
         _show_connector_keys(connector_keys)
         # Counts in the survivor legend tell the decision also where markers stack.
@@ -3642,7 +3629,7 @@ def _particle_swarm_stage_update(
     size = _marker_area(result) * layout.scale**2
     lines_scale = layout.scale
     title_size = _style_size("figure.titlesize")
-    name_distances, stack_distances, narrow_notes = _note_placement(layout)
+    label_distances, narrow_notes = _note_placement(layout)
     current_options = _stage_marker_options(
         styles, _member(size, line_scale=lines_scale), styles.current_population
     )
@@ -3820,8 +3807,6 @@ def _particle_swarm_stage_update(
                 first,
                 second,
                 ["now", "next"],
-                name_distances,
-                narrow=narrow_notes,
             )
             _show_stack(
                 panel["stack"],
@@ -3829,10 +3814,15 @@ def _particle_swarm_stage_update(
                 first,
                 second,
                 ranges,
-                stack_distances,
+            )
+            # Names and counts are placed together, after every mark of the frame is set.
+            flat = _flatten_artists(panel.values())
+            _place_panel_labels(
+                dict.fromkeys(artist.axes for artist in flat if artist.axes is not None),
+                label_distances,
                 narrow_notes,
             )
-            updated.extend(_flatten_artists(panel.values()))
+            updated.extend(flat)
         _set_stage_title(
             figure,
             f"{caption}, iteration {record.iteration}, population size {following.shape[0]}"

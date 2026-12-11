@@ -47,7 +47,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import combinations, pairwise
+from itertools import combinations
 from pathlib import Path
 from typing import Any, Literal, cast
 
@@ -154,7 +154,15 @@ from .base import (
     _unavailable_symbols,
     _variable_names,
 )
-from .stages import CONNECTOR_WEIGHT, HIGHLIGHT_COLOR, LEADER_COLOR, LEADER_WIDTH, _place_note
+from .stages import (
+    HIGHLIGHT_COLOR,
+    LEADER_COLOR,
+    LEADER_WIDTH,
+    _line_samples,
+    _marker_circles,
+    _Obstacles,
+    _place_labels,
+)
 
 _POPULATION_RING_COLOR = "#8C8C8C"
 """Gray of final population members; the Pareto view darkens it for its open squares."""
@@ -2926,25 +2934,18 @@ def _note_final_stack(
         gid=SCALARIZED_STACK_GID,
     )
     note.set_in_layout(False)
-    # The note starts toward the middle of the panel and takes the free position of lowest cost:
-    # the recorded markers are marks to avoid, and the path line may be crossed.
-    box = axis.get_window_extent()
-    middle = (0.5 * (box.x0 + box.x1), 0.5 * (box.y0 + box.y1))
-    note.set_horizontalalignment("left" if page[-1, 0] < middle[0] else "right")
-    note.set_verticalalignment("bottom" if page[-1, 1] < middle[1] else "top")
-    renderer = getattr(figure.canvas, "get_renderer", lambda: None)()
-    if renderer is not None:
-        steps = [
-            start + np.linspace(0.0, 1.0, 8)[:, None] * (stop - start)
-            for start, stop in pairwise(page)
-        ]
-        avoid = np.vstack(
-            [
-                np.column_stack((page, np.ones(page.shape[0]))),
-                *(np.column_stack((step, np.full(8, CONNECTOR_WEIGHT))) for step in steps),
-            ]
-        )
-        _place_note(note, renderer, box, [], avoid)
+    # The note takes the nearest free position: the recorded markers are marks to avoid, and the
+    # path line is covered only when no position is free of it.
+    _place_labels(
+        [note],
+        _Obstacles(
+            marks=_marker_circles(axis, marks),
+            rings=np.empty((0, 3)),
+            lines=np.empty((0, 2)),
+            soft=_line_samples(page),
+        ),
+        (10.0, 18.0, 28.0, 40.0, 55.0),
+    )
     return note
 
 
