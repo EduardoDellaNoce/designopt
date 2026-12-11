@@ -658,7 +658,7 @@ pub fn line_search_progress_svg(
             LineSearchSelection::Accepted => {
                 write!(
                     marks,
-                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"8.2\" fill=\"none\" stroke=\"{}\" stroke-width=\"2.0\"/>",
+                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{SELECTED_RING}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{ACCEPTED_WIDTH}\"/>",
                     hex(GOOD_COLOR)
                 )
                 .unwrap();
@@ -666,7 +666,7 @@ pub fn line_search_progress_svg(
             LineSearchSelection::CriterionUnmet => {
                 write!(
                     marks,
-                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"8.2\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.6\" stroke-dasharray=\"4 2.5\"/>",
+                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{SELECTED_RING}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{UNMET_WIDTH}\" stroke-dasharray=\"{UNMET_DASH}\"/>",
                     hex(GOOD_COLOR)
                 )
                 .unwrap();
@@ -689,6 +689,15 @@ pub fn line_search_progress_svg(
     Ok(canvas.finish(plotted, skipped))
 }
 
+/// Radius in pixels of the ring around the selected trial.
+const SELECTED_RING: f64 = 8.2;
+/// Stroke width in pixels of the ring of an accepted step.
+const ACCEPTED_WIDTH: f64 = 2.0;
+/// Stroke width in pixels of the dashed ring of a step whose criterion is unmet.
+const UNMET_WIDTH: f64 = 1.6;
+/// Dash array of the ring of a step whose criterion is unmet.
+const UNMET_DASH: &str = "4 2.5";
+
 /// Return the legend symbol of a selection kind: an open green circle, dashed as on the plot when
 /// the criterion is unmet, or a red cross.
 fn selection_handle(selection: LineSearchSelection) -> Handle {
@@ -697,13 +706,15 @@ fn selection_handle(selection: LineSearchSelection) -> Handle {
             edge: GOOD_COLOR,
             shape: OpenShape::Circle,
             dash: None,
+            radius: SELECTED_RING,
+            width: ACCEPTED_WIDTH,
         },
-        // The ring of the plot has 8.2 pixels of radius and dashes of 4 and 2.5 pixels; the key
-        // ring is about 0.4 times as large, so its dashes are too.
         LineSearchSelection::CriterionUnmet => Handle::OpenShapeMarker {
             edge: GOOD_COLOR,
             shape: OpenShape::Circle,
-            dash: Some("1.6 1"),
+            dash: Some(UNMET_DASH),
+            radius: SELECTED_RING,
+            width: UNMET_WIDTH,
         },
         LineSearchSelection::NoMotionFallback => Handle::Marker {
             color: BAD_COLOR,

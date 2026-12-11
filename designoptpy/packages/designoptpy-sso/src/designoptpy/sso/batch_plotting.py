@@ -4153,7 +4153,9 @@ def _cost_figure(
     Notes
     -----
     A grey ring marks each non-dominated run (see the module docstring), and the caption
-    states the rule. Runs with equal cost and equal measure share one point. When the
+    states the rule. When a ring encloses the marker center of a dominated run, the label of
+    the ringed run ends in "(non-dominated)", because the ring alone does not show which of
+    the two runs it marks. Runs with equal cost and equal measure share one point. When the
     non-dominated runs lie at two or more points, a wide light grey step line joins them into
     the front; its legend key says that it ignores the sample purity. When the runs that
     reached purity 1 form a front of two or more points, a dark dash-dot line on top shows
@@ -4318,6 +4320,19 @@ def _cost_figure(
         int(np.count_nonzero(np.hypot(*(shown - shown[index]).T) < 30.0))
         for index in range(len(cases))
     ]
+    # A ring that encloses the marker center of a dominated run does not show which of the
+    # two runs it marks: the label of the ringed run says so.
+    ring_radius = 0.5 * float(ring["markersize"]) * figure.dpi / 72.0
+    enclosing = {
+        index
+        for index in front
+        if any(
+            finite[other]
+            and other not in front
+            and float(np.hypot(*(shown[other] - shown[index]))) < ring_radius
+            for other in range(len(cases))
+        )
+    }
     priority = [
         *references,
         *(index for index in front if index not in references),
@@ -4344,7 +4359,10 @@ def _cost_figure(
             axis,
             [float(evaluations[index]) for index in priority],
             [float(measure[index]) for index in priority],
-            [_identifier(cases[index].id) for index in priority],
+            [
+                _identifier(cases[index].id) + (_NON_DOMINATED_SUFFIX if index in enclosing else "")
+                for index in priority
+            ],
             ()
             if box_final is None
             or not (np.isfinite(box_final[2][0]) and np.isfinite(box_final[0][0]))

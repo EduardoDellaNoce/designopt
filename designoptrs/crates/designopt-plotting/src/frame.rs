@@ -75,6 +75,23 @@ impl Shape {
     pub(crate) fn of_series(index: usize) -> Self {
         [Self::Circle, Self::Square, Self::Diamond, Self::Triangle][index % 4]
     }
+
+    /// Return the largest extent of the shape above or below its center, in radii, without the
+    /// edge stroke: the half height of the shape that [`marker_svg`] draws for a radius of 1.
+    pub(crate) fn reach(self) -> f64 {
+        match self {
+            Self::Circle => 1.0,
+            Self::Square => 0.886,
+            Self::Diamond => 1.253,
+            // Two thirds of the height of a triangle of side 2.694.
+            Self::Triangle | Self::Gap => 1.555,
+            // The arm of 0.95 radii and the round cap of its stroke.
+            Self::Cross => 1.225,
+            Self::Plus => 1.189,
+            Self::FilledCross => 1.121,
+            Self::Star => 1.673,
+        }
+    }
 }
 
 /// One legend sample: what the reader matches with the data.
@@ -108,11 +125,14 @@ pub(crate) enum Handle {
         shape: Shape,
     },
     /// An open marker: a colored outline of `width` pixels around an empty center, as
-    /// [`open_marker_svg`] draws it.
+    /// [`open_marker_svg`] draws it. `radius` is the plotted radius in pixels, which the key
+    /// copies up to the key limit ([`open_key_radius`]); `None` takes the table marker radius, for
+    /// markers that the plot draws at several sizes.
     OpenMarker {
         color: [u8; 3],
         shape: Shape,
         width: f64,
+        radius: Option<f64>,
     },
     /// An open circle `scale` times the legend-marker radius, for a ring that a plot draws
     /// around its data markers, such as the ring of a support vector.
@@ -148,12 +168,15 @@ pub(crate) enum Handle {
         stroke: Option<[u8; 3]>,
     },
     /// An open marker of an [`OpenShape`] (white inside, colored outline), for start and final
-    /// designs, as [`open_shape_svg`] draws it; `dash` is the SVG dash array of the outline, for a
-    /// dashed ring on the plot (`None` is solid).
+    /// designs, as [`open_shape_svg`] draws it. `radius` and `width` are the plotted radius and
+    /// stroke width in pixels, which the key copies up to the key limit ([`open_key_radius`]);
+    /// `dash` is the SVG dash array of the plotted outline (`None` is solid), scaled with the key.
     OpenShapeMarker {
         edge: [u8; 3],
         shape: OpenShape,
         dash: Option<&'static str>,
+        radius: f64,
+        width: f64,
     },
     /// A short arrow pointing right, for vector arrows such as gradients: a 20-pixel shaft with the
     /// SVG dash array `dash` (`None` is solid) and a filled 9-pixel head.
@@ -205,6 +228,18 @@ pub(crate) enum OpenShape {
     Up,
     /// An open triangle pointing down, for a value below the axis range.
     Down,
+}
+
+impl OpenShape {
+    /// Return the largest extent of the shape above or below its center, in radii, without the
+    /// stroke (as [`Shape::reach`]).
+    pub(crate) fn reach(self) -> f64 {
+        match self {
+            Self::Circle => 1.0,
+            Self::Diamond => 1.253,
+            Self::Up | Self::Down => 1.555,
+        }
+    }
 }
 
 /// Draw one open marker of radius-equivalent `radius`: white fill and an outline of `width`
@@ -2592,6 +2627,13 @@ pub(crate) const TABLE_KEY_RADIUS: f64 = 0.225;
 /// is limited to this extent over 1.25, the largest extent of a shape of that radius (a diamond).
 pub(crate) const KEY_HALF_HEIGHT: f64 = 0.55;
 
+/// Return the radius of an open-marker key for text of `size` pixels: the plotted `radius` of a
+/// shape of `reach` radii (see [`Shape::reach`]) with a stroke of `width` pixels, reduced so the
+/// key reaches at most [`KEY_HALF_HEIGHT`] legend sizes above and below its row middle.
+pub(crate) fn open_key_radius(radius: f64, reach: f64, width: f64, size: f64) -> f64 {
+    radius.min((KEY_HALF_HEIGHT * size - width / 2.0) / reach)
+}
+
 /// Return the text lines of a legend entry: its markup split at line breaks. An abbreviated label
 /// (its complete text in a `<title>` element) stays one line, so the element stays whole.
 fn entry_lines(entry: &LegendEntry) -> Vec<&str> {
@@ -2810,17 +2852,13 @@ fn draw_handle(
             color,
             shape,
             width,
+            radius,
         } => {
+            let radius = radius.map_or(table_radius, |r| {
+                open_key_radius(r, shape.reach(), *width, size)
+            });
             open_marker_svg(
-                svg,
-                *shape,
-                center,
-                middle,
-                table_radius,
-                *color,
-                *width,
-                None,
-                1.0,
+                svg, *shape, center, middle, radius, *color, *width, None, 1.0,
             );
         }
         Handle::RingAround {
@@ -2885,12 +2923,30 @@ fn draw_handle(
             )
             .unwrap();
         }
-        Handle::OpenShapeMarker { edge, shape, dash } => {
+        Handle::OpenShapeMarker {
+            edge,
+            shape,
+            dash,
+            radius,
+            width,
+        } => {
+            let key_radius = open_key_radius(*radius, shape.reach(), *width, size);
             let mut key = String::new();
-            open_shape_svg(&mut key, *shape, center, middle, table_radius, *edge, 1.4);
-            // Each open shape is one element, so the dash array goes before its end.
+            open_shape_svg(&mut key, *shape, center, middle, key_radius, *edge, *width);
+            // Each open shape is one element, so the dash array goes before its end. The dashes
+            // shrink with the key, so the key shows as many dashes per turn as the plot.
             if let Some(dash) = dash {
-                key = key.replacen("/>", &format!(" stroke-dasharray=\"{dash}\"/>"), 1);
+                let scale = key_radius / radius;
+                let dash: Vec<String> = dash
+                    .split_whitespace()
+                    .filter_map(|d| d.parse::<f64>().ok())
+                    .map(|d| format!("{:.2}", d * scale))
+                    .collect();
+                key = key.replacen(
+                    "/>",
+                    &format!(" stroke-dasharray=\"{}\"/>", dash.join(" ")),
+                    1,
+                );
             }
             svg.push_str(&key);
         }

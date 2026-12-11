@@ -541,6 +541,9 @@ fn main() -> Result<()> {
                 x_limits: Some((DESIGN_SPACE.0[0], DESIGN_SPACE.1[0])),
                 y_limits: Some((DESIGN_SPACE.0[1], DESIGN_SPACE.1[1])),
                 equal_aspect: Some(true),
+                // One entry per row, as in DesignOptPy: the long entry of the product box would
+                // otherwise share a row with the initial design.
+                legend_columns: Some(1),
                 ..AxesOptions::default()
             },
         )?;

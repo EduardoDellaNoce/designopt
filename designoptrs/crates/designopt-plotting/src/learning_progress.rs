@@ -1465,6 +1465,7 @@ fn map_legend(spec: &FigureSpec<'_>, training_range: bool) -> Vec<LegendEntry> {
             color: TRAINING_EDGE_COLOR,
             shape: Shape::Circle,
             width,
+            radius: None,
         },
     });
     if spec.crosses {
@@ -1482,6 +1483,7 @@ fn map_legend(spec: &FigureSpec<'_>, training_range: bool) -> Vec<LegendEntry> {
             color: selected_color(),
             shape: Shape::Diamond,
             width: SELECTED_WIDTH,
+            radius: None,
         },
     });
     legend

@@ -420,6 +420,7 @@ pub fn population_progress_svg(
                 color: MEMBER_EDGE_COLOR,
                 shape: Shape::Circle,
                 width: 1.33,
+                radius: None,
             },
         ));
         legend.push(entry(

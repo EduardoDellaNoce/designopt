@@ -547,6 +547,7 @@ pub(crate) fn panel_options(
             x_scale: AxisScale::Linear,
             y_scale: AxisScale::Linear,
             equal_aspect: None,
+            legend_columns: None,
         },
     )
 }

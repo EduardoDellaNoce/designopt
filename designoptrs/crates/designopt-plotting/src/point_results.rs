@@ -1536,7 +1536,7 @@ fn nested_markers(curves: &[Curve]) -> Vec<(usize, usize, usize)> {
 fn nest_coincident_markers(canvas: &mut Canvas, panel: &HistoryPanel<'_>) {
     for (earlier, later, row) in nested_markers(&panel.curves) {
         let curve = &panel.curves[earlier];
-        let radius = HISTORY_MARKER * (1.0 + 0.5 * (later - earlier) as f64);
+        let radius = nested_radius(earlier, later);
         if let Some((px, py)) = canvas.try_point(panel.iterations[row], curve.values[row]) {
             open_marker_svg(
                 &mut canvas.svg,
@@ -1545,7 +1545,7 @@ fn nest_coincident_markers(canvas: &mut Canvas, panel: &HistoryPanel<'_>) {
                 py,
                 radius,
                 curve.color,
-                1.2,
+                NESTED_RING_WIDTH,
                 None,
                 1.0,
             );
@@ -1815,14 +1815,15 @@ fn draw_history_panel_with_top(
         }
         // The open marker around a marker of equal value has its own key, so it does not read
         // as the open ring of a feasible design.
-        if !dense && let Some(&(earlier, _, _)) = nested_markers(&panel.curves).first() {
+        if !dense && let Some(&(earlier, later, _)) = nested_markers(&panel.curves).first() {
             let curve = &panel.curves[earlier];
             legend.push(LegendEntry {
                 text: NESTED_MARKER_LABEL.into(),
                 handle: Handle::OpenMarker {
                     color: curve.color,
                     shape: curve.shape,
-                    width: 1.2,
+                    width: NESTED_RING_WIDTH,
+                    radius: Some(nested_radius(earlier, later)),
                 },
             });
         }
@@ -1833,6 +1834,8 @@ fn draw_history_panel_with_top(
                     edge: GOOD_COLOR,
                     shape: OpenShape::Circle,
                     dash: None,
+                    radius: FEASIBLE_RING,
+                    width: FEASIBLE_RING_WIDTH,
                 },
             });
         }
@@ -1865,13 +1868,7 @@ fn draw_history_panel_with_top(
     let decor = Decor {
         legend,
         integer_x: true,
-        // A feasibility ring (radius 6.3 and a 1.6 stroke) at the lowest or highest value keeps
-        // 3 pixels from the data-area edge, so it is not cut and does not touch an axis.
-        y_pad_pixels: if drawn_verdicts.is_empty() {
-            0.0
-        } else {
-            FEASIBLE_RING + 0.8 + 3.0
-        },
+        y_pad_pixels: history_mark_room(panel, dense, !drawn_verdicts.is_empty()),
         x_tick_labels: panel.x_tick_labels,
         left_margin: panel.left_margin,
         colorbar_room: panel.key_room.clone(),
@@ -2008,7 +2005,7 @@ fn draw_history_panel_with_top(
                 // it from the marker of an unclassified record.
                 write!(
                     canvas.svg,
-                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{FEASIBLE_RING}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.6\"/>",
+                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{FEASIBLE_RING}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{FEASIBLE_RING_WIDTH}\"/>",
                     hex(GOOD_COLOR)
                 )
                 .unwrap();
@@ -2073,6 +2070,43 @@ const INFEASIBLE_ARM: f64 = 5.3;
 const HISTORY_MARKER: f64 = 3.2;
 /// Radius in pixels of the green ring around a feasible design of a history.
 const FEASIBLE_RING: f64 = 6.3;
+/// Stroke width in pixels of the feasibility ring.
+const FEASIBLE_RING_WIDTH: f64 = 1.6;
+/// Stroke width in pixels of the open marker around a marker of equal value.
+const NESTED_RING_WIDTH: f64 = 1.2;
+/// Radius of the start ring of a design path and its stroke width, in pixels.
+const START_RING: (f64, f64) = (5.5, 1.5);
+/// Radius-equivalent of the final diamond of a design path and its stroke width, in pixels.
+const FINAL_DIAMOND: (f64, f64) = (5.0, 1.6);
+
+/// Return the room in pixels between an end value of a history panel and its data-area edge:
+/// the largest mark of the panel (a history marker, an open marker around an equal marker, or a
+/// feasibility ring when `verdicts` holds), stroke included, and a gap of 3 pixels, so no mark
+/// is cut or touches an axis line. A dense panel without markers keeps the 4 % pad (zero).
+fn history_mark_room(panel: &HistoryPanel<'_>, dense: bool, verdicts: bool) -> f64 {
+    let mut reach: f64 = 0.0;
+    if !dense {
+        for curve in &panel.curves {
+            reach = reach.max(HISTORY_MARKER * curve.shape.reach() + 0.6);
+        }
+        for (earlier, later, _) in nested_markers(&panel.curves) {
+            let shape = panel.curves[earlier].shape;
+            reach =
+                reach.max(nested_radius(earlier, later) * shape.reach() + NESTED_RING_WIDTH / 2.0);
+        }
+    }
+    if verdicts {
+        reach = reach.max(FEASIBLE_RING + FEASIBLE_RING_WIDTH / 2.0);
+    }
+    if reach > 0.0 { reach + 3.0 } else { 0.0 }
+}
+
+/// Return the radius in pixels of the open marker of curve `earlier` around the equal marker of
+/// curve `later`: it grows with their distance in the panel order, so three equal values give
+/// two rings.
+fn nested_radius(earlier: usize, later: usize) -> f64 {
+    HISTORY_MARKER * (1.0 + 0.5 * (later - earlier) as f64)
+}
 
 /// Return the SVG path data of a line through screen points; `None` breaks the line. `step` joins
 /// two points by a horizontal segment and a vertical jump at the later point. Also return the
@@ -2670,7 +2704,8 @@ fn path_end_entries(drawn: [bool; 2]) -> Vec<LegendEntry> {
         handle: Handle::OpenMarker {
             color: NEUTRAL_COLOR,
             shape: Shape::Circle,
-            width: 1.5,
+            width: START_RING.1,
+            radius: Some(START_RING.0),
         },
     };
     let end = LegendEntry {
@@ -2678,7 +2713,8 @@ fn path_end_entries(drawn: [bool; 2]) -> Vec<LegendEntry> {
         handle: Handle::OpenMarker {
             color: NEUTRAL_COLOR,
             shape: Shape::Diamond,
-            width: 1.6,
+            width: FINAL_DIAMOND.1,
+            radius: Some(FINAL_DIAMOND.0),
         },
     };
     [(drawn[0], start), (drawn[1], end)]
@@ -2694,8 +2730,10 @@ fn draw_path_ends(canvas: &mut Canvas, start: Option<(f64, f64)>, end: Option<(f
     if let Some((px, py)) = start {
         write!(
             canvas.svg,
-            "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"5.5\" fill=\"#ffffff\" stroke=\"{}\" stroke-width=\"1.5\"/>",
-            hex(NEUTRAL_COLOR)
+            "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{}\" fill=\"#ffffff\" stroke=\"{}\" stroke-width=\"{}\"/>",
+            START_RING.0,
+            hex(NEUTRAL_COLOR),
+            START_RING.1
         )
         .unwrap();
     }
@@ -2705,9 +2743,9 @@ fn draw_path_ends(canvas: &mut Canvas, start: Option<(f64, f64)>, end: Option<(f
             Shape::Diamond,
             px,
             py,
-            5.0,
+            FINAL_DIAMOND.0,
             NEUTRAL_COLOR,
-            1.6,
+            FINAL_DIAMOND.1,
             None,
             1.0,
         );
@@ -3754,6 +3792,7 @@ pub fn pareto_archive_svg(
                 color: outside_member_color(),
                 shape: Shape::Circle,
                 width: OUTSIDE_MEMBER_WIDTH,
+                radius: None,
             },
         });
     }
@@ -3764,6 +3803,7 @@ pub fn pareto_archive_svg(
                 color: outside_member_color(),
                 shape: Shape::Square,
                 width: OUTSIDE_MEMBER_WIDTH,
+                radius: None,
             },
         });
     }
@@ -3916,6 +3956,7 @@ pub fn pareto_archive_svg(
                         color: darker_color(item_color(c), 0.75),
                         shape: Shape::of_series(c),
                         width: 1.0,
+                        radius: None,
                     }
                 },
             });

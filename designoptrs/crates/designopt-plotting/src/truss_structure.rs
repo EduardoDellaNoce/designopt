@@ -1522,6 +1522,7 @@ fn legend_entries(
                         color: *color,
                         shape: Shape::Circle,
                         width: 1.2,
+                        radius: None,
                     },
                 },
             }),

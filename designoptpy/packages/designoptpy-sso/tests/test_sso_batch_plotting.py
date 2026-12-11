@@ -653,6 +653,30 @@ def test_end_labels_keep_case_ids_that_contain_parentheses() -> None:
         assert {reference_id + r"$^{\circ}$", other_id + r"$^{\circ}$"} <= texts
 
 
+def test_cost_view_names_the_ringed_run_when_its_ring_encloses_a_dominated_run() -> None:
+    """A ring that encloses a dominated marker adds "(non-dominated)" to the ringed name."""
+    _, box, _ = _metric_fixture()
+
+    def run(last: float, cost: int) -> BoxRunMetrics:
+        return replace(
+            box,
+            measure_before_trim=np.array([1.0, last]),
+            cumulative_evaluations=np.array([4, cost]),
+        )
+
+    cases = tuple(BatchCase(name, "", {}) for name in ("a", "b", "c"))
+    # Run b lies just below run a at the same cost, inside the ring of a; run c is far away.
+    figures = plot_batch_box_metrics(
+        cases, (run(2.0, 10), run(1.995, 10), run(1.0, 20)), plot_families=("comparison",)
+    )
+    texts = " ".join(
+        text.get_text() for figure in figures for axis in figure.axes for text in axis.texts
+    )
+    assert "a (non-dominated)" in texts
+    assert "b (non-dominated)" not in texts
+    assert "c (non-dominated)" not in texts
+
+
 def test_cost_view_names_keep_clear_of_the_front_rings() -> None:
     """A name beside non-dominated runs keeps at least 2 points from each of their rings."""
     _, box, _ = _metric_fixture()
