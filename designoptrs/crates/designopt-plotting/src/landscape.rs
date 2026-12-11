@@ -311,15 +311,15 @@ impl ObjectiveBackground {
         canvas.svg = svg;
     }
 
-    /// Return whether a level line has a point inside the window `x` by `y` (inclusive ranges in
-    /// the `[across, up]` coordinates), so the window shows two or more bands.
+    /// Return whether a level line meets the window `x` by `y` (inclusive ranges in the
+    /// `[across, up]` coordinates), so the window shows two or more bands. A level segment can
+    /// cross the window with both ends outside it, so the test clips each segment to the window
+    /// (Liang-Barsky clipping), not only its ends.
     pub(crate) fn level_inside(&self, x: (f64, f64), y: (f64, f64)) -> bool {
-        self.lines.segments.iter().any(|segment| {
-            segment
-                .points
-                .iter()
-                .any(|p| p[0] >= x.0 && p[0] <= x.1 && p[1] >= y.0 && p[1] <= y.1)
-        })
+        self.lines
+            .segments
+            .iter()
+            .any(|segment| segment_meets_window(segment.points, x, y))
     }
 
     /// Draw as [`ObjectiveBackground::draw`] does, into `svg`, with the coordinates of `canvas`.
@@ -689,4 +689,45 @@ where
     let values = Array2::from_shape_vec((resolution, resolution), values)
         .expect("one value per grid row was checked");
     LandscapeGrid::from_values(first, second, x, y, values)
+}
+
+/// Return whether the segment from `a` to `b` has a point inside the window `x` by `y`
+/// (inclusive ranges), by Liang-Barsky clipping: the segment `a + t (b - a)`, `t` in `[0, 1]`,
+/// keeps the parameter interval inside each of the four half-planes of the window.
+fn segment_meets_window([a, b]: [[f64; 2]; 2], x: (f64, f64), y: (f64, f64)) -> bool {
+    let delta = [b[0] - a[0], b[1] - a[1]];
+    let (mut enter, mut leave) = (0.0_f64, 1.0_f64);
+    // Each pair is (p, q) of one half-plane `p t <= q`.
+    for (p, q) in [
+        (-delta[0], a[0] - x.0),
+        (delta[0], x.1 - a[0]),
+        (-delta[1], a[1] - y.0),
+        (delta[1], y.1 - a[1]),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return false;
+            }
+        } else if p < 0.0 {
+            enter = enter.max(q / p);
+        } else {
+            leave = leave.min(q / p);
+        }
+    }
+    enter <= leave
+}
+
+#[cfg(test)]
+mod tests {
+    use super::segment_meets_window;
+
+    /// A level segment that crosses the window with both ends outside it meets the window.
+    #[test]
+    fn crossing_segment_meets_the_window() {
+        let (x, y) = ((0.45, 0.55), (0.6, 0.9));
+        assert!(segment_meets_window([[0.5, 0.5], [0.5, 1.0]], x, y));
+        assert!(segment_meets_window([[0.0, 0.0], [1.0, 1.5]], x, y));
+        assert!(!segment_meets_window([[0.0, 0.0], [1.0, 0.5]], x, y));
+        assert!(!segment_meets_window([[0.6, 0.0], [0.6, 1.0]], x, y));
+    }
 }

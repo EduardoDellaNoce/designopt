@@ -15,19 +15,19 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The zoom note of a population stage view is one statement, such as "each panel zoomed in x1, x2
   to the designs of its stage (not the bounds)". The count of the markers outside the views comes
   first, the note "no contour line in the zoomed views: each lies inside one objective band"
-  comes last, and the name leaders are dark gray.
+  comes last, and the name leaders are dark gray. That note counts a level segment that crosses a
+  view with both ends outside it, so it no longer appears when two bands show.
 - The objective progress view of three or more variables (the triangle) has one key below the
   title, over all cells, in up to three aligned columns, as in DesignOptPy. The objective history
   no longer shares its cell with the key.
 - The scalarized-objectives view gives every panel one data width; the grid column of the shared
   key is wider by the key. The final-design stack note takes one line when it fits. The
   normalized panel note reads "each objective scaled to [0, 1] over its recorded range".
-- The line-search progress view marks the selected trial with a small dot in the center of its
-  ring, and the legend key copies the plotted ring and dot.
 - The design panel of the constrained progress view sits at the top of its cell, and the two
   history panels of two variables share one left edge.
 - New `AxesOptions::legend_columns` sets the legend columns of `diagnostic_svg`; `Some(1)` gives
-  each entry its own row. The component requirement space example uses it, as DesignOptPy does.
+  each entry its own row. A grid wider than the figure falls back to the automatic layout in
+  entry order. The component requirement space example uses it, as DesignOptPy does.
 - Cross-validation figures with metrics define RMSE once, in a note line under the panels.
 - The classifier key of the predicted accepted region has a thin gray edge, so it stays visible
   in a gray print.
@@ -77,14 +77,20 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   ("+3 hidden under S001: 0.995 to 1.000").
 - The non-dominated note of the batch cost view reads "no other run has at least its measure at
   no more cost and is strictly better in one".
-- An SSO caption note stays on one line only when it fits in 90 % of the figure width; a longer
-  note wraps into balanced lines.
 - History panels leave room for their largest mark (a marker, the open marker around an equal
   marker, or a feasibility ring) at the lowest and highest value, so no mark is cut or touches an
-  axis. Design-variable histories show at least three value ticks.
+  axis. Design-variable histories show at least three value ticks. The contour panel of the
+  result dashboard widens its bounds margin the same way, so a start ring or a final diamond on a
+  bound stays clear of the axis lines.
 - Design-variable histories draw a larger open marker of an earlier variable where a later
-  variable has the same value, so a shared start value keeps both markers visible. The legend
-  names it "same value as the marker inside".
+  variable has the same value, so a shared start value keeps both markers visible. Two values are
+  the same when their positions on the value axis differ by at most 1e-9 of the panel span, so a
+  large offset or a log axis gives no false ring. The legend names it "same value as the marker
+  inside".
+- The Python plotting functions take the new controls: `legend_columns` in `axes`, `note` and the
+  `"bar"` series style of `diagnostic_svg`, `z_axis_left` in `camera`, `fit_height`, `key_room`,
+  and `show_node_movement` of `truss_structure_svg`, `key_room` of `truss_diagnostic_svg`, and
+  `region_labels`, `class_labels`, and `notes` of the evolution legend.
 - Logarithmic axes label decades at exponents that are multiples of 1, 2, or 5 times a power of
   ten, and keep at most one tick more than their bin count, as linear axes do.
 - A marker key is at most one text line high (1.1 legend sizes), also when it copies a larger
@@ -99,8 +105,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   light line, and the filled square of the trim-grow-trim view.
 - The lines of a wrapped legend entry are one legend size apart; entries are 1.3 apart. A group
   header in a legend has half a line more space above it.
-- The root `<title>` of a figure is one line, keeps underscores of option names, and names every
-  panel title of an untitled multipanel figure.
 - In-plot scale notes of the gradient and constraint progress views use the note size.
 - The constraint progress view marks the start with a smaller feasibility marker inside the start
   ring, so the cross of an infeasible start stays apart from the ring.
@@ -108,11 +112,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The surrogate regression example uses the full-column text sizes.
 - The steepest-descent example minimizes the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2`, so
   its objective history shows linear convergence over several iterations.
-- New `TrussStructureOptions::show_node_movement`: a thin line in the optimized color joins each
-  moved node of the initial truss to its optimized position. The movable-node example draws it in
+- New `TrussStructureOptions::show_node_movement`: a line joins each moved node of the initial
+  truss to its optimized position. The movable-node example draws it in
   the comparison figures, keyed "node movement".
 - `truss_svg` fills its legend by rows of two, so each pair (undeformed and deformed, support and
-  load, tension and compression) shares a row.
+  load, tension and compression) shares a row, as in the planar truss figures.
 - The spatial truss cases use the camera azimuth -75 degrees (was -60), so the two compressed
   bars of the twelve-bar truss no longer share one projected path.
 - The trim, grow, and trim-again figure of the candidate-region example outlines the region of the
@@ -125,9 +129,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The batch cost views draw a white halo around each run marker, so two runs at almost one point
   stay two marks.
 - Batch final-value labels start past the reference line instead of on it.
-- SSO figure notes stay on one line when they fit the figure width less 16 pixels. Longer notes
-  wrap within 85 % of the figure width, break after a clause ("; ", then ", "), never after a
-  short function word such as "at", and take the narrowest width with the same line count.
+- SSO figure notes stay on one line when they fit 90 % of the figure width (at most the width less
+  16 pixels). Longer notes wrap within 85 % of the figure width, break after a clause ("; ", then
+  ", "), never after a short function word such as "at", and take the narrowest width with the
+  same line count.
 - SSO frame axes take Matplotlib's `AutoLocator` tick density: one bin per two tick-label sizes
   of height and per three of width, at most nine.
 - Equal-scale diagnostic axes share the finer automatic tick step of the two axes, as the
@@ -141,11 +146,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   DesignOptPy.
 - The iteration axis of the SSO metric views leaves room for the last-iteration ring and the
   returned-box diamond.
-- A dashed legend key with a marker shows three whole dashes, with a gap visible on each side of
-  the marker.
 - ComponentMeasures: line-end names at the legend size; keys "before trimming (open markers)"
-  and "after trimming (filled markers)". Where the open markers of two items coincide, the
-  earlier one is drawn larger around the later one.
+  and "after trimming (filled markers)".
 - ComponentMeasures and IntervalSizeNormalized end the axis at the nice tick at or above the
   largest value (was 1.1 times the largest value), or just above a largest value on a tick.
 - TotalTimeElapsed writes its long row names on two lines, names the unattributed rows "time not
@@ -165,7 +167,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   that use it embed a one-glyph font for it.
 - The constraint progress view marks an infeasible design with a filled cross with a dark edge,
   as DesignOptPy does.
-- The SVG title of a figure with several panels names all panels, not only the first.
 - `point_optimization_results_svg` gives a contour or surface row 1.6 times the height of a
   history row, as DesignOptPy does. The start ring of a design path at a domain corner is not
   clipped.
@@ -221,7 +222,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   edge at full opacity, so faded donor stars stay visible.
 - Full-width stage figures of two or more panel columns take the DesignOptPy width: 760 pixels
   (7.6 in) for the two by two genetic-algorithm and differential-evolution views. Their panels
-  grow until the columns fill that width, and the height follows the content.
+  grow until the columns fill that width.
 - The scalarized-objectives view reserves the color-key band in every panel of the key column,
   so the panels of one column share one plotting width and the iteration ticks line up.
 - The objective progress key of a 3D population view takes two aligned columns.
@@ -230,9 +231,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The line-search trial keys and the scalarized recorded-design key copy the plotted marker
   size, as the other progress keys do.
 - The X-Ray bundle export draws each projection at the full-width ISO landscape size (640 × 453
-  pixels, was 900 × 636), with the panel title at the axes-title size, so its text has the size
+  pixels, was 900 × 600), with the panel title at the axes-title size, so its text has the size
   of the DesignOptPy export.
-- `projection_svg` shrinks dense markers to at least 0.45 of their area (was 0.15), as
+- `projection_svg` shrinks dense markers to at least 0.45 of their area, as
   DesignOptPy does, and its legend keys keep the undensified area. Layer counts in the legend use
   a thousands separator ("1,188"). Notes of `projection_svg` and `grid_svg` wrap into lines of
   balanced width, and a one-letter word or "the" stays with the next word.
@@ -242,8 +243,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - 3D scene titles (`scene3d_svg`, also the panels of the spatial truss figures) are centered over
   the scene, not over the scene and its color key.
 - The truss figures scale bar widths and node markers with the width class, so a
-  single-column figure has thinner lines. The planar truss legend has two entries per row: one
-  row for each truss (undeformed, deformed).
+  single-column figure has thinner lines.
 - The undeformed reference of `truss_svg` and `truss_diagnostic_svg` is 0.75 of the member width
   (was 1.6 pixels), as in the planar truss figures. Truss node markers have a radius of 3.5
   pixels on the result and 2.5 on the reference (were 2.8 and 2.0), as in DesignOptPy.
@@ -288,13 +288,17 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Text and axis lines are black, as in DesignOptPy; they were #222222 and #444444. The values and
   names of the SSO batch views use the same text ink.
 - The root `<title>` of every figure, the accessible name of `role="img"`, holds the plain figure
-  title, or a description of the figure when it has no title. It was empty for several figures.
-- A legend key shows one marker per entry, centered in the key. A dashed key ends on a whole dash.
-- A dashed legend key shows at least two whole dashes. A short key scales its dash pattern.
+  title on one line, with the underscores of option names, or a description of the figure when
+  it has no title. An untitled figure with several panels names every panel title. The title was
+  empty for several figures.
+- A legend key shows one marker per entry, centered in the key. A dashed key ends on a whole dash
+  and shows at least two whole dashes; a short key scales its dash pattern. A dashed key with a
+  marker shows three whole dashes, with a gap visible on each side of the marker.
 - Subscripts in labels use the TeX script size (70 %), drop and kern, so they no longer touch the
   letter. Superscripts also use 70 %.
 - Color-key end labels use the tick-label ink, and the labeled level edges of a color key share
-  one decimal count.
+  one decimal count. When two different levels would get the same label, the labels take more
+  digits until they differ, so levels on a large offset no longer all read "1×10⁶".
 - Every panel of the surrogate views, the Bayesian progress view, and the 3D scene has a full
   accessible name, such as "fold 2: predicted f against observed f".
 - `surrogate_validation_svg` draws the identity and residual panels of a regression under one
@@ -317,20 +321,17 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The objective history of `point_optimization_results_svg` rings each feasible design in green,
   around its history marker, also the start design when its verdict is given.
 - The line-search view (`line_search_progress_svg`) draws the selected trial as an open green
-  ring, dashed when the criterion is unmet (also in its legend key), so the trial marker stays
-  visible. Its
-  "iteration k: n trials" heading has the text color and the axis-label size.
+  ring with a small dot in its center, dashed when the criterion is unmet, so the trial marker
+  stays visible. The legend key copies the plotted ring and dot. Its "iteration k: n trials"
+  heading has the text color and the axis-label size.
 - The Bayesian progress frames (`bayesian_frame_svg`) draw the new design as a translucent
   diamond, so an earlier design below it stays visible.
 - The normalized panels of `scalarized_objectives_svg` dash a line that covers an earlier one and
   give it open markers; its legend key shows the open marker.
-- The zoom note of the population views states one sentence per line: "{m} markers outside the
-  views: grey triangles at the edges" is its own line.
 - Infeasible regions use the hatch weight of DesignOptPy.
 - The population stage views (`population_stage_svg`) draw a design on a panel limit as a whole
   marker, not a half marker cut by the panel edge. They center the stage legend over the data
-  area, and use the note "the zoomed views lie inside one band" when no zoomed view holds a level
-  line.
+  area.
 - The SSO metric, batch, and region-evolution views draw a marker on a panel limit, such as a
   padding share of 0, as a whole marker above the axis line, not a half marker cut by the panel
   edge.
@@ -519,8 +520,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   in that height by the frame, together with its legend.
 - `population_stage_svg` takes `figure.width` as the width of the whole view: the grid columns share
   it. A view narrower than 300 pixels per column stacks its stages, so a single-column figure fits
-  its 340 pixels unless the options set the grid. `figure.height` only starts the layout; the view
-  height follows its content. Pass twice the former panel width to keep a two-column view.
+  its 340 pixels unless the options set the grid. `figure.height` only starts the layout; the
+  content sets the view height, within the portrait limit of the full-width stage views. Pass twice the former panel width to keep a two-column view.
 - `gradient_progress_svg` and `objective_progress_svg` take `figure.width` as the width of the whole
   view, not of one panel, so the default figure is 640 pixels wide, not 1280. Their panels stack in
   fewer columns when a column would be narrower than 300 pixels: a single-column pair stacks into a
@@ -630,7 +631,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The constrained progress view of two variables shows the design space on the left and the
   objective and violation histories stacked on the right. A population stage view of one
   variable pair uses a 2 x 2 grid.
-- X-Ray exports draw each projection SVG at 900 x 636 pixels (ISO 216) instead of 900 x 600.
 - The examples save their figures in the seven shapes: `PANEL_SIZE` is 640 x 453 (ISO 216),
   side-by-side pairs are 2:1, and rows of three panels wrap into two rows.
 - sso_metric_views: figure texts render $...$ mathematics (subscripts, superscripts, italic
@@ -657,8 +657,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   and shrink the squares to fit the fixed height.
 - Evolution and candidate region outlines are chained polylines, simplified in fractions of each
   axis span: no comb marks, and dashed outlines stay dashed.
-- projection_svg draws bad marks above the valid dots, shrinks dense markers to 15 % of their area,
-  and keys the solution box as a rectangle; default mark areas follow the DesignOptPy marker sizes.
+- projection_svg draws bad marks above the valid dots; default mark areas follow the DesignOptPy
+  marker sizes.
 - Evolution grids share the axes of equal panels, label only the outer panels, and use five ticks on
   both axes.
 - Examples: tutorial 02 names the sphere requirement; tutorial 09 draws component regions in one 2:1

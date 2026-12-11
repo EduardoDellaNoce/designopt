@@ -147,6 +147,8 @@ from .base import (
     _plot_objective_contour,
     _plot_objective_history,
     _plot_variable_histories,
+    _same_value_tolerance,
+    _same_values,
     _scalar_name,
     _set_design_axis_limits,
     _set_grid,
@@ -425,6 +427,8 @@ def plot_results(
     _finish_owned_figure(figure)
     for axis in axes[:2]:
         _keep_markers_inside(axis)
+    if panel_count == 3:
+        _keep_markers_inside(axes[2], design_space=True)
     _center_legends(axes)
     return PlotResult(figure=figure, axes=axes)
 
@@ -1203,9 +1207,12 @@ def plot_point_optimization_results(
             ],
         )
     _finish_owned_figure(figure)
-    # Every history panel keeps its markers, nested rings, and feasibility rings off the axes.
+    # Every history panel keeps its markers, nested rings, and feasibility rings off the axes;
+    # the contour panel keeps its start ring and final diamond off both axis lines.
     for axis, (panel, _) in zip(axes_list, panels, strict=True):
-        if panel not in {"pairwise", "contour", "surface"}:
+        if panel == "contour":
+            _keep_markers_inside(axis, design_space=True)
+        elif panel not in {"pairwise", "surface"}:
             _keep_markers_inside(axis)
     _center_legends([axis for axis in axes_list if axis not in row_legend_axes])
     return _finalize_plot(
@@ -1383,11 +1390,12 @@ class _VerticalAxisOverlay(Artist):
     corners. Matplotlib also points a vertical-axis stub along a horizontal data axis, so at the
     surface view it is short and points into the box. This artist draws after the box: the axis
     line again, a horizontal stub of the 2D tick length on the label side (left, the side of the
-    vertical axis at the surface view), and each label right-aligned ``gap`` points left of its
-    stub. It reads the line and the tick positions after the axis has drawn them, so it follows
-    the layout. The axis keeps its own stubs and labels in a transparent color, so the layout
-    reserves their room. The stubs of the two floor axes point from the axis line toward their
-    labels, with the same length; Matplotlib points some of them into the floor.
+    vertical axis at the surface view), each label right-aligned ``gap`` points left of its
+    stub, and the offset or factor of the labels above the upper end of the line. It reads the
+    line and the tick positions after the axis has drawn them, so it follows the layout. The axis
+    keeps its own stubs and labels in a transparent color, so the layout reserves their room. The
+    stubs of the two floor axes point from the axis line toward their labels, with the same
+    length; Matplotlib points some of them into the floor.
 
     Parameters
     ----------
@@ -1450,6 +1458,26 @@ class _VerticalAxisOverlay(Artist):
             )
             label.set_figure(figure)
             label.draw(renderer)
+        # The offset or factor of the tick labels ("+10^6", "1e-3") is part of every value, so it
+        # stands above the upper end of the axis line, right-aligned with the labels.
+        offset = zaxis.get_offset_text().get_text()
+        line_x, line_y = zaxis.line.get_data()
+        ends = zaxis.line.get_transform().transform(
+            np.column_stack([np.asarray(line_x, dtype=float), np.asarray(line_y, dtype=float)])
+        )
+        if offset and len(ends):
+            top = ends[int(np.argmax(ends[:, 1]))]
+            text = Text(
+                top[0] - stub - gap,
+                top[1] + gap,
+                offset,
+                horizontalalignment="right",
+                verticalalignment="bottom",
+                fontproperties=zaxis.get_offset_text().get_fontproperties(),
+                color=self._color,
+            )
+            text.set_figure(figure)
+            text.draw(renderer)
         for floor_axis in (self._axis.xaxis, self._axis.yaxis):
             for tick in floor_axis.get_major_ticks():
                 if not tick.label1.get_text() or not tick.label1.get_visible():
@@ -2782,7 +2810,8 @@ def _reveal_coincident_lines(axis: Axes) -> None:
     """Draw a history that covers an earlier one dashed with open markers, so both stay visible.
 
     Normalized objectives often share their end values (1 and 0), and two objectives that change
-    in proportion share the whole line. The later line would then hide the earlier one.
+    in proportion share the whole line. The later line would then hide the earlier one. Values are
+    the same as :func:`~designoptpy.point.plotting.base._same_values` decides.
 
     Parameters
     ----------
@@ -2790,6 +2819,13 @@ def _reveal_coincident_lines(axis: Axes) -> None:
         Panel whose history lines are drawn; other lines (reference lines) do not count.
     """
     lines = [line for line in axis.get_lines() if not str(line.get_label()).startswith("_")]
+    tolerance = _same_value_tolerance(
+        axis,
+        np.concatenate(
+            [np.asarray(line.get_ydata(), dtype=np.float64).reshape(-1) for line in lines]
+            or [np.empty(0)]
+        ),
+    )
     for later_index, later in enumerate(lines):
         later_x = np.asarray(later.get_xdata(), dtype=np.float64)
         later_y = np.asarray(later.get_ydata(), dtype=np.float64)
@@ -2799,7 +2835,7 @@ def _reveal_coincident_lines(axis: Axes) -> None:
             if (
                 earlier_x.shape == later_x.shape
                 and np.array_equal(earlier_x, later_x, equal_nan=True)
-                and np.allclose(earlier_y, later_y, rtol=1e-9, atol=1e-12, equal_nan=True)
+                and bool(np.all(_same_values(axis, earlier_y, later_y, tolerance)))
             ):
                 later.set_linestyle((0.0, (4.0, 3.0)))
                 later.set_markerfacecolor("none")

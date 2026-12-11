@@ -543,6 +543,14 @@ fn evolution_legend(legend: Option<&Bound<'_, PyDict>>) -> PyResult<EvolutionLeg
                     })
                     .transpose()?
             }
+            "region_labels" => result.region_labels = checked_extract(&value)?,
+            "class_labels" => {
+                result.class_labels = checked_extract::<Vec<(String, String)>>(&value)?
+                    .into_iter()
+                    .map(|(class, label)| Ok((sample_class(&class)?, label)))
+                    .collect::<PyResult<_>>()?
+            }
+            "notes" => result.notes = checked_extract(&value)?,
             name => {
                 return Err(PyValueError::new_err(format!(
                     "unknown evolution legend option: {name}"
@@ -572,8 +580,10 @@ fn evolution_legend(legend: Option<&Bound<'_, PyDict>>) -> PyResult<EvolutionLeg
 ///   - `sample_points` (shape `(n, k)`), `sample_classes` (one class name per row, such as
 ///     "acceptable" or "outside-trimmed"), and `sample_colors` (one [r, g, b] per row).
 /// - `legend` (dict or None): None draws no legend. Keys: `show` (default False), `title` (a line
-///   break starts a new line), `states` (region state names, or None to name the drawn states), and
-///   `classes` (sample class names, or None to name the drawn classes).
+///   break starts a new line), `states` (region state names, or None to name the drawn states),
+///   `classes` (sample class names, or None to name the drawn classes), `region_labels` (one key
+///   per region index, in place of the state keys), `class_labels` (`(class name, label)` pairs
+///   that replace default class labels), and `notes` (lines below the panels).
 /// - `figure` (dict or None): the figure options (size, record limit, text sizes, and markup). The
 ///   panel gives the axis labels and limits.
 ///

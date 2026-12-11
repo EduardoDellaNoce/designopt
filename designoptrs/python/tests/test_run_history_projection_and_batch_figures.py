@@ -137,6 +137,10 @@ class RegionAndBoxFigureBehavior(unittest.TestCase):
         self.assertEqual((plot.plotted, plot.skipped), (2, 1))
         self.assertIn("acceptable sample", plot.svg)
         self.assertNotIn("acceptable sample", component_evolution_svg(panel).svg)
+        relabeled = component_evolution_svg(panel, legend={
+            "show": True, "class_labels": [("acceptable", "kept sample")], "notes": ["label rule"]})
+        self.assertIn("kept sample", relabeled.svg)
+        self.assertIn("label rule", relabeled.svg)
         with self.assertRaisesRegex(ValueError, "use component_evolution_svg"):
             component_evolution_scene(panel)
         with self.assertRaisesRegex(ValueError, "sample class must be acceptable"):

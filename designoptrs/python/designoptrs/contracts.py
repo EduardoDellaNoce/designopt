@@ -5650,6 +5650,7 @@ class AxesOptions(TypedDict, total=False):
     y_scale: AxisScaleName
     x_linear_threshold: float
     y_linear_threshold: float
+    legend_columns: int | None
 
 class ColorCategory(TypedDict):
     """Name of one caller-defined sample color, for the legend of a colored scatter."""
@@ -5667,7 +5668,7 @@ class Series2d(TypedDict, total=False):
     points: Required[ArrayLike]
     label: str
     color: Color
-    style: Literal['line', 'scatter', 'line-and-markers']
+    style: Literal['line', 'scatter', 'line-and-markers', 'bar']
     order: CoordinateOrder
     dashed: bool
     marker: MarkerShapeName
@@ -5702,6 +5703,7 @@ class Camera3d(TypedDict, total=False):
     elevation: float
     normalize_axes: bool
     axis_labels: Sequence[str]
+    z_axis_left: bool
 
 class Point3d(TypedDict, total=False):
     """One three-dimensional colored marker; the count note counts the "design" points only."""
@@ -5776,6 +5778,7 @@ class TrussPlotOptions(TypedDict, total=False):
     undeformed_options: TrussLineStyle
     deformed_options: TrussLineStyle
     bar_number_options: TrussTextStyle
+    key_room: Sequence[tuple[tuple[float, float], str]]
 
 class PointResultPlotOptions(TypedDict, total=False):
     """Set the panels, names, levels, renderer, and layout of the point-optimization result dashboard."""
@@ -5955,6 +5958,9 @@ class TrussStructureOptions(TypedDict, total=False):
     show_axes: bool
     show_legend: bool
     camera: Camera3d | None
+    fit_height: bool
+    key_room: Sequence[tuple[tuple[float, float], str]]
+    show_node_movement: bool
 
 class ComponentPlotOptions(TypedDict, total=False):
     """Describe the arrangement of the component figures: one overlay or tile panels with columns, titles, and a camera."""
@@ -6802,6 +6808,9 @@ class EvolutionLegend(TypedDict, total=False):
     title: str
     states: Sequence[RegionStateName] | None
     classes: Sequence[EvolutionSampleClassName] | None
+    region_labels: Sequence[str]
+    class_labels: Sequence[tuple[EvolutionSampleClassName, str]]
+    notes: Sequence[str]
 
 class BoxSceneStyle(TypedDict, total=False):
     """Set the color, the face opacity, and the edge width in pixels of a box scene."""

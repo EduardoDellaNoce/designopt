@@ -49,6 +49,7 @@ from matplotlib.collections import PathCollection
 from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
 from matplotlib.ticker import ScalarFormatter
+from matplotlib.transforms import Bbox
 
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import (
@@ -1102,17 +1103,19 @@ def _note_single_band(figure: Figure, axes: Sequence[Axes]) -> None:
         return
     for axis, contours in filled:
         (x_low, x_high), (y_low, y_high) = axis.get_xlim(), axis.get_ylim()
-        bands = 0
-        for path in contours.get_paths():
-            vertices = np.asarray(path.vertices, dtype=np.float64)
-            if vertices.size and np.any(
-                (vertices[:, 0] >= x_low)
-                & (vertices[:, 0] <= x_high)
-                & (vertices[:, 1] >= y_low)
-                & (vertices[:, 1] <= y_high)
-            ):
-                bands += 1
-        if bands:
+        window = Bbox.from_extents(
+            min(x_low, x_high), min(y_low, y_high), max(x_low, x_high), max(y_low, y_high)
+        )
+        # Each path is one filled band. A level line can cross the window with no band vertex
+        # inside it, so the test counts the bands whose area meets the window.
+        bands = len(
+            [
+                path
+                for path in contours.get_paths()
+                if np.asarray(path.vertices).size and path.intersects_bbox(window, filled=True)
+            ]
+        )
+        if bands >= 2:
             # A level boundary crosses the window, so two or more bands show.
             return
     notes, stack = _FOOTNOTE_LINES.get(figure, ("", ""))
