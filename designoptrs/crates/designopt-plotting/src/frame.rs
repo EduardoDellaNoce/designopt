@@ -185,7 +185,7 @@ pub(crate) enum Handle {
         dash: Option<&'static str>,
     },
     /// A support triangle with its apex up, as [`support_svg`] draws it at a supported node:
-    /// filled for a pinned support, white inside for a roller support.
+    /// light gray inside for a pinned support, white inside for a roller support.
     Support { filled: bool },
     /// A filled patch with an optional outline of a given width and dash array, for overlay
     /// polygons ([`crate::overlay_svg`]): `fill_opacity` zero draws no fill, `outline` `None` no outline.
@@ -3053,15 +3053,16 @@ pub(crate) const SUPPORT_WIDTH: f64 = 9.2;
 /// [`SUPPORT_HEIGHT`] pixels below, [`SUPPORT_WIDTH`] pixels wide, with a 1.4-pixel
 /// `NEUTRAL_COLOR` outline.
 ///
-/// A pinned support (every coordinate of the node prescribed) is `filled` with `NEUTRAL_COLOR`; a
-/// roller support (only some coordinates prescribed) is white inside. The fill tells the two
-/// kinds apart also in grayscale. The triangle hangs below the node, so the node and its bars
+/// A pinned support (every coordinate of the node prescribed) is `filled` with the light gray
+/// `PHASE_COLOR`; a roller support (only some coordinates prescribed) is white inside. The fill
+/// tells the two kinds apart also in grayscale. A light fill keeps a pinned support apart from a
+/// dark gray deformed truss. The triangle hangs below the node, so the node and its bars
 /// stay visible. The marker is 5.5 points high and 6.6 points wide (an 11-point marker whose path
 /// is normalized to half its size), times 1.4 pixels per point.
 pub(crate) fn support_svg(svg: &mut String, x: f64, y: f64, filled: bool) {
     let edge = hex(crate::style::NEUTRAL_COLOR);
     let fill = if filled {
-        edge.clone()
+        hex(crate::style::PHASE_COLOR)
     } else {
         BACKGROUND.into()
     };

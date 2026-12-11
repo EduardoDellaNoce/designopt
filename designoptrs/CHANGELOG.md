@@ -36,8 +36,13 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   interleaved drawing layers (at most 16, about 100 marks or more each), as DesignOptPy does, so
   in a crowded region each class shows about in proportion to its count.
 - The node-movement lines of the truss structure figure are dark gray with a white casing in 2D
-  and stop at the node markers at their ends, so no marker is cut. A label such as "3 nodes
-  coincide" above the drawing, with a thin leader, marks optimized nodes that lie at one point.
+  and stop at the node markers at their ends, so no marker is cut. A label such as "3 node
+  markers overlap" above the drawing, with a dotted leader, marks optimized nodes whose markers
+  cover each other. The vertical range grows until the label fits inside the plot.
+- A pinned support triangle is light gray (`PHASE_COLOR`) with a dark gray outline, so it stays
+  apart from a dark gray deformed truss. A roller support stays white inside.
+- The name of a steep 3D axis, such as the z axis, keeps 6 pixels from its tick labels (was about
+  19), as the name of a vertical 2D axis does.
 - A deformed truss is dark gray (`NEUTRAL_COLOR`) by default in the truss structure figure and
   the truss diagram, because blue means compression in the signed response panels. A truss
   without displacements stays blue.
@@ -251,7 +256,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   and stress scenes of one figure take one offset in their cells.
 - At a 3D box corner, a tick label of a flat axis moves out of the way of the label column of a
   steep axis, so the z labels stay aligned beside their ticks.
-- New `EvolutionLegend::class_labels`: replaces the legend text of chosen sample classes.
+- New `EvolutionLegend::class_labels`: replaces the legend text of chosen sample classes. The
+  evolution renderers reject a region label, class label, or note with a character that XML
+  forbids, as they reject such a title.
 - `projection_svg` draws the solution box in two layers: the full outline below the samples and a
   0.6-point centerline above them. The box edge stays continuous and hides no sample. The white
   under-stroke of the box and the interval guides is gone. The Box X-Ray projections use the same

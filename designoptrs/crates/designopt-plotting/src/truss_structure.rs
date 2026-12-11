@@ -92,9 +92,6 @@ const MOVEMENT_CASING: f64 = 1.0;
 /// Distance, as a fraction of the largest coordinate span, below which optimized nodes count as
 /// one point: their markers cover each other, so a label states their number.
 const COINCIDENT_FRACTION: f64 = 1e-3;
-/// Width, in pixels, of the leader from a coincident-node label to its marker: thinner than a
-/// movement line, so it does not read as one.
-const LEADER_WIDTH: f64 = 0.7;
 
 /// One solution space layer of a truss structure figure, drawn in the coordinates of the movable
 /// nodes.
@@ -343,9 +340,10 @@ pub struct TrussStructureOptions {
     /// node of the optimized truss by a thin dark gray line, drawn above the initial truss and
     /// below the optimized truss, so a reader can trace where each node moved. No truss uses the
     /// gray, so a line never reads as a bar; in 2D, a white casing keeps it apart from the bars,
-    /// the line stops at the node markers at its ends, and a label such as "3 nodes coincide"
-    /// above the drawing, with a leader, marks optimized nodes that lie at one point. Nodes that
-    /// do not move get no line. Without both trusses, nothing is added. Default: `false`.
+    /// the line stops at the node markers at its ends, and a label such as "3 node markers
+    /// overlap" above the drawing, with a dotted leader, marks optimized nodes whose markers
+    /// cover each other. The vertical range grows until the label fits above the drawing. Nodes
+    /// that do not move get no line. Without both trusses, nothing is added. Default: `false`.
     pub show_node_movement: bool,
 }
 
@@ -1789,15 +1787,53 @@ fn draw_plane(
         items: "members",
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
-    // The data area of a wide truss is lower than its room; a fitted figure drops the difference.
-    let blank = (canvas.room_height - canvas.height).floor();
-    if style.fit_height && blank >= 1.0 {
-        let fitted = FigureOptions {
-            height: figure.height - blank as u32,
-            ..figure.clone()
-        };
-        canvas = Canvas::new(&fitted, axes, x, y, &decor)?;
+    let build = |y: Axis| -> Result<Canvas> {
+        let canvas = Canvas::new(figure, axes, x, y, &decor)?;
+        // The data area of a wide truss is lower than its room; a fitted figure drops the
+        // difference.
+        let blank = (canvas.room_height - canvas.height).floor();
+        if style.fit_height && blank >= 1.0 {
+            let fitted = FigureOptions {
+                height: figure.height - blank as u32,
+                ..figure.clone()
+            };
+            return Canvas::new(&fitted, axes, x, y, &decor);
+        }
+        Ok(canvas)
+    };
+    let mut canvas = build(y)?;
+    // Optimized nodes at one point draw one marker. A label above the drawing states that their
+    // markers overlap, and a dotted leader joins it to that marker, so the label names that one
+    // marker and covers no bar or movement line.
+    let groups = coincident_nodes(plan, style);
+    // The pixel height of the label line above the highest node: half the widest bar, a gap of 3
+    // pixels, and the text.
+    let label_room = {
+        let half_bar = layers
+            .iter()
+            .flat_map(|(back, front)| back.iter().chain([front]))
+            .flat_map(|layer| layer.widths.iter().copied())
+            .fold(0.0, f64::max)
+            / 2.0;
+        half_bar + 3.0 * figure.column.scale() + figure.legend_font_size
+    };
+    let top_node = layers
+        .iter()
+        .flat_map(|(back, front)| back.iter().chain([front]))
+        .flat_map(|layer| layer.coordinates.column(1).to_vec())
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !groups.is_empty() && axes.y_limits.is_none() {
+        // The label lies inside the clipped data area, so the vertical range grows until the
+        // label fits below its top. A larger range shrinks the scale, so a few passes converge.
+        let mut y = y;
+        for _ in 0..4 {
+            let short = canvas.top - (canvas.point(0.0, top_node).1 - label_room);
+            if short <= 0.0 {
+                break;
+            }
+            y.high += (short + 1.0) * (y.high - y.low) / canvas.height;
+            canvas = build(y)?;
+        }
     }
     if let Some(extent) = &plan.wall {
         let (wx, y1) = canvas.point(style.wall_position, extent[0][0]);
@@ -1915,45 +1951,30 @@ fn draw_plane(
             true,
         );
     }
-    // Optimized nodes at one point draw one marker. A label above the drawing states that they
-    // coincide, and a thin leader joins it to that marker, so the label names that one marker and
-    // covers no bar or movement line.
-    let groups = coincident_nodes(plan, style);
     if !groups.is_empty() {
         let size = figure.legend_font_size;
         let scale = figure.column.scale();
-        // The top of the drawn trusses: the highest node less half the widest bar.
-        let (top, half_bar) = layers
-            .iter()
-            .flat_map(|(back, front)| back.iter().chain([front]))
-            .fold((f64::INFINITY, 0.0_f64), |(top, half), layer| {
-                let highest = layer
-                    .coordinates
-                    .rows()
-                    .into_iter()
-                    .map(|r| canvas.point(r[0], r[1]).1)
-                    .fold(f64::INFINITY, f64::min);
-                let widest = layer.widths.iter().copied().fold(0.0, f64::max);
-                (top.min(highest), half.max(widest / 2.0))
-            });
-        let label_y = top - half_bar - 3.0 * scale - 0.5 * size;
+        let label_y = canvas.point(0.0, top_node).1 - label_room + 0.5 * size;
         let radius = marker_of(TrussKind::Optimized);
+        // Dots of one line width with gaps of two, so the leader does not read as a solid
+        // movement line of the same width.
+        let width = MOVEMENT_WIDTH * scale;
         for (point, count) in groups {
             let (x, y) = canvas.point(point[0], point[1]);
             write!(
                 canvas.svg,
-                "<path d=\"M{x:.3},{:.3}L{x:.3},{:.3}\" stroke=\"{}\" stroke-width=\"{:.2}\" fill=\"none\"/>",
+                "<path d=\"M{x:.3},{:.3}L{x:.3},{:.3}\" stroke=\"{}\" stroke-width=\"{width:.2}\" stroke-dasharray=\"{width:.2},{:.2}\" fill=\"none\"/>",
                 label_y + 0.5 * size,
                 y - radius - 1.0 * scale,
                 hex(NEUTRAL_COLOR),
-                LEADER_WIDTH * scale
+                2.0 * width
             )
             .unwrap();
             centered_label(
                 &mut canvas.svg,
                 x,
                 label_y,
-                &format!("{count} nodes coincide"),
+                &format!("{count} node markers overlap"),
                 NEUTRAL_COLOR,
                 size,
             );

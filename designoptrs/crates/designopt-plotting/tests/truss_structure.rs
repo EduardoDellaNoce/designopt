@@ -216,7 +216,7 @@ fn structure_switches_remove_wall_loads_axes_and_legend() {
     )
     .unwrap();
     check_xml(&plot);
-    let pinned = "fill=\"#444444\" stroke=\"#444444\" stroke-width=\"1.4\"";
+    let pinned = "fill=\"#bbbbbb\" stroke=\"#444444\" stroke-width=\"1.4\"";
     // Two triangles at the supports and one in the legend key.
     assert_eq!(plot.svg.matches(pinned).count(), 3);
     let texts = texts(&plot);
@@ -464,4 +464,45 @@ fn structure_inputs_are_checked_before_drawing() {
         &options,
         &linear
     ));
+}
+
+/// The overlap label of coincident optimized nodes at the top of the truss stays in the plot.
+#[test]
+fn overlap_label_of_the_highest_nodes_stays_inside_the_data_area() {
+    let free = f64::NAN;
+    let nodes = array![[0.0, 0.0], [free, free], [free, free], [1.0, 0.0]];
+    let prescribed = array![[0.0, 0.0], [free, free], [free, free], [0.0, 0.0]];
+    let members = [[0, 1], [1, 3], [0, 2], [2, 3], [0, 3]];
+    let data = TrussStructureData {
+        prescribed_displacements: Some(prescribed.view()),
+        initial_design: Some(&[0.3, 0.5, 0.7, 0.5]),
+        optimized_design: Some(&[0.5, 1.0, 0.5, 1.0 - 1e-6]),
+        ..TrussStructureData::new(nodes.view(), &members)
+    };
+    let style = TrussStructureOptions {
+        show_wall: false,
+        show_node_movement: true,
+        ..TrussStructureOptions::default()
+    };
+    let plot = truss_structure_svg(
+        &data,
+        &style,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
+    assert!(texts(&plot).contains(&"2 node markers overlap".to_string()));
+    let number = |text: &str, key: &str| -> f64 {
+        let start = text.find(key).expect(key) + key.len();
+        let end = start + text[start..].find('"').unwrap();
+        text[start..end].parse().unwrap()
+    };
+    let clip = &plot.svg[plot.svg.find("<clipPath id=\"data\">").unwrap()..];
+    let data_top = number(clip, " y=\"");
+    let label = &plot.svg[..plot.svg.find(">2 node markers overlap<").unwrap()];
+    let label = &label[label.rfind("<text").unwrap()..];
+    // The text center lies 0.35 font sizes above the baseline, and the glyphs reach half a font
+    // size above the center.
+    let size = number(label, "font-size=\"");
+    assert!(number(label, " y=\"") - 0.85 * size >= data_top);
 }
