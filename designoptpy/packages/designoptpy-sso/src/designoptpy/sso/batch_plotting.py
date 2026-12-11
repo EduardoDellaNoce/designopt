@@ -132,6 +132,7 @@ from designoptpy.core.plotting.style import (
     ITEM_COLORS,
     MINIMUM_TEXT_SIZE,
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     PHASE_COLOR,
     SHAPE_RATIOS,
     TOL_BRIGHT,
@@ -967,8 +968,10 @@ def _caption(figure: Figure, notes: Sequence[str]) -> None:
         # also adds the gap above it.
         earlier = figure.get_supxlabel()
         added = len(lines) - (len(earlier.split("\n")) if earlier else 0)
-        figure.supxlabel("\n".join(lines), fontsize=size, color=NEUTRAL_COLOR, linespacing=1.4)
-        _grow(figure, added * 1.4 * size / 72.0, gap=not earlier)
+        figure.supxlabel(
+            "\n".join(lines), fontsize=size, color=NEUTRAL_COLOR, linespacing=NOTE_LINE_SPACING
+        )
+        _grow(figure, added * NOTE_LINE_SPACING * size / 72.0, gap=not earlier)
 
 
 def _grow(figure: Figure, height: float, *, gap: bool = True) -> None:
@@ -2927,7 +2930,7 @@ def _count_hidden(
     context: tuple[np.ndarray, ...],
     outlines: tuple[Sequence[tuple[str, float, float]], Sequence[tuple[str, float, float]]],
 ) -> tuple[bool, set[str]]:
-    """Write "+n" beside each marker that hides n context runs, with what the marker does not show.
+    """Write "+n hidden" beside each marker that hides n context runs, with what it does not show.
 
     Parameters
     ----------
@@ -2959,10 +2962,13 @@ def _count_hidden(
     counted. Shown runs lie above all context runs, and open context markers above filled ones
     (later points of one kind above earlier ones), so each context run goes to the first marker
     above it that covers it. The count gives the values of the hidden runs where their text
-    differs from the text of the covering marker, for example "+4: 0.980 to 1.000": a count
-    alone would read as "n more runs with this value". It also gives the number of hidden runs
-    whose fill differs from the covering marker, for example "+1 (1 open)": the fill encodes the
-    purity in every panel. The check uses the display positions before the final layout, which
+    differs from the text of the covering marker, for example "+4 hidden: 0.980 to 1.000": a
+    count alone would read as "n more runs with this value". It also gives the number of hidden
+    runs whose fill differs from the covering marker, for example "+1 hidden (1 open)": the fill
+    encodes the purity in every panel. The word "hidden" ties the values to the covered runs, not
+    to a visible marker beside the count. Every count stands below left of its marker (below
+    right when it would leave the axes on the left), so one rule names its owner in both
+    implementations. The check uses the display positions before the final layout, which
     differ from the final ones only by a small scale.
     """
     if not context[0].size:
@@ -3009,7 +3015,7 @@ def _count_hidden(
             if not hidden:
                 continue
             written = True
-            text = f"+{len(hidden)}"
+            text = f"+{len(hidden)} hidden"
             if {texts[index] for index in hidden} != {texts[top]}:
                 lowest = min(hidden, key=lambda index: float(values[index]))
                 highest = max(hidden, key=lambda index: float(values[index]))
@@ -3030,12 +3036,12 @@ def _count_hidden(
                 "path_effects": [patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
             }
             xy = (float(positions[top]), float(values[top]))
-            label = axis.annotate(text, xy=xy, xytext=(6.0, 5.0), ha="left", va="bottom", **style)
-            # A count that would leave the axes on the right stands below left of its marker, so
+            label = axis.annotate(text, xy=xy, xytext=(-6.0, -5.0), ha="right", va="top", **style)
+            # A count that would leave the axes on the left stands below right of its marker, so
             # the layout does not narrow the axes for it.
-            if label.get_window_extent().x1 > axis.get_window_extent().x1:
+            if label.get_window_extent().x0 < axis.get_window_extent().x0:
                 label.remove()
-                axis.annotate(text, xy=xy, xytext=(-6.0, -5.0), ha="right", va="top", **style)
+                axis.annotate(text, xy=xy, xytext=(6.0, -5.0), ha="left", va="top", **style)
     return written, fills
 
 
@@ -3230,8 +3236,8 @@ def _sensitivity_figures(
     Each figure has three stacked panels that share the option value as horizontal
     coordinate: the last measure, the total evaluations, and the last sample purity. Small
     grey dots show the ``All`` runs, and blue points joined by a line the ``Individual`` runs
-    (see the module docstring). A dark diamond marks the reference run. "+n" beside a marker
-    counts the grey runs that it hides and gives their values where they differ from it
+    (see the module docstring). A dark diamond marks the reference run. "+n hidden" beside a
+    marker counts the grey runs that it hides and gives their values where they differ from it
     (:func:`_count_hidden`). A purity below 1 is written under its point. A
     ``measure_reference`` line is dashed and named where the name covers no data. The
     horizontal label names the value source, ``(executed)`` or ``(declared)``. For
@@ -3489,7 +3495,7 @@ def _sensitivity_figures(
                 )
         # Equal totals of the joined runs form a flat line: its value is written once, above
         # the last joined point, so it reads without an estimate between the ticks. The text
-        # ends at that point, so a "+n" note, which starts at the reference marker, stays clear.
+        # ends at that point, so a "+n hidden" count, below left of the marker, stays clear.
         costs = np.append(individual_values[2], reference_values[2])
         if costs.size > 2 and np.all(np.isfinite(costs)) and np.all(costs == costs[0]):
             last = int(np.nanargmax(individual_values[0]))
@@ -3525,7 +3531,7 @@ def _sensitivity_figures(
         )
         if counted:
             figure_notes.append(
-                "+n: n more runs hidden under the marker, with their values where they differ"
+                "+n hidden: n more runs under the marker, with their values where they differ"
             )
         if "open" in fills:
             figure_notes.append("(k open): k of the hidden runs have a last sample purity below 1")
@@ -4170,7 +4176,12 @@ def _cost_figure(
     front = _non_dominated(measure, evaluations)
     groups = _run_markers(cases, purity, scatter_options)
     for members, style, _ in groups:
-        axis.plot(evaluations[members], measure[members], **style)
+        # A white halo of 0.6 pt around each marker, drawn with that marker, keeps two runs at
+        # almost one point two marks: the later one cuts its outline into the earlier one.
+        halo = patheffects.withStroke(
+            linewidth=float(style["markeredgewidth"]) + _line(1.2), foreground="white"
+        )
+        axis.plot(evaluations[members], measure[members], **{"path_effects": [halo], **style})
     handles = _run_marker_keys(groups)
     # Exactly tied runs share one point: the number of points, not of runs, decides
     # whether a front forms a line.

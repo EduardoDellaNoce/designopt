@@ -4,9 +4,14 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
-- The batch sensitivity view counts a run as hidden ("+n") when its marker lies inside the
-  outline of the marker above it, also under the larger reference diamond. A count states how many
-  hidden runs have the other fill, such as "+1 (1 open)", and stands inside the axes.
+- Figure notes use one line spacing (`NOTE_LINE_SPACING`, 1.4 lines), so wrapped note lines
+  no longer touch. The omission note and the SSO and batch notes use it.
+- The batch sensitivity view counts a run as hidden ("+n hidden") when its marker lies inside the
+  outline of the marker above it, also under the larger reference diamond. A count stands below
+  left of its marker and states how many hidden runs have the other fill, such as
+  "+1 hidden (1 open)".
+- The batch cost views draw a white halo around each run marker, so two runs at almost one point
+  stay two marks.
 - Batch final-value labels start past the reference line instead of on it.
 - SSO figure notes break after a clause ("; ", then ", ") and take the narrowest width with the
   same line count, so no clause breaks across lines.
@@ -14,7 +19,18 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   returned-box diamond, so they do not touch the right axis at one column.
 - ComponentMeasures: the open "before trimming" marker keeps a white gap around the filled
   marker, and the keys read "before trimming (open markers)" and "after trimming (filled
-  markers)".
+  markers)". Where the open markers of two items coincide, the earlier one is drawn larger around
+  the later one.
+- ComponentMeasures and IntervalSizeNormalized end the axis at the nice tick at or above the
+  largest value (was 1.1 times the largest value), or just above a largest value on a tick.
+- SSO callouts: a leader does not leave its ring through a marker centered outside the ring, and
+  a callout avoids text on a horizontal gridline. A callout also tries four shallow directions
+  beside its point. A callout of a point that several iterations share names them all, such as
+  "last, k = 35 to 40".
+- TotalTimeElapsed names the unattributed rows "time not attributed to a stage" and
+  "n minor stages and time not attributed", and its time axes follow the AutoLocator tick count.
+- The two-ellipse box lesson figure is 0.35 inch taller, so its plot keeps two thirds of the
+  width above the three-line note.
 - The timing views report time not attributed to a stage once it exceeds a millionth of the run
   time (was 0.1 %), so the stage shares add up to the run time.
 - The contour panel of `plot_point_optimization_results` puts its legend in two columns: path

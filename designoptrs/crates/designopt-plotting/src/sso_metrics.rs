@@ -118,7 +118,8 @@ const FULL_AXES_RATIO: f64 = 1.5 / 6.4;
 /// items into stacked panels of at most six, so no item color repeats in a panel.
 /// `NormalizedMeasureSample` uses the logarithmic range rule of `TotalMeasure` (at most 8
 /// decades); a point below the axis is marked on the bottom edge, with a label of its iterations
-/// beside the mark, and named in a caption note.
+/// beside the mark, and named in a caption note. A callout of a point that several iterations
+/// share names them all ("last, k = 35 to 40").
 ///
 /// Every view over the iterations shades the consolidation phase. Dashed lines with open markers
 /// mean "before trimming", and solid lines with filled markers mean "after trimming". Green and
@@ -725,6 +726,10 @@ fn top_from(values: impl IntoIterator<Item = f64>) -> f64 {
         _ => 1.0,
     }
 }
+
+/// Grey level of the first and of the last segment of the size-purity path, as in DesignOptPy.
+const PATH_LIGHTEST: f64 = 0.65;
+const PATH_DARKEST: f64 = 0.15;
 
 /// Return the top of the `TotalMeasure` axis when an early measure peak would squeeze the run.
 ///
@@ -1368,17 +1373,22 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             .map(|m| finite_or_nan(&m.column(j).to_vec()))
     };
     let largest = finite_max(present.iter().flat_map(|m| m.iter().copied())).unwrap_or(0.0);
-    // The axis fits the data: its top is the nice tick at or above 1.1 times the largest value,
-    // so narrow intervals do not lie in the lowest part of a fixed range. A fraction near 1
-    // keeps the whole range of the design space.
+    // The axis fits the data: its top is the nice tick at or above the largest value, so narrow
+    // intervals do not lie in the lowest part of a fixed range. A largest value on that tick gets
+    // a little room above it for its marker: the axis then ends at 1.05 times the largest value,
+    // between ticks, so no empty tick interval compresses the lines. A fraction near 1 keeps the
+    // whole range of the design space.
     // The ticks of a fitted top are its four-interval steps at every figure width, as in
-    // DesignOptPy (0.2 steps on [0, 0.6]).
+    // DesignOptPy (0.1 steps on [0, 0.42]).
     let (top, ticks) = if largest > 0.0 {
-        let fitted = nice_top(1.1 * largest);
+        let fitted = nice_top(largest);
         if series.normalized && fitted > 1.0 {
             (1.05 * largest.max(1.0), TickSpec::Auto)
         } else {
-            (fitted, crate::sso_comparison::nice_ticks(0.0, fitted, 4))
+            (
+                fitted.max(1.05 * largest),
+                crate::sso_comparison::nice_ticks(0.0, fitted, 4),
+            )
         }
     } else {
         (1.0, TickSpec::Auto)
@@ -1455,6 +1465,38 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     stroke,
                 });
                 if !run.dense {
+                    // Coincident open markers: the marker of a later item hides the open marker
+                    // of this item at the same value, as at the first iteration, where every
+                    // component starts at one measure. This marker is drawn again, larger,
+                    // around the later one (nested markers), so both items stay visible. Both
+                    // centers stay at the recorded value.
+                    let radius = run.marker_radius(MARKER * 1.4);
+                    let later: Vec<Vec<f64>> = (j + 1..group.end)
+                        .filter_map(|k| column(series.before, k))
+                        .collect();
+                    let hidden: Vec<[f64; 2]> = run
+                        .points(values)
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(i, point)| {
+                            later.iter().any(|other| {
+                                // Hidden: this center lies within 0.4 of the later radius,
+                                // so little of this marker shows.
+                                (other[*i] - point[1]).abs() * height / top < 0.4 * radius
+                            })
+                        })
+                        .map(|(_, point)| point)
+                        .collect();
+                    if !hidden.is_empty() {
+                        // About the circle around a square of the later size, with a white gap
+                        // of about 1 pixel.
+                        panel.marks.push(Mark::Glyphs {
+                            points: hidden,
+                            shape,
+                            radius: 1.3 * radius + 2.0,
+                            paint: open(color),
+                        });
+                    }
                     // A larger open marker than the filled one after trimming: where the two
                     // values coincide, the open marker stays a ring around the filled one.
                     panel.marks.push(Mark::Glyphs {
@@ -2490,14 +2532,16 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         } else {
             1.0
         };
-        let level = 0.65 + (0.15 - 0.65) * fraction;
+        let level = PATH_LIGHTEST + (PATH_DARKEST - PATH_LIGHTEST) * fraction;
         let grey = [(level * 255.0).round() as u8; 3];
         // Over many iterations the path is a thin grey line at half opacity: visible, but under
         // the points.
+        // The greys are exact: a light early grey is not darkened, so the ramp keeps the range
+        // of DesignOptPy and of its legend key.
         let stroke = if run.dense {
             Stroke::solid([0x80; 3], path_width).faded(0.5)
         } else {
-            Stroke::solid(grey, path_width)
+            Stroke::exact(grey, path_width)
         };
         panel.marks.push(Mark::Line {
             points: vec![points[k], points[k + 1]],
@@ -2639,6 +2683,21 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
             radius: 6.5,
             color: NEUTRAL_COLOR,
         });
+        // Iterations at exactly the point of a callout draw as one marker: the callout names
+        // them all, so a reader sees that the run stayed there ("last, k = 35 to 40"; "(n
+        // iterations here)" when they are not consecutive).
+        let same: Vec<usize> = (0..points.len())
+            .filter(|&k| points[k] == points[index])
+            .collect();
+        let text = match (same.first(), same.last()) {
+            (Some(&low), Some(&high)) if same.len() > 1 && high - low == same.len() - 1 => text
+                .replace(
+                    &format!("$k = {}$", index + 1),
+                    &format!("$k = {}$ to ${}$", low + 1, high + 1),
+                ),
+            _ if same.len() > 1 => format!("{text} ({} iterations here)", same.len()),
+            _ => text,
+        };
         callouts.push((index, text));
     }
     panel.marks.push(Mark::Callouts {
@@ -2656,11 +2715,16 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         } else {
             "path, early → late".into()
         },
+        // The key of the ramp: the first grey, then the last grey, as in DesignOptPy.
         stroke: if run.dense {
             Stroke::solid([0x80; 3], run.line_width(1.0)).faded(0.5)
         } else {
-            Stroke::solid([0x80; 3], run.line_width(1.4))
+            Stroke::exact(
+                [(PATH_LIGHTEST * 255.0).round() as u8; 3],
+                run.line_width(1.4),
+            )
         },
+        late: (!run.dense).then_some([(PATH_DARKEST * 255.0).round() as u8; 3]),
     });
     let key_color = |color: [u8; 3]| if run.dense { NEUTRAL_COLOR } else { color };
     figure.legend.push(Key::Glyph {
@@ -3386,9 +3450,12 @@ pub(crate) struct TimeRows {
     pub(crate) small_unattributed: bool,
 }
 
+/// Row label of the time not attributed to a stage, in two lines, as in DesignOptPy.
+const UNATTRIBUTED_ROW: &str = "time not attributed\nto a stage";
+
 /// Return the grey row label of the summed small rows: "{s} minor stages" ("1 minor stage"),
-/// with "\nand not attributed" when the unattributed row is among them ("not attributed to a
-/// stage" when it is the only one).
+/// with " and\ntime not attributed" when the unattributed row is among them ("time not
+/// attributed\nto a stage" when it is the only one).
 pub(crate) fn other_stages_label(others: usize, unattributed: bool) -> String {
     let stages = if unattributed { others - 1 } else { others };
     let name = match stages {
@@ -3399,9 +3466,9 @@ pub(crate) fn other_stages_label(others: usize, unattributed: bool) -> String {
     if !unattributed {
         name
     } else if name.is_empty() {
-        "not attributed to a stage".into()
+        UNATTRIBUTED_ROW.into()
     } else {
-        format!("{name}\nand not attributed")
+        format!("{name} and\ntime not attributed")
     }
 }
 
@@ -3429,13 +3496,9 @@ pub(crate) fn time_rows(timing: &Timing) -> TimeRows {
         })
         .collect();
     let unattributed_major = timing.show_unattributed && timing.layer_unattributed;
-    let unattributed = timing.show_unattributed.then(|| {
-        row(
-            "not attributed\nto a stage",
-            &timing.unattributed,
-            unattributed_fill(),
-        )
-    });
+    let unattributed = timing
+        .show_unattributed
+        .then(|| row(UNATTRIBUTED_ROW, &timing.unattributed, unattributed_fill()));
     let small_unattributed = timing.show_unattributed && !unattributed_major;
     let minor_rows: Vec<TimeRow> = rows.split_off(timing.major);
     let mut large = rows;
@@ -3506,7 +3569,7 @@ fn time_panel(rows: &[TimeRow], run_time: f64, data_width: f64, sizes: FigureTex
     let ticks: Vec<(f64, String)> = rows
         .iter()
         .enumerate()
-        .map(|(index, r)| ((count - 1 - index) as f64, r.label.replace('\n', " ")))
+        .map(|(index, r)| ((count - 1 - index) as f64, r.label.clone()))
         .collect();
     let mut panel = Panel::new(
         AxisSpec::linear(0.0, top, &format!("total time over the run ({unit})")),
@@ -3539,10 +3602,11 @@ fn time_panel(rows: &[TimeRow], run_time: f64, data_width: f64, sizes: FigureTex
     panel
 }
 
-/// Return the width in pixels of the widest row label of time rows.
+/// Return the width in pixels of the widest line of the row labels of time rows.
 fn label_width(rows: &[TimeRow], text: FigureText) -> f64 {
     rows.iter()
-        .map(|r| text_width(&crate::escape(&r.label.replace('\n', " ")), text.axes))
+        .flat_map(|r| r.label.split('\n'))
+        .map(|line| text_width(&crate::escape(line), text.axes))
         .fold(0.0, f64::max)
 }
 
@@ -3596,7 +3660,8 @@ fn total_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
         let size = run.text.text;
         panel.title_left_size = Some(size);
         panel.title_left_color = Some(NEUTRAL_COLOR);
-        let lines = crate::sso_frame::wrap(&panel.title_left, room.max(120.0), size);
+        // The note breaks after its comma first, so each clause stays whole, as in DesignOptPy.
+        let lines = crate::sso_frame::clause_lines(&panel.title_left, room.max(120.0), size).0;
         panel.title_left = lines.join("\n");
         figure.rows.push(PanelRow {
             gap: 6.0,
