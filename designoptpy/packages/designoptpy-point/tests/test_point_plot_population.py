@@ -998,3 +998,36 @@ def test_stage_pair_selection_rejects_non_integer_coordinates(
             selected_pairs=selected_pairs,  # type: ignore[arg-type]
         )
     assert set(plt.get_fignums()) == before
+
+
+def test_stage_label_moves_off_markers_links_and_other_labels() -> None:
+    """A stage label takes a free position: no marker, link, or other label under its text."""
+    from designoptpy.point.plotting.stages import _Obstacles, _place_labels
+
+    figure, axis = plt.subplots(figsize=(3.0, 3.0))
+    try:
+        axis.set_xlim(0.0, 1.0)
+        axis.set_ylim(0.0, 1.0)
+        figure.canvas.draw()
+        # Markers fill the right half and a link crosses the lower left; the upper left is free.
+        grid = [[x, y] for x in np.linspace(0.55, 0.95, 9) for y in np.linspace(0.05, 0.95, 19)]
+        centers = axis.transData.transform(np.array(grid))
+        marks = np.column_stack((centers, np.full(centers.shape[0], 3.0 * figure.dpi / 72.0)))
+        lines = axis.transData.transform(
+            np.column_stack((np.linspace(0.0, 0.5, 60), np.full(60, 0.3)))
+        )
+        notes = [
+            axis.annotate(text, xy=(0.5, y), xytext=(0.0, 0.0), textcoords="offset points")
+            for text, y in (("member 1", 0.5), ("member 2", 0.55))
+        ]
+        obstacles = _Obstacles(marks, np.empty((0, 3)), lines, np.empty((0, 2)))
+        failed = _place_labels(notes, obstacles, (6.0, 10.0, 15.0, 22.0))
+        renderer = figure.canvas.get_renderer()
+        boxes = [note.get_window_extent(renderer) for note in notes]
+        assert failed == 0
+        assert not boxes[0].overlaps(boxes[1])
+        for box in boxes:
+            for points in (centers, lines):
+                assert not any(box.contains(x, y) for x, y in points)
+    finally:
+        plt.close(figure)

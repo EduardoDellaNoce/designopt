@@ -152,10 +152,21 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - A symmetric-logarithmic violation axis labels every decade, as in DesignOptPy.
 - The objective progress key of a population method reads "best-design color: light early, dark
   late": the population points are gray, not colored by iteration.
-- Stage notes: a stack count wider than the plot area breaks after its comma, a leader does not
-  pass through a placed name, and single-width panels also try the corners and edge centers of
-  the plot area. A faded filled marker keeps its edge at full opacity, so faded donor stars stay
-  visible.
+- Stage figures place the ring names and the stack count of a panel in one step. A label takes
+  the nearest position whose text covers no marker, ring, highlighted link, arrow, other label,
+  or axes edge, and whose leader crosses no marker, ring, label, or leader. The most constrained
+  label chooses first. A wide stack count breaks after its comma. A faded filled marker keeps its
+  edge at full opacity, so faded donor stars stay visible.
+- Full-width stage figures of two or more panel columns take the DesignOptPy width: 760 pixels
+  (7.6 in) for the two by two genetic-algorithm and differential-evolution views. Their panels
+  grow until the columns fill that width, and the height follows the content.
+- The scalarized-objectives view reserves the color-key band in every panel of the key column,
+  so the panels of one column share one plotting width and the iteration ticks line up.
+- The objective progress key of a 3D population view takes two aligned columns.
+- An equal-aspect panel too small for a common tick step with room between its labels gives
+  the vertical axis the horizontal step, so both axes keep one step.
+- The line-search trial keys and the scalarized recorded-design key copy the plotted marker
+  size, as the other progress keys do.
 - The X-Ray bundle export draws each projection at the full-width ISO landscape size (640 × 453
   pixels, was 900 × 636), with the panel title at the axes-title size, so its text has the size
   of the DesignOptPy export.

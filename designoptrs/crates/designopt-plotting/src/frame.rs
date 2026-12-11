@@ -1430,8 +1430,9 @@ impl Canvas {
         // geometry lessons choose it, so the axis with more room keeps its density. A step whose
         // horizontal labels leave less than 16 pixels moves up to the next nice step; a step that
         // leaves an axis fewer than two ticks moves down, as Matplotlib's `MaxNLocator` does.
-        // Every tick is labeled. When no step meets both
-        // conditions, each axis keeps its own step. Explicit horizontal ticks keep their values.
+        // Every tick is labeled. When no step meets both conditions, the vertical axis takes the
+        // step of the horizontal axis, whose labels already fit. Explicit horizontal ticks keep
+        // their values.
         if decor.equal_aspect && decor.axes && decor.x_ticks.is_none() {
             let pixels_per_unit = width / (x.high - x.low);
             let start = x_ticks.step.min(y_ticks.step);
@@ -1450,6 +1451,8 @@ impl Canvas {
                 });
             if let Some((xs, ys)) = shared {
                 x_ticks = xs;
+                y_ticks = ys;
+            } else if let Some(ys) = Ticks::with_step(y, x_ticks.step, false) {
                 y_ticks = ys;
             }
         }

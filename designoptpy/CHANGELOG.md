@@ -101,7 +101,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The objective progress key of a population method reads "best-design color: light early, dark
   late": the population points are gray, not colored by iteration.
 - Differential-evolution recombination draws the donor stars with a faded fill and a full edge.
-- Stage-note placement counts each placed name that a leader passes through as one crossing.
+- Stage figures place the ring names and the stack count of a panel in one step. A label takes
+  the nearest position whose text covers no marker, ring, highlighted link, arrow, other label,
+  or axes edge, and whose leader crosses no marker, ring, label, or leader. The most constrained
+  label chooses first. The scalarized-objective stack note uses the same step.
 - The gradient arrow of `plot_point_optimization_results` starts at the start design. It shows
   the gradient when at least half of it fits in the domain, otherwise the negative gradient. The
   key names the drawn direction.

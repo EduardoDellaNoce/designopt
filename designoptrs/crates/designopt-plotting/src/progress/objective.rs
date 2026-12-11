@@ -1354,6 +1354,8 @@ fn objective_frame(
     }
     let decor = Decor {
         legend: entries,
+        // The long legend of the triangle (pair and objective entries) takes two aligned columns.
+        legend_columns: context.triangle.then_some(2),
         integer_x: true,
         note: note.join("\n"),
         items: "records",
