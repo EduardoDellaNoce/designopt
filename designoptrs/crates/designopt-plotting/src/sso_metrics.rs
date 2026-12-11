@@ -1454,6 +1454,37 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
         let mut filled_layer: Vec<Mark> = Vec::new();
         let mut open_on_top: Vec<Mark> = Vec::new();
         let mut filled_on_top: Vec<Mark> = Vec::new();
+        // Every drawn marker of the panel, for the space around enlarged markers.
+        let mut panel_markers: Vec<MarkerRow> = Vec::new();
+        if !run.dense {
+            for j in group.clone() {
+                let position = j - group.start;
+                let shape = ITEM_MARKERS[position % ITEM_MARKERS.len()];
+                for (after, matrix, radius, paint) in [
+                    (
+                        false,
+                        series.before,
+                        MARKER * 1.4,
+                        open(item_color(position)),
+                    ),
+                    (true, series.after, MARKER, filled(item_color(position))),
+                ] {
+                    if let Some(values) = column(matrix, j) {
+                        let outer = glyph_reach(shape, run.marker_radius(radius), 0.0)
+                            + 0.5 * glyph_edge_width(&paint);
+                        panel_markers.push(MarkerRow {
+                            item: j,
+                            after,
+                            points: run.points(&values),
+                            outer: values
+                                .iter()
+                                .map(|value| if value.is_finite() { outer } else { 0.0 })
+                                .collect(),
+                        });
+                    }
+                }
+            }
+        }
         for j in group.clone() {
             // Colors and markers follow the position in the panel: within a panel of up to four
             // items, every item has its own color and marker.
@@ -1496,7 +1527,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     // values coincide, the open marker stays a ring around the filled one.
                     let (nested, on_top) = push_nested_glyphs(
                         &mut panel.marks,
-                        run.points(values),
+                        &mut panel_markers,
                         &(j + 1..group.end)
                             .filter_map(|k| {
                                 let shape = ITEM_MARKERS[(k - group.start) % ITEM_MARKERS.len()];
@@ -1508,6 +1539,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                             pixels_per_unit: height / top,
                             limit: 0.2,
                             pitch,
+                            own: (j, false),
                             own_other: after.as_deref(),
                         },
                         shape,
@@ -1555,7 +1587,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 } else {
                     let (nested, on_top) = push_nested_glyphs(
                         &mut filled_layer,
-                        points,
+                        &mut panel_markers,
                         &(j + 1..group.end)
                             .filter_map(|k| {
                                 let shape = ITEM_MARKERS[(k - group.start) % ITEM_MARKERS.len()];
@@ -1567,6 +1599,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                             pixels_per_unit: height / top,
                             limit: 0.3,
                             pitch,
+                            own: (j, true),
                             own_other: before.as_deref(),
                         },
                         shape,
@@ -1698,6 +1731,19 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     Some(figure)
 }
 
+/// The drawn markers of one item in one state.
+struct MarkerRow {
+    /// Index of the item.
+    item: usize,
+    /// Whether the markers show the state after trimming (filled markers).
+    after: bool,
+    /// Marker centers: iteration and value.
+    points: Vec<[f64; 2]>,
+    /// Pixels from each center to the farthest outline point, with half the edge width. Zero
+    /// where no marker is drawn; an enlarged marker updates its entry.
+    outer: Vec<f64>,
+}
+
 /// When a marker of an item is enlarged: the inputs of [`push_nested_glyphs`] besides the marker.
 struct NestRule<'a> {
     /// Pixels per value unit of the vertical axis.
@@ -1708,12 +1754,14 @@ struct NestRule<'a> {
     limit: f64,
     /// Pixels per iteration of the horizontal axis.
     pitch: f64,
+    /// The item and whether its markers show the state after trimming.
+    own: (usize, bool),
     /// The values of the markers of the same item in the other state.
     own_other: Option<&'a [f64]>,
 }
 
-/// Push the markers of one item; return whether a marker is enlarged, and the markers to draw
-/// on top of the later items.
+/// Push the markers of one item in one state (`rule.own`, a row of `panel_markers`); return whether a marker is enlarged, and the markers to draw on top of the
+/// later items.
 ///
 /// Coincident markers: the marker of a later item hides the marker of this item at about the
 /// same value, as at the first iteration, where every component starts at one measure. This
@@ -1726,29 +1774,36 @@ struct NestRule<'a> {
 ///
 /// A marker is hidden where a later center lies within `rule.limit` sizes. The enlarged marker
 /// contains every later marker up to that gap, with a clear gap of 1 pixel inside its edge. It does
-/// not fit where it would touch a marker of the previous or next iteration (1 pixel of space, also
-/// to an enlarged neighbor), so runs of close values form no chain of rings. Where the marker of
+/// not fit where its outline comes within 1 pixel of the outline of a marker of the previous or
+/// next iteration in `panel_markers`, enlarged or not, so runs of close values form no chain of
+/// rings. Where the marker of
 /// this item in the other state (`rule.own_other`) lies within 0.3 sizes, the point is already a
 /// stack: the open marker rings the filled one and names the item. The markers there stay as
 /// they are, because a further ring or a marker on top would only add weight.
 fn push_nested_glyphs(
     marks: &mut Vec<Mark>,
-    points: Vec<[f64; 2]>,
+    panel_markers: &mut [MarkerRow],
     later: &[(Vec<f64>, MarkerShape, GlyphPaint)],
     rule: NestRule<'_>,
     shape: MarkerShape,
     radius: f64,
     paint: GlyphPaint,
 ) -> (bool, Option<Mark>) {
-    let edge_width = |paint: &GlyphPaint| paint.edge.map_or(0.0, |(_, width)| width);
+    let own = panel_markers
+        .iter()
+        .position(|row| (row.item, row.after) == rule.own)
+        .expect("the panel markers hold every drawn item and state");
+    let points = panel_markers[own].points.clone();
     let size = 2.0 * radius;
     let reach = later
         .iter()
         .map(|(_, later_shape, later_paint)| {
-            glyph_reach(*later_shape, radius, rule.limit * size) + 0.5 * edge_width(later_paint)
+            glyph_reach(*later_shape, radius, rule.limit * size)
+                + 0.5 * glyph_edge_width(later_paint)
         })
         .fold(0.0, f64::max);
-    let enlarged = (reach + 0.5 * edge_width(&paint) + 1.0) / glyph_inradius(shape);
+    let enlarged = (reach + 0.5 * glyph_edge_width(&paint) + 1.0) / glyph_inradius(shape);
+    let enlarged_outer = glyph_reach(shape, enlarged, 0.0) + 0.5 * glyph_edge_width(&paint);
     let mut hidden = vec![false; points.len()];
     for (values, ..) in later {
         for (flag, (point, value)) in hidden.iter_mut().zip(points.iter().zip(values)) {
@@ -1763,24 +1818,24 @@ fn push_nested_glyphs(
             }
         }
     }
-    let mut nested = hidden.clone();
+    let mut nested = vec![false; points.len()];
     for k in 0..points.len() {
-        if !nested[k] {
+        if !hidden[k] {
             continue;
         }
-        for j in [k.wrapping_sub(1), k + 1] {
-            if j >= points.len() {
-                continue;
-            }
-            let run = (points[j][0] - points[k][0]) * rule.pitch;
-            let neighbors =
-                std::iter::once(points[j][1]).chain(later.iter().map(|(values, ..)| values[j]));
-            for value in neighbors.filter(|value| value.is_finite()) {
-                let rise = (value - points[k][1]) * rule.pixels_per_unit;
-                if enlarged + 1.0 > run.hypot(rise) {
-                    nested[k] = false;
-                }
-            }
+        let fits = [k.wrapping_sub(1), k + 1].into_iter().all(|j| {
+            panel_markers.iter().all(|row| {
+                let Some((neighbor, outer)) = row.points.get(j).zip(row.outer.get(j)) else {
+                    return true;
+                };
+                let run = (neighbor[0] - points[k][0]) * rule.pitch;
+                let rise = (neighbor[1] - points[k][1]) * rule.pixels_per_unit;
+                *outer == 0.0 || enlarged_outer + outer + 1.0 <= run.hypot(rise)
+            })
+        });
+        if fits {
+            nested[k] = true;
+            panel_markers[own].outer[k] = enlarged_outer;
         }
     }
     let pick = |flags: &[bool], wanted: bool| -> Vec<[f64; 2]> {
@@ -1819,6 +1874,11 @@ fn push_nested_glyphs(
             paint,
         }),
     )
+}
+
+/// Return the edge width of a glyph paint in pixels, zero without an edge.
+fn glyph_edge_width(paint: &GlyphPaint) -> f64 {
+    paint.edge.map_or(0.0, |(_, width)| width)
 }
 
 /// Return the largest distance from a point to the outline of a glyph of radius `radius` whose

@@ -68,8 +68,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The SSO item views (component measures, interval widths) draw an earlier item larger, around
   a later item whose center lies within 0.2 marker sizes (open markers) or 0.3 sizes (filled
   markers), in place of its normal marker. The enlarged marker contains the later marker with a
-  clear gap of 1 pixel. Where it would touch a marker of the previous or next iteration, the
-  earlier marker is drawn on top of the later one at its normal size instead. Where the open
+  clear gap of 1 pixel. Where its outline would come within 1 pixel of a marker of the previous
+  or next iteration (at that marker's full size, enlarged or not), the earlier marker is drawn
+  on top of the later one at its normal size instead. Where the open
   marker of the item already rings its filled marker, the markers stay as they are. The markers
   after trimming lie above all markers before trimming, as in DesignOptPy. A note explains the
   enlarged marker ("enlarged marker: two components at about the same value").
