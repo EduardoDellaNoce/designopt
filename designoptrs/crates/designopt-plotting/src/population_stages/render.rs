@@ -2258,7 +2258,8 @@ fn draw_panel(
         (a.0 - b.0).hypot(a.1 - b.1) < 2.0 * ring_radius
     };
     // Each name keeps the role of its own ring, so a moved shared name joins the right entry.
-    let mut named: Vec<([f64; 2], Vec<(String, RingRole)>, RingRole)> = Vec::new();
+    type RingNames = Vec<(String, RingRole)>;
+    let mut named: Vec<([f64; 2], RingNames, RingRole)> = Vec::new();
     for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
         let Some(name) = &ring.name else { continue };
         match named.iter_mut().find(|(p, _, _)| overlap(p, &ring.point)) {

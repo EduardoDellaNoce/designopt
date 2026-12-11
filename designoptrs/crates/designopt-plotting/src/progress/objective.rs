@@ -495,7 +495,7 @@ pub fn objective_progress_svg(
     // The static view draws every population in each pair panel; a frame draws one population.
     // Saturating sums keep a huge record count above any budget instead of wrapping.
     let population_records = data.populations.map_or(0, |p| {
-        let mut sizes = p.iter().map(|m| m.nrows());
+        let sizes = p.iter().map(|m| m.nrows());
         if frame.is_none() {
             sizes.fold(0, usize::saturating_add)
         } else {
