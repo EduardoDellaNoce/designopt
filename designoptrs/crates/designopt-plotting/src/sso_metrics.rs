@@ -1405,8 +1405,11 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     let mut nested_any = false;
     // An enlarged marker wider than 0.8 of the iteration pitch would touch its neighbors and form
     // a chain heavier than the lines: then no marker is enlarged. The pitch is an estimate from
-    // the data width of the view.
-    let widest_nested = 0.8 * (run.width - 110.0) / (run.x_range[1] - run.x_range[0]);
+    // the data width of the view without the room of the line-end names.
+    let names_room = (0..items)
+        .map(|j| text_width(&(series.item_name)(j), run.text.text))
+        .fold(0.0, f64::max);
+    let widest_nested = 0.8 * (run.width - 110.0 - names_room) / (run.x_range[1] - run.x_range[0]);
     let height = if split {
         SPLIT_PANEL_HEIGHT * run.height_scale
     } else {
@@ -1451,8 +1454,6 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             };
             let before = column(series.before, j);
             let after = column(series.after, j);
-            // The open markers of this item that are enlarged.
-            let mut open_nested: Vec<bool> = Vec::new();
             if let Some(values) = &before {
                 // Over many iterations the line before trimming is thin and light: the solid
                 // line after trimming carries the item.
@@ -1479,7 +1480,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 if !run.dense {
                     // A larger open marker than the filled one after trimming: where the two
                     // values coincide, the open marker stays a ring around the filled one.
-                    open_nested = push_nested_glyphs(
+                    let nested = push_nested_glyphs(
                         &mut panel,
                         run.points(values),
                         &(j + 1..group.end)
@@ -1489,13 +1490,13 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                             pixels_per_unit: height / top,
                             limit: 0.2,
                             widest: widest_nested,
-                            ring: None,
+                            own_open: None,
                         },
                         shape,
                         run.marker_radius(MARKER * 1.4),
                         open(color),
                     );
-                    nested_any |= open_nested.contains(&true);
+                    nested_any |= nested.contains(&true);
                 }
                 count_into(&mut figure, values);
             }
@@ -1543,9 +1544,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                             pixels_per_unit: height / top,
                             limit: 0.3,
                             widest: widest_nested,
-                            ring: before
-                                .as_deref()
-                                .map(|values| (open_nested.as_slice(), values)),
+                            own_open: before.as_deref(),
                         },
                         shape,
                         run.marker_radius(MARKER),
@@ -1680,8 +1679,8 @@ struct NestRule<'a> {
     limit: f64,
     /// Largest diameter in pixels of an enlarged marker; a wider one is not drawn.
     widest: f64,
-    /// For a filled marker: the enlarged open markers of the same item and their values.
-    ring: Option<(&'a [bool], &'a [f64])>,
+    /// For a filled marker: the values of the open markers of the same item.
+    own_open: Option<&'a [f64]>,
 }
 
 /// Push the markers of one item and return where they are nested.
@@ -1692,8 +1691,9 @@ struct NestRule<'a> {
 /// marker, so both items stay visible. Both centers stay at the recorded value. `later` holds the
 /// values of the later items of the panel in the same state, and `radius` is the marker radius of
 /// every item in this state. No marker is enlarged when the enlarged marker is wider than
-/// `rule.widest`. One enlarged mark per point: a filled marker within 0.3 sizes of an enlarged
-/// open marker of its item (`rule.ring`) keeps its normal size inside that ring.
+/// `rule.widest`. One form per point: a filled marker within 0.3 sizes of the open marker of its
+/// item (`rule.own_open`) is not enlarged, because that open marker rings it, and only that ring
+/// can be enlarged there.
 fn push_nested_glyphs(
     panel: &mut Panel,
     points: Vec<[f64; 2]>,
@@ -1721,11 +1721,9 @@ fn push_nested_glyphs(
             }
         }
     }
-    if let Some((ring, values)) = rule.ring {
-        for ((flag, point), (inside, value)) in
-            nested.iter_mut().zip(&points).zip(ring.iter().zip(values))
-        {
-            if *inside && (value - point[1]).abs() * rule.pixels_per_unit < 0.3 * 2.0 * radius {
+    if let Some(values) = rule.own_open {
+        for ((flag, point), value) in nested.iter_mut().zip(&points).zip(values) {
+            if (value - point[1]).abs() * rule.pixels_per_unit < 0.3 * 2.0 * radius {
                 *flag = false;
             }
         }

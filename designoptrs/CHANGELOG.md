@@ -17,8 +17,16 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   draw as one.
 - The SSO item views (component measures, interval widths) draw an earlier item larger, around
   a later item at about the same value, in place of its normal marker, for open and filled
-  markers. A run of close neighbors keeps the enlarged form, and a note explains it
+  markers. A run of close neighbors keeps the enlarged form while the enlarged marker still
+  contains the later one (0.3 marker sizes). A filled marker within 0.3 sizes of the open
+  marker of its own item is not enlarged, so each point has one form. No marker is enlarged when
+  it would be wider than 0.8 of the iteration pitch. A note explains the enlarged marker
   ("enlarged marker: two components at about one value").
+- The SSO purity view draws the consolidation squares in two passes, white underlays first, so
+  overlapping squares merge into one shape. The marker of each callout point lies on top with a
+  white edge, so the ring shows which of two overlapping markers it names.
+- The batch cost view writes "(non-dominated)" after the name of a ringed run when its ring
+  encloses the marker center of a dominated run.
 - The SSO purity view draws each callout on an opaque white box, so a gridline does not show
   between its glyphs.
 - The batch sensitivity view names the reference run in a count under its marker

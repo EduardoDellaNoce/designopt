@@ -5696,10 +5696,15 @@ def _metric_views(
                 points_per_unit: float = 72.0 * _PLOT_HEIGHT / top
                 # An enlarged marker wider than 0.8 of the iteration pitch would touch its
                 # neighbors and form a chain heavier than the lines: then no marker is enlarged.
-                # The pitch is an estimate before the layout.
-                pitch = _axes_points(panels[0])[0] / max(count, 1)
-                # The open markers of each item that are enlarged, with their values.
-                open_nested: dict[int, tuple[BoolArray, FloatArray]] = {}
+                # The pitch is an estimate before the layout: the axes width without the room
+                # of the line-end names (or of the side keys of split panels).
+                names_room = max(
+                    _TEXT_TO_PATH.get_text_width_height_descent(
+                        item_label(index), FontProperties(size=text_size("text")), ismath=False
+                    )[0]
+                    for index in range(items)
+                )
+                pitch = (_axes_points(panels[0])[0] - names_room) / max(count, 1)
                 for columns, markers, zorder, limit in (
                     (before_columns, open_markers, 1.95, 0.2),
                     (after_columns, filled_markers, 2.45, 0.3),
@@ -5718,20 +5723,16 @@ def _metric_views(
                         enlarged = (1.45 * max(later_sizes) + 2.0) * print_scale
                         if enlarged > 0.8 * pitch:
                             continue
-                        if face == "white":
-                            open_nested[earlier] = (nested, values)
-                        elif earlier in open_nested:
-                            # One enlarged mark per point: where the open marker of this item
-                            # is already enlarged at about this value, the filled marker keeps
-                            # its normal size inside that ring.
-                            ring, ring_values = open_nested[earlier]
-                            nested &= ~(
-                                ring
-                                & (
-                                    np.abs(ring_values - values) * points_per_unit
-                                    < 0.3 * max(later_sizes)
-                                )
-                            )
+                        if (
+                            face != "white"
+                            and before_columns is not None
+                            and earlier < before_columns.shape[1]
+                        ):
+                            # One form per point: where the open marker of this item lies
+                            # within 0.3 sizes, it rings the filled marker, so only that ring
+                            # can be enlarged there.
+                            own_gap = np.abs(before_columns[:, earlier] - values) * points_per_unit
+                            nested &= ~(own_gap < 0.3 * max(later_sizes))
                         if not np.any(nested):
                             continue
                         nested_any = True
