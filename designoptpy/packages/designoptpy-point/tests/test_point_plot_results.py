@@ -1465,6 +1465,84 @@ def test_equal_value_ring_needs_a_drawn_marker_of_both_histories(path: dict[str,
         plt.close(figure)
 
 
+@pytest.mark.parametrize(
+    "every",
+    [
+        None,
+        2,
+        (2, -1),
+        (-1, 1),
+        (1, 2),
+        slice(None, None, -1),
+        slice(-2, None),
+        slice(0, 0),
+        [2, 0],
+        [-1],
+        [],
+        [True, False, True, False],
+        0.3,
+    ],
+    ids=str,
+)
+def test_marker_rows_match_the_markers_that_matplotlib_draws(
+    every: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rows that a ``markevery`` selection marks are those where Matplotlib draws markers."""
+    from matplotlib.backend_bases import GraphicsContextBase
+    from matplotlib.path import Path as MarkerPath
+    from matplotlib.transforms import Transform
+
+    from designoptpy.point.plotting.base import _drawn_marker_rows
+
+    figure, axis = plt.subplots()
+    try:
+        (line,) = axis.plot(np.arange(4.0), np.zeros(4), marker="o", markevery=every)
+        renderer = figure.canvas.get_renderer()
+        drawn: list[float] = []
+        draw_markers = renderer.draw_markers
+
+        def record(
+            gc: GraphicsContextBase,
+            marker: MarkerPath,
+            marker_transform: Transform,
+            path: MarkerPath,
+            transform: Transform,
+            face: tuple[float, ...] | None = None,
+        ) -> None:
+            screen = transform.transform(path.vertices)
+            drawn.extend(axis.transData.inverted().transform(screen)[:, 0])
+            draw_markers(gc, marker, marker_transform, path, transform, face)
+
+        monkeypatch.setattr(renderer, "draw_markers", record)
+        line.draw(renderer)
+        rows = np.flatnonzero(_drawn_marker_rows(line, 4))
+        if isinstance(every, float):
+            assert rows.size == 0  # rows by screen distance are not claimed before drawing
+        else:
+            assert_allclose(sorted(rows), sorted(set(np.round(drawn))), atol=0)
+    finally:
+        plt.close(figure)
+
+
+def test_descending_marker_selection_keeps_the_equal_value_ring() -> None:
+    """A ``markevery`` pair with a negative step marks the shared start, so its ring stays."""
+    from designoptpy.point.plotting.base import NESTED_MARKER_LABEL, _plot_variable_histories
+
+    figure, axis = plt.subplots()
+    try:
+        _plot_variable_histories(
+            axis,
+            np.arange(3.0),
+            np.array([[0.0, 0.0], [1.0, 2.0], [2.0, 3.0]]),
+            ("a", "b"),
+            options={"markevery": (2, -1)},
+        )
+        (ring,) = [c for c in axis.collections if c.get_label() == NESTED_MARKER_LABEL]
+        assert_allclose(ring.get_offsets(), [[0.0, 0.0]])
+    finally:
+        plt.close(figure)
+
+
 def test_equal_value_ring_resolves_an_automatic_edge_color() -> None:
     """A path ``markeredgecolor="auto"`` gives the ring the edge color of its history marker."""
     from designoptpy.point.plotting.base import NESTED_MARKER_LABEL

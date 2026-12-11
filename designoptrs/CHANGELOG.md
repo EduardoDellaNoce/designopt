@@ -6,10 +6,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 - `objective_progress_svg` counts every drawn population of the static view against
   `figure.max_points`. Before, it counted only the largest population.
-- A full-width population stage view of two or more grid columns is at most as high as the
-  portrait shape of height / width √2, as in DesignOptPy: 7.6 x 10.75 inches for the two by two
-  stage panels. The panels keep the full column width and lose only height, so their data areas
-  are wider than high. A view with one screen scale keeps its data areas and can be taller.
+- A full-width population stage view of two or more grid columns takes the DesignOptPy width,
+  760 pixels (7.6 in), and is at most as high as the portrait shape of height / width √2:
+  7.6 x 10.75 inches for the two by two genetic-algorithm and differential-evolution stage
+  panels. The panels fill the column width and lose only height, so their data areas are wider
+  than high. A view with one screen scale keeps its data areas and can be taller.
 - A static population stage view moves the ring names of a role into the legend entry of that
   role when one of them has no free position, such as "competing members 1, 2" or "candidates
   1, 2 of the highlighted couple", so no name covers a mark or a link.
@@ -40,11 +41,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   line in the box stroke, wrap legend texts at 28 characters, and deal each class over
   interleaved drawing layers (at most 16, about 100 marks or more each), as DesignOptPy does, so
   in a crowded region each class shows about in proportion to its count.
-- The node-movement lines of the truss structure figure are dark gray with a white casing in 2D
-  and stop at the node markers at their ends, so no marker is cut. A label such as "3 node
-  markers overlap" above the drawing, with a dotted leader, marks optimized nodes whose markers
-  cover each other. The vertical range grows until the label fits inside the plot, and near a
-  side of the plot the label moves inward, so no part of it is cut.
+- In the truss structure figure, a label such as "3 node markers overlap" above the drawing, with
+  a dotted leader, marks optimized nodes whose markers cover each other. The vertical range grows
+  until the label fits inside the plot, and near a side of the plot the label moves inward, so no
+  part of it is cut.
 - A pinned support triangle is light gray (`PHASE_COLOR`) with a dark gray outline, so it stays
   apart from a dark gray deformed truss. A roller support stays white inside.
 - The name of a steep 3D axis, such as the z axis, keeps 6 pixels from its tick labels (was about
@@ -83,8 +83,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   encloses the marker center of a dominated run.
 - The SSO purity view draws each callout on an opaque white box, so a gridline does not show
   between its glyphs.
-- The batch sensitivity view names the reference run in a count under its marker
-  ("+3 hidden under S001: 0.995 to 1.000").
 - The non-dominated note of the batch cost view reads "no other run has at least its measure at
   no more cost and is strictly better in one".
 - History panels leave room for their largest mark (a marker, the open marker around an equal
@@ -122,9 +120,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The surrogate regression example uses the full-column text sizes.
 - The steepest-descent example minimizes the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2`, so
   its objective history shows linear convergence over several iterations.
-- New `TrussStructureOptions::show_node_movement`: a line joins each moved node of the initial
-  truss to its optimized position. The movable-node example draws it in
-  the comparison figures, keyed "node movement".
+- New `TrussStructureOptions::show_node_movement`: a dark gray line, with a white casing in 2D,
+  joins each moved node of the initial truss to its optimized position and stops at the node
+  markers at its ends, so no marker is cut. The movable-node example draws it in the comparison
+  figures, keyed "node movement".
 - `truss_svg` fills its legend by rows of two, so each pair (undeformed and deformed, support and
   load, tension and compression) shares a row, as in the planar truss figures.
 - The spatial truss cases use the camera azimuth -75 degrees (was -60), so the two compressed
@@ -133,9 +132,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   previous stage (dashed, "previous stage"), so the growth step is visible.
 - An X-Ray projection whose title reaches over the legend column starts its legend one row
   lower, so the title does not read as the legend heading.
-- The batch sensitivity view counts a run as hidden ("+n hidden") when its marker lies inside the
-  outline of the marker above it, as DesignOptPy does. A count stands below left of its marker
-  and states how many hidden runs have the other fill, such as "+1 hidden (1 filled)".
+- The batch sensitivity view counts the runs hidden under each marker that fully covers other
+  runs. A run is hidden when its marker lies inside the outline of the marker above it, as
+  DesignOptPy does. The count stands below left of its marker. It names the reference run
+  ("+3 hidden under S001"), gives the range of hidden values that read differently from the
+  covering value ("+4 hidden: 0.848 to 0.920"), and states how many hidden runs have the other
+  fill ("+1 hidden (1 filled)"). The "+" has the weight of the digits.
 - The batch cost views draw a white halo around each run marker, so two runs at almost one point
   stay two marks.
 - Batch final-value labels start past the reference line instead of on it.
@@ -226,9 +228,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   or axes edge, and whose leader crosses no marker, ring, label, or leader. The most constrained
   label chooses first. A wide stack count breaks after its comma. A faded filled marker keeps its
   edge at full opacity, so faded donor stars stay visible.
-- Full-width stage figures of two or more panel columns take the DesignOptPy width: 760 pixels
-  (7.6 in) for the two by two genetic-algorithm and differential-evolution views. Their panels
-  grow until the columns fill that width.
 - The objective progress key of a 3D population view takes two aligned columns.
 - An equal-aspect panel too small for a common tick step with room between its labels gives
   the vertical axis the horizontal step, so both axes keep one step.
@@ -283,9 +282,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   the shape of the letter "a", so "$α d$" read as "ad".
 - Tick labels of one axis share one decimal count, the fewest that write every tick exactly, and
   a whole number has none: "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75".
-  The sample purity and fraction axes of the SSO views read "0, 0.5, 1".
+  The fixed ticks of the SSO views follow the same rule: "0, 0.5, 1" on the sample purity and
+  fraction axes, "0, 0.25, 0.50, 0.75, 1" on the item-size axes, "0.05, 0.10, 1" for tested
+  option values, and "0.90, 0.95, 1" on the purity detail panels.
 - The item-size axis of the SSO metric views (`IntervalSizeNormalized`, `ComponentMeasures`) has
-  four tick intervals at every figure width, as in DesignOptPy ("0.0, 0.2, 0.4, 0.6"). Before,
+  four tick intervals at every figure width, as in DesignOptPy ("0, 0.2, 0.4, 0.6"). Before,
   the full-width figure had a step of 0.1.
 - Text and axis lines are black, as in DesignOptPy; they were #222222 and #444444. The values and
   names of the SSO batch views use the same text ink.
@@ -310,8 +311,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The gradient arrow of the point-optimization views starts at the start design. It shows the
   gradient when at least half of it fits in the domain, otherwise the negative gradient. The key
   names the drawn direction. `GradientArrow::label` is now the name of the gradient.
-- The new-design diamond of the Bayesian progress view is larger and lighter, so an earlier
-  design under it stays visible.
 - A view whose y tick labels share a ×10^k factor reserves a band for the factor above the data
   area. The factor no longer touches the legend or the title.
 - The gradient-step views name the arrows "∇f" and "d" with italic variables, and split the norm
@@ -325,8 +324,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   ring with a small dot in its center, dashed when the criterion is unmet, so the trial marker
   stays visible. The legend key copies the plotted ring and dot. Its "iteration k: n trials"
   heading has the text color and the axis-label size.
-- The Bayesian progress frames (`bayesian_frame_svg`) draw the new design as a translucent
-  diamond, so an earlier design below it stays visible.
+- The Bayesian progress frames (`bayesian_frame_svg`) draw the new design as a larger, lighter,
+  translucent diamond, so an earlier design below it stays visible.
 - The normalized panels of `scalarized_objectives_svg` dash a line that covers an earlier one and
   give it open markers; its legend key shows the open marker.
 - Infeasible regions use the hatch weight of DesignOptPy.
@@ -367,11 +366,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   component 2, as a dark casing under a core in the exact item color, also for the dashed line
   before trimming, so its hue differs from item 1.
 - The option sensitivity view names the equal total of the joined runs "joined runs: N", not
-  "all: N", as in DesignOptPy. A "+n" note over hidden runs whose values differ from the reference gives their
-  range, such as "+4: 0.848 to 0.920". A "+n" count stands beside every marker that fully
-  covers other runs, not only the reference marker, as in DesignOptPy. The "+" has the weight
-  of the digits (it was a hairline). The "other runs" key copies the drawn (open) state, and
-  open context markers have a wider, darker edge.
+  "all: N", as in DesignOptPy. The "other runs" key copies the drawn (open) state, and open
+  context markers have a wider, darker edge.
 - The batch cost view (`batch_comparison_svgs`) names the non-dominated runs in its note. Overlapping
   points with few runs share one label that lists the names from top to bottom, as in
   DesignOptPy; cluster letters remain for many runs. At full width the cost plot is a golden
@@ -589,12 +585,13 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Automatic axis ticks follow the rule of Matplotlib's `AutoLocator`: steps of 1, 2, 2.5, or 5
   times a power of ten, at most one bin per three tick-label heights on a horizontal axis and two
   on a vertical one, and at most 9 bins, also on the SSO frame axes. Continuous color keys follow
-  the vertical rule. Every
-  tick is labeled, and equal-scale axes share a step when one step fits both axes.
-- The end labels of a continuous color key have at least the decimals of its tick labels: "1.80"
-  beside "1.75", not "1.8" (#34). On a key with a ×10^k factor, the ends are mantissas of that
-  factor, like the ticks ("1.50", not "1.50×10^-5"), and the factor stands above the top end
-  label instead of overlapping it.
+  the vertical rule. Every tick is labeled, and equal-scale axes share a step when one step fits
+  both axes.
+- The end labels of a continuous color key that are not whole numbers have at least the decimals
+  of its tick labels: "1.80" beside "1.75", not "1.8" (#34). A whole end has none: "2" beside
+  "0.5" and "1.5". On a key with a ×10^k factor, the ends are mantissas of that factor, like the
+  ticks ("1.50", not "1.50×10^-5"), and the factor stands above the top end label instead of
+  overlapping it.
 - Automatic ticks near the ends of the floating-point range keep their nice steps: limits 0 to
   1e-307 or 0 to 1e308 get five ticks, not only the two ends.
 - Numbers round to three significant digits before they choose their form, as in DesignOptPy:

@@ -60,6 +60,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from functools import wraps
+from numbers import Integral, Real
 from pathlib import Path
 from typing import Any, Literal, cast
 from weakref import WeakKeyDictionary, WeakSet
@@ -3491,10 +3492,14 @@ def _nest_coincident_markers(
 def _drawn_marker_rows(line: Line2D | None, count: int) -> np.ndarray:
     """Return which of ``count`` history rows show a marker of ``line``.
 
-    A hidden line, a line without markers, or an empty ``markevery`` selection shows none. An
-    integer, ``(start, step)``, slice, index list, or Boolean mask selects those rows. A float
+    A hidden line, a line without markers, or an empty ``markevery`` selection shows none.
+    The rows are those that Matplotlib draws: it indexes the line vertices with the
+    selection, so an integer ``n`` is ``(0, n)``, a pair ``(start, step)`` is
+    ``slice(start, None, step)``, and a slice, index list, or Boolean mask indexes as NumPy
+    does. Negative indices count from the end, and a negative step walks back. A float
     ``markevery`` selects by distance on the screen; its rows are not known before drawing,
-    so such a line counts as showing no marker, and no ring claims a marker inside.
+    so such a line counts as showing no marker, and no ring claims a marker inside. A
+    selection that Matplotlib rejects also shows none.
     """
     rows = np.zeros(count, dtype=bool)
     if (
@@ -3503,28 +3508,24 @@ def _drawn_marker_rows(line: Line2D | None, count: int) -> np.ndarray:
         or line.get_marker() in ("None", "none", "", " ", None)
     ):
         return rows
-    every = line.get_markevery()
+    # Typed as object: the checks below follow Matplotlib's numbers.Integral and numbers.Real.
+    every: object = line.get_markevery()
     if every is None:
         rows[:] = True
-    elif isinstance(every, (int, np.integer)) and not isinstance(every, bool):
-        rows[:: max(int(every), 1)] = True
-    elif (
-        isinstance(every, tuple)
-        and len(every) == 2
-        and all(isinstance(v, (int, np.integer)) for v in every)
-    ):
-        start, step = every
-        rows[int(start) :: max(int(step), 1)] = True
-    elif isinstance(every, slice):
-        rows[every] = True
-    elif not isinstance(every, float) and not (
-        isinstance(every, tuple) and any(isinstance(v, float) for v in every)
-    ):
-        selection = np.asarray(every)
-        if selection.dtype == bool and selection.shape == (count,):
-            rows = selection.copy()
-        elif selection.size and np.issubdtype(selection.dtype, np.integer):
-            rows[selection[(selection >= -count) & (selection < count)]] = True
+        return rows
+    # The same conversions as matplotlib.lines._mark_every_path, before it indexes the vertices.
+    if isinstance(every, Integral):
+        every = (0, every)
+    elif isinstance(every, Real):
+        return rows
+    if isinstance(every, tuple):
+        if len(every) != 2 or not all(isinstance(v, Integral) for v in every):
+            return rows
+        every = slice(int(every[0]), None, int(every[1]))
+    try:
+        rows[np.arange(count)[cast("slice | list[int] | list[bool]", every)]] = True
+    except (IndexError, TypeError, ValueError):
+        return np.zeros(count, dtype=bool)
     return rows
 
 
