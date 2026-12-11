@@ -237,9 +237,10 @@ fn ordered(low: f64, high: f64) -> (f64, f64) {
     }
 }
 
-/// Return the ticks of a logarithmic axis: the decades inside the range, every `s`-th decade
-/// (exponents that are multiples of `s`) when more than `count` decades fit, and the 2 and 5
-/// multiples when fewer than three decades fit. Labels write `10^k` (drawn as a superscript)
+/// Return the ticks of a logarithmic axis: the decades inside the range whose exponents are
+/// multiples of a stride of 1, 2, or 5 times a power of ten, the smallest that keeps at most
+/// `count` decades and at least two (as the point views), and the 2 and 5 multiples when fewer
+/// than three decades fit. Labels write `10^k` (drawn as a superscript)
 /// for decades outside `[0.001, 10 000)` and plain numbers otherwise.
 fn log_ticks(low: f64, high: f64, count: usize) -> Vec<(f64, String)> {
     let first = low.log10().floor() as i32;
@@ -251,8 +252,24 @@ fn log_ticks(low: f64, high: f64, count: usize) -> Vec<(f64, String)> {
             v >= low * (1.0 - 1e-9) && v <= high * (1.0 + 1e-9)
         })
         .count();
-    // The smallest stride that keeps at most `count` decades, as Matplotlib's `LogLocator`.
-    let stride = decades.div_ceil(count.max(2)).max(1) as i32;
+    // The smallest stride of 1, 2, or 5 times a power of ten that keeps at most `count` decades,
+    // and at least two. Exponents at multiples of the stride give a round anchor: 10^0, 10^-2,
+    // 10^-4, never 10^1, 10^-2, 10^-5.
+    let kept = |stride: i32| {
+        (first..=last)
+            .filter(|&k| {
+                let v = scale_by_power_of_ten(1.0, k);
+                k.rem_euclid(stride) == 0 && v >= low * (1.0 - 1e-9) && v <= high * (1.0 + 1e-9)
+            })
+            .count()
+    };
+    let mut stride = 1;
+    for candidate in (0..9).flat_map(|power| [2, 5, 10].map(|factor| factor * 10i32.pow(power))) {
+        if kept(stride) <= count.max(2) || kept(candidate) < 2 {
+            break;
+        }
+        stride = candidate;
+    }
     for k in (first..=last).filter(|k| k.rem_euclid(stride) == 0) {
         let multiples: &[f64] = if decades < 3 {
             &[1.0, 2.0, 5.0]
@@ -1118,8 +1135,8 @@ fn bottom_band(panel: &Panel, text: FrameText) -> f64 {
 /// Return the lines of a caption note of a figure `width` pixels wide, at the note `size`.
 ///
 /// A note with its own line breaks keeps them and wraps at spaces within `width - 16` pixels.
-/// A note that fits in `width - 16` pixels stays one line. Another note wraps within 85 % of the
-/// figure width, so it stays about as wide as the plot. A line breaks after a "; " clause
+/// A note that fits in 90 % of the figure width stays one line, so no line is much wider than
+/// the plot. Another note wraps within 85 % of the figure width. A line breaks after a "; " clause
 /// separator when it can, so each clause stays whole; a clause too wide breaks after its
 /// commas, and a part still too wide at spaces, but not after a short function word such as
 /// "at" or "no" ([`SHORT_WORDS`]). A comma inside parentheses or a mathematics span is not a
@@ -1129,7 +1146,9 @@ pub(crate) fn note_lines(note: &str, width: f64, size: f64) -> Vec<String> {
     if note.contains('\n') {
         return wrap(note, width - 16.0, size);
     }
-    if text_width(&label_markup(note, TextInterpreter::Tex), size) <= width - 16.0 {
+    if text_width(&label_markup(note, TextInterpreter::Tex), size)
+        <= (width - 16.0).min(0.9 * width)
+    {
         return vec![note.to_string()];
     }
     let limit = (width - 16.0).min(0.85 * width);
@@ -2749,6 +2768,17 @@ fn draw_callout_text(
         CalloutSide::Center => callout.center.0,
         CalloutSide::Right => callout.center.0 + callout.half.0 - 3.0,
     };
+    // An opaque white box under the text (inside its halo), so a gridline that no place avoids
+    // does not show between the glyphs, as in DesignOptPy.
+    write!(
+        svg,
+        "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"#ffffff\"/>",
+        callout.center.0 - callout.half.0 + 1.5,
+        callout.center.1 - callout.half.1 + 1.0,
+        2.0 * callout.half.0 - 3.0,
+        2.0 * callout.half.1 - 2.0,
+    )
+    .unwrap();
     text_lines(
         svg,
         x,

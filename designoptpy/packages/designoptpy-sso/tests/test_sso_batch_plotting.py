@@ -316,7 +316,7 @@ def test_clipped_growth_rate_is_marked_in_the_sensitivity_view() -> None:
 
 
 def test_run_under_the_reference_diamond_is_counted_with_its_fill() -> None:
-    """A run under the reference diamond gets "+1 hidden" with its value and its other fill."""
+    """A run under the reference diamond gets a count that names it, with its value and fill."""
     figure, axes = plt.subplots(3, figsize=(4.0, 3.0))
     try:
         for axis, limits in zip(axes, ((0.0, 400.0), (0.0, 10000.0), (0.0, 1.05)), strict=True):
@@ -328,12 +328,14 @@ def test_run_under_the_reference_diamond_is_counted_with_its_fill() -> None:
         context = tuple(np.array([value]) for value in (0.2, 306.0, 8000.0, 0.98))
         diamond = _outline({"marker": "D", "markersize": 6.0}, 1.2)
         ring = _outline({"marker": "o", "markersize": 4.5}, 1.0)
-        counted, fills = _count_hidden(axes, shown, context, ([diamond], [ring]))
+        counted, fills = _count_hidden(axes, shown, context, ([diamond], [ring]), "S001")
         assert counted
         assert fills == {"open"}
         assert [text.get_text() for text in axes[0].texts] == []
-        assert [text.get_text() for text in axes[1].texts] == ["+1 hidden (1 open)"]
-        assert [text.get_text() for text in axes[2].texts] == ["+1 hidden: 0.980 (1 open)"]
+        assert [text.get_text() for text in axes[1].texts] == ["+1 hidden under S001 (1 open)"]
+        assert [text.get_text() for text in axes[2].texts] == [
+            "+1 hidden under S001: 0.980 (1 open)"
+        ]
     finally:
         plt.close(figure)
 

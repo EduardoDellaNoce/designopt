@@ -122,6 +122,7 @@ from numpy.typing import ArrayLike
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import (
     TICK_STEPS,
+    DecadeLocator,
     ItemCount,
     omission_note,
     tick_locator,
@@ -1134,7 +1135,19 @@ def _fraction_axis(axis: Axes, which: str = "y") -> None:
 def _log_if_wide(axis: Axes, values: Sequence[np.ndarray], which: str = "y") -> None:
     """Give the ``"x"`` or ``"y"`` coordinate a logarithmic scale when :func:`_is_wide` holds."""
     if _is_wide(values):
-        (axis.set_xscale if which == "x" else axis.set_yscale)("log")
+        _set_log_scale(axis, which)
+
+
+def _set_log_scale(axis: Axes, which: str = "y") -> None:
+    """Make the ``"x"`` or ``"y"`` coordinate logarithmic, with decades at one round step.
+
+    The decades are those whose exponents are multiples of a step of 1, 2, or 5 times a power
+    of ten (:class:`~designoptpy.core.plotting.figures.DecadeLocator`), as in the point views.
+    """
+    (axis.set_xscale if which == "x" else axis.set_yscale)("log")
+    target = axis.xaxis if which == "x" else axis.yaxis
+    target.set_major_locator(DecadeLocator())
+    target.set_minor_locator(DecadeLocator(minor=True))
 
 
 def _is_wide(values: Sequence[np.ndarray]) -> bool:
@@ -1372,7 +1385,7 @@ def _break_axes(strip: Axes, main: Axes, threshold: float, values: Sequence[np.n
     main.set_ylim(top=below_top + 0.05 * (below_top - bottom))
     smallest = float(upper.min())
     if largest > 10.0 * smallest:
-        strip.set_yscale("log")
+        _set_log_scale(strip)
         strip.set_ylim(max(smallest / 1.3, threshold + 0.5 * (smallest - threshold)), largest * 1.3)
     else:
         spread = largest - smallest if largest > smallest else 0.2 * smallest
@@ -2085,7 +2098,7 @@ def _history_figure(
     mains = [block_axes[-1] for block_axes, _, _ in layout]
     for main in mains:
         if wide:
-            main.set_yscale("log")
+            _set_log_scale(main)
         elif finite and min(float(values.min()) for values in finite) >= 0.0:
             main.set_ylim(bottom=0.0)
         if main.get_yscale() == "linear":
@@ -2929,6 +2942,7 @@ def _count_hidden(
     shown: tuple[np.ndarray, ...],
     context: tuple[np.ndarray, ...],
     outlines: tuple[Sequence[tuple[str, float, float]], Sequence[tuple[str, float, float]]],
+    reference_name: str,
 ) -> tuple[bool, set[str]]:
     """Write "+n hidden" beside each marker that hides n context runs, with what it does not show.
 
@@ -2946,6 +2960,9 @@ def _count_hidden(
     outlines : tuple of two sequences of (str, float, float)
         Shape, inner radius, and outer radius in points (:func:`_outline`) of each marker of
         ``shown`` and of ``context``, as drawn.
+    reference_name : str
+        Name of the reference run. A count under the reference marker names it ("+3 hidden
+        under S001"), so a visible marker beside the count does not read as its owner.
 
     Returns
     -------
@@ -3015,7 +3032,7 @@ def _count_hidden(
             if not hidden:
                 continue
             written = True
-            text = f"+{len(hidden)} hidden"
+            text = f"+{len(hidden)} hidden" + (f" under {reference_name}" if top == 0 else "")
             if {texts[index] for index in hidden} != {texts[top]}:
                 lowest = min(hidden, key=lambda index: float(values[index]))
                 highest = max(hidden, key=lambda index: float(values[index]))
@@ -3528,6 +3545,7 @@ def _sensitivity_figures(
                 ],
                 [context_outline[bool(purity < 1.0)] for purity in context_values[3]],
             ),
+            _identifier(reference.id),
         )
         if counted:
             figure_notes.append(
@@ -4271,7 +4289,8 @@ def _cost_figure(
         *notes,
         "non-dominated ("
         + ", ".join(sorted(_identifier(cases[index].id) for index in front))
-        + "): no other run has at least its measure at no more cost, one strictly better",
+        + "): no other run has at least its measure at no more cost"
+        " and is strictly better in one",
     )
     # The box run is one more point of the plane.
     omitted = _omission_lines(
