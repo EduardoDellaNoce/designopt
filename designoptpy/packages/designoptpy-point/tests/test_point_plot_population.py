@@ -1031,3 +1031,22 @@ def test_stage_label_moves_off_markers_links_and_other_labels() -> None:
                 assert not any(box.contains(x, y) for x, y in points)
     finally:
         plt.close(figure)
+
+
+def test_zoom_window_crossed_by_a_level_line_keeps_the_contour_note() -> None:
+    """A level line that crosses a zoom window with no band vertex inside it still counts."""
+    from designoptpy.point.plotting.population import _note_single_band
+    from designoptpy.point.plotting.stages import _FOOTNOTE_LINES
+
+    figure, axis = plt.subplots()
+    try:
+        grid = np.linspace(0.0, 1.0, 3)
+        across, up = np.meshgrid(grid, grid)
+        axis.contourf(across, up, across, levels=[0.0, 0.5, 1.0])
+        axis.set_xlim(0.45, 0.55)
+        axis.set_ylim(0.6, 0.9)
+        _FOOTNOTE_LINES[figure] = ("shaded bands: objective", "")
+        _note_single_band(figure, [axis])
+        assert _FOOTNOTE_LINES[figure] == ("shaded bands: objective", "")
+    finally:
+        plt.close(figure)
