@@ -31,8 +31,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   candidate region", not "the drawn region".
 - The movable-node truss comparison draws the node movements in dark gray with a white casing,
   so a movement line no longer reads as a slender optimized bar. A line stops at the node markers
-  at its ends, so no marker is cut. A label such as "3 nodes coincide" above the drawing, with a
-  thin leader, marks optimized nodes that lie at one point.
+  at its ends, so no marker is cut. A label such as "3 node markers overlap" above the drawing,
+  with a dotted leader, marks optimized nodes whose markers cover each other.
 - `plot_truss_supports_and_loads` accepts one support-marker area per node in
   `support_options["s"]` and centers those triangles on their nodes. It raised `TypeError`.
 - A deformed truss is dark gray (`NEUTRAL_COLOR`) by default in `plot_truss_deformation`, because
