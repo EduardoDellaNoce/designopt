@@ -34,7 +34,8 @@ pub struct ContourLayer<'a> {
 /// draws only the series. `series` follow the [`Series2d`] rules of [`crate::diagnostic_svg`].
 /// Every coordinate is in the units of the axis labels. The axes cover `axes.x_limits` and
 /// `axes.y_limits`, or else every layer point and finite series record with 4 % margins; the
-/// screen scale follows the spatial-view rule of [`AxesOptions::equal_aspect`]. The legend above
+/// screen scale follows the spatial-view rule of [`AxesOptions::equal_aspect`]. Each axis has at
+/// most five tick intervals. The legend above
 /// the axes lists the labeled layers as line keys in input order, then the labeled series. Each
 /// layer is one SVG `path` element in the exact layer color, with its label as a `title`. Omitted
 /// cells of the layer fields get a grey hatch and the legend entry "no finite value (N cells)".
@@ -140,6 +141,10 @@ pub fn contour_overlay_svg(
             missing_cells: omitted,
             note: figure.text().markup(key_title),
             nested_markers: true,
+            // At most five tick intervals on both axes, as the DesignOptPy contour view
+            // (`plot_point_optimization_contour_2d`) sets them: a square design box keeps
+            // one coarse step, such as 2 on [-4, 4], and its contours stay uncluttered.
+            tick_count: Some(5),
             ..DiagnosticExtras::default()
         },
     )
