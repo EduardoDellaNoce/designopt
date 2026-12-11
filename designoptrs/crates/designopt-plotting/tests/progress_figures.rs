@@ -838,6 +838,35 @@ fn objective_progress_frames_reveal_designs_and_move_the_arrow() {
     }
 }
 
+/// `max_points` counts every population of the static view, but one population per frame.
+#[test]
+fn objective_progress_counts_every_static_population_against_max_points() {
+    let path = array![[0.8, 0.8], [0.4, 0.4], [0.0, 0.0]];
+    let population = Array2::<f64>::zeros((4, 2));
+    let populations = [population.view(), population.view(), population.view()];
+    let (lower, upper) = (array![-1.0, -1.0], array![1.0, 1.0]);
+    let data = ObjectiveProgressData {
+        path: path.view(),
+        iterations: &[0, 1, 2],
+        objective: &[1.0, 0.5, 0.1],
+        lower: lower.view(),
+        upper: upper.view(),
+        populations: Some(&populations),
+        contours: &[],
+    };
+    let options = ObjectiveProgressOptions::default();
+    // One pair panel: the static view needs 3 + 12 + 1 + 3 = 19 records, a frame 3 + 4 + 1 + 3 = 11.
+    let plot = FigureOptions {
+        max_points: 15,
+        ..FigureOptions::default()
+    };
+    assert!(matches!(
+        objective_progress_svg(&data, None, &options, &plot),
+        Err(DesignOptError::InvalidInput(_))
+    ));
+    assert!(objective_progress_svg(&data, Some(2), &options, &plot).is_ok());
+}
+
 /// Return the marks (child elements) of the groups of one role class in one panel.
 fn class_marks<'n>(panel: &'n Node, class: &str) -> Vec<&'n Node> {
     let mut found = Vec::new();

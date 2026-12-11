@@ -60,7 +60,7 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import RendererBase
 from matplotlib.collections import LineCollection, PathCollection
-from matplotlib.colors import to_rgba
+from matplotlib.colors import is_color_like, to_rgba
 from matplotlib.figure import Figure, SubFigure
 from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
@@ -68,7 +68,7 @@ from matplotlib.patheffects import withStroke
 from matplotlib.quiver import Quiver
 from matplotlib.text import Annotation, Text
 from matplotlib.transforms import Bbox
-from matplotlib.typing import LineStyleType
+from matplotlib.typing import ColorType, LineStyleType
 
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import wrap_note
@@ -446,7 +446,9 @@ def _note_placement(layout: ColumnLayout) -> tuple[tuple[float, ...], bool]:
     return (4.5, 7.5, 11.0, 16.0, 22.0, 30.0, 40.0), True
 
 
-def _place_panel_labels(axes: Iterable[Axes], distances: tuple[float, ...], narrow: bool) -> None:
+def _place_panel_labels(
+    axes: Iterable[Axes], distances: tuple[float, ...], narrow: bool
+) -> list[Annotation]:
     """Place the ring names and the stack count of each stage panel in one step.
 
     Parameters
@@ -457,11 +459,18 @@ def _place_panel_labels(axes: Iterable[Axes], distances: tuple[float, ...], narr
         Label distances in points, nearest first, from :func:`_note_placement`.
     narrow : bool
         True for the small panels of a one-column figure.
+
+    Returns
+    -------
+    list[Annotation]
+        Names and counts without a free position, from :func:`_place_labels`.
     """
+    failed: list[Annotation] = []
     for axis in axes:
         notes = _panel_labels(axis)
         if notes:
-            _place_labels(notes, _panel_obstacles(axis), distances, narrow)
+            failed += _place_labels(notes, _panel_obstacles(axis), distances, narrow)
+    return failed
 
 
 def _panel_labels(axis: Axes) -> list[Annotation]:
@@ -477,13 +486,15 @@ def _panel_labels(axis: Axes) -> list[Annotation]:
 
 
 def _move_crowded_names(figure: Figure, column: FigureColumn) -> None:
-    """Move each ring name without a free position into the legend entry of its ring role.
+    """Move each ring name and stack count without a free position out of its panel.
 
     A static stage figure calls this after its last placement. A name without a free position
     would cover a mark or a link, so it hides, and the stage legend of its panel carries it
     instead, such as ``"competing members 1, 2"``. A longer entry can move the panels, so every
-    label is placed again in the new layout. A stack count stays in its panel. A panel without
-    its own legend, such as a particle-swarm panel, keeps every name.
+    label is placed again in the new layout. Then a stack count without a free position hides,
+    and the footnote carries it, such as ``"stage 4: 1 kept, 2 discarded at the dark dot"``;
+    the dot stays at the counted point. A panel without its own legend, such as a
+    particle-swarm panel, keeps every name and count.
 
     Parameters
     ----------
@@ -508,41 +519,108 @@ def _move_crowded_names(figure: Figure, column: FigureColumn) -> None:
         notes = _panel_labels(axis)
         if not entries or not notes:
             continue
+
+        def entries_of(
+            note: Annotation, entries: Sequence[tuple[tuple[str, LineStyleType], Text]] = entries
+        ) -> list[tuple[Text, str]]:
+            """Return each name of a note with the legend entry of its ring style.
+
+            A note of overlapping rings, such as ``"candidate 2, members 1, 2"``, gives one pair
+            per ring. A note with a name without an entry gives no pairs, so it stays.
+            """
+            if note.get_gid() != NAME_GID:
+                return []
+            pairs = []
+            for name in _split_names(" ".join(note.get_text().split())):
+                style = _ROLE_STYLES[_ring_role(name)]
+                entry = next((text for shape, text in entries if shape == style), None)
+                if entry is None:
+                    return []
+                pairs.append((entry, name))
+            return pairs
+
+        # When one name of a role has no free position, every name of that role moves, so the
+        # entry names all of them ("candidates 1, 2 of ...") and not one of two equal symbols.
+        crowded = {
+            entry
+            for note in _place_labels(notes, _panel_obstacles(axis), distances, narrow)
+            for entry, _ in entries_of(note)
+        }
         moved: dict[Text, list[str]] = {}
-        for note in _place_labels(notes, _panel_obstacles(axis), distances, narrow):
-            name = " ".join(note.get_text().split())
-            style = _ROLE_STYLES[_ring_role(name)]
-            entry = next((text for shape, text in entries if shape == style), None)
-            if note.get_gid() != NAME_GID or entry is None:
-                continue
-            moved.setdefault(entry, []).append(name)
-            note.set_visible(False)
+        for note in notes:
+            pairs = entries_of(note)
+            if any(entry in crowded for entry, _ in pairs):
+                for entry, name in pairs:
+                    moved.setdefault(entry, []).append(name)
+                note.set_visible(False)
         # At one column, the longer entry breaks into lines again to fit its share of the width.
-        # At full width, names that would widen the legend take a second line.
+        # At full width, an entry that would widen the legend breaks at the space nearest its
+        # middle. A role word and its numbers ("candidates 1, 2") never break.
         longest = max(len(" ".join(text.get_text().split())) for text in legend.get_texts())
         for entry, names in moved.items():
             base = " ".join(entry.get_text().split())
-            text = _named_entry(base, _join_names(names))
+            # A NUL character holds the place of each space that must not break.
+            text = re.sub(r"(\w,?) (?=\d)", "\\1\x00", _named_entry(base, _join_names(names)))
             if not _is_full_width(layout):
                 text = _entry_labels([text], layout)[0]
-            elif len(text) > longest:
-                text = f"{base}\n{text[len(base) :].lstrip()}"
-            entry.set_text(text)
+            elif len(text) > longest and " " in text:
+                spaces = [index for index, character in enumerate(text) if character == " "]
+                middle = min(spaces, key=lambda index: abs(index - len(text) / 2))
+                text = text[:middle] + "\n" + text[middle + 1 :]
+            entry.set_text(text.replace("\x00", " "))
     figure.draw_without_rendering()
-    _place_panel_labels(figure.axes, distances, narrow)
+    counts = []
+    for note in _place_panel_labels(figure.axes, distances, narrow):
+        legend = None if note.axes is None else note.axes.get_legend()
+        if note.get_gid() == STACK_NOTE_GID and legend is not None:
+            stage = legend.get_title().get_text().split(".")[0]
+            count = " ".join(note.get_text().split()).removesuffix(" here")
+            counts.append(f"stage {stage}: {count} at the dark dot")
+            note.set_visible(False)
+    if counts:
+        footnote, stack = _FOOTNOTE_LINES.get(figure, ("", ""))
+        _set_footnote_text(figure, [*footnote.split("\n"), stack, "; ".join(counts)])
+        figure.draw_without_rendering()
+        _place_panel_labels(figure.axes, distances, narrow)
 
 
 def _named_entry(entry: str, name: str) -> str:
-    """Return a legend entry with a ring name that its panel could not place.
+    """Return a legend entry with the ring names that its panel could not place.
 
-    The numbers join an entry that ends with the first word of the name (``"competing members"``
-    and ``"members 1, 2"`` give ``"competing members 1, 2"``); otherwise the name follows in
-    parentheses.
+    The numbers follow the word of the entry that names the role of the ring, in the number of
+    the names: ``"competing members"`` and ``"members 1, 2"`` give ``"competing members 1, 2"``,
+    and ``"candidates of the highlighted couple"`` and ``"candidate 2"`` give ``"candidate 2 of
+    the highlighted couple"``. An entry without such a word takes the names in parentheses.
     """
     word, _, numbers = name.partition(" ")
-    if numbers and entry.endswith(word):
-        return f"{entry} {numbers}"
+    words = entry.split(" ")
+    if numbers:
+        for index, other in enumerate(words):
+            if _singular(other) == _singular(word):
+                words[index] = f"{word} {numbers}"
+                return " ".join(words)
     return f"{entry} ({name})"
+
+
+def _split_names(text: str) -> list[str]:
+    """Return the ring names of a shared note, one per ring, such as ``"member 1"``.
+
+    ``"candidate 2, members 1, 2"`` gives ``["candidate 2", "member 1", "member 2"]``. A text
+    that is not a list of numbered ring names, such as a donor step label, stays whole.
+    """
+    names = []
+    for part in re.split(r", (?=[A-Za-z])", text):
+        word, _, numbers = part.partition(" ")
+        role = _singular(word)
+        if role not in ("member", "candidate", "child", "parent") or not numbers:
+            return [text]
+        names += [f"{role} {number}" for number in numbers.split(", ")]
+    return names
+
+
+def _singular(word: str) -> str:
+    """Return the singular of a ring role word, such as ``"child"`` for ``"children"``."""
+    return "child" if word == "children" else word.removesuffix("s")
 
 
 _CONNECTOR = PHASE_COLOR
@@ -1088,6 +1166,13 @@ LABEL_GAP = 0.6
 _SAMPLE_SPACING = 3.0
 """Distance in pixels between the points sampled along a line obstacle."""
 
+LEADER_CLEARANCE = 3.0
+"""Distance in points from a text box to the start of its leader.
+
+Matplotlib clips the leader 2 points outside the text (half of its 4-point pad) and then
+shortens it by ``shrinkA`` (1 point).
+"""
+
 
 class _Obstacles(NamedTuple):
     """Display-space obstacles of the labels of one panel, in pixels.
@@ -1104,12 +1189,17 @@ class _Obstacles(NamedTuple):
     soft : np.ndarray
         Shape (n, 2): points along the grey connector lines. A label covers them only when no
         position is free of them.
+    links : np.ndarray
+        Shape (n, 4): start x, start y, end x, and end y of each straight piece of the highlight
+        links and arrows. A leader must not cross them, also inside the rings of its point.
+        Empty by default.
     """
 
     marks: np.ndarray
     rings: np.ndarray
     lines: np.ndarray
     soft: np.ndarray
+    links: np.ndarray = np.empty((0, 4))
 
 
 def _line_samples(path: np.ndarray) -> np.ndarray:
@@ -1140,6 +1230,7 @@ def _panel_obstacles(axis: Axes) -> _Obstacles:
     """Collect the obstacles of the labels of a stage panel from its visible artists."""
     marks, rings = [np.empty((0, 3))], [np.empty((0, 3))]
     lines, soft = [np.empty((0, 2))], [np.empty((0, 2))]
+    links = [np.empty((0, 4))]
     for collection in axis.collections:
         if not collection.get_visible():
             continue
@@ -1151,19 +1242,25 @@ def _panel_obstacles(axis: Axes) -> _Obstacles:
             tails = np.asarray(collection.get_offsets(), dtype=np.float64).reshape(-1, 2)
             heads = tails + np.column_stack((collection.U, collection.V))
             for tail, head in zip(tails, heads, strict=True):
-                lines.append(_line_samples(axis.transData.transform(np.vstack((tail, head)))))
+                path = axis.transData.transform(np.vstack((tail, head)))
+                lines.append(_line_samples(path))
+                links.append(path.reshape(1, 4))
         elif isinstance(collection, LineCollection):
-            target = lines if collection.get_gid() == HIGHLIGHT_GID else soft
+            highlight = collection.get_gid() == HIGHLIGHT_GID
             for segment in collection.get_segments():
                 path = axis.transData.transform(np.asarray(segment, dtype=np.float64))
-                target.append(_line_samples(path))
+                (lines if highlight else soft).append(_line_samples(path))
+                if highlight:
+                    links.append(np.hstack((path[:-1], path[1:])))
     for patch in axis.patches:
         if patch.get_gid() == BOUNDS_GID and patch.get_visible():
             corners = patch.get_patch_transform().transform(
                 np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]])
             )
             lines.append(_line_samples(axis.transData.transform(corners)))
-    return _Obstacles(np.vstack(marks), np.vstack(rings), np.vstack(lines), np.vstack(soft))
+    return _Obstacles(
+        np.vstack(marks), np.vstack(rings), np.vstack(lines), np.vstack(soft), np.vstack(links)
+    )
 
 
 def _text_variants(text: str, narrow: bool) -> list[str]:
@@ -1233,23 +1330,18 @@ def _label_candidates(
     return np.array(rows, dtype=np.float64)
 
 
-def _leader_ends(boxes: np.ndarray, point: np.ndarray) -> np.ndarray:
+def _leader_ends(boxes: np.ndarray, point: np.ndarray, clearance: float) -> np.ndarray:
     """Return where Matplotlib starts the leader of each text box, shape (n, 2).
 
-    The leader leaves the box at the corner, edge center, or center nearest the point, on each
-    axis separately.
+    Matplotlib draws the leader of a note with an ``arrowstyle`` from the text center toward
+    the point, and starts it ``clearance`` pixels outside the text box (see
+    :data:`LEADER_CLEARANCE`). A point within that margin gets no leader: its end is the point.
     """
-    ends = np.empty((boxes.shape[0], 2))
-    for axis_index, (low, high) in enumerate(((0, 2), (1, 3))):
-        lower, upper = boxes[:, low], boxes[:, high]
-        middle = 0.5 * (lower + upper)
-        value = point[axis_index]
-        ends[:, axis_index] = np.where(
-            value < 0.5 * (lower + middle),
-            lower,
-            np.where(value < 0.5 * (middle + upper), middle, upper),
-        )
-    return ends
+    center = 0.5 * (boxes[:, :2] + boxes[:, 2:4])
+    half = 0.5 * (boxes[:, 2:4] - boxes[:, :2]) + clearance
+    along = point - center
+    reach = np.min(half / np.maximum(np.abs(along), 1e-12), axis=1)
+    return np.asarray(center + np.minimum(reach, 1.0)[:, None] * along)
 
 
 def _segment_distances(starts: np.ndarray, ends: np.ndarray, points: np.ndarray) -> np.ndarray:
@@ -1263,10 +1355,16 @@ def _segment_distances(starts: np.ndarray, ends: np.ndarray, points: np.ndarray)
 
 
 def _segments_enter_box(starts: np.ndarray, ends: np.ndarray, box: np.ndarray) -> np.ndarray:
-    """Return whether each segment passes through the box ``[x0, y0, x1, y1]`` (Liang-Barsky)."""
-    low, high = np.zeros(starts.shape[0]), np.ones(starts.shape[0])
+    """Return whether each segment passes through its box ``[x0, y0, x1, y1]`` (Liang-Barsky).
+
+    The segments, shape (n, 2) each end, and the boxes, shape (4,) or (n, 4), broadcast.
+    """
+    shape = np.broadcast_shapes(starts.shape[:-1], np.shape(box)[:-1])
+    low, high = np.zeros(shape), np.ones(shape)
     along = ends - starts
-    for axis_index, (lower, upper) in enumerate(((box[0], box[2]), (box[1], box[3]))):
+    for axis_index, (lower, upper) in enumerate(
+        ((box[..., 0], box[..., 2]), (box[..., 1], box[..., 3]))
+    ):
         step = along[:, axis_index]
         start = starts[:, axis_index]
         flat = np.abs(step) < 1e-12
@@ -1306,6 +1404,7 @@ def _label_costs(
     placed: Sequence[np.ndarray],
     leaders: Sequence[np.ndarray],
     pixels: float,
+    clearance: float,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Return the conflicts and the ranking score of each candidate box of one label.
 
@@ -1355,11 +1454,16 @@ def _label_costs(
     ]
     reaches = [float(np.max(np.hypot(*(c[:, :2] - point).T) + c[:, 2])) for c in own if c.size]
     skip = max([2.0 * pad, *reaches])
-    ends = _leader_ends(boxes, point)
+    ends = _leader_ends(boxes, point, clearance)
     lengths = np.hypot(*(ends - point).T)
     # Conflict weights rank the positions of a label without a free position: text on text
     # first, then text on a ring, a leader through a label or ring, crossing leaders, text on a
     # marker, text on a line, a leader across a marker, and last a thin leader across a line.
+    # An earlier leader through the text, widened by its halo, counts as a leader through a
+    # label. The exact segment test also finds a leader that passes a corner of the text.
+    padded = np.column_stack((x0 - pad, y0 - pad, x1 + pad, y1 + pad))
+    for other in leaders:
+        labels += 0.2 * _segments_enter_box(other[0:1], other[1:2], padded)
     text = (
         1000.0 * (outside + labels)
         + 300.0 * circles_under(obstacles.rings)
@@ -1375,6 +1479,10 @@ def _label_costs(
     long = checked & (lengths > skip + 1.0)
     starts = point + (skip / np.maximum(lengths, 1e-12))[:, None] * (ends - point)
     leader = np.where(checked, 0.0, 1.0e5)
+    # A highlight link that passes the point inside its rings is not a mark of the point: the
+    # whole drawn leader must not cross it. A link that ends at the point does not cross.
+    for link in obstacles.links:
+        leader += 10.0 * (checked & _cross_segment(point[None, :], ends, link[:2], link[2:]))
     if np.any(long):
         s, e = starts[long], ends[long]
         hits = np.zeros(s.shape[0])
@@ -1443,6 +1551,7 @@ def _place_labels(
     axes.apply_aspect()
     scale = figure.dpi / 72.0
     inset = LABEL_INSET * scale
+    clearance = LEADER_CLEARANCE * scale
     box = axes.get_window_extent(renderer)
     area = Bbox.from_extents(box.x0 + inset, box.y0 + inset, box.x1 - inset, box.y1 - inset)
     steps = np.asarray(distances, dtype=np.float64) * scale
@@ -1459,7 +1568,12 @@ def _place_labels(
             ]
         )
 
-    obstacles = _Obstacles(*(near_area(points, 2.0) for points in obstacles))
+    obstacles = obstacles._replace(
+        marks=near_area(obstacles.marks, 2.0),
+        rings=near_area(obstacles.rings, 2.0),
+        lines=near_area(obstacles.lines, 2.0),
+        soft=near_area(obstacles.soft, 2.0),
+    )
     labels = []
     for note in notes:
         texts = _text_variants(note.get_text(), narrow)
@@ -1487,13 +1601,13 @@ def _place_labels(
             # of them is free.
             near = np.flatnonzero(candidates[:, 5] == 0.0)
             conflicts, score = _label_costs(
-                candidates[near], point, extra, area, placed, leaders, pixels
+                candidates[near], point, extra, area, placed, leaders, pixels, clearance
             )
             costs = conflicts * 1.0e6 + score
             best = int(near[np.argmin(costs)])
             if np.min(conflicts) > 0.0:
                 conflicts, score = _label_costs(
-                    candidates, point, extra, area, placed, leaders, pixels
+                    candidates, point, extra, area, placed, leaders, pixels, clearance
                 )
                 costs = conflicts * 1.0e6 + score
                 best = int(np.argmin(costs))
@@ -1502,7 +1616,7 @@ def _place_labels(
             total += float(np.min(costs))
             chosen.append((index, best))
             placed.append(candidates[best, :4])
-            end = _leader_ends(candidates[best : best + 1], point)[0]
+            end = _leader_ends(candidates[best : best + 1], point, clearance)[0]
             leaders.append(np.vstack((point, end)))
             # Later labels do not cover this leader.
             extra = extra._replace(
@@ -2607,6 +2721,13 @@ def _create_stage_axes(
     return figure, axes
 
 
+# Scatter options that set a marker color, with their Matplotlib aliases. Matplotlib rejects
+# ``c`` beside ``color``.
+_COLOR_KEYS = ("c", "color", "facecolors", "facecolor", "fc", "edgecolors", "edgecolor", "ec")
+_FACE_KEYS = ("c", "color", "facecolors", "facecolor", "fc")
+_EDGE_KEYS = ("edgecolors", "edgecolor", "ec")
+
+
 def _stage_marker_options(
     styles: ProgressStyleOptions,
     defaults: Mapping[str, object],
@@ -2615,8 +2736,8 @@ def _stage_marker_options(
     """Merge the shared, stage-default, and caller marker options in precedence order.
 
     The order is the base drawing options, ``styles.stage_scatter``, the stage defaults, and the
-    caller overrides; a later mapping replaces matching keys. A caller color replaces the face
-    and edge colors of the defaults.
+    caller overrides; a later mapping replaces matching keys. A caller face color (``c``,
+    ``color``, or a ``facecolor`` alias) replaces every color of the defaults.
 
     Parameters
     ----------
@@ -2637,9 +2758,10 @@ def _stage_marker_options(
     merged: dict[str, Any] = {"zorder": 3.0, "clip_on": False, "in_layout": False}
     merged.update(dict(styles.stage_scatter or {}))
     merged.update(dict(defaults))
-    # A caller color replaces the open-marker colors, which Matplotlib would keep otherwise.
-    if override and ("color" in override or "c" in override):
-        for key in ("facecolors", "edgecolors"):
+    # A caller color replaces every default color. Matplotlib would keep the open-marker colors,
+    # and it rejects ``c`` beside ``color``.
+    if override and any(key in override for key in _FACE_KEYS):
+        for key in _COLOR_KEYS:
             merged.pop(key, None)
     merged.update(dict(override or {}))
     return merged
@@ -2652,8 +2774,8 @@ def _stage_derived_options(
 ) -> dict[str, Any]:
     """Derive one stage marker style from an already resolved style.
 
-    A derived default color replaces every inherited face and edge color; a caller color replaces
-    the face and edge colors.
+    A derived default face color replaces every inherited color; a caller face color (``c``,
+    ``color``, or a ``facecolor`` alias) replaces every color.
 
     Parameters
     ----------
@@ -2670,12 +2792,12 @@ def _stage_derived_options(
         New merged dictionary; nested style objects stay shared.
     """
     merged = dict(base)
-    if "color" in defaults or "facecolors" in defaults:
-        for key in ("color", "facecolors", "edgecolors"):
+    if any(key in defaults for key in _FACE_KEYS):
+        for key in _COLOR_KEYS:
             merged.pop(key, None)
     merged.update(dict(defaults))
-    if override and ("color" in override or "c" in override):
-        for key in ("facecolors", "edgecolors"):
+    if override and any(key in override for key in _FACE_KEYS):
+        for key in _COLOR_KEYS:
             merged.pop(key, None)
     merged.update(dict(override or {}))
     return merged
@@ -2914,14 +3036,21 @@ def _differential_evolution_stage_update(
         styles, _filled("^", 1.2 * size, item_color(0), line_scale=lines_scale), styles.trial_vector
     )
     target_options = _stage_derived_options(current_options, {}, styles.target_vector)
-    # The faded donor keeps its edge at full opacity, so it stays visible on a dark band.
-    recombination_donor_options = _stage_derived_options(
-        donor_options,
+    # The faded donor keeps the hue of the resolved donor style at 45 % opacity. Its edge keeps
+    # full opacity, so it stays visible on a dark band. Per-point colors fade as a whole.
+    donor_color = next((donor_options[key] for key in _FACE_KEYS if key in donor_options), None)
+    donor_edge = next((donor_options[key] for key in _EDGE_KEYS if key in donor_options), None)
+    faded_donor: dict[str, object] = (
         {
-            "color": to_rgba(item_color(2), 0.45),
-            "edgecolors": darker_color(item_color(2), 0.6),
-        },
-        styles.recombination_donor,
+            "color": to_rgba(cast(ColorType, donor_color), 0.45),
+            "edgecolors": donor_color if donor_edge is None else donor_edge,
+        }
+        # An open donor ("none" face) fades as a whole, so it keeps no fill.
+        if is_color_like(donor_color) and str(donor_color).lower() != "none"
+        else {"alpha": 0.45}
+    )
+    recombination_donor_options = _stage_derived_options(
+        donor_options, faded_donor, styles.recombination_donor
     )
     population_not_maintained_options = _stage_marker_options(
         styles,

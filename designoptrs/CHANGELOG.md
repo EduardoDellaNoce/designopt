@@ -4,16 +4,21 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `objective_progress_svg` counts every drawn population of the static view against
+  `figure.max_points`. Before, it counted only the largest population.
 - A full-width population stage view of two or more grid columns is at most as high as the
   portrait shape of height / width √2, as in DesignOptPy: 7.6 x 10.75 inches for the two by two
-  stage panels, so the genetic-algorithm and differential-evolution views fit a letter page.
-- A static population stage view moves a ring name that has no free position into the legend
-  entry of its ring role, such as "competing members 1, 2", so no name covers a mark or a link.
+  stage panels. The panels keep the full column width and lose only height, so their data areas
+  are wider than high. A view with one screen scale keeps its data areas and can be taller.
+- A static population stage view moves the ring names of a role into the legend entry of that
+  role when one of them has no free position, such as "competing members 1, 2" or "candidates
+  1, 2 of the highlighted couple", so no name covers a mark or a link.
   It also omits the legend entry of a step or of dashed links shorter than a ring diameter,
   because the rings hide them. The donor label "r1, donor: step (…)" breaks after "donor:", so
   the step stays on one line.
 - The zoom note of a population stage view is one statement, such as "each panel zoomed in x1, x2
-  to the designs of its stage (not the bounds)". The count of the markers outside the views comes
+  to the designs of its stage (not the bounds); the zoom of stages 3 and 4 does not use
+  the candidates of other couples". The count of the markers outside the views comes
   first, the note "no contour line in the zoomed views: each lies inside one objective band"
   comes last, and the name leaders are dark gray. That note counts a level segment that crosses a
   view with both ends outside it, so it no longer appears when two bands show.
@@ -318,9 +323,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The gradient-step views name the arrows "∇f" and "d" with italic variables, and split the norm
   note into two lines. The line-search axis reads "step size α".
 - The surface view of `point_optimization_results_svg` names its projection, azimuth, and
-  elevation in the note, and draws an open wire box without panes or grid lines. A gradient arrow
-  that would leave the grid with less than half of its length ends at the start design and comes
-  from inside the grid. The objective background note reads "(lighter = lower)".
+  elevation in the note, and draws an open wire box without panes or grid lines. The objective
+  background note reads "(lighter = lower)".
 - The objective history of `point_optimization_results_svg` rings each feasible design in green,
   around its history marker, also the start design when its verdict is given.
 - The line-search view (`line_search_progress_svg`) draws the selected trial as an open green

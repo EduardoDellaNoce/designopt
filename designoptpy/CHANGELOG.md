@@ -4,15 +4,25 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
-- A static population stage view moves a ring name that has no free position into the legend
-  entry of its ring role, such as "competing members 1, 2", so no name covers a mark or a link.
+- `ProgressStyleOptions.donor_vector` accepts a color as `c`. The faded donor of the
+  differential-evolution recombination panel keeps the hue of a caller donor color.
+- The largest-violation panel of the constrained progress view keeps its zero level 4 % of the
+  drawn height above the axis line also on the symmetric logarithmic scale, so no marker cuts it.
+- A static population stage view moves the ring names of a role into the legend entry of that
+  role when one of them has no free position, such as "competing members 1, 2" or "candidates
+  1, 2 of the highlighted couple", so no name covers a mark or a link. A stack count without a
+  free position moves into the footnote, such as "stage 4: 1 kept, 2 discarded at the dark dot".
   The one-column stage panels now name every ring, also the candidates of the survivor panel and
   the donor members of the donor panel.
+- The name and count placement of the stage views tests the leader that Matplotlib draws, from
+  the text center. A leader no longer crosses a highlighted link, a name, or another leader.
+- A zoomed stage panel with its own y limits names its y axis, also in the one-column figure.
 - The zoom note of a population stage view is one statement, such as "each panel zoomed in x1, x2
-  to the designs of its stage (not the bounds)". The count of the markers outside the views comes
-  first, the note "no contour line in the zoomed views: each lies inside one objective band"
-  comes last, and the name leaders are dark gray. That note counts a level line that crosses a
-  view between its vertices, so it no longer appears when two bands show.
+  to the designs of its stage (not the bounds); the zoom of stages 3 and 4 does not use
+  the candidates of other couples". The count of the markers outside the views comes first, the
+  note "no contour line in the zoomed views: each lies inside one objective band" comes last, and
+  the name leaders are dark gray. That note counts a level line that crosses a view between its
+  vertices, so it no longer appears when two bands show.
 - The line-search progress view marks the selected trial with a small dot in the center of its
   ring, and the legend key shows the ring and the dot together.
 - The design panel of the constrained progress view sits at the top of its cell, level with the
@@ -220,8 +230,6 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   depend on color alone. The evaluated initial design gets a ring too.
 - The accepted step of the line-search view is an open green ring (dashed when the criterion
   is not met), so the trials below it stay visible.
-- The start-gradient arrow of the result dashboard ends at the start design when it would leave
-  the axes. Before, a long arrow could start outside the view and become invisible.
 - The new-design diamond of the Bayesian view is translucent, so an earlier evaluation at the
   same place stays visible.
 - The scalarized-objectives figure draws the scalar history in its free projection cell, and a
