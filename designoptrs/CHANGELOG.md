@@ -103,8 +103,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Logarithmic axes label decades at exponents that are multiples of 1, 2, or 5 times a power of
   ten, and keep at most one tick more than their bin count, as linear axes do.
 - A marker key is at most one text line high (1.1 legend sizes), also when it copies a larger
-  plotted mark. The keys of open start circles, final diamonds, and selection rings copy the
-  plotted size and stroke width up to this limit.
+  plotted mark. The keys of open start circles, final diamonds, selection rings, line-search
+  trials, and scalarized recorded designs copy the plotted size and stroke width up to this limit.
 - New `SvgPlot::with_description`: sets the accessible name and adds a `<desc>` that states the
   result. The surrogate examples describe their results, and the solution-box projections name
   the box and the fitted model.
@@ -142,8 +142,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   16 pixels). Longer notes wrap within 85 % of the figure width, break after a clause ("; ", then
   ", "), never after a short function word such as "at", and take the narrowest width with the
   same line count.
-- SSO frame axes take Matplotlib's `AutoLocator` tick density: one bin per two tick-label sizes
-  of height and per three of width, at most nine.
 - Equal-scale diagnostic axes share the finer automatic tick step of the two axes, as the
   DesignOptPy geometry lessons do.
 - SSO callouts are placed twice, the second time against all other callouts, so two leaders do
@@ -187,8 +185,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   180 pixels (was 240). The cross-validation example is 9.9 in wide (was 11.9 in), with the 1 in
   data areas of the DesignOptPy figure.
 - Markers outside a zoomed stage or population view are edge triangles in their marker color
-  (filled or open), not gray. The zoom note and the stack-count note use the DesignOptPy
-  sentences.
+  (filled or open), not gray.
 - Stage legend entries wrap inside a single-width figure. At the single width, the four stages
   form a 2 × 2 grid with compact panel margins, as in DesignOptPy, not a 19-inch column. Each
   stage heading keeps one line of space from the axis label above it. A stack count at a named
@@ -207,7 +204,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The line-search view has five tick intervals on a linear step axis, and constraint design
   panels under equal scaling have seven, as in DesignOptPy.
 - A violation panel without a positive violation labels only zero and the tolerance. Symmetric
-  logarithmic axes have no minor ticks, as in Matplotlib.
+  logarithmic axes have no minor ticks, as in Matplotlib, and a symmetric-logarithmic violation
+  axis labels every decade, as in DesignOptPy.
 - The gradient-progress local-view label has an opaque chip, and the local panel draws its axis
   lines above the contour bands. The scalarized stack-count note has an opaque chip inside the
   data area.
@@ -216,12 +214,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Objective backgrounds fill the bands of the piecewise-linear interpolant of the grid values, so
   band edges are smooth lines, not cell steps.
 - `scalarized_objectives_svg` draws the scalar-objective history, with the shared color key, in
-  the free cell of the projection rows. All panels of a grid column share one left margin, so
-  their axis lines align. The final stack note sits near its design, off the grid lines, with a
+  the free cell of the projection rows. The final stack note sits near its design, off the grid lines, with a
   muted leader.
 - The line-search view on a linear step axis leaves 8 % of the objective range below the curve and
   5 % above it, so the accepted-trial ring clears the axis.
-- A symmetric-logarithmic violation axis labels every decade, as in DesignOptPy.
 - The objective progress key of a population method reads "best-design color: light early, dark
   late": the population points are gray, not colored by iteration.
 - Stage figures place the ring names and the stack count of a panel in one step. A label takes
@@ -232,13 +228,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Full-width stage figures of two or more panel columns take the DesignOptPy width: 760 pixels
   (7.6 in) for the two by two genetic-algorithm and differential-evolution views. Their panels
   grow until the columns fill that width.
-- The scalarized-objectives view reserves the color-key band in every panel of the key column,
-  so the panels of one column share one plotting width and the iteration ticks line up.
 - The objective progress key of a 3D population view takes two aligned columns.
 - An equal-aspect panel too small for a common tick step with room between its labels gives
   the vertical axis the horizontal step, so both axes keep one step.
-- The line-search trial keys and the scalarized recorded-design key copy the plotted marker
-  size, as the other progress keys do.
 - The X-Ray bundle export draws each projection at the full-width ISO landscape size (640 × 453
   pixels, was 900 × 600), with the panel title at the axes-title size, so its text has the size
   of the DesignOptPy export.
@@ -289,8 +281,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Greek letters in math spans are upright. The italic α of the bundled Computer Modern face has
   the shape of the letter "a", so "$α d$" read as "ad".
 - All tick labels of one axis use the same number of decimals ("0.0, 0.5, 1.0", not
-  "0, 0.50, 1"), also on the evaluation axis of the SSO batch views ("0.0, 2.5, 5.0"). A color
-  key end beside such ticks uses the same decimals.
+  "0, 0.50, 1"), also on the evaluation axis of the SSO batch views ("0.0, 2.5, 5.0").
 - The item-size axis of the SSO metric views (`IntervalSizeNormalized`, `ComponentMeasures`) has
   four tick intervals at every figure width, as in DesignOptPy ("0.0, 0.2, 0.4, 0.6"). Before,
   the full-width figure had a step of 0.1.
@@ -529,9 +520,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - A square grid of SSO panels (projection, candidate, evolution) with a fixed height is centered
   in that height by the frame, together with its legend.
 - `population_stage_svg` takes `figure.width` as the width of the whole view: the grid columns share
-  it. A view narrower than 300 pixels per column stacks its stages, so a single-column figure fits
-  its 340 pixels unless the options set the grid. `figure.height` only starts the layout; the
-  content sets the view height, within the portrait limit of the full-width stage views. Pass twice the former panel width to keep a two-column view.
+  it. At full width, a view narrower than 300 pixels per column stacks its stages. `figure.height`
+  only starts the layout; the content sets the view height, within the portrait limit of the
+  full-width stage views. Pass twice the former panel width to keep a two-column view.
 - `gradient_progress_svg` and `objective_progress_svg` take `figure.width` as the width of the whole
   view, not of one panel, so the default figure is 640 pixels wide, not 1280. Their panels stack in
   fewer columns when a column would be narrower than 300 pixels: a single-column pair stacks into a
@@ -595,10 +586,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   and `data_scatter_measures.svg`, instead of one 1120-pixel matrix.
 - Automatic axis ticks follow the rule of Matplotlib's `AutoLocator`: steps of 1, 2, 2.5, or 5
   times a power of ten, at most one bin per three tick-label heights on a horizontal axis and two
-  on a vertical one, and at most 9 bins. Continuous color keys follow the vertical rule. Every
+  on a vertical one, and at most 9 bins, also on the SSO frame axes. Continuous color keys follow
+  the vertical rule. Every
   tick is labeled, and equal-scale axes share a step when one step fits both axes.
-- Tick labels of one axis share one decimal count, the fewest that write every tick exactly, and
-  a whole number has none: "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75".
 - The end labels of a continuous color key have at least the decimals of its tick labels: "1.80"
   beside "1.75", not "1.8" (#34). On a key with a ×10^k factor, the ends are mantissas of that
   factor, like the ticks ("1.50", not "1.50×10^-5"), and the factor stands above the top end
@@ -729,8 +719,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   start value beyond the scale and uses a log scale for wide positive ranges. A note states the
   normalization, and automatic projection ranges are padded by 5 %. When earlier records lie
   under the final marker, the note 'final + n earlier records here' points to it.
-- Dashboard: opaque surface triangles remove draw-order tears. The 3-D count note counts grid
-  values. Infeasible crosses are larger, with a white halo. Normalized panels use [-0.05, 1.05].
+- Dashboard: opaque surface triangles remove draw-order tears. Infeasible crosses are larger, with a white halo. Normalized panels use [-0.05, 1.05].
 - pareto_archive_svg: centered headings and the legend entry 'archive design'. The archive is joined
   by a line only for at most 40 designs. Archived and not-archived final members are shown with
   counts. The magnification is measured on the drawn data area. The legend entries read 'final,
@@ -951,8 +940,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - 3D scenes draw an open box as Matplotlib does: three grey back panes with grid lines at the
   labeled ticks, no near edges, and the labeled edges that Matplotlib chooses.
 - 3D scene ticks keep zero and the end ticks, also at a box corner that two axes share, and each
-  axis writes its labels with the fewest decimals that write all of them exactly, and none for a
-  whole number ("−5, −2.5, 0"). An axis whose box edge projects to less than 40 pixels has no
+  axis writes its labels with one number of decimals, the fewest that write all of them exactly
+  ("−5.0, −2.5, 0.0"). An axis whose box edge projects to less than 40 pixels has no
   ticks and no name.
 - 3D scenes paint each translucent surface in depth order with the markers, segments, and other
   surfaces that it overlaps on screen, by an exact overlap test of their footprints: a face is

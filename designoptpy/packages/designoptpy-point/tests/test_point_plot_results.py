@@ -1443,6 +1443,75 @@ def test_equal_value_ring_takes_the_caller_path_style() -> None:
 
 
 @pytest.mark.parametrize(
+    "path",
+    [{"markevery": []}, {"markevery": [1]}, {"visible": False}, {"marker": "None"}],
+    ids=["no-marker-rows", "start-not-marked", "hidden", "no-marker"],
+)
+def test_equal_value_ring_needs_a_drawn_marker_of_both_histories(path: dict[str, object]) -> None:
+    """No equal-value ring appears where the histories draw no marker at the shared value."""
+    from designoptpy.point.plotting.base import NESTED_MARKER_LABEL, _plot_variable_histories
+
+    figure, axis = plt.subplots()
+    try:
+        _plot_variable_histories(
+            axis,
+            np.arange(3.0),
+            np.array([[0.0, 0.0], [1.0, 2.0], [2.0, 3.0]]),
+            ("a", "b"),
+            options=path,
+        )
+        assert not [c for c in axis.collections if c.get_label() == NESTED_MARKER_LABEL]
+    finally:
+        plt.close(figure)
+
+
+def test_equal_value_ring_resolves_an_automatic_edge_color() -> None:
+    """A path ``markeredgecolor="auto"`` gives the ring the edge color of its history marker."""
+    from designoptpy.point.plotting.base import NESTED_MARKER_LABEL
+
+    plot = plot_point_optimization_results(
+        two_step_result(quadratic_problem(2)),
+        show_contour=False,
+        style_options=ProgressStyleOptions(path={"markeredgecolor": "auto"}),
+    )
+    try:
+        (ring,) = [c for c in plot.axes[0].collections if c.get_label() == NESTED_MARKER_LABEL]
+        first_history = plot.axes[0].lines[0]
+        assert_allclose(ring.get_edgecolor()[0], to_rgba(first_history.get_markeredgecolor()))
+    finally:
+        plt.close(plot.figure)
+
+
+def test_equal_start_keeps_its_ring_on_a_span_near_the_float_limit() -> None:
+    """A panel span of -1e308 to 1e308 keeps the ring of an equal start and adds no other."""
+    from designoptpy.point.plotting.base import NESTED_MARKER_LABEL, _plot_variable_histories
+
+    figure, axis = plt.subplots()
+    try:
+        _plot_variable_histories(
+            axis,
+            np.arange(3.0),
+            np.array([[0.0, 0.0], [-1e308, 1e308], [1e308, -1e308]]),
+            ("a", "b"),
+        )
+        (ring,) = [c for c in axis.collections if c.get_label() == NESTED_MARKER_LABEL]
+        assert_allclose(np.asarray(ring.get_offsets()), [[0.0, 0.0]])
+    finally:
+        plt.close(figure)
+
+
+def test_contour_key_labels_tell_apart_levels_closer_than_sixteen_decimals() -> None:
+    """Key levels that 16 decimals do not separate still get distinct labels."""
+    from designoptpy.point.plotting.base import _LevelFormatter
+
+    levels = [0.001 + k * 1e-18 for k in range(4)]
+    formatter = _LevelFormatter()
+    formatter.set_locs(levels)
+    labels = [formatter(level) for level in levels]
+    assert len(set(labels)) == len(labels)
+
+
+@pytest.mark.parametrize(
     ("first", "second", "line_type"),
     [
         ([1e6, 1e6 + 1e-2, 1e6 + 2e-2], [1e6 + 1e-4, 1e6 + 3e-2, 1e6 + 1e-2], "line"),

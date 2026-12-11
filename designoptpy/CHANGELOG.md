@@ -23,8 +23,6 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   note "no contour line in the zoomed views: each lies inside one objective band" comes last, and
   the name leaders are dark gray. That note counts a level line that crosses a view between its
   vertices, so it no longer appears when two bands show.
-- The line-search progress view marks the selected trial with a small dot in the center of its
-  ring, and the legend key shows the ring and the dot together.
 - The design panel of the constrained progress view sits at the top of its cell, level with the
   objective legend.
 - The stack note of the scalarized-objectives view takes the note color and size. The normalized
@@ -36,8 +34,6 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   box, one row per projection, in the tile after the last projection, and its note says so. A
   projection is dense above 1,500 marks on the plot of a single image (about 270 marks per
   square inch), so the smaller plots of a combined export are dense with fewer marks.
-- A combined Box X-Ray export with the share table draws the full solution-box stroke above the
-  marks of every projection, as a dense single-projection image does.
 - The key of a dense X-Ray single-projection image starts the "Inside the solution box" block at
   the key column, half a line below the entries above it.
 - The candidate-region trim, grow, and trim-again figure names the region of its triangles "the
@@ -55,7 +51,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The legend of the truss cases is centered in the fourth cell of the figure. The planar cases
   are 9.6 inches square, as in DesignOptRs, and the three axes of a spatial case share one tick
   step.
-- A dense X-Ray projection draws the solution-box outline above the marks.
+- A dense X-Ray projection, and every projection of a combined export with the share table, draws
+  the full solution-box stroke above the marks.
 - `plot_selective_projection` adds a note that counts, per panel, the samples inside the box and
   the bad (not valid) samples among them.
 - The 3D panel of the result dashboards draws the stubs of its floor axes toward their labels,
@@ -90,9 +87,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Design-variable histories draw a larger open marker of an earlier variable where a later
   variable has the same value, so a shared start value keeps both markers visible. Two values are
   the same when their positions on the value axis differ by at most 1e-9 of the panel span, so a
-  large offset or a log axis gives no false ring. The open marker takes the marker, size, and
-  edge color of its history, caller path options included. The legend names it "same value as
-  the marker inside".
+  large offset or a log axis gives no false ring. A ring appears only where both histories draw
+  a marker, so a hidden history, marker "None", or a `markevery` selection without that
+  iteration gives none. The open marker takes the marker, size, resolved edge color, and opacity
+  of its history, caller path options included. The legend names it "same value as the marker
+  inside".
 - History panels of the result views widen their value range after the layout, so no marker,
   such as a feasibility ring or the open marker around an equal marker, touches an axis. The
   contour panel of the result dashboards widens both ranges the same way, so a start ring or a
@@ -113,7 +112,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   that ends at the box corners, with outward stubs of the 2D tick length. The gray box no longer
   covers the axis, and no black cap shows after the top label.
 - The movable-node truss example joins each moved node of the initial truss to its optimized
-  position with a thin blue line, keyed "node movement".
+  position with a line, keyed "node movement".
 - The spatial truss cases use the camera azimuth -75 degrees (was -60), so the two compressed
   bars of the twelve-bar truss no longer share one projected path.
 - The trim, grow, and trim-again figure of the candidate-region example outlines the region of the
@@ -133,8 +132,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   returned-box diamond, so they do not touch the right axis at one column.
 - ComponentMeasures: the open "before trimming" marker keeps a white gap around the filled
   marker, and the keys read "before trimming (open markers)" and "after trimming (filled
-  markers)". Where the open markers of two items coincide, the earlier one is drawn larger around
-  the later one.
+  markers)".
 - ComponentMeasures and IntervalSizeNormalized end the axis at the nice tick at or above the
   largest value (was 1.1 times the largest value), or just above a largest value on a tick.
 - SSO callouts: a leader does not leave its ring through a marker centered outside the ring, and
@@ -161,9 +159,6 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   the earlier populations in light gray, and the key names them and the design bounds.
 - The objective progress view of a population method names its markers "best design of an
   iteration".
-- Design-path panels and scalarized views place ticks at 1, 2, 2.5, or 5 times a power of ten,
-  as DesignOptRs does. Whole tick and color-key labels of the point result views keep the
-  decimals of their axis ("0.00, 0.25, 0.50", not "0, 0.25, 0.50").
 - The search-path lesson figure draws contour lines only, as DesignOptRs does. The analytical
   minima are plus signs above the paths, and an earlier run has larger markers, so runs that end
   at one design stay visible as nested shapes.
@@ -185,15 +180,14 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   its infeasible ones, from one batch evaluation of the constraints.
 - The 3D surface panel has a smooth edge, 1, 2, 2.5, or 5 tick steps, and tick labels next to
   their ticks.
-- The labeled level edges of a color key share one decimal count.
 - A legend line marker, its edge included, is at most one text size high, so the markers of two
   rows do not touch.
 - Stage figures: the marker inside a highlight square keeps the size of its class, and the
   single-width survivor stage keeps the name "4. survivor selection".
 - The line-search view gives its trial markers a white halo, so two close trials stay apart. The
   gradient-progress local-view label has an opaque box, as in DesignOptRs.
-- The new-design diamond of `plot_bayesian` is larger and lighter, so an earlier design under it
-  stays visible.
+- The new-design diamond of `plot_bayesian` is larger, lighter, and translucent, so an earlier
+  design under it stays visible.
 - The Box X-Ray projection note wraps into lines of balanced width, and a one-letter word or
   "the" stays with the next word.
 - Examples: the candidate-region stage figures share one tick step on both axes, wrap long panel
@@ -209,9 +203,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   single width.
 - New `designoptpy.core.plotting.figures.tick_locator` places ticks at 1, 2, 2.5, or 5 times a
   power of ten. The point, surrogate, SSO, and truss views use it, so no axis steps by 3, 4,
-  0.4, or 1.5. `ExactDecimalFormatter` gives every label of an axis the same decimal count:
-  "0.0, 0.5, 1.0", not "0, 0.5, 1". The SSO time and thousands axes and the round ticks of the
-  truss color keys follow the same rule.
+  0.4, or 1.5, also on the design-path panels and the scalarized views, as DesignOptRs does.
 - The SSO figures write value labels and panel titles in the shared text ink (was #222 or #333
   beside black tick labels). The truss ranking measures its element numbers at their drawn size
   when it decides whether they fit horizontally. The box tutorial takes its note sizes from the
@@ -229,9 +221,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Feasible records in the constraint views are green open rings, so feasibility does not
   depend on color alone. The evaluated initial design gets a ring too.
 - The accepted step of the line-search view is an open green ring (dashed when the criterion
-  is not met), so the trials below it stay visible.
-- The new-design diamond of the Bayesian view is translucent, so an earlier evaluation at the
-  same place stays visible.
+  is not met) with a small dot in its center, so the trials below it stay visible. The legend key
+  shows the ring and the dot together.
 - The scalarized-objectives figure draws the scalar history in its free projection cell, and a
   line that equals an earlier one is dashed with open markers.
 - The search-paths figure of `point_lessons.py` is square, names its title "Best-design paths
@@ -263,8 +254,6 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The size-purity path (NormalizedMeasureSample) places the "last" callout first, so the
   "first" leader no longer crosses it, keeps a ring near zero inside the axes, and draws smaller
   points (DesignOptRs sizes), so the consolidation points stay apart.
-- The open "before trimming" marker of the item views is larger than the filled marker, so it
-  stays a ring where both values are equal.
 - The component-measure views draw the dashed line of a light item (cyan) in its own hue on a
   darker outline, and the "before trimming" key holds three whole dashes. The TotalTimeElapsed
   lower-panel note wraps at the axes width and writes "< 2 %" with the spacing of the bar labels.
@@ -376,27 +365,27 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The cross-validation markers and the other sparse surrogate scatters have the shared marker
   size (4.5-point diameter); they stay translucent. The SSO interval-width markers also base
   on it (were 6 points), and their light-line underlays scale with the single-column layout.
-- New `ExactDecimalFormatter` in `designoptpy.core.plotting`: a `ScalarFormatter` whose labels
-  use the fewest decimals that write every tick exactly, with no decimals on a whole number, so
-  an axis reads "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75", and ticks 1 and
-  1.0001 read "1" and "1.0001". When more than 20 decimals would be needed, each label gets
-  its own exact significant digits, so a nonzero tick never reads as zero. The offset, power of
-  ten, math text, and locale stay those of `ScalarFormatter`.
+- New `ExactDecimalFormatter` in `designoptpy.core.plotting`: a `ScalarFormatter` that writes
+  all labels of one axis with one decimal count, the fewest that write every tick exactly, so an
+  axis reads "0.0, 0.5, 1.0" and "1.75, 1.80", never "0, 0.5, 1" or "1.8" beside "1.75". The SSO
+  time and thousands axes and the round ticks of the truss color keys use it. When more than 20
+  decimals would be needed, each label gets its own exact significant digits, so a nonzero tick
+  never reads as zero. The offset, power of ten, math text, and locale stay those of
+  `ScalarFormatter`.
 - New `use_exact_decimal_ticks` in `designoptpy.core.plotting` gives every plain scalar axis of a
   figure an `ExactDecimalFormatter` with the same offset (also a forced numeric offset), math
   text, `usetex`, and locale settings. The point, surrogate, SSO, and SSO batch figures use it, and
   the X-ray projections and class-share profiles use the formatter, so the SSO purity axis reads
-  "0, 0.5, 1". A layout call outside the style context keeps the math-text minus sign.
-- Point-result coordinate ticks and colorbar labels write a whole number without decimals
-  ("0, 0.25, 0.50, 0.75, 1"), also below a tick step of 0.001 ("1, 1.00025, 1.00050"); ticks
-  below 0.001 share one power of ten. The colorbar end labels are padded to the tick decimals,
-  also for a negative range and in power form: "$-1.80$" beside "$-1.75$" (#34). A contour key
-  adds digits when two levels would get the same label, so levels on a large offset read
-  "1.0000002 × 10⁶, 1.0000004 × 10⁶" and not "1 × 10⁶" for each.
+  "0.0, 0.5, 1.0". A layout call outside the style context keeps the math-text minus sign.
+- Point-result coordinate ticks and colorbar labels share the decimals of their step, whole
+  numbers too ("0.00, 0.25, 0.50"); ticks below 0.001 share one power of ten. The colorbar end
+  labels are padded to the tick decimals, also for a negative range and in power form: "$-1.80$"
+  beside "$-1.75$" (#34). The labeled level edges of a contour key share one decimal count. A
+  contour key adds digits when two levels would get the same label, up to 17 significant digits,
+  so levels on a large offset read "1.0000002 × 10⁶, 1.0000004 × 10⁶" and not "1 × 10⁶" for each.
 - Truss colorbar ticks share one decimal count, and the end labels have at least that count.
   When the round ticks are below 0.001 or at least 100000, all labels are mantissas of one
   common factor, shown once at the colorbar end: "1.50, 1.55, ..., 1.80" with "×10⁻⁵".
-- SSO time axes write a whole number without decimals ("0, 0.25, 0.50").
 - The 3-D classifier views write their tick labels with one decimal count per axis.
 - The end marker of a point design path is labeled "final design", not "final".
 - `ITEM_COLORS` has eight colors: blue, cyan, yellow, purple, periwinkle `#8888EE`, dark brown
@@ -468,7 +457,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   `RuntimeWarning` that names the attribute and the Matplotlib version, and use plain Matplotlib
   legend columns.
 - plot_projection draws bad marks above the valid dots, shrinks dense markers to 15 % of their area,
-  draws valid dots with a thin edge, and draws dashed interval guides over a white under-stroke.
+  and draws valid dots with a thin edge.
 - plot_selective_projection places the legend and the panels as one block, spaces its legend title
   lines, keys a plain ring as 'physically infeasible and good', and adds the key 'physically
   infeasible and bad' when such designs are drawn.
@@ -565,11 +554,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   lines.
 - plot_results uses 10 quantile levels, as the dashboard does. The quick summary has equal panel
   heights and a level key.
-- Iteration and value axes use ticks of 1, 2 or 5 times a power of ten.
 - Design-variable summary: 2:1 portrait with ticks on round bounds. Contour view: square figure with
   the grid under the fill.
-- Legends of result and Bayesian figures are centered on their panel. Colorbar end labels use the
-  decimals of the inner labels. Tick labels of a fractional step, such as 0.25, keep every decimal.
+- Legends of result and Bayesian figures are centered on their panel.
 - plot_data_scatter_full draws the lower triangle with a histogram of each column on the diagonal,
   all on one count scale; full_grid replaces skip_lower_triangle.
 - plot_cross_validation_predictions defaults to max_columns=5; per-fold figures add a footer with

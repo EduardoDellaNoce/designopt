@@ -146,6 +146,7 @@ fn key_levels_on_a_large_offset_get_distinct_labels() {
     for levels in [
         [1e6, 1e6 + 0.2, 1e6 + 0.4, 1e6 + 0.6],
         [1000.1, 1000.2, 1000.3, 1000.4],
+        [0.001, 0.001 + 1e-18, 0.001 + 2e-18, 0.001 + 3e-18],
     ] {
         let labels = level_labels(&levels);
         let distinct: std::collections::BTreeSet<_> = labels.iter().collect();

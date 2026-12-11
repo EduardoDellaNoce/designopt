@@ -1511,7 +1511,12 @@ fn same_value_tolerance(curves: &[Curve], scale: AxisScale) -> f64 {
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
             (low.min(value), high.max(value))
         });
-    if high > low { 1e-9 * (high - low) } else { 0.0 }
+    // Scale before the subtraction, so the span of -1e308 and 1e308 does not overflow.
+    if high > low {
+        1e-9 * high - 1e-9 * low
+    } else {
+        0.0
+    }
 }
 
 /// Return true when two history values are the same value on a value axis of `scale`: equal, both

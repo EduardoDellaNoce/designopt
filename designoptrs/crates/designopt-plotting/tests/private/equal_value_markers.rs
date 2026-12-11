@@ -49,4 +49,11 @@ fn equal_values_are_nested() {
         HistoryRenderer::Line,
     );
     assert_eq!(nested_markers(&offset), vec![(0, 1, 0)]);
+    // A span of -1e308 to 1e308 overflows a plain subtraction; the start stays the only match.
+    let wide = panel(
+        vec![0.0, -1e308, 1e308],
+        vec![0.0, 1e308, -1e308],
+        HistoryRenderer::Line,
+    );
+    assert_eq!(nested_markers(&wide), vec![(0, 1, 0)]);
 }
