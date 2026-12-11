@@ -68,8 +68,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   on top of the later one at its normal size instead. Where the open
   marker of the item already rings its filled marker, the markers stay as they are. Both forms
   take the marker settings of the line, so the caller `line_options` (such as `marker` and
-  `alpha`) apply; only markers that the line draws (`visible`, `markevery`) take part. A note explains the enlarged marker ("enlarged marker: two components at
-  about the same value").
+  `alpha`) apply. Only markers that the line draws take part: `visible`, and `markevery` as
+  Matplotlib reads it (negative starts, steps, and indices included). A note explains the
+  enlarged marker ("enlarged marker: two components at about the same value").
 - The SSO purity view draws the consolidation squares in two passes, white underlays first, so
   overlapping squares merge into one shape. The marker of each callout point lies on top with a
   white edge, so the ring shows which of two overlapping markers it names.
