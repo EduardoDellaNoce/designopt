@@ -76,6 +76,7 @@ from designoptpy.core.plotting.style import (
     COLUMN_LAYOUTS,
     GOOD_COLOR,
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     PHASE_COLOR,
     SHAPE_RATIOS,
     ColumnLayout,
@@ -1516,7 +1517,7 @@ def _add_footnote(figure: Figure, note: str) -> None:
     _set_footnote_text(figure, [*_FOOTNOTE_LINES[figure][0].split("\n"), stack])
     if figure in _UNTITLED_HEIGHTS:
         untitled, shaped = _UNTITLED_HEIGHTS[figure]
-        added = (wrapped.count("\n") + 1) * 1.2 * size / 72.0
+        added = (wrapped.count("\n") + 1) * NOTE_LINE_SPACING * size / 72.0
         _UNTITLED_HEIGHTS[figure] = (untitled + added, shaped)
 
 
@@ -2448,7 +2449,13 @@ def _create_stage_axes(
     contoured = show_contour and result.problem.bounds.dimension == 2
     lines = (_contour_note(styles.contour) if contoured else "", STACK_FOOTNOTE)
     _FOOTNOTE_LINES[figure] = lines
-    figure.supxlabel(" ", fontsize=footnote_size, color=NEUTRAL_COLOR, gid=STACK_FOOTNOTE_GID)
+    figure.supxlabel(
+        " ",
+        fontsize=footnote_size,
+        color=NEUTRAL_COLOR,
+        linespacing=NOTE_LINE_SPACING,
+        gid=STACK_FOOTNOTE_GID,
+    )
     _set_footnote_text(figure, lines)
     container: Figure | SubFigure = (
         cast(SubFigure, figure.subfigures(1, 1)) if shared_legend else figure

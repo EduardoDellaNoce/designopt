@@ -158,6 +158,7 @@ from designoptpy.core.plotting.style import (
     LINE_WIDTH,
     MARKER_SIZE,
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     PHASE_COLOR,
     column_layout,
     darker_color,
@@ -3326,8 +3327,7 @@ def _add_notes(figure: Figure, notes: Sequence[str]) -> Legend:
     )
     for text in legend.get_texts():
         text.set_multialignment("center")
-        # The legend line spacing: the lines of a wrapped note do not touch.
-        text.set_linespacing(1.4)
+        text.set_linespacing(NOTE_LINE_SPACING)
     return legend
 
 

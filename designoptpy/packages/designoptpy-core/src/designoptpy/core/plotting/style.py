@@ -448,6 +448,12 @@ views that draw many item lines give them another line style (:data:`ITEMS_PER_L
 NEUTRAL_COLOR: Final[str] = "#444444"
 """Dark grey for reference lines, annotations, notes, and neutral keys."""
 
+NOTE_LINE_SPACING: Final[float] = 1.4
+"""Line spacing of every figure note, in multiples of the Matplotlib line height.
+
+A wrapped note line then sits about 1.27 note sizes below the line above it, so descenders
+and ascenders of neighboring lines stay apart."""
+
 PHASE_COLOR: Final[str] = TOL_BRIGHT["grey"]
 """Light grey for shaded regions such as a consolidation phase."""
 

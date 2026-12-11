@@ -132,6 +132,7 @@ from designoptpy.core.plotting.style import (
     ITEM_COLORS,
     MINIMUM_TEXT_SIZE,
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     PHASE_COLOR,
     SHAPE_RATIOS,
     TOL_BRIGHT,
@@ -967,8 +968,10 @@ def _caption(figure: Figure, notes: Sequence[str]) -> None:
         # also adds the gap above it.
         earlier = figure.get_supxlabel()
         added = len(lines) - (len(earlier.split("\n")) if earlier else 0)
-        figure.supxlabel("\n".join(lines), fontsize=size, color=NEUTRAL_COLOR, linespacing=1.4)
-        _grow(figure, added * 1.4 * size / 72.0, gap=not earlier)
+        figure.supxlabel(
+            "\n".join(lines), fontsize=size, color=NEUTRAL_COLOR, linespacing=NOTE_LINE_SPACING
+        )
+        _grow(figure, added * NOTE_LINE_SPACING * size / 72.0, gap=not earlier)
 
 
 def _grow(figure: Figure, height: float, *, gap: bool = True) -> None:
