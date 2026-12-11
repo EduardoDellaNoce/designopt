@@ -4270,23 +4270,24 @@ def _hidden_marker_runs(gap: FloatArray, size: float, limit: float) -> BoolArray
     size : float
         Positive size (diameter) of the later marker, in points.
     limit : float
-        Largest center distance of a hidden marker, in sizes, in ``(0, 0.5)``: 0.2 for open
-        markers, whose larger ring shows its arcs early, and 0.35 for filled markers, whose
+        Largest center distance of a hidden marker, in sizes, in ``(0, 0.3]``: 0.2 for open
+        markers, whose larger ring shows its arcs early, and 0.3 for filled markers, whose
         visible cap does not read as their shape.
 
     Returns
     -------
     BoolArray
         True where the earlier marker is hidden: its center lies within ``limit`` sizes of the
-        later center, or within 0.5 sizes in a run of such points that holds a hidden one.
+        later center, or within 0.3 sizes in a run of such points that holds a hidden one.
 
     Notes
     -----
-    The two limits form a hysteresis. With one limit, nearly equal neighbors would switch
-    between the normal and the enlarged marker, and the switch would look like a change in the
-    data.
+    The run limit of 0.3 sizes is the largest gap at which the enlarged marker still contains
+    the later marker. Below it, the lower limit of open markers forms a hysteresis: with one
+    limit, nearly equal neighbors would switch between the normal and the enlarged marker, and
+    the switch would look like a change in the data.
     """
-    close = np.isfinite(gap) & (gap < 0.5 * size)
+    close = np.isfinite(gap) & (gap < 0.3 * size)
     hidden = close & (gap < limit * size)
     start = 0
     while start < close.size:
@@ -5693,9 +5694,15 @@ def _metric_views(
                 # later one (nested markers), in place of its normal marker, so both items stay
                 # visible. Both centers stay at the recorded value.
                 points_per_unit: float = 72.0 * _PLOT_HEIGHT / top
+                # An enlarged marker wider than 0.8 of the iteration pitch would touch its
+                # neighbors and form a chain heavier than the lines: then no marker is enlarged.
+                # The pitch is an estimate before the layout.
+                pitch = _axes_points(panels[0])[0] / max(count, 1)
+                # The open markers of each item that are enlarged, with their values.
+                open_nested: dict[int, tuple[BoolArray, FloatArray]] = {}
                 for columns, markers, zorder, limit in (
                     (before_columns, open_markers, 1.95, 0.2),
-                    (after_columns, filled_markers, 2.45, 0.35),
+                    (after_columns, filled_markers, 2.45, 0.3),
                 ):
                     if columns is None:
                         continue
@@ -5708,6 +5715,23 @@ def _metric_views(
                                 distance = np.abs(columns[:, later] - values) * points_per_unit
                                 nested |= _hidden_marker_runs(distance, later_size, limit)
                                 later_sizes.append(later_size)
+                        enlarged = (1.45 * max(later_sizes) + 2.0) * print_scale
+                        if enlarged > 0.8 * pitch:
+                            continue
+                        if face == "white":
+                            open_nested[earlier] = (nested, values)
+                        elif earlier in open_nested:
+                            # One enlarged mark per point: where the open marker of this item
+                            # is already enlarged at about this value, the filled marker keeps
+                            # its normal size inside that ring.
+                            ring, ring_values = open_nested[earlier]
+                            nested &= ~(
+                                ring
+                                & (
+                                    np.abs(ring_values - values) * points_per_unit
+                                    < 0.3 * max(later_sizes)
+                                )
+                            )
                         if not np.any(nested):
                             continue
                         nested_any = True
@@ -5721,7 +5745,7 @@ def _metric_views(
                             values[nested],
                             linestyle="none",
                             marker=marker,
-                            markersize=(1.45 * max(later_sizes) + 2.0) * print_scale,
+                            markersize=enlarged,
                             markerfacecolor=face,
                             markeredgecolor=edge,
                             markeredgewidth=(0.85 if face == "white" else 0.6) * print_scale,
@@ -6875,6 +6899,22 @@ def _metric_views(
                     ),
                 ]
             else:
+                # Two passes: first a white square under every consolidation point, then
+                # every fill. The white edge separates the squares from the dark path, and
+                # overlapping squares merge into one solid shape with one white outline,
+                # without stripes or path pieces in the narrow gaps between them. The
+                # visible fill equals the exploration points.
+                axis.scatter(
+                    purity[~exploring],
+                    drawn_path[~exploring],
+                    s=34 * point_area,
+                    marker="s",
+                    color="white",
+                    edgecolors="white",
+                    linewidths=1.6 * print_scale,
+                    zorder=3,
+                    label="_nolegend_",
+                )
                 entries = [
                     axis.scatter(
                         purity[exploring],
@@ -6889,13 +6929,10 @@ def _metric_views(
                     axis.scatter(
                         purity[~exploring],
                         drawn_path[~exploring],
-                        # The white edge separates the squares from the dark path; a larger
-                        # size keeps their visible fill equal to the exploration points.
-                        s=34 * point_area,
+                        s=(np.sqrt(34 * point_area) - 0.7 * print_scale) ** 2,
                         marker="s",
                         color=_CONSOLIDATION_POINT_COLOR,
-                        edgecolors="white",
-                        linewidths=0.7,
+                        linewidths=0.0,
                         zorder=3,
                         label="consolidation",
                     ),
