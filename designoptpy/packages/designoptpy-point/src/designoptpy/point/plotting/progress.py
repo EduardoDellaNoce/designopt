@@ -1136,8 +1136,15 @@ def _violation_panel(
             axis.yaxis.set_major_formatter(formatter)
             axis.yaxis.get_offset_text().set_horizontalalignment("right")
     # A margin below zero keeps the markers and the line at zero apart from the axis line; zero
-    # stays the lowest tick. On the symmetric logarithmic axis the margin lies in the linear part.
-    lower = -0.3 * threshold if symmetric_log and threshold is not None else -0.04 * upper
+    # stays the lowest tick. On both scales the margin is 4 % of the drawn span from zero to the
+    # top. On the symmetric logarithmic axis it stays in the linear part, so no negative decade
+    # gets a tick.
+    lower = -0.04 * upper
+    if symmetric_log and threshold is not None:
+        scale = axis.yaxis.get_transform()
+        height = float(scale.transform([upper])[0] - scale.transform([0.0])[0])
+        margin = float(scale.inverted().transform([-0.04 * height])[0])
+        lower = max(margin, -threshold)
     axis.set_ylim(lower, upper)
     axis.set_ylabel("largest constraint\nviolation")
     _iteration_axis(axis)

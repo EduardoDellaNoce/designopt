@@ -130,7 +130,9 @@ const MIN_COMPACT_COLUMN_WIDTH: u32 = 150;
 ///   these columns widens the two outer margins equally, not the columns. At full width, a view of
 ///   two or more grid columns has the DesignOptPy width, unless `figure.width` is wider: 760
 ///   pixels for two by two stage panels, and 360 pixels per column otherwise. Its data areas grow
-///   or shrink until the columns fill that width, and the height follows. In a view of one grid column, the panel
+///   or shrink until the columns fill that width, and the height follows, up to the portrait
+///   shape of height / width √2. Above it, panels without one screen scale keep their width and
+///   lose height; a view with one screen scale keeps its height. In a view of one grid column, the panel
 ///   height changes so that the whole view takes the nearest figure shape
 ///   ([`crate::style::nearest_shape_height`]).
 /// - `figure.max_points` bounds the total design markers of the figure.
@@ -285,20 +287,22 @@ pub fn population_stage_svg(
         for _ in 0..4 {
             d = (d + (view_width - width_at(d)) / scaled as f64).max(lowest);
         }
-        // A view of two or more grid columns at full width is at most as high as the portrait
-        // shape of height / width √2 (7.6 x 10.75 inches for the two by two stage panels), as in
-        // DesignOptPy: the data areas shrink, and the width they free goes to two equal outer
-        // margins.
-        if figure.column == FigureColumn::Full && grid[1] > 1 {
-            let highest = view_width * std::f64::consts::SQRT_2;
-            d = d.min(d0 + (highest - height) / rows).max(lowest);
-        }
         d = d.floor();
         while width_at(d) > view_width && d > lowest {
             d -= 1.0;
         }
         let margin = ((view_width - width_at(d)) / 2.0).max(0.0).floor();
-        let cell = f64::from(figure.height) + d - d0;
+        // A view of two or more grid columns at full width is at most as high as the portrait
+        // shape of height / width √2 (7.6 x 10.75 inches for the two by two stage panels), as in
+        // DesignOptPy. Panels without one screen scale keep the column widths and only lose
+        // height, so their data areas become wider than high. A view with one screen scale keeps
+        // its data areas and can be taller, because shorter panels would leave empty bands.
+        let mut height_d = d;
+        if figure.column == FigureColumn::Full && grid[1] > 1 && !first.one_scale {
+            let highest = view_width * std::f64::consts::SQRT_2;
+            height_d = d.min((d0 + (highest - height) / rows).floor()).max(lowest);
+        }
+        let cell = f64::from(figure.height) + height_d - d0;
         return Ok(draw(cell, &first.widths_at(d), margin)?.plot);
     }
     // The width has a floor (the legend) in some columns, so `d` is scanned down from `d0` in
@@ -393,6 +397,8 @@ struct StageLayout {
     /// Whether the panels of each column have one screen scale and drop their side bands, so
     /// their width grows with the data height.
     scalable: Vec<bool>,
+    /// Whether some panel of the view has one screen scale on both axes.
+    one_scale: bool,
     /// Height of the data areas in pixels.
     data_height: f64,
     /// Smallest figure width in pixels: the particle-swarm legend in its columns (0 otherwise).
@@ -587,11 +593,13 @@ fn stage_svg_at(
     let mut panel_part = vec![0.0f64; columns];
     let mut legend_part = vec![0.0f64; columns];
     let mut scalable = vec![true; columns];
+    let mut one_scale = false;
     let mut data_height = 0.0f64;
     for (index, (panel, body)) in data.panels.iter().zip(&drawn).enumerate() {
         let c = panel.cell % columns;
         panel_part[c] = panel_part[c].max(body.width);
         scalable[c] &= body.fitted;
+        one_scale |= body.one_scale;
         data_height = data_height.max(body.data_height);
         if panel.heading.is_some() {
             legend_part[c] = legend_part[c].max(legend_width(index) + 24.0);
@@ -928,6 +936,7 @@ fn stage_svg_at(
         panel_part,
         legend_part,
         scalable,
+        one_scale,
         data_height,
         legend_floor,
     })
@@ -950,6 +959,8 @@ struct DrawnPanel {
     /// True when the panel has one screen scale or a square zoomed data area, so its width
     /// follows its data height.
     fitted: bool,
+    /// True when the panel has one screen scale on both axes.
+    one_scale: bool,
     /// Finite drawn markers.
     plotted: usize,
     /// Markers with a nonfinite coordinate.
@@ -2343,12 +2354,18 @@ fn draw_panel(
                 .iter()
                 .any(|symbol| matches!(symbol, LegendSymbol::Ring(r) if *r == role))
         };
+        // When one name of a role has no free position, every name of that role moves, so the
+        // entry names all of them ("candidates 1, 2 of ...") and not one of two equal symbols.
+        let crowded: Vec<RingRole> = (0..labels.len())
+            .filter(|&k| !spots[k].free)
+            .filter_map(|k| label_names[k].as_ref().map(|(role, _)| *role))
+            .filter(|&role| has_entry(role))
+            .collect();
         let moved: Vec<usize> = (0..labels.len())
             .filter(|&k| {
-                !spots[k].free
-                    && label_names[k]
-                        .as_ref()
-                        .is_some_and(|(role, _)| has_entry(*role))
+                label_names[k]
+                    .as_ref()
+                    .is_some_and(|(role, _)| crowded.contains(role))
             })
             .collect();
         if !moved.is_empty() {
@@ -2478,6 +2495,7 @@ fn draw_panel(
         data_height,
         data_width,
         fitted: panel.equal_aspect || square,
+        one_scale: panel.equal_aspect,
         plotted,
         skipped,
         moved_names,
@@ -2549,12 +2567,28 @@ pub(crate) fn edge_glyphs_svg(
 #[path = "../../tests/private/stage_label_placement.rs"]
 mod stage_label_placement;
 
-/// Return the legend entry `entry` with the ring name `name` that the panel could not place: the
-/// numbers join an entry that ends with the first word of the name ("competing members" and
-/// "members 1, 2" give "competing members 1, 2"); otherwise the name follows in parentheses.
+/// Return the legend entry `entry` with the ring names `name` that the panel could not place.
+///
+/// The numbers follow the word of the entry that names the role of the ring, in the number of
+/// the names: "competing members" and "members 1, 2" give "competing members 1, 2", and
+/// "candidates of the highlighted couple" and "candidate 2" give "candidate 2 of the highlighted
+/// couple". An entry without such a word takes the names in parentheses.
 fn named_entry(entry: &str, name: &str) -> String {
-    match name.split_once(' ') {
-        Some((word, numbers)) if entry.ends_with(word) => format!("{entry} {numbers}"),
-        _ => format!("{entry} ({name})"),
+    /// Return the singular of a ring role word, such as "child" for "children".
+    fn singular(word: &str) -> &str {
+        if word == "children" {
+            "child"
+        } else {
+            word.strip_suffix('s').unwrap_or(word)
+        }
     }
+    if let Some((word, numbers)) = name.split_once(' ') {
+        let words: Vec<&str> = entry.split(' ').collect();
+        if let Some(index) = words.iter().position(|w| singular(w) == singular(word)) {
+            let mut named: Vec<String> = words.iter().map(|w| (*w).to_string()).collect();
+            named[index] = format!("{word} {numbers}");
+            return named.join(" ");
+        }
+    }
+    format!("{entry} ({name})")
 }

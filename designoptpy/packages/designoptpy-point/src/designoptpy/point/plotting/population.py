@@ -923,12 +923,12 @@ def _apply_zoom(
 
 
 def _label_unshared_ticks(axes: Sequence[Axes]) -> None:
-    """Show the hidden tick labels of a panel whose limits differ from the panel that labels it.
+    """Show the hidden tick and axis labels of a panel whose limits differ from its neighbor.
 
     A one-column stage grid hides the y tick labels of its right column and the x tick labels of
     the upper row of each pair, because these panels read their values on the left or lower
-    panel. A zoom of one stage gives the panel its own limits; it then labels its own ticks, so
-    no reader takes the values of the neighbor.
+    panel. A zoom of one stage gives the panel its own limits; it then labels its own ticks and
+    names its axis, so no reader takes the values of the neighbor.
 
     Parameters
     ----------
@@ -948,11 +948,13 @@ def _label_unshared_ticks(axes: Sequence[Axes]) -> None:
             and not np.allclose(axis.get_ylim(), left.get_ylim(), rtol=1e-9, atol=0.0)
         ):
             axis.tick_params(labelleft=True)
+            axis.yaxis.label.set_visible(True)
         below = cells.get((row + 1, column))
         if below is not None and not np.allclose(
             axis.get_xlim(), below.get_xlim(), rtol=1e-9, atol=0.0
         ):
             axis.tick_params(labelbottom=True)
+            axis.xaxis.label.set_visible(True)
 
 
 def _joined_names(names: Iterable[str]) -> str:
@@ -1054,8 +1056,8 @@ def _zoom_to_designs(
         ]
         if without:
             zoom_notes[-1] += (
-                f"; {'stage' if len(without) == 1 else 'stages'} {', '.join(without)} "
-                "without the candidates of other couples"
+                f"; the zoom of {'stage' if len(without) == 1 else 'stages'} "
+                f"{', '.join(without)} does not use the candidates of other couples"
             )
     # One sentence per line. The count of markers outside the views comes first: it is the
     # truthful signal of the note.

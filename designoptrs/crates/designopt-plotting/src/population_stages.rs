@@ -2306,7 +2306,7 @@ fn zoom(
         if !without.is_empty() {
             let last = parts.len() - 1;
             parts[last].push_str(&format!(
-                "; {} {} without the candidates of other couples",
+                "; the zoom of {} {} does not use the candidates of other couples",
                 if without.len() == 1 {
                     "stage"
                 } else {

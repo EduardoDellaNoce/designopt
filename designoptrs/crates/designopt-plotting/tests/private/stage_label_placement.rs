@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{Label, Obstacles, place_labels, sample_line};
+use super::{Label, Obstacles, named_entry, place_labels, sample_line};
 
 /// A stage label takes a free position: no marker, link, or other label under its text.
 #[test]
@@ -33,4 +33,17 @@ fn stage_label_moves_off_markers_links_and_other_labels() {
         assert!(!obstacles.marks.iter().any(|m| inside(m[0], m[1])));
         assert!(!obstacles.lines.iter().any(|&(x, y)| inside(x, y)));
     }
+}
+
+/// Moved ring names follow the role word of their legend entry.
+#[test]
+fn moved_ring_names_follow_the_role_word_of_the_legend_entry() {
+    assert_eq!(
+        named_entry("competing members", "members 1, 2"),
+        "competing members 1, 2"
+    );
+    assert_eq!(
+        named_entry("candidates of the highlighted couple", "candidates 1, 2"),
+        "candidates 1, 2 of the highlighted couple"
+    );
 }
