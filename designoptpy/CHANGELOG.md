@@ -6,9 +6,12 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 - Figure notes use one line spacing (`NOTE_LINE_SPACING`, 1.4 lines), so wrapped note lines
   no longer touch. The omission note and the SSO and batch notes use it.
-- The batch sensitivity view counts a run as hidden ("+n") when its marker lies inside the
-  outline of the marker above it, also under the larger reference diamond. A count states how many
-  hidden runs have the other fill, such as "+1 (1 open)", and stands inside the axes.
+- The batch sensitivity view counts a run as hidden ("+n hidden") when its marker lies inside the
+  outline of the marker above it, also under the larger reference diamond. A count stands below
+  left of its marker and states how many hidden runs have the other fill, such as
+  "+1 hidden (1 open)".
+- The batch cost views draw a white halo around each run marker, so two runs at almost one point
+  stay two marks.
 - Batch final-value labels start past the reference line instead of on it.
 - SSO figure notes break after a clause ("; ", then ", ") and take the narrowest width with the
   same line count, so no clause breaks across lines.

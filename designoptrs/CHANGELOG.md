@@ -4,9 +4,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
-- The batch sensitivity view counts a run as hidden ("+n") when its marker lies inside the
-  outline of the marker above it, as DesignOptPy does. A count states how many hidden runs have
-  the other fill, such as "+1 (1 filled)", and stands inside the panel.
+- The batch sensitivity view counts a run as hidden ("+n hidden") when its marker lies inside the
+  outline of the marker above it, as DesignOptPy does. A count stands below left of its marker
+  and states how many hidden runs have the other fill, such as "+1 hidden (1 filled)".
+- The batch cost views draw a white halo around each run marker, so two runs at almost one point
+  stay two marks.
 - Batch final-value labels start past the reference line instead of on it.
 - SSO figure notes wrap within 85 % of the figure width, break after a clause ("; ", then ", "),
   and take the narrowest width with the same line count.
