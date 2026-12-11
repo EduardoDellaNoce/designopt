@@ -328,7 +328,7 @@ def plot_classifier_decision_boundary_2d(
             0.0,
             0.0,
             facecolor=(*to_rgba(color)[:3], _SIDE_OPACITY),
-            edgecolor=hatch_color if hatch else NEUTRAL_COLOR,
+            edgecolor=hatch_color if hatch else _UNPREDICTED_EDGE,
             hatch=hatch,
             linewidth=0.0 if hatch else 0.8,
             label=label,

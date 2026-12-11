@@ -1444,7 +1444,7 @@ pub fn classifier_training_svg(
                 Handle::Patch {
                     fill: rgb(accepted_tint()),
                     opacity: 1.0,
-                    stroke: Some(NEUTRAL_COLOR),
+                    stroke: Some(PHASE_EDGE_COLOR),
                 },
             ),
             (
