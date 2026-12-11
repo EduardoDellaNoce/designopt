@@ -147,6 +147,8 @@ from .base import (
     _plot_objective_contour,
     _plot_objective_history,
     _plot_variable_histories,
+    _same_value_tolerance,
+    _same_values,
     _scalar_name,
     _set_design_axis_limits,
     _set_grid,
@@ -2782,7 +2784,8 @@ def _reveal_coincident_lines(axis: Axes) -> None:
     """Draw a history that covers an earlier one dashed with open markers, so both stay visible.
 
     Normalized objectives often share their end values (1 and 0), and two objectives that change
-    in proportion share the whole line. The later line would then hide the earlier one.
+    in proportion share the whole line. The later line would then hide the earlier one. Values are
+    the same as :func:`~designoptpy.point.plotting.base._same_values` decides.
 
     Parameters
     ----------
@@ -2790,6 +2793,13 @@ def _reveal_coincident_lines(axis: Axes) -> None:
         Panel whose history lines are drawn; other lines (reference lines) do not count.
     """
     lines = [line for line in axis.get_lines() if not str(line.get_label()).startswith("_")]
+    tolerance = _same_value_tolerance(
+        axis,
+        np.concatenate(
+            [np.asarray(line.get_ydata(), dtype=np.float64).reshape(-1) for line in lines]
+            or [np.empty(0)]
+        ),
+    )
     for later_index, later in enumerate(lines):
         later_x = np.asarray(later.get_xdata(), dtype=np.float64)
         later_y = np.asarray(later.get_ydata(), dtype=np.float64)
@@ -2799,7 +2809,7 @@ def _reveal_coincident_lines(axis: Axes) -> None:
             if (
                 earlier_x.shape == later_x.shape
                 and np.array_equal(earlier_x, later_x, equal_nan=True)
-                and np.allclose(earlier_y, later_y, rtol=1e-9, atol=1e-12, equal_nan=True)
+                and bool(np.all(_same_values(axis, earlier_y, later_y, tolerance)))
             ):
                 later.set_linestyle((0.0, (4.0, 3.0)))
                 later.set_markerfacecolor("none")

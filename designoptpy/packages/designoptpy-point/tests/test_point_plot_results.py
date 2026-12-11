@@ -74,6 +74,7 @@ from designoptpy.point.plotting import (
     plot_population,
     plot_results,
 )
+from designoptpy.point.plotting.base import HistoryRenderer
 from designoptpy.point.problem import (
     Bounds,
     ConstraintValues,
@@ -1417,3 +1418,53 @@ def test_dashboard_counts_a_record_omitted_from_several_panels_once() -> None:
         assert "omitted from at least one panel as nonpositive on a log axis: 1" in note
     finally:
         plt.close(plot.figure)
+
+
+def test_equal_value_ring_takes_the_caller_path_style() -> None:
+    """The open ring around an equal start value takes the caller's marker, size, and color."""
+    from designoptpy.point.plotting.base import NESTED_MARKER_LABEL
+
+    plot = plot_point_optimization_results(
+        two_step_result(quadratic_problem(2)),
+        show_contour=False,
+        style_options=ProgressStyleOptions(
+            path={"marker": "D", "markersize": 10.0, "markeredgecolor": "black"}
+        ),
+    )
+    try:
+        (ring,) = [
+            item for item in plot.axes[0].collections if item.get_label() == NESTED_MARKER_LABEL
+        ]
+        assert isinstance(ring, PathCollection)
+        assert_allclose(ring.get_sizes(), [(10.0 * 1.5) ** 2])
+        assert_allclose(ring.get_edgecolor()[0], to_rgba("black"))
+    finally:
+        plt.close(plot.figure)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "line_type"),
+    [
+        ([1e6, 1e6 + 1e-2, 1e6 + 2e-2], [1e6 + 1e-4, 1e6 + 3e-2, 1e6 + 1e-2], "line"),
+        ([1e-13, 1e-8, 1e-3], [5e-13, 1e-2, 1e-1], "semilogy"),
+    ],
+    ids=["offset", "log"],
+)
+def test_values_that_differ_on_the_panel_get_no_equal_value_ring(
+    first: list[float], second: list[float], line_type: HistoryRenderer
+) -> None:
+    """A difference that is visible on the panel gets no ring, also on a large offset or near 0."""
+    from designoptpy.point.plotting.base import NESTED_MARKER_LABEL, _plot_variable_histories
+
+    figure, axis = plt.subplots()
+    try:
+        _plot_variable_histories(
+            axis,
+            np.arange(3.0),
+            np.column_stack([first, second]),
+            ("a", "b"),
+            line_type=line_type,
+        )
+        assert not [c for c in axis.collections if c.get_label() == NESTED_MARKER_LABEL]
+    finally:
+        plt.close(figure)

@@ -1478,11 +1478,15 @@ struct Curve {
 
 /// Dash a curve that covers an earlier curve of its panel and give it open markers, so both stay
 /// visible. Normalized objectives often share their end values (1 and 0), and two objectives that
-/// change in proportion share the whole line. Two curves coincide when every value pair is equal
-/// within `1e-9` relative and `1e-12` absolute tolerance, or both values are NaN.
-fn reveal_coincident(curves: &mut [Curve]) {
+/// change in proportion share the whole line. Two curves coincide when every value pair is the
+/// same value (see [`same_value`]) on a value axis of `scale`.
+fn reveal_coincident(curves: &mut [Curve], scale: AxisScale) {
+    let tolerance = same_value_tolerance(curves, scale);
     let same = |a: &[f64], b: &[f64]| {
-        a.len() == b.len() && a.iter().zip(b).all(|(&u, &v)| same_value(u, v))
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(&u, &v)| same_value(u, v, tolerance, scale))
     };
     for later in 1..curves.len() {
         if (0..later).any(|earlier| same(&curves[later].values, &curves[earlier].values)) {
@@ -1496,18 +1500,43 @@ fn reveal_coincident(curves: &mut [Curve]) {
 /// equal value.
 const NESTED_MARKER_LABEL: &str = "same value as the marker inside";
 
-/// Return true when two history values are equal within `1e-9` relative and `1e-12` absolute
-/// tolerance, or both are NaN.
-fn same_value(u: f64, v: f64) -> bool {
-    (u.is_nan() && v.is_nan()) || u == v || (u - v).abs() <= 1e-12 + 1e-9 * v.abs()
+/// Return the tolerance of [`same_value`] for the curves of one panel: `1e-9` of the span of
+/// their scaled values (see [`AxisScale::scaled`]), so the test does not depend on an offset or a
+/// unit of the values. A panel whose values are all equal gets zero.
+fn same_value_tolerance(curves: &[Curve], scale: AxisScale) -> f64 {
+    let (low, high) = curves
+        .iter()
+        .flat_map(|curve| curve.values.iter())
+        .filter_map(|&value| scale.scaled(value))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+            (low.min(value), high.max(value))
+        });
+    if high > low { 1e-9 * (high - low) } else { 0.0 }
 }
 
-/// Return the nested markers of the curves, as `(earlier, later, row)`: where a later curve has
-/// the finite value of an earlier one, such as two variables with one start value. The later
-/// marker would hide the earlier one, so [`nest_coincident_markers`] draws the earlier one as a
-/// larger open marker around it. Curves that coincide everywhere are left to
+/// Return true when two history values are the same value on a value axis of `scale`: equal, both
+/// NaN, or with scaled values (see [`AxisScale::scaled`]) within `tolerance` (see
+/// [`same_value_tolerance`]). A tolerance relative to the span, not to the magnitude, keeps
+/// values that differ by a visible part of the panel apart, also on top of a large offset.
+fn same_value(u: f64, v: f64, tolerance: f64, scale: AxisScale) -> bool {
+    if (u.is_nan() && v.is_nan()) || u == v {
+        return true;
+    }
+    match (scale.scaled(u), scale.scaled(v)) {
+        (Some(a), Some(b)) => (a - b).abs() <= tolerance,
+        _ => false,
+    }
+}
+
+/// Return the nested markers of a panel, as `(earlier, later, row)`: where a later curve has
+/// the finite value of an earlier one (see [`same_value`]), such as two variables with one start
+/// value. The later marker would hide the earlier one, so [`nest_coincident_markers`] draws the
+/// earlier one as a larger open marker around it. Curves that coincide everywhere are left to
 /// [`reveal_coincident`].
-fn nested_markers(curves: &[Curve]) -> Vec<(usize, usize, usize)> {
+fn nested_markers(panel: &HistoryPanel<'_>) -> Vec<(usize, usize, usize)> {
+    let (curves, scale) = (&panel.curves, panel.scales.y);
+    let tolerance = same_value_tolerance(curves, scale);
+    let same_value = |u: f64, v: f64| same_value(u, v, tolerance, scale);
     let mut nested = Vec::new();
     for later in 1..curves.len() {
         for earlier in 0..later {
@@ -1534,7 +1563,7 @@ fn nested_markers(curves: &[Curve]) -> Vec<(usize, usize, usize)> {
 /// stay visible. The open marker grows with the distance of the two curves in the panel order,
 /// so three equal values give two rings. The legend names it (see [`NESTED_MARKER_LABEL`]).
 fn nest_coincident_markers(canvas: &mut Canvas, panel: &HistoryPanel<'_>) {
-    for (earlier, later, row) in nested_markers(&panel.curves) {
+    for (earlier, later, row) in nested_markers(panel) {
         let curve = &panel.curves[earlier];
         let radius = nested_radius(earlier, later);
         if let Some((px, py)) = canvas.try_point(panel.iterations[row], curve.values[row]) {
@@ -1815,7 +1844,7 @@ fn draw_history_panel_with_top(
         }
         // The open marker around a marker of equal value has its own key, so it does not read
         // as the open ring of a feasible design.
-        if !dense && let Some(&(earlier, later, _)) = nested_markers(&panel.curves).first() {
+        if !dense && let Some(&(earlier, later, _)) = nested_markers(panel).first() {
             let curve = &panel.curves[earlier];
             legend.push(LegendEntry {
                 text: NESTED_MARKER_LABEL.into(),
@@ -2089,7 +2118,7 @@ fn history_mark_room(panel: &HistoryPanel<'_>, dense: bool, verdicts: bool) -> f
         for curve in &panel.curves {
             reach = reach.max(HISTORY_MARKER * curve.shape.reach() + 0.6);
         }
-        for (earlier, later, _) in nested_markers(&panel.curves) {
+        for (earlier, later, _) in nested_markers(panel) {
             let shape = panel.curves[earlier].shape;
             reach =
                 reach.max(nested_radius(earlier, later) * shape.reach() + NESTED_RING_WIDTH / 2.0);
@@ -4623,7 +4652,7 @@ pub fn scalarized_objectives_svg(
     let mut normalized_curves: Vec<Curve> = (0..k)
         .map(|c| curve(c, columns.normalized.column(c).to_vec()))
         .collect();
-    reveal_coincident(&mut normalized_curves);
+    reveal_coincident(&mut normalized_curves, scales.y);
     let mut normalized = HistoryPanel {
         legend: true,
         // The note names the reference range of both normalized panels.
@@ -4641,7 +4670,7 @@ pub fn scalarized_objectives_svg(
         .filter(|&c| columns.masked[[rows - 1, c]].is_finite())
         .map(|c| curve(c, columns.normalized_differences.column(c).to_vec()))
         .collect();
-    reveal_coincident(&mut difference_curves);
+    reveal_coincident(&mut difference_curves, scales.y);
     let mut normalized_differences = HistoryPanel {
         references: vec![(0.0, String::new())],
         tick_count: Some(SCALARIZED_TICKS),
@@ -5093,3 +5122,7 @@ mod reference_vectors;
 #[cfg(test)]
 #[path = "../tests/private/projection_stack_note.rs"]
 mod projection_stack_note;
+
+#[cfg(test)]
+#[path = "../tests/private/equal_value_markers.rs"]
+mod equal_value_markers;

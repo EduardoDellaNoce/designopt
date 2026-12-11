@@ -3303,6 +3303,7 @@ def _plot_variable_histories(
     """
     dense = values.shape[0] > DENSE_POINTS
     identities = list(range(values.shape[1])) if variables is None else list(variables)
+    styles: list[dict[str, Any]] = []
     for column, index in enumerate(identities):
         color = item_color(index)
         marker, size = _MARKERS[index % len(_MARKERS)]
@@ -3327,57 +3328,121 @@ def _plot_variable_histories(
             "markeredgewidth": 0.8,
             "label": names[column],
         }
-        _plot_history(
-            axis,
-            iterations,
-            values[:, column],
-            line_type=line_type,
-            options=_artist_options(defaults, options),
-        )
+        style = _artist_options(defaults, options)
+        styles.append(style)
+        _plot_history(axis, iterations, values[:, column], line_type=line_type, options=style)
     if not dense:
-        _nest_coincident_markers(axis, iterations, values, identities)
+        _nest_coincident_markers(axis, iterations, values, styles)
 
 
 NESTED_MARKER_LABEL = "same value as the marker inside"
 """Legend text of the open marker drawn around a history marker of equal value."""
 
 
+def _same_value_tolerance(axis: Axes, values: np.ndarray) -> float:
+    """Return the tolerance of :func:`_same_values`: ``1e-9`` of the span of the value positions.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes whose value-axis scale (linear, log, or symlog) gives the positions.
+    values : np.ndarray
+        Every history value of the panel, any shape.
+
+    Returns
+    -------
+    float
+        ``1e-9`` times the span of the finite positions; 0.0 when they are all equal or absent.
+    """
+    positions = _value_positions(axis, values)
+    finite = positions[np.isfinite(positions)]
+    return 1e-9 * float(np.ptp(finite)) if finite.size else 0.0
+
+
+def _value_positions(axis: Axes, values: np.ndarray) -> np.ndarray:
+    """Return the positions of values on the value axis of ``axis``; NaN where none exists."""
+    data = np.asarray(values, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        positions = np.asarray(
+            axis.yaxis.get_transform().transform(data.reshape(-1)), dtype=np.float64
+        ).reshape(data.shape)
+    if axis.get_yscale() == "log":
+        # The log transform clips a value at zero or below to a finite position.
+        positions[~(data > 0.0)] = np.nan
+    positions[~np.isfinite(positions)] = np.nan
+    return positions
+
+
+def _same_values(axis: Axes, first: np.ndarray, second: np.ndarray, tolerance: float) -> np.ndarray:
+    """Return where two histories of one panel hold the same value.
+
+    Two values are the same when they are equal, both NaN, or their positions on the value axis
+    differ by at most ``tolerance`` (see :func:`_same_value_tolerance`). A tolerance relative to
+    the span, not to the magnitude, keeps values that differ by a visible part of the panel apart,
+    also on top of a large offset or near zero on a logarithmic axis.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes of the histories.
+    first, second : np.ndarray
+        Histories of equal shape.
+    tolerance : float
+        Largest position difference of the same value, nonnegative.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array of the shape of the histories.
+    """
+    equal = (first == second) | (np.isnan(first) & np.isnan(second))
+    distance = np.abs(_value_positions(axis, first) - _value_positions(axis, second))
+    return equal | (np.nan_to_num(distance, nan=np.inf) <= tolerance)
+
+
 def _nest_coincident_markers(
-    axis: Axes, iterations: np.ndarray, values: np.ndarray, identities: Sequence[int]
+    axis: Axes,
+    iterations: np.ndarray,
+    values: np.ndarray,
+    styles: Sequence[Mapping[str, Any]],
 ) -> None:
-    """Draw a larger open marker of an earlier history where a later one has an equal value.
+    """Draw a larger open marker of an earlier history where a later one has the same value.
 
     The marker of the later history would hide the earlier one at a shared value, such as two
     variables with one start value. The open marker on top nests around it, so both stay
     visible. It grows with the distance of the two columns, so three equal values give two
     rings. Histories that coincide everywhere are left to the dashed-line rule of the views. The
     first open marker carries the legend label :data:`NESTED_MARKER_LABEL`, so it does not read
-    as the open ring of a feasible design.
+    as the open ring of a feasible design. Values are the same as :func:`_same_values` decides.
 
     Parameters
     ----------
     axis : Axes
-        Axes of the histories.
+        Axes of the histories, with their value-axis scale set.
     iterations : np.ndarray
         Iteration numbers, shape (n_points,).
     values : np.ndarray
         Histories, shape (n_points, n_variables).
-    identities : Sequence[int]
-        Zero-based variable index of each column, which selects its color and marker.
+    styles : Sequence[Mapping[str, Any]]
+        Resolved Matplotlib line options of each column, caller options included. The open marker
+        takes the marker shape, marker size, and marker edge color of its history.
     """
     label = NESTED_MARKER_LABEL
+    tolerance = _same_value_tolerance(axis, values)
     for later in range(1, values.shape[1]):
         for earlier in range(later):
             first, second = values[:, earlier], values[:, later]
-            same = np.isclose(first, second, rtol=1e-9, atol=1e-12, equal_nan=True)
+            same = _same_values(axis, first, second, tolerance)
             if np.all(same):
                 continue
             rows = same & np.isfinite(first)
             if not np.any(rows):
                 continue
-            index = identities[earlier]
-            color = item_color(index)
-            marker, size = _MARKERS[index % len(_MARKERS)]
+            style = styles[earlier]
+            marker = style.get("marker", "o")
+            if marker in (None, "None", "none", "", " "):
+                continue
+            size = float(style.get("markersize", style.get("ms", 6.0)))
             # A marker collection, not a line, so line k of the axes stays history k.
             axis.scatter(
                 iterations[rows],
@@ -3385,7 +3450,8 @@ def _nest_coincident_markers(
                 s=(size * (1.0 + 0.5 * (later - earlier))) ** 2,
                 marker=marker,
                 facecolors="none",
-                edgecolors=darker_color(color, 0.6) if is_light_color(color) else color,
+                edgecolors=style.get("markeredgecolor", style.get("color")),
+                alpha=style.get("alpha"),
                 linewidths=0.9,
                 label=label,
                 zorder=2.5,
