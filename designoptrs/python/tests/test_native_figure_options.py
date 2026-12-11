@@ -101,7 +101,9 @@ class NativeFigureOptionBehavior(unittest.TestCase):
         bar = diagnostic_svg([{"points": [[0.0, 1.0], [2.0, 1.0]], "style": "bar"}])
         self.assertEqual((bar.plotted, bar.skipped), (2, 0))
         scene = Scene3d(points=[{"position": [0.0, 0.0, 0.0]}, {"position": [1.0, 2.0, 3.0]}])
-        self.assertNotEqual(scene.svg(camera={"z_axis_left": True}).svg, scene.svg().svg)
+        # At azimuth -45 degrees the z-axis is on the right by default.
+        left = scene.svg(camera={"azimuth": -45.0, "z_axis_left": True}).svg
+        self.assertNotEqual(left, scene.svg(camera={"azimuth": -45.0}).svg)
         nodes = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1.0, 0.5]]
         members = [[0, 1], [1, 2]]
         response = [1.0, -1.0]
