@@ -1055,10 +1055,13 @@ def _zoom_to_designs(
             if windows and partial
         ]
         if without:
-            zoom_notes[-1] += (
-                f"; the zoom of {'stage' if len(without) == 1 else 'stages'} "
-                f"{', '.join(without)} does not use the candidates of other couples"
+            # "and" before the last number, so a line break never splits the list.
+            stages = (
+                f"stage {without[0]}"
+                if len(without) == 1
+                else f"stages {', '.join(without[:-1])} and {without[-1]}"
             )
+            zoom_notes[-1] += f"; the zoom of {stages} does not use the candidates of other couples"
     # One sentence per line. The count of markers outside the views comes first: it is the
     # truthful signal of the note.
     notes = [

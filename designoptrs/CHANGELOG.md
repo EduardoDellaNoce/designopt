@@ -17,8 +17,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   because the rings hide them. The donor label "r1, donor: step (…)" breaks after "donor:", so
   the step stays on one line.
 - The zoom note of a population stage view is one statement, such as "each panel zoomed in x1, x2
-  to the designs of its stage (not the bounds); the zoom of stages 3, 4 does not use the
-  candidates of other couples". The count of the markers outside the views comes
+  to the designs of its stage (not the bounds); the zoom of stages 3 and 4 does not use
+  the candidates of other couples". The count of the markers outside the views comes
   first, the note "no contour line in the zoomed views: each lies inside one objective band"
   comes last, and the name leaders are dark gray.
 - The objective progress view of three or more variables (the triangle) has one key below the

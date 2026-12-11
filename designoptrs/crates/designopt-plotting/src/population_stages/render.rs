@@ -2257,12 +2257,13 @@ fn draw_panel(
         let (a, b) = (at(p), at(q));
         (a.0 - b.0).hypot(a.1 - b.1) < 2.0 * ring_radius
     };
-    let mut named: Vec<([f64; 2], Vec<String>, RingRole)> = Vec::new();
+    // Each name keeps the role of its own ring, so a moved shared name joins the right entry.
+    let mut named: Vec<([f64; 2], Vec<(String, RingRole)>, RingRole)> = Vec::new();
     for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
         let Some(name) = &ring.name else { continue };
         match named.iter_mut().find(|(p, _, _)| overlap(p, &ring.point)) {
-            Some((_, names, _)) => names.push(name.clone()),
-            None => named.push((ring.point, vec![name.clone()], ring.role)),
+            Some((_, names, _)) => names.push((name.clone(), ring.role)),
+            None => named.push((ring.point, vec![(name.clone(), ring.role)], ring.role)),
         }
     }
     // The donor panel of differential evolution rings x_r1, x_r2, x_r3 (members, in this order)
@@ -2294,10 +2295,14 @@ fn draw_panel(
             .fold(0.0, f64::max)
     };
     let mut labels: Vec<Label> = Vec::new();
-    // The ring name of each label, or `None` for a stack count.
-    let mut label_names: Vec<Option<(RingRole, String)>> = Vec::new();
+    // The ring names of each label with their roles; empty for a stack count.
+    let mut label_names: Vec<Vec<(RingRole, String)>> = Vec::new();
     for (index, (point_data, names, role)) in named.iter().enumerate() {
-        let parts: Vec<&str> = names.iter().map(String::as_str).collect();
+        let parts: Vec<&str> = names.iter().map(|(name, _)| name.as_str()).collect();
+        let mut own: Vec<(RingRole, String)> = names
+            .iter()
+            .map(|(name, role)| (*role, name.clone()))
+            .collect();
         let mut name = join_names(&parts);
         let mut forms = text_forms(&name);
         if let (Some(base), Some(donor)) = (ring_of(RingRole::Member), ring_of(RingRole::Donor))
@@ -2313,6 +2318,7 @@ fn draw_panel(
                 signed(donor[1] - base[1])
             );
             name = format!("r1, donor: {step}");
+            own = vec![(*role, name.clone())];
             forms = vec![vec![name.clone()], vec!["r1, donor:".to_string(), step]];
         }
         if joined == Some(index) {
@@ -2332,7 +2338,11 @@ fn draw_panel(
             widths,
         });
         // A name that carries a stack count stays in the panel, so the count stays too.
-        label_names.push((joined != Some(index)).then_some((*role, name)));
+        label_names.push(if joined == Some(index) {
+            Vec::new()
+        } else {
+            own
+        });
     }
     let mut stack_label = stack_note.filter(|_| joined.is_none()).map(|note| {
         labels.push(Label {
@@ -2340,7 +2350,7 @@ fn draw_panel(
             widths: count_forms.iter().map(|form| width_of(form)).collect(),
             forms: count_forms.clone(),
         });
-        label_names.push(None);
+        label_names.push(Vec::new());
         labels.len() - 1
     });
     let (mut spots, _) = place_labels(&labels, font, area, &obstacles);
@@ -2356,16 +2366,20 @@ fn draw_panel(
         };
         // When one name of a role has no free position, every name of that role moves, so the
         // entry names all of them ("candidates 1, 2 of ...") and not one of two equal symbols.
+        // A label moves only when every one of its names has an entry.
+        let movable = |k: usize| {
+            !label_names[k].is_empty() && label_names[k].iter().all(|(role, _)| has_entry(*role))
+        };
         let crowded: Vec<RingRole> = (0..labels.len())
-            .filter(|&k| !spots[k].free)
-            .filter_map(|k| label_names[k].as_ref().map(|(role, _)| *role))
-            .filter(|&role| has_entry(role))
+            .filter(|&k| !spots[k].free && movable(k))
+            .flat_map(|k| label_names[k].iter().map(|(role, _)| *role))
             .collect();
         let moved: Vec<usize> = (0..labels.len())
             .filter(|&k| {
-                label_names[k]
-                    .as_ref()
-                    .is_some_and(|(role, _)| crowded.contains(role))
+                movable(k)
+                    && label_names[k]
+                        .iter()
+                        .any(|(role, _)| crowded.contains(role))
             })
             .collect();
         if !moved.is_empty() {
@@ -2373,7 +2387,7 @@ fn draw_panel(
             let mut kept_stack = None;
             for (k, label) in labels.into_iter().enumerate() {
                 if moved.contains(&k) {
-                    moved_names.extend(label_names[k].clone());
+                    moved_names.extend(label_names[k].iter().cloned());
                 } else {
                     if stack_label == Some(k) {
                         kept_stack = Some(kept_labels.len());

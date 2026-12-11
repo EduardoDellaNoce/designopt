@@ -520,27 +520,38 @@ def _move_crowded_names(figure: Figure, column: FigureColumn) -> None:
         if not entries or not notes:
             continue
 
-        def entry_of(
+        def entries_of(
             note: Annotation, entries: Sequence[tuple[tuple[str, LineStyleType], Text]] = entries
-        ) -> Text | None:
-            """Return the legend entry whose ring has the style of the ring of a name."""
+        ) -> list[tuple[Text, str]]:
+            """Return each name of a note with the legend entry of its ring style.
+
+            A note of overlapping rings, such as ``"candidate 2, members 1, 2"``, gives one pair
+            per ring. A note with a name without an entry gives no pairs, so it stays.
+            """
             if note.get_gid() != NAME_GID:
-                return None
-            style = _ROLE_STYLES[_ring_role(" ".join(note.get_text().split()))]
-            return next((text for shape, text in entries if shape == style), None)
+                return []
+            pairs = []
+            for name in _split_names(" ".join(note.get_text().split())):
+                style = _ROLE_STYLES[_ring_role(name)]
+                entry = next((text for shape, text in entries if shape == style), None)
+                if entry is None:
+                    return []
+                pairs.append((entry, name))
+            return pairs
 
         # When one name of a role has no free position, every name of that role moves, so the
         # entry names all of them ("candidates 1, 2 of ...") and not one of two equal symbols.
         crowded = {
             entry
             for note in _place_labels(notes, _panel_obstacles(axis), distances, narrow)
-            if (entry := entry_of(note)) is not None
+            for entry, _ in entries_of(note)
         }
         moved: dict[Text, list[str]] = {}
         for note in notes:
-            entry = entry_of(note)
-            if entry in crowded:
-                moved.setdefault(entry, []).append(" ".join(note.get_text().split()))
+            pairs = entries_of(note)
+            if any(entry in crowded for entry, _ in pairs):
+                for entry, name in pairs:
+                    moved.setdefault(entry, []).append(name)
                 note.set_visible(False)
         # At one column, the longer entry breaks into lines again to fit its share of the width.
         # At full width, an entry that would widen the legend breaks at the space nearest its
@@ -589,6 +600,22 @@ def _named_entry(entry: str, name: str) -> str:
                 words[index] = f"{word} {numbers}"
                 return " ".join(words)
     return f"{entry} ({name})"
+
+
+def _split_names(text: str) -> list[str]:
+    """Return the ring names of a shared note, one per ring, such as ``"member 1"``.
+
+    ``"candidate 2, members 1, 2"`` gives ``["candidate 2", "member 1", "member 2"]``. A text
+    that is not a list of numbered ring names, such as a donor step label, stays whole.
+    """
+    names = []
+    for part in re.split(r", (?=[A-Za-z])", text):
+        word, _, numbers = part.partition(" ")
+        role = _singular(word)
+        if role not in ("member", "candidate", "child", "parent") or not numbers:
+            return [text]
+        names += [f"{role} {number}" for number in numbers.split(", ")]
+    return names
 
 
 def _singular(word: str) -> str:

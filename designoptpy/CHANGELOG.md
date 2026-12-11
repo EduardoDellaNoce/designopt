@@ -18,8 +18,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   the text center. A leader no longer crosses a highlighted link, a name, or another leader.
 - A zoomed stage panel with its own y limits names its y axis, also in the one-column figure.
 - The zoom note of a population stage view is one statement, such as "each panel zoomed in x1, x2
-  to the designs of its stage (not the bounds); the zoom of stages 3, 4 does not use the
-  candidates of other couples". The count of the markers outside the views comes first, the note "no contour line in the zoomed views: each lies inside one objective band"
+  to the designs of its stage (not the bounds); the zoom of stages 3 and 4 does not use
+  the candidates of other couples". The count of the markers outside the views comes first, the note "no contour line in the zoomed views: each lies inside one objective band"
   comes last, and the name leaders are dark gray.
 - The line-search progress view marks the selected trial with a small dot in the center of its
   ring, and the legend key shows the ring and the dot together.

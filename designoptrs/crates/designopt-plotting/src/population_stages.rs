@@ -2306,13 +2306,13 @@ fn zoom(
         if !without.is_empty() {
             let last = parts.len() - 1;
             parts[last].push_str(&format!(
-                "; the zoom of {} {} does not use the candidates of other couples",
-                if without.len() == 1 {
-                    "stage"
-                } else {
-                    "stages"
-                },
-                numbers(&without)
+                "; the zoom of {} does not use the candidates of other couples",
+                // "and" before the last number, so a line break never splits the list.
+                match without.split_last() {
+                    Some((last, [])) => format!("stage {}", last + 1),
+                    Some((last, rest)) => format!("stages {} and {}", numbers(rest), last + 1),
+                    None => String::new(),
+                }
             ));
         }
     }
