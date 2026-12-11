@@ -22,7 +22,16 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Objective histories leave room for a feasibility ring at the lowest and highest value, so no
   ring is cut or touches an axis. Design-variable histories show at least three value ticks.
 - Design-variable histories draw a larger open marker of an earlier variable where a later
-  variable has the same value, so a shared start value keeps both markers visible.
+  variable has the same value, so a shared start value keeps both markers visible. The legend
+  names it "same value as the marker inside".
+- Logarithmic axes label decades at exponents that are multiples of 1, 2, or 5 times a power of
+  ten, and keep at most one tick more than their bin count, as linear axes do.
+- A marker key is at most one text line high (1.1 legend sizes), also when it copies a larger
+  plotted mark.
+- New `SvgPlot::with_description`: sets the accessible name and adds a `<desc>` that states the
+  result. The surrogate examples describe their results, and the solution-box projections name
+  the box and the fitted model.
+- The residual panel of the surrogate regression example has the y label "residual (N)".
 - Legend keys show the plotted mark: the training points of the model sections, the marks of the
   population progress pair panels, box and bounds outlines (their stroke width), the casing of a
   light line, and the filled square of the trim-grow-trim view.
