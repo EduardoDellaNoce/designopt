@@ -135,6 +135,36 @@ def test_dense_projection_key_lists_the_class_shares_inside_the_box() -> None:
         controller.close()
 
 
+def test_dense_box_shares_count_a_sample_with_two_marks_once() -> None:
+    """A bad and physically infeasible sample counts once in the samples inside the box."""
+
+    class UpperRight:
+        """Violate the requirement right of x = 0.5 and physical feasibility above y = 0.5."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return the deficits ``x - 0.5`` and ``y - 0.5``."""
+            return DesignEvaluation(samples[:, :1] - 0.5, samples[:, 1:2] - 0.5)
+
+    domain = XRayDomain(
+        UpperRight(),
+        (DesignVariable("x", 0, 1, 0.25, 0.75), DesignVariable("y", 0, 1, 0.25, 0.75)),
+        (QuantityOfInterest("q", upper=0.0),),
+        number_samples_per_plot=2000,
+    )
+    controller = create_xray_gui(domain, show=False, rng=3)
+    try:
+        samples = controller.runtime.projections[0].samples
+        inside = np.all((samples >= 0.25) & (samples <= 0.75), axis=1)
+        infeasible = np.count_nonzero(inside & (samples[:, 1] > 0.5))
+        total = np.count_nonzero(inside)
+        _, labels = controller._projection_key_entries((0, 1))
+        heading = labels.index(f"Inside the solid box: {total:,} samples")
+        shares = [label.replace("\n", " ") for label in labels[heading + 1 :]]
+        assert f"Physically infeasible: {gui._share_text(infeasible, total)}" in shares
+    finally:
+        controller.close()
+
+
 def test_dense_combined_export_tables_the_class_shares_of_each_projection() -> None:
     """A combined export of dense projections tables the class shares inside each box."""
 

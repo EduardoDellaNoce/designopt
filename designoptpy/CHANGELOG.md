@@ -269,9 +269,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - X-Ray projection titles state their scope: "Inside the solution box: 65 of 264 good (25 %)"
   (was "Solution box: ..."), and the note of a single-projection export says that the legend
   counts all shown samples. The note calls the key the legend, as the figure does. The band outside the design space has the gray outline of its key.
-- A dense X-Ray single-projection export (more than 1,500 marks) lists the share of each class
-  inside the box in its key, as DesignOptRs does, and its note says so. The note pointed to the
-  Class shares display of the window.
+- A dense X-Ray single-projection export (more than 1,500 marks) lists the samples inside the
+  box and the share of each class among them in its key, as DesignOptRs does, and its note says
+  so. A physically infeasible sample that also violates a requirement counts once in the sample
+  count and in each of its two classes, so the shares can add up to more than 100 %. The note
+  pointed to the Class shares display of the window.
 - The candidate-region stage figures write their notes below the panels in the note style
   (were the legend title). The growth note states the design-space bounds ("grown by 0.12: 1 %
   of the design-space width, from -6 to 6"), and the trim-grow-trim figure explains why a not
