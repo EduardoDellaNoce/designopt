@@ -86,6 +86,12 @@ const REGION_SEAM_WIDTH: f64 = 0.3;
 /// Width, in pixels, of a node-movement line ([`TrussStructureOptions::show_node_movement`]): a
 /// quarter of the default member width, so it never reads as a member.
 const MOVEMENT_WIDTH: f64 = 1.05;
+/// Width, in pixels, of the white casing on each side of a 2D node-movement line, so the line stays
+/// apart from a bar that it runs beside or crosses.
+const MOVEMENT_CASING: f64 = 1.0;
+/// Distance, as a fraction of the largest coordinate span, below which optimized nodes count as
+/// one point: their markers cover each other, so a label states their number.
+const COINCIDENT_FRACTION: f64 = 1e-3;
 
 /// One solution space layer of a truss structure figure, drawn in the coordinates of the movable
 /// nodes.
@@ -329,9 +335,11 @@ pub struct TrussStructureOptions {
     /// 2D axes. Default: empty.
     pub key_room: Vec<((f64, f64), String)>,
     /// With an initial and an optimized truss, join each node of the initial truss to the same
-    /// node of the optimized truss by a thin line in the optimized color, drawn above the initial
-    /// truss and below the optimized truss, so a reader can trace where each node moved. Nodes
-    /// that do not move get no line. Without both trusses, nothing is added. Default: `false`.
+    /// node of the optimized truss by a thin dark gray line, drawn above the initial truss and
+    /// below the optimized truss, so a reader can trace where each node moved. No truss uses the
+    /// gray, so a line never reads as a bar; in 2D, a white casing keeps it apart from the bars,
+    /// and a label such as "3 nodes" marks optimized nodes that lie at one point. Nodes that do
+    /// not move get no line. Without both trusses, nothing is added. Default: `false`.
     pub show_node_movement: bool,
 }
 
@@ -1625,8 +1633,9 @@ type NodeMovement = (Vec<f64>, Vec<f64>);
 /// Return the node movements of [`TrussStructureOptions::show_node_movement`] with their color.
 ///
 /// Output: one `(initial, optimized)` coordinate pair per marked node that moves by more than
-/// 1e-9 of the largest coordinate span, and the color of the optimized truss; `None` without the
-/// option, without an initial and an optimized truss, or when no node moves.
+/// 1e-9 of the largest coordinate span, and the neutral color, which no truss uses, so a movement
+/// line never reads as a bar; `None` without the option, without an initial and an optimized
+/// truss, or when no node moves.
 fn node_movements(
     plan: &StructurePlan<'_>,
     style: &TrussStructureOptions,
@@ -1655,8 +1664,44 @@ fn node_movements(
                 > tolerance
         })
         .collect();
-    let color = optimized.shared.color.unwrap_or(BLUE);
-    (!pairs.is_empty()).then_some((pairs, color))
+    (!pairs.is_empty()).then_some((pairs, NEUTRAL_COLOR))
+}
+
+/// Return the groups of optimized nodes that lie at one point of a node-movement figure.
+///
+/// Output: for each group of two or more marked nodes of the optimized truss closer than
+/// [`COINCIDENT_FRACTION`] of the largest coordinate span to the first node of the group, the
+/// position of that node and the group size, in node order. Empty without node movements.
+fn coincident_nodes(
+    plan: &StructurePlan<'_>,
+    style: &TrussStructureOptions,
+) -> Vec<(Vec<f64>, usize)> {
+    if node_movements(plan, style).is_none() {
+        return Vec::new();
+    }
+    let Some(optimized) = plan.trusses.iter().find(|t| t.kind == TrussKind::Optimized) else {
+        return Vec::new();
+    };
+    let tolerance = COINCIDENT_FRACTION * largest_span(optimized.geometry.view());
+    let mut groups: Vec<(Vec<f64>, usize)> = Vec::new();
+    for &node in &plan.marked_nodes {
+        let point = optimized.geometry.row(node).to_vec();
+        let near = |other: &Vec<f64>| {
+            other
+                .iter()
+                .zip(&point)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt()
+                < tolerance
+        };
+        match groups.iter_mut().find(|(first, _)| near(first)) {
+            Some((_, count)) => *count += 1,
+            None => groups.push((point, 1)),
+        }
+    }
+    groups.retain(|(_, count)| *count > 1);
+    groups
 }
 
 fn draw_plane(
@@ -1821,13 +1866,14 @@ fn draw_plane(
             && let Some((pairs, color)) = &movements
         {
             let width = MOVEMENT_WIDTH * figure.column.scale();
+            let casing = width + 2.0 * MOVEMENT_CASING * figure.column.scale();
             for (from, to) in pairs {
                 let (x1, y1) = canvas.point(from[0], from[1]);
                 let (x2, y2) = canvas.point(to[0], to[1]);
                 write!(
                     canvas.svg,
-                    "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"{width:.2}\" fill=\"none\"/>",
-                    hex(line_color(*color))
+                    "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"#ffffff\" stroke-width=\"{casing:.2}\" fill=\"none\"/><path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"{width:.2}\" fill=\"none\"/>",
+                    hex(*color)
                 )
                 .unwrap();
             }
@@ -1838,6 +1884,19 @@ fn draw_plane(
             data.connectivity,
             &plan.marked_nodes,
             true,
+        );
+    }
+    // Optimized nodes at one point draw one marker, so a label above it states their number.
+    for (point, count) in coincident_nodes(plan, style) {
+        let (x, y) = canvas.point(point[0], point[1]);
+        let size = figure.legend_font_size;
+        label_chip(
+            &mut canvas.svg,
+            x,
+            y - 0.9 * size - 4.0 * figure.column.scale(),
+            &format!("{count} nodes"),
+            NEUTRAL_COLOR,
+            size,
         );
     }
     for (truss, (_, front)) in plan.trusses.iter().zip(&layers) {

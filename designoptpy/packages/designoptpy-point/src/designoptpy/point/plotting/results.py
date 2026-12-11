@@ -1107,9 +1107,10 @@ def plot_point_optimization_results(
                     # Axis lines end at the box corners.
                     coordinate_axis.line.set_solid_capstyle("butt")
                 axis.tick_params(pad=-3.0)
-                # The vertical axis, its stubs, and its labels lie above the wire box.
+                # The vertical axis, its stubs, and its labels lie above the wire box. The overlay
+                # also draws the stubs of the floor axes, so every Matplotlib stub is hidden.
                 tick_color = str(plt.rcParams["ytick.color"])
-                axis.tick_params(axis="z", color=(0.0, 0.0, 0.0, 0.0))
+                axis.tick_params(color=(0.0, 0.0, 0.0, 0.0))
                 axis.tick_params(axis="z", labelcolor=(0.0, 0.0, 0.0, 0.0))
                 axis.add_artist(
                     _VerticalAxisOverlay(
@@ -1377,7 +1378,7 @@ def _shaded_surface_colors(
 
 
 class _VerticalAxisOverlay(Artist):
-    """Vertical axis of a 3D panel: line, tick stubs, and tick labels above the wire box.
+    """Vertical axis of a 3D panel above the wire box, and the stubs of the floor axes.
 
     Matplotlib draws the axes of a 3D panel before its artists, so the gray wire box covers the
     vertical axis line and only its projecting line caps show, as black marks beyond the box
@@ -1387,7 +1388,8 @@ class _VerticalAxisOverlay(Artist):
     vertical axis at the surface view), and each label right-aligned ``gap`` points left of its
     stub. It reads the line and the tick positions after the axis has drawn them, so it follows
     the layout. The axis keeps its own stubs and labels in a transparent color, so the layout
-    reserves their room.
+    reserves their room. The stubs of the two floor axes point from the axis line toward their
+    labels, with the same length; Matplotlib points some of them into the floor.
 
     Parameters
     ----------
@@ -1450,6 +1452,31 @@ class _VerticalAxisOverlay(Artist):
             )
             label.set_figure(figure)
             label.draw(renderer)
+        for floor_axis in (self._axis.xaxis, self._axis.yaxis):
+            for tick in floor_axis.get_major_ticks():
+                if not tick.label1.get_text() or not tick.label1.get_visible():
+                    continue
+                xs, ys = tick.tick1line.get_data()
+                if len(np.asarray(xs)) < 2:
+                    continue
+                start = tick.tick1line.get_transform().transform(
+                    (float(np.asarray(xs)[1]), float(np.asarray(ys)[1]))
+                )
+                toward = tick.label1.get_transform().transform(tick.label1.get_position())
+                direction = np.asarray(toward, dtype=float) - start
+                norm = float(np.hypot(*direction))
+                if not np.isfinite(norm) or norm == 0.0:
+                    continue
+                end = start + stub * direction / norm
+                line = Line2D(
+                    [start[0], end[0]],
+                    [start[1], end[1]],
+                    color=self._color,
+                    linewidth=width,
+                    solid_capstyle="butt",
+                )
+                line.set_figure(figure)
+                line.draw(renderer)
 
 
 def _surface_box(axis: Axes3D) -> None:
@@ -1463,9 +1490,22 @@ def _surface_box(axis: Axes3D) -> None:
     corners = np.array(
         [[x, y, z] for x in axis.get_xlim() for y in axis.get_ylim() for z in axis.get_zlim()]
     )
+    # The x and y axis lines run along the two front edges of the floor, a little outside the box.
+    # A gray edge there would double each black axis line, so these two edges are left out.
+    azimuth, elevation = np.radians(axis.azim), np.radians(axis.elev)
+    front = (
+        max(axis.get_xlim()) if np.cos(azimuth) > 0.0 else min(axis.get_xlim()),
+        max(axis.get_ylim()) if np.sin(azimuth) > 0.0 else min(axis.get_ylim()),
+        min(axis.get_zlim()) if elevation >= 0.0 else max(axis.get_zlim()),
+    )
     for i, j in combinations(range(8), 2):
         # Two corners form an edge when they differ in exactly one coordinate.
-        if int(np.sum(corners[i] != corners[j])) == 1:
+        changed = np.flatnonzero(corners[i] != corners[j])
+        if len(changed) != 1:
+            continue
+        others = [axis_index for axis_index in range(3) if axis_index != changed[0]]
+        floor_axis = changed[0] < 2 and all(corners[i][k] == front[k] for k in others)
+        if not floor_axis:
             axis.plot(*corners[[i, j]].T, color=SURFACE_BOX_COLOR, linewidth=0.6, zorder=0.5)
 
 

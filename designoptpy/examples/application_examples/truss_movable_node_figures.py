@@ -64,6 +64,7 @@ from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 from matplotlib.legend import Legend
 from matplotlib.patches import Patch
+from matplotlib.patheffects import Normal, Stroke
 from matplotlib.transforms import Bbox
 from mpl_toolkits.mplot3d import Axes3D
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
@@ -130,6 +131,12 @@ _PLANAR_COLOR: Final[str] = TOL_BRIGHT["purple"]
 _CORNER_COLOR: Final[str] = TOL_BRIGHT["cyan"]
 _SAMPLE_COLOR: Final[str] = TOL_BRIGHT["yellow"]
 _MOVEMENT_WIDTH: Final[float] = 0.75
+#: Width, in points, of the white casing on each side of a 2-D node-movement line, so the line
+#: stays apart from a bar that it runs beside or crosses.
+_MOVEMENT_CASING: Final[float] = 0.72
+#: Distance, as a fraction of the largest coordinate span, below which optimized nodes count as
+#: one point: their markers cover each other, so a label states their number.
+_COINCIDENT_FRACTION: Final[float] = 1e-3
 """Width in points of a node-movement line: a quarter of the member width, so it never reads as
 a member."""
 _BOX_LABEL: Final[str] = "box solution space"
@@ -681,6 +688,10 @@ def _draw_node_movement(
 ) -> Artist | None:
     """Join each moved node of the initial truss to its optimized position by a thin line.
 
+    The lines are dark gray, a color that no truss uses, so a line never reads as a slender bar.
+    In 2-D, a white casing keeps each line apart from the bars, and a label above a marker states
+    how many optimized nodes lie at that point.
+
     Parameters
     ----------
     axes : matplotlib.axes.Axes
@@ -717,14 +728,57 @@ def _draw_node_movement(
     lines: Artist
     if isinstance(axes, Axes3D):
         lines = Line3DCollection(
-            segments, colors=TOL_BRIGHT["blue"], linewidths=_MOVEMENT_WIDTH, zorder=zorder
+            segments, colors=NEUTRAL_COLOR, linewidths=_MOVEMENT_WIDTH, zorder=zorder
         )
         axes.add_collection3d(lines)
-    else:
-        lines = LineCollection(
-            segments, colors=TOL_BRIGHT["blue"], linewidths=_MOVEMENT_WIDTH, zorder=zorder
+        return lines
+    lines = LineCollection(
+        segments,
+        colors=NEUTRAL_COLOR,
+        linewidths=_MOVEMENT_WIDTH,
+        zorder=zorder,
+        path_effects=[
+            Stroke(linewidth=_MOVEMENT_WIDTH + 2.0 * _MOVEMENT_CASING, foreground="white"),
+            Normal(),
+        ],
+    )
+    axes.add_collection(lines)
+    # Optimized movable nodes at one point draw one marker; a label above it states their number.
+    tolerance = _COINCIDENT_FRACTION * float(np.max(np.ptp(final, axis=0)))
+    groups: list[tuple[NDArray[np.float64], int]] = []
+    for point in final[np.any(movable, axis=1)]:
+        group = next(
+            (
+                index
+                for index, (first, _) in enumerate(groups)
+                if np.linalg.norm(point - first) < tolerance
+            ),
+            None,
         )
-        axes.add_collection(lines)
+        if group is None:
+            groups.append((point, 1))
+        else:
+            groups[group] = (groups[group][0], groups[group][1] + 1)
+    size = float(plt.rcParams["legend.fontsize"])
+    for point, count in groups:
+        if count > 1:
+            axes.annotate(
+                f"{count} nodes",
+                (float(point[0]), float(point[1])),
+                xytext=(0.0, 0.9 * size + 2.88),
+                textcoords="offset points",
+                ha="center",
+                va="center",
+                fontsize=size,
+                color=NEUTRAL_COLOR,
+                bbox={
+                    "boxstyle": "round,pad=0.15",
+                    "facecolor": "white",
+                    "edgecolor": "none",
+                    "alpha": 0.92,
+                },
+                zorder=optimized[0].get_zorder() + 0.1,
+            )
     return lines
 
 

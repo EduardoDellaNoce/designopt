@@ -840,7 +840,7 @@ def _print_growth_update(lesson: GrowthUpdateLesson) -> None:
 _CLASS_ORDER = (
     "acceptable sample",
     "not acceptable sample",
-    "not acceptable, inside the drawn region,\nexcluded by another component",
+    "not acceptable, inside the candidate region,\nexcluded by another component",
     "not acceptable, inside every component region",
 )
 """Legend labels of the sample classes of a stage panel, in legend order."""
@@ -972,7 +972,7 @@ def _draw_stage(
             facecolors="none",
             edgecolors=BAD_COLOR,
             zorder=3,
-            label="not acceptable, inside the drawn region,\nexcluded by another component",
+            label="not acceptable, inside the candidate region,\nexcluded by another component",
         )
     if np.any(held):
         axes.scatter(
@@ -1346,7 +1346,7 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
             for samples, labels, regions, title, previous in stages
         )
     ]
-    # Not acceptable samples inside the drawn component-1 region, split by component 2.
+    # Not acceptable samples inside the candidate region of component 1, split by component 2.
     excluded, held = [], []
     for samples, labels, region, _, held_by_others, _ in rows[0]:
         inside = ~labels & _inside(region, samples[:, [first, second]])
@@ -1358,8 +1358,9 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
     )
     if any(excluded):
         membership = membership.removesuffix(".") + (
-            ",\nso component 2 ($x_2$) excludes the not acceptable samples inside the drawn"
-            f" region (triangles; count by panel, left to right: {_counts(excluded)})."
+            ",\nso component 2 ($x_2$) excludes the not acceptable samples inside the candidate"
+            " region of component 1 (triangles; count by panel, left to right:"
+            f" {_counts(excluded)})."
         )
     if any(held):
         membership += (

@@ -4,6 +4,20 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- A combined Box X-Ray export with a dense projection adds a table of the class shares inside the
+  box, one row per projection, in the tile after the last projection, and its note says so. A
+  projection is dense above 1,500 marks on the plot of a single image (about 270 marks per
+  square inch), so the smaller plots of a combined export are dense with fewer marks.
+- The key of a dense X-Ray single-projection image starts the "Inside the solution box" block at
+  the key column, half a line below the entries above it.
+- The candidate-region trim, grow, and trim-again figure names the region of its triangles "the
+  candidate region", not "the drawn region".
+- The movable-node truss comparison draws the node movements in dark gray with a white casing,
+  so a movement line no longer reads as a slender optimized bar, and a label such as "3 nodes"
+  marks optimized nodes that lie at one point.
+- The legend of the spatial truss cases is centered in the fourth cell of the figure.
+- The 3D panel of the result dashboards draws the stubs of its floor axes toward their labels,
+  with the length of the vertical stubs, and leaves out the gray box edges beside the floor axes.
 - The SSO purity view adds a caption note when consolidation iterations share points, such as
   "consolidation: 20 iterations at 14 distinct points", because the markers of a shared point
   draw as one.
