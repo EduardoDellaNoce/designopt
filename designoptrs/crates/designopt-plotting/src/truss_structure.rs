@@ -1618,6 +1618,9 @@ fn region_legend_entries(layers: &[TrussRegionLayer], spatial: bool) -> Vec<Lege
 ///
 /// Inputs: the validated plan, the figure inputs, and the validated region layers. Output: the SVG
 /// figure in the paint order of [`truss_structure_with_regions_svg`].
+/// One node movement: the node coordinates in the initial and in the optimized truss.
+type NodeMovement = (Vec<f64>, Vec<f64>);
+
 /// Return the node movements of [`TrussStructureOptions::show_node_movement`] with their color.
 ///
 /// Output: one `(initial, optimized)` coordinate pair per marked node that moves by more than
@@ -1626,14 +1629,14 @@ fn region_legend_entries(layers: &[TrussRegionLayer], spatial: bool) -> Vec<Lege
 fn node_movements(
     plan: &StructurePlan<'_>,
     style: &TrussStructureOptions,
-) -> Option<(Vec<(Vec<f64>, Vec<f64>)>, [u8; 3])> {
+) -> Option<(Vec<NodeMovement>, [u8; 3])> {
     if !style.show_node_movement {
         return None;
     }
     let find = |kind: TrussKind| plan.trusses.iter().find(|t| t.kind == kind);
     let (initial, optimized) = (find(TrussKind::Initial)?, find(TrussKind::Optimized)?);
     let tolerance = 1e-9 * largest_span(optimized.geometry.view());
-    let pairs: Vec<(Vec<f64>, Vec<f64>)> = plan
+    let pairs: Vec<NodeMovement> = plan
         .marked_nodes
         .iter()
         .map(|&node| {
