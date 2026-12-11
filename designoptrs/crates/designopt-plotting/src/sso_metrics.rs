@@ -2843,6 +2843,26 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         {
             continue;
         }
+        if !run.dense {
+            // The marker of each callout point lies on top, with a white edge, so the ring shows
+            // which of two overlapping markers it names. The visible fill keeps the size of the
+            // other markers.
+            let (shape, color, size) = if run.history.phase[index] == SsoPhase::Exploration {
+                (MarkerShape::Circle, BLUE, radius + 0.4)
+            } else {
+                (MarkerShape::Square, consolidation_color, radius)
+            };
+            panel.marks.push(Mark::Glyphs {
+                points: vec![points[index]],
+                shape,
+                radius: size,
+                paint: GlyphPaint {
+                    fill: Some(color),
+                    edge: Some(([0xFF; 3], 0.8)),
+                    opacity: 1.0,
+                },
+            });
+        }
         panel.marks.push(Mark::Ring {
             point: points[index],
             radius: 6.5,

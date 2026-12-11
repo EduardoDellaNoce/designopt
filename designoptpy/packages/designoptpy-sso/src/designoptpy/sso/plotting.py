@@ -7033,6 +7033,31 @@ def _metric_views(
                 rings = [
                     index for index in labeled if np.isfinite(purity[index] + drawn_path[index])
                 ]
+                if not dense:
+                    # The marker of each callout point lies on top, with a white edge, so the
+                    # ring shows which of two overlapping markers it names. The visible fill
+                    # keeps the size of the other markers.
+                    edge_width = 0.8 * print_scale
+                    for chosen, side, marker, color in (
+                        (exploring, np.sqrt(26 * point_area), "o", blue),
+                        (
+                            ~exploring,
+                            np.sqrt(34 * point_area) - 0.7 * print_scale,
+                            "s",
+                            _CONSOLIDATION_POINT_COLOR,
+                        ),
+                    ):
+                        on_top = [index for index in rings if chosen[index]]
+                        axis.scatter(
+                            purity[on_top],
+                            drawn_path[on_top],
+                            s=(side + edge_width) ** 2,
+                            marker=marker,
+                            color=color,
+                            edgecolors="white",
+                            linewidths=edge_width,
+                            zorder=3.5,
+                        )
                 ring_area = (110.0 if not dense else 70.0) * print_scale**2
                 axis.scatter(
                     purity[rings],
