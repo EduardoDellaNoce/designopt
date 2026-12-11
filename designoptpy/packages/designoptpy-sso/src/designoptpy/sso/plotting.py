@@ -6265,6 +6265,8 @@ def _metric_views(
                         ),
                     )
                 )
+            if returned is None and count:
+                band.append(Line2D([], [], linestyle="none", label="returned $V$: not recorded"))
             if scale is not None:
                 band.append(
                     Line2D(
@@ -8111,8 +8113,9 @@ def plot_box_metrics(
     - ``TotalMeasure``: the measure before and after trimming, the decrease in the measure by
       each trim, the normalized measure on the right axis, and the optional reference measure.
       With requirement spaces, each iteration weights its box by a sampled useful fraction, so
-      the decrease is not the removed volume. The final measure is written above the right end
-      of the axes and its point ringed. The measure axis
+      the decrease is not the removed volume. A ring marks the last iteration. A returned
+      measure that differs from it gets a diamond; a caption note says what it measures. Both
+      values are written above the right end of the axes. The measure axis
       is logarithmic when every measure is positive and the measure after trimming spans more
       than a factor of 100. A logarithmic axis spans at most 8 decades below a decade tick at or
       above the peak; smaller measures are marked on the bottom edge and named in a caption

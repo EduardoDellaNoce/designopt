@@ -1306,6 +1306,9 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
             SsoRunKind::Component => "returned $V$: product of the returned region measures".into(),
         });
     }
+    if returned.is_none() {
+        figure.notes.push("returned $V$: not recorded".into());
+    }
     if run.scale.is_some() {
         figure
             .notes

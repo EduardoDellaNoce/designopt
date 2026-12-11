@@ -346,7 +346,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   returned region measures of a component run. The band between the two lines reads "decrease
   in V by trimming", not "trimmed away". Only equal values read "returned V = ... (= last
   iteration)", not "final", as in DesignOptPy: unequal values that round alike are written with
-  the digits that tell them apart.
+  the digits that tell them apart. A run without a returned measure has the note "returned V:
+  not recorded".
 - `IntervalBounds` writes "last iteration [a, b]", not "final [a, b]", in the text color. Its
   panels are about twice as high, and every marker is solid in its line color, as in
   DesignOptPy.

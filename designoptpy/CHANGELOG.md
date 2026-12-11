@@ -236,8 +236,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   the two lines reads "decrease in V by trimming", not "trimmed away": it is not the removed
   volume. Only equal values read "returned V = ... (= last iteration)": unequal values that
   round alike are written with the digits that tell them apart, and a run without a returned
-  measure states only the last value. IntervalBounds writes "last iteration [a, b]" instead of
-  "final [a, b]".
+  measure states only the last value, with the note "returned V: not recorded". IntervalBounds
+  writes "last iteration [a, b]" instead of "final [a, b]".
 - The size-purity path (NormalizedMeasureSample) places the "last" callout first, so the
   "first" leader no longer crosses it, keeps a ring near zero inside the axes, and draws smaller
   points (DesignOptRs sizes), so the consolidation points stay apart.

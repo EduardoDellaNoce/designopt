@@ -482,7 +482,7 @@ fn off_scale_measure_names_its_value() {
     );
 }
 
-/// A returned measure that differs from the last one only after three digits keeps its digits.
+/// Unequal measures with equal rounding keep their digits; a missing one is not stated.
 #[test]
 fn returned_measure_equal_to_three_digits_is_not_called_equal() {
     // The last measure after trimming is 1.5; 1.5004 rounds to 1.50 at three digits.
@@ -495,6 +495,15 @@ fn returned_measure_equal_to_three_digits_is_not_called_equal() {
     assert!(text.contains("last iteration V = 1.5 "), "{text}");
     assert!(text.contains("returned V = 1.5004"), "{text}");
     assert!(!text.contains("= last iteration"), "{text}");
+    // A run without a returned measure states only the last one.
+    let history = SsoRunHistory {
+        final_measure: None,
+        ..box_fixture()
+    };
+    let views = sso_metric_views(&history, &SsoMetricOptions::default()).unwrap();
+    let text = visible(&views[0].plot.svg);
+    assert!(text.contains("returned V: not recorded"), "{text}");
+    assert!(!text.contains("returned V ="), "{text}");
 }
 
 /// Measures more than eight decades below the peak are marked on the bottom edge and named.
