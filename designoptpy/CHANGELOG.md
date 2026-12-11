@@ -7,7 +7,15 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The infeasible region of the point contour views draws its faint red fill under the hatch, as
   its legend key shows. The fill was not drawn.
 - Design-variable histories draw a larger open marker of an earlier variable where a later
-  variable has the same value, so a shared start value keeps both markers visible.
+  variable has the same value, so a shared start value keeps both markers visible. The legend
+  names it "same value as the marker inside".
+- Objective histories of the result views widen their value range after the layout, so no marker,
+  such as the feasibility ring of the final design, touches an axis.
+- Logarithmic history axes of the point views label decades at exponents that are multiples of
+  1, 2, or 5 times a power of ten (`DecadeLocator`), such as 10^0, 10^-5, 10^-10.
+- `plot_point_optimization_results` defaults `show_surface` and `contour_levels` to None: a
+  single-column dashboard leaves out the 3D surface and uses 5 contour levels, so its key labels
+  every level. A full-width dashboard keeps the surface and 10 levels.
 - The cross-validation and model-section views draw each point key as the plotted point, with
   its size and opacity.
 - The steepest-descent example minimizes the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2`, so

@@ -1492,19 +1492,23 @@ fn reveal_coincident(curves: &mut [Curve]) {
     }
 }
 
+/// Legend text of the open marker that [`nest_coincident_markers`] draws around a marker of
+/// equal value.
+const NESTED_MARKER_LABEL: &str = "same value as the marker inside";
+
 /// Return true when two history values are equal within `1e-9` relative and `1e-12` absolute
 /// tolerance, or both are NaN.
 fn same_value(u: f64, v: f64) -> bool {
     (u.is_nan() && v.is_nan()) || u == v || (u - v).abs() <= 1e-12 + 1e-9 * v.abs()
 }
 
-/// Draw a larger open marker of an earlier curve where a later curve has an equal finite value,
-/// such as two variables with one start value. The later marker would hide the earlier one; the
-/// open marker on top nests around it, so both stay visible. The open marker grows with the
-/// distance of the two curves in the panel order, so three equal values give two rings. Curves
-/// that coincide everywhere are left to [`reveal_coincident`].
-fn nest_coincident_markers(canvas: &mut Canvas, panel: &HistoryPanel<'_>) {
-    let curves = &panel.curves;
+/// Return the nested markers of the curves, as `(earlier, later, row)`: where a later curve has
+/// the finite value of an earlier one, such as two variables with one start value. The later
+/// marker would hide the earlier one, so [`nest_coincident_markers`] draws the earlier one as a
+/// larger open marker around it. Curves that coincide everywhere are left to
+/// [`reveal_coincident`].
+fn nested_markers(curves: &[Curve]) -> Vec<(usize, usize, usize)> {
+    let mut nested = Vec::new();
     for later in 1..curves.len() {
         for earlier in 0..later {
             let (a, b) = (&curves[earlier], &curves[later]);
@@ -1516,25 +1520,35 @@ fn nest_coincident_markers(canvas: &mut Canvas, panel: &HistoryPanel<'_>) {
             if everywhere {
                 continue;
             }
-            let radius = HISTORY_MARKER * (1.0 + 0.5 * (later - earlier) as f64);
             for (row, (&u, &v)) in a.values.iter().zip(&b.values).enumerate() {
-                if !(u.is_finite() && same_value(u, v)) {
-                    continue;
-                }
-                if let Some((px, py)) = canvas.try_point(panel.iterations[row], u) {
-                    open_marker_svg(
-                        &mut canvas.svg,
-                        a.shape,
-                        px,
-                        py,
-                        radius,
-                        a.color,
-                        1.2,
-                        None,
-                        1.0,
-                    );
+                if u.is_finite() && same_value(u, v) {
+                    nested.push((earlier, later, row));
                 }
             }
+        }
+    }
+    nested
+}
+
+/// Draw the [`nested_markers`] of a panel: the earlier marker as an open marker on top, so both
+/// stay visible. The open marker grows with the distance of the two curves in the panel order,
+/// so three equal values give two rings. The legend names it (see [`NESTED_MARKER_LABEL`]).
+fn nest_coincident_markers(canvas: &mut Canvas, panel: &HistoryPanel<'_>) {
+    for (earlier, later, row) in nested_markers(&panel.curves) {
+        let curve = &panel.curves[earlier];
+        let radius = HISTORY_MARKER * (1.0 + 0.5 * (later - earlier) as f64);
+        if let Some((px, py)) = canvas.try_point(panel.iterations[row], curve.values[row]) {
+            open_marker_svg(
+                &mut canvas.svg,
+                curve.shape,
+                px,
+                py,
+                radius,
+                curve.color,
+                1.2,
+                None,
+                1.0,
+            );
         }
     }
 }
@@ -1792,6 +1806,19 @@ fn draw_history_panel_with_top(
                     dash: Some(DOT),
                     marker: None,
                     open: false,
+                },
+            });
+        }
+        // The open marker around a marker of equal value has its own key, so it does not read
+        // as the open ring of a feasible design.
+        if !dense && let Some(&(earlier, _, _)) = nested_markers(&panel.curves).first() {
+            let curve = &panel.curves[earlier];
+            legend.push(LegendEntry {
+                text: NESTED_MARKER_LABEL.into(),
+                handle: Handle::OpenMarker {
+                    color: curve.color,
+                    shape: curve.shape,
+                    width: 1.2,
                 },
             });
         }

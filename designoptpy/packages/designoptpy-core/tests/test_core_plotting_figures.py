@@ -46,7 +46,7 @@ from designoptpy.core.plotting import (
     style_axes,
     use_exact_decimal_ticks,
 )
-from designoptpy.core.plotting.figures import ItemCount, set_omission_note
+from designoptpy.core.plotting.figures import DecadeLocator, ItemCount, set_omission_note
 
 
 @pytest.fixture
@@ -126,6 +126,23 @@ def test_exact_decimal_formatter_writes_every_tick_exactly_with_one_decimal_coun
 ) -> None:
     """An axis writes one decimal count ("0.0, 0.5, 1.0"; "1.75, 1.80") and never rounds a tick."""
     assert _exact_labels(figure, ticks, limits) == expected
+
+
+@pytest.mark.parametrize(
+    ("limits", "exponents"),
+    [
+        # Thirteen decades for at most ten ticks: step 2, anchored at 10^0, not at 10^-11.
+        ((10.0**-11.5, 10.0**1.2), [-10, -8, -6, -4, -2, 0]),
+        # Twenty-five decades: step 5 (never 3), at multiples of 5.
+        ((1e-24, 1.0), [-20, -15, -10, -5, 0]),
+    ],
+)
+def test_decade_ticks_use_a_round_exponent_step(
+    limits: tuple[float, float], exponents: list[int]
+) -> None:
+    """A logarithmic axis labels decades at multiples of a 1, 2, or 5 exponent step."""
+    ticks = DecadeLocator().tick_values(*limits)
+    assert_allclose(ticks, [10.0**k for k in exponents])
 
 
 def test_exact_decimal_ticks_keep_a_forced_numeric_offset(figure: Figure) -> None:
