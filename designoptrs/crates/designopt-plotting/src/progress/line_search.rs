@@ -708,7 +708,7 @@ fn selection_handle(selection: LineSearchSelection) -> Handle {
 }
 
 /// Draw the green selection ring at `(px, py)` (dashed when the criterion was unmet) and a small
-/// green dot at its center. The ring is wide enough to surround the neighboring trial markers;
+/// green dot at its center, as one group (one mark). The ring is wide enough to surround the neighboring trial markers;
 /// the dot marks the selected step itself among them.
 fn selection_ring(svg: &mut String, px: f64, py: f64, dashed: bool) {
     let (width, dash) = if dashed {
@@ -718,7 +718,7 @@ fn selection_ring(svg: &mut String, px: f64, py: f64, dashed: bool) {
     };
     write!(
         svg,
-        "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{SELECTED_RING}\" fill=\"none\" stroke=\"{0}\" stroke-width=\"{width}\"{dash}/><circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"2.2\" fill=\"{0}\" stroke=\"{1}\" stroke-width=\"0.8\"/>",
+        "<g><circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{SELECTED_RING}\" fill=\"none\" stroke=\"{0}\" stroke-width=\"{width}\"{dash}/><circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"2.2\" fill=\"{0}\" stroke=\"{1}\" stroke-width=\"0.8\"/></g>",
         hex(GOOD_COLOR),
         hex(crate::style::BACKGROUND_COLOR),
     )
