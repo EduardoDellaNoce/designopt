@@ -4349,6 +4349,11 @@ def _draws_marker(line: Line2D) -> bool:
 def _marker_selection(line: Line2D, count: int) -> BoolArray | None:
     """Return which of the first ``count`` points of a line draw a marker.
 
+    The selection follows Matplotlib, which indexes the line points with ``markevery``: an
+    integer ``N`` is the slice ``[0::N]``, a pair of integers ``(start, N)`` is
+    ``[start::N]``, and a slice, a list of indices, or a Boolean mask index the points as
+    given. Negative starts, steps, and indices count as in Python and NumPy indexing.
+
     Parameters
     ----------
     line : Line2D
@@ -4363,32 +4368,23 @@ def _marker_selection(line: Line2D, count: int) -> BoolArray | None:
         which depends on the drawn layout.
     """
     every = line.get_markevery()
-    rows = np.arange(count)
     if every is None:
         return np.ones(count, dtype=bool)
-    if isinstance(every, (int, np.integer)) and not isinstance(every, bool):
-        every_step: BoolArray = rows % int(every) == 0
-        return every_step
-    if (
-        isinstance(every, tuple)
-        and len(every) == 2
-        and all(isinstance(part, (int, np.integer)) for part in every)
-    ):
-        start, step = int(every[0]), int(every[1])
-        from_start: BoolArray = (rows >= start) & ((rows - start) % step == 0)
-        return from_start
+    key: slice | list[int] | list[bool]
+    if isinstance(every, (int, np.integer)):
+        key = slice(0, None, int(every))
+    elif isinstance(every, tuple):
+        start, step = every
+        if not (isinstance(start, (int, np.integer)) and isinstance(step, (int, np.integer))):
+            return None
+        key = slice(int(start), None, int(step))
+    elif isinstance(every, (float, np.floating)):
+        return None
+    else:
+        key = every
     selection = np.zeros(count, dtype=bool)
-    if isinstance(every, slice):
-        selection[every] = True
-        return selection
-    if isinstance(every, (list, np.ndarray)):
-        chosen = np.asarray(every)
-        if chosen.dtype == bool and chosen.shape == (count,):
-            return chosen.copy()
-        if chosen.size == 0 or np.issubdtype(chosen.dtype, np.integer):
-            selection[chosen.astype(int)] = True
-            return selection
-    return None
+    selection[np.arange(count)[key]] = True
+    return selection
 
 
 def _marker_outer(line: Line2D, size: float) -> float:
