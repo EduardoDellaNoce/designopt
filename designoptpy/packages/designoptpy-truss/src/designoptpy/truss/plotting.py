@@ -1088,7 +1088,9 @@ def plot_truss_supports_and_loads(
         does not cover the arrowhead.
     support_options : mapping or None, default=None
         Keyword arguments of ``axes.scatter`` that override the support-marker defaults of both
-        support kinds. A caller ``marker`` is centered on its node.
+        support kinds. The size ``s`` is one positive area or one area per node, shape
+        ``(n_nodes,)``. A caller ``marker``, or one area per node, is centered on its node,
+        because one offset hangs only triangles of one size.
     load_options : mapping or None, default=None
         Keyword arguments that override the arrow defaults: of
         :class:`matplotlib.patches.FancyArrowPatch` on two-dimensional axes and of
@@ -1107,8 +1109,8 @@ def plot_truss_supports_and_loads(
     Raises
     ------
     ValueError
-        If the coordinates, supports, loads, or ``load_length`` are invalid, the axes type does
-        not match the coordinates, or all nodes coincide while a load exists and ``load_length``
+        If the coordinates, supports, loads, support sizes, or ``load_length`` are invalid, the
+        axes type does not match the coordinates, or all nodes coincide while a load exists and ``load_length``
         is None. These checks run before anything is added to ``axes``.
     """
     positions = as_samples(node_positions, name="node_positions")
@@ -1153,6 +1155,9 @@ def plot_truss_supports_and_loads(
         "linewidths": 1.0,
         "zorder": SUPPORT_ZORDER,
     }
+    sizes = np.asarray((support_options or {}).get("s", support_defaults["s"]), dtype=float)
+    if sizes.ndim > 1 or (sizes.ndim == 1 and len(sizes) != len(positions)):
+        raise ValueError("support_options['s'] must be one area or one area per node")
     full = np.all(supported, axis=1)
     kinds = [
         (full, {"facecolors": NEUTRAL_COLOR, "label": "pinned support"}),
@@ -1172,8 +1177,10 @@ def plot_truss_supports_and_loads(
                 options = cast(dict[str, Any], {**options, **caller})
                 if three_d:
                     options.setdefault("depthshade", False)
-                if options["marker"] is marker:
-                    options["transform"] = _hang_below(axes, float(options["s"]))
+                if sizes.ndim:
+                    options["s"] = sizes[mask]
+                elif options["marker"] is marker:
+                    options["transform"] = _hang_below(axes, float(sizes))
                 supports.append(cast(Any, axes).scatter(*positions[mask].T, **options))
         if loaded.size and three_d:
             arrows = {

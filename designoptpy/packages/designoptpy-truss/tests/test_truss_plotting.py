@@ -496,6 +496,20 @@ def test_supports_and_loads_mark_prescribed_nodes_and_end_arrows_at_nodes(figure
     assert cast(FancyArrowPatch, top).get_path().get_extents().y0 >= 1.0
 
 
+def test_support_markers_take_one_size_per_node(figure: Figure) -> None:
+    """Per-node support sizes go to the markers of each support kind."""
+    axes = figure.subplots()
+    nodes = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]
+    supports = [[0.0, 0.0], [np.nan, 0.0], [0.0, 0.0]]
+    markers, _ = plot_truss_supports_and_loads(
+        axes, nodes, supports, support_options={"s": [10.0, 20.0, 30.0]}
+    )
+    assert_allclose(markers[0].get_sizes(), [10.0, 30.0])
+    assert_allclose(markers[1].get_sizes(), [20.0])
+    with pytest.raises(ValueError, match="one area per node"):
+        plot_truss_supports_and_loads(axes, nodes, supports, support_options={"s": [1.0, 2.0]})
+
+
 def test_default_colorbar_keeps_a_readable_length_beside_flat_drawings(figure: Figure) -> None:
     """A flat truss gets a horizontal colorbar; others get the minimum colorbar length."""
     # An equal-aspect flat truss gets an axes box too short for a readable vertical colorbar.
