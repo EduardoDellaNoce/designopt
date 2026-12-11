@@ -2321,7 +2321,7 @@ fn draw_panel(
             widths,
         });
         // A name that carries a stack count stays in the panel, so the count stays too.
-        label_names.push((joined != Some(index)).then(|| (*role, name)));
+        label_names.push((joined != Some(index)).then_some((*role, name)));
     }
     let mut stack_label = stack_note.filter(|_| joined.is_none()).map(|note| {
         labels.push(Label {
