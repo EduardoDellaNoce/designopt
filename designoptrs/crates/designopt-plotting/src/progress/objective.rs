@@ -493,16 +493,20 @@ pub fn objective_progress_svg(
     }
     let names = variable_names(n, options.variable_names.as_deref(), "variable_names")?;
     // The static view draws every population in each pair panel; a frame draws one population.
+    // Saturating sums keep a huge record count above any budget instead of wrapping.
     let population_records = data.populations.map_or(0, |p| {
-        let sizes = p.iter().map(|m| m.nrows());
+        let mut sizes = p.iter().map(|m| m.nrows());
         if frame.is_none() {
-            sizes.sum()
+            sizes.fold(0, usize::saturating_add)
         } else {
             sizes.max().unwrap_or(0)
         }
     });
     check_records(
-        pairs.len() * (rows + population_records + 1) + rows,
+        pairs
+            .len()
+            .saturating_mul(rows.saturating_add(population_records).saturating_add(1))
+            .saturating_add(rows),
         figure.max_points,
     )?;
     let k = shown_frame(frame, data.frame_count())?;

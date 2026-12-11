@@ -2721,8 +2721,11 @@ def _create_stage_axes(
     return figure, axes
 
 
-# Scatter options that set a marker color. Matplotlib rejects ``c`` beside ``color``.
-_COLOR_KEYS = ("c", "color", "facecolors", "edgecolors")
+# Scatter options that set a marker color, with their Matplotlib aliases. Matplotlib rejects
+# ``c`` beside ``color``.
+_COLOR_KEYS = ("c", "color", "facecolors", "facecolor", "fc", "edgecolors", "edgecolor", "ec")
+_FACE_KEYS = ("c", "color", "facecolors", "facecolor", "fc")
+_EDGE_KEYS = ("edgecolors", "edgecolor", "ec")
 
 
 def _stage_marker_options(
@@ -2733,8 +2736,8 @@ def _stage_marker_options(
     """Merge the shared, stage-default, and caller marker options in precedence order.
 
     The order is the base drawing options, ``styles.stage_scatter``, the stage defaults, and the
-    caller overrides; a later mapping replaces matching keys. A caller color (``c`` or
-    ``color``) replaces every color of the defaults.
+    caller overrides; a later mapping replaces matching keys. A caller face color (``c``,
+    ``color``, or a ``facecolor`` alias) replaces every color of the defaults.
 
     Parameters
     ----------
@@ -2757,7 +2760,7 @@ def _stage_marker_options(
     merged.update(dict(defaults))
     # A caller color replaces every default color. Matplotlib would keep the open-marker colors,
     # and it rejects ``c`` beside ``color``.
-    if override and ("color" in override or "c" in override):
+    if override and any(key in override for key in _FACE_KEYS):
         for key in _COLOR_KEYS:
             merged.pop(key, None)
     merged.update(dict(override or {}))
@@ -2771,8 +2774,8 @@ def _stage_derived_options(
 ) -> dict[str, Any]:
     """Derive one stage marker style from an already resolved style.
 
-    A derived default color replaces every inherited color; a caller color (``c`` or ``color``)
-    replaces every color.
+    A derived default face color replaces every inherited color; a caller face color (``c``,
+    ``color``, or a ``facecolor`` alias) replaces every color.
 
     Parameters
     ----------
@@ -2789,11 +2792,11 @@ def _stage_derived_options(
         New merged dictionary; nested style objects stay shared.
     """
     merged = dict(base)
-    if "color" in defaults or "facecolors" in defaults:
+    if any(key in defaults for key in _FACE_KEYS):
         for key in _COLOR_KEYS:
             merged.pop(key, None)
     merged.update(dict(defaults))
-    if override and ("color" in override or "c" in override):
+    if override and any(key in override for key in _FACE_KEYS):
         for key in _COLOR_KEYS:
             merged.pop(key, None)
     merged.update(dict(override or {}))
@@ -3035,13 +3038,15 @@ def _differential_evolution_stage_update(
     target_options = _stage_derived_options(current_options, {}, styles.target_vector)
     # The faded donor keeps the hue of the resolved donor style at 45 % opacity. Its edge keeps
     # full opacity, so it stays visible on a dark band. Per-point colors fade as a whole.
-    donor_color = donor_options.get("c", donor_options.get("color"))
+    donor_color = next((donor_options[key] for key in _FACE_KEYS if key in donor_options), None)
+    donor_edge = next((donor_options[key] for key in _EDGE_KEYS if key in donor_options), None)
     faded_donor: dict[str, object] = (
         {
             "color": to_rgba(cast(ColorType, donor_color), 0.45),
-            "edgecolors": donor_options.get("edgecolors", donor_color),
+            "edgecolors": donor_color if donor_edge is None else donor_edge,
         }
-        if is_color_like(donor_color)
+        # An open donor ("none" face) fades as a whole, so it keeps no fill.
+        if is_color_like(donor_color) and str(donor_color).lower() != "none"
         else {"alpha": 0.45}
     )
     recombination_donor_options = _stage_derived_options(
