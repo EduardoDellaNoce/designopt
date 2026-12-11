@@ -397,6 +397,10 @@ def plot_objective_value_progress_nd(
     # A population result records the best design of each generation.
     recorded = "recorded design" if population_result is None else "best design of an iteration"
     marker_label = f"{recorded}, 1 of every {stride}" if stride > 1 else recorded
+    # Only the recorded designs carry the iteration color; population points are gray or white.
+    color_key = (
+        "recorded-design" if population_result is None else "best-design"
+    ) + " color: iteration (light early, dark late)"
     arrow_color = darker_color(item_color(0), 0.6)
     arrow_options = _artist_options(
         {"color": arrow_color, "linewidth": 0.0, "zorder": 4.0}, styles.direction_arrow
@@ -659,10 +663,10 @@ def plot_objective_value_progress_nd(
                             _scalar_name(result),
                             ", slice through the initial design" if dimension > 2 else "",
                         )
-                        + "\npoint color: iteration (light early, dark late)"
+                        + f"\n{color_key}"
                     )
                 elif triangle:
-                    background = "point color: iteration (light early, dark late)"
+                    background = color_key
         if include_legend and pairs:
             # One entry names the bounds outline when a shown pair panel draws one.
             bounds = next(

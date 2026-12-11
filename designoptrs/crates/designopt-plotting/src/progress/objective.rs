@@ -551,9 +551,18 @@ pub fn objective_progress_svg(
         }
         title
     };
+    // Only the recorded designs carry the iteration color; population points are gray or white.
+    let color_key = format!(
+        "{} color: iteration (light early, dark late)",
+        if data.populations.is_some() {
+            "best-design"
+        } else {
+            "recorded-design"
+        }
+    );
     let background = if !data.contours.is_empty() {
         Some(format!(
-            "background: {}{} (lighter = lower)\npoint color: iteration (light early, dark late)",
+            "background: {}{} (lighter = lower)\n{color_key}",
             crate::escape(&options.background_label),
             if n > 2 {
                 ", slice through the initial design"
@@ -562,7 +571,7 @@ pub fn objective_progress_svg(
             }
         ))
     } else if triangle {
-        Some("point color: iteration (light early, dark late)".to_string())
+        Some(color_key)
     } else {
         None
     };
