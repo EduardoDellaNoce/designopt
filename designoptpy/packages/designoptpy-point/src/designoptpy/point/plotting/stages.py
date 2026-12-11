@@ -94,6 +94,7 @@ from designoptpy.point.methods.particle_swarm import ParticleSwarmIteration
 from designoptpy.point.results import PopulationIteration, PopulationOptimizationResult
 
 from .base import (
+    _LEGEND_SOURCES,
     BOUNDS_GID,
     LEGEND_PADDING_GID,
     PopulationStage,
@@ -458,16 +459,90 @@ def _place_panel_labels(axes: Iterable[Axes], distances: tuple[float, ...], narr
         True for the small panels of a one-column figure.
     """
     for axis in axes:
-        notes = [
-            text
-            for text in axis.texts
-            if isinstance(text, Annotation)
-            and text.get_gid() in (NAME_GID, STACK_NOTE_GID)
-            and text.get_visible()
-            and text.get_text()
-        ]
+        notes = _panel_labels(axis)
         if notes:
             _place_labels(notes, _panel_obstacles(axis), distances, narrow)
+
+
+def _panel_labels(axis: Axes) -> list[Annotation]:
+    """Return the visible ring names and stack count of a stage panel."""
+    return [
+        text
+        for text in axis.texts
+        if isinstance(text, Annotation)
+        and text.get_gid() in (NAME_GID, STACK_NOTE_GID)
+        and text.get_visible()
+        and text.get_text()
+    ]
+
+
+def _move_crowded_names(figure: Figure, column: FigureColumn) -> None:
+    """Move each ring name without a free position into the legend entry of its ring role.
+
+    A static stage figure calls this after its last placement. A name without a free position
+    would cover a mark or a link, so it hides, and the stage legend of its panel carries it
+    instead, such as ``"competing members 1, 2"``. A longer entry can move the panels, so every
+    label is placed again in the new layout. A stack count stays in its panel. A panel without
+    its own legend, such as a particle-swarm panel, keeps every name.
+
+    Parameters
+    ----------
+    figure : Figure
+        Static stage figure, with the names placed in the final panel geometry.
+    column : FigureColumn
+        Print width of the figure.
+    """
+    layout = column_layout(column)
+    distances, narrow = _note_placement(layout)
+    for axis in figure.axes:
+        legend = axis.get_legend()
+        source = None if legend is None else _LEGEND_SOURCES.get(legend)
+        if legend is None or source is None:
+            continue
+        # A name joins the entry whose ring has the shape and line style of its own ring.
+        entries = [
+            (_ROLE_STYLES[_RING_SYMBOL_ROLES[handle]], text)
+            for handle, text in zip(source[0], legend.get_texts(), strict=False)
+            if isinstance(handle, Artist) and handle in _RING_SYMBOL_ROLES
+        ]
+        notes = _panel_labels(axis)
+        if not entries or not notes:
+            continue
+        moved: dict[Text, list[str]] = {}
+        for note in _place_labels(notes, _panel_obstacles(axis), distances, narrow):
+            name = " ".join(note.get_text().split())
+            style = _ROLE_STYLES[_ring_role(name)]
+            entry = next((text for shape, text in entries if shape == style), None)
+            if note.get_gid() != NAME_GID or entry is None:
+                continue
+            moved.setdefault(entry, []).append(name)
+            note.set_visible(False)
+        # At one column, the longer entry breaks into lines again to fit its share of the width.
+        # At full width, names that would widen the legend take a second line.
+        longest = max(len(" ".join(text.get_text().split())) for text in legend.get_texts())
+        for entry, names in moved.items():
+            base = " ".join(entry.get_text().split())
+            text = _named_entry(base, _join_names(names))
+            if not _is_full_width(layout):
+                text = _entry_labels([text], layout)[0]
+            elif len(text) > longest:
+                text = f"{base}\n{text[len(base) :].lstrip()}"
+            entry.set_text(text)
+    figure.draw_without_rendering()
+    _place_panel_labels(figure.axes, distances, narrow)
+
+
+def _named_entry(entry: str, name: str) -> str:
+    """Return a legend entry with a ring name that its panel could not place.
+
+    The numbers join an entry that ends with the first word of the name (``"competing members"``
+    and ``"members 1, 2"`` give ``"competing members 1, 2"``); otherwise the name follows in
+    parentheses.
+    """
+    word, _, numbers = name.partition(" ")
+    if numbers and entry.endswith(word):
+        return f"{entry} {numbers}"
+    return f"{entry} ({name})"
 
 
 _CONNECTOR = PHASE_COLOR
@@ -623,7 +698,7 @@ def _panel_note(axis: Axes, *, boxed: bool) -> Annotation:
         bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.85, "pad": 1.0}
         if boxed
         else None,
-        # A thin light leader joins each name to its own ring; it is thinner than the grey
+        # A thin dark leader joins each name to its own ring; it is thinner than the grey
         # connector lines, so it does not read as a data line.
         arrowprops={
             "arrowstyle": "-",
@@ -643,11 +718,12 @@ def _panel_note(axis: Axes, *, boxed: bool) -> Annotation:
 NAME_GID = "stage-ring-name"
 """Identifier of the names of highlighted rings."""
 
-LEADER_COLOR = PHASE_COLOR
-"""Color of the leaders from names and counts to their marks: the grey of the connectors."""
+LEADER_COLOR = NEUTRAL_COLOR
+"""Color of the leaders from names and counts to their marks: the dark grey of the notes, because
+a light grey leader vanishes on the contour fill."""
 
-LEADER_WIDTH = 0.4
-"""Line width in points of the leaders, below the 0.6 points of the connector lines."""
+LEADER_WIDTH = 0.5
+"""Line width in points of the leaders, below the 0.6 points of the grey connector lines."""
 
 
 def _text_extent(note: Annotation, renderer: RendererBase) -> Bbox:
@@ -814,7 +890,12 @@ def _role_symbol(axis: Axes, role: str, size: float, line_scale: float = 1.0) ->
         linestyles=[linestyle],
     )
     symbol.remove()
+    _RING_SYMBOL_ROLES[symbol] = role
     return symbol
+
+
+_RING_SYMBOL_ROLES: WeakKeyDictionary[Artist, str] = WeakKeyDictionary()
+"""Ring role of each legend symbol of :func:`_role_symbol`, so a ring name can join its entry."""
 
 
 SQUARE_AREA_RATIO = 0.7
@@ -892,7 +973,6 @@ def _show_highlight(
     first: int,
     second: int,
     names: Sequence[str] = (),
-    unnamed_roles: tuple[str, ...] = (),
 ) -> None:
     """Fill the highlight artists of one panel with design rows.
 
@@ -915,9 +995,6 @@ def _show_highlight(
     names : Sequence[str]
         Names of the first rings, in ring order, such as ``"target 1"`` or ``"6"``; unnamed
         rings are targets.
-    unnamed_roles : tuple[str, ...]
-        Roles whose rings keep their style but get no note, for a small panel whose rings
-        another panel names at the same positions.
     """
     lines, rings, squares, notes = artists
     lines.set_segments([segment[:, [first, second]] for segment in segments])
@@ -950,8 +1027,6 @@ def _show_highlight(
     # listed.
     groups: list[list[int]] = []
     for index in range(min(len(names), shown.shape[0])):
-        if roles[index] in unnamed_roles:
-            continue
         group = next((members for members in groups if overlap(members[0], index)), None)
         if group is None:
             groups.append([index])
@@ -1056,7 +1131,7 @@ def _marker_circles(axis: Axes, collection: PathCollection) -> np.ndarray:
         return np.empty((0, 3))
     # The marker path has unit size; its farthest vertex gives the outer radius (0.5 for a
     # circle, 0.71 for a square).
-    reach = float(np.max(np.hypot(*paths[0].vertices.T)))
+    reach = float(np.max(np.hypot(*np.asarray(paths[0].vertices).T)))
     radii = reach * np.sqrt(np.resize(sizes, offsets.shape[0])) * axis.figure.dpi / 72.0
     return np.column_stack((axis.transData.transform(offsets), radii))
 
@@ -1126,7 +1201,7 @@ def _label_candidates(
     places above or below beside the vertical through the point. Then a grid over the whole
     area, one text height apart, for a crowded panel whose only free room is farther away.
     """
-    rows: list[tuple[float, float, float, float, float]] = []
+    rows: list[tuple[float, float, float, float, float, float]] = []
     px, py = float(point[0]), float(point[1])
     for form, (width, height) in enumerate(sizes):
         corners: list[tuple[float, float]] = []
@@ -1184,7 +1259,7 @@ def _segment_distances(starts: np.ndarray, ends: np.ndarray, points: np.ndarray)
     offset = points[None, :, :] - starts[:, None, :]
     t = np.clip(np.einsum("nmk,nk->nm", offset, along) / length2[:, None], 0.0, 1.0)
     nearest = starts[:, None, :] + t[:, :, None] * along[:, None, :]
-    return np.hypot(*(points[None, :, :] - nearest).transpose(2, 0, 1))
+    return np.asarray(np.hypot(*(points[None, :, :] - nearest).transpose(2, 0, 1)))
 
 
 def _segments_enter_box(starts: np.ndarray, ends: np.ndarray, box: np.ndarray) -> np.ndarray:
@@ -1212,12 +1287,14 @@ def _cross_segment(
 
     def side(p: np.ndarray, q: np.ndarray, r: np.ndarray) -> np.ndarray:
         """Return the signed area of the triangles p, q, r (positive for a left turn)."""
-        return (q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1]) - (q[..., 1] - p[..., 1]) * (
-            r[..., 0] - p[..., 0]
+        return np.asarray(
+            (q[..., 0] - p[..., 0]) * (r[..., 1] - p[..., 1])
+            - (q[..., 1] - p[..., 1]) * (r[..., 0] - p[..., 0])
         )
 
-    return (side(starts, ends, c) * side(starts, ends, d) < 0.0) & (
-        side(c, d, starts) * side(c, d, ends) < 0.0
+    return np.asarray(
+        (side(starts, ends, c) * side(starts, ends, d) < 0.0)
+        & (side(c, d, starts) * side(c, d, ends) < 0.0)
     )
 
 
@@ -1252,15 +1329,17 @@ def _label_costs(
         cx, cy, radius = circles[:, 0], circles[:, 1], circles[:, 2]
         dx = np.maximum(np.maximum(x0 - cx, 0.0), cx - x1)
         dy = np.maximum(np.maximum(y0 - cy, 0.0), cy - y1)
-        return np.count_nonzero(dx**2 + dy**2 < (radius + pad) ** 2, axis=1)
+        return np.asarray(np.count_nonzero(dx**2 + dy**2 < (radius + pad) ** 2, axis=1))
 
     def points_under(points: np.ndarray) -> np.ndarray:
         """Count the line points under the text box widened by its halo."""
         if points.shape[0] == 0:
             return np.zeros(boxes.shape[0])
         x, y = points[:, 0], points[:, 1]
-        return np.count_nonzero(
-            (x >= x0 - pad) & (x <= x1 + pad) & (y >= y0 - pad) & (y <= y1 + pad), axis=1
+        return np.asarray(
+            np.count_nonzero(
+                (x >= x0 - pad) & (x <= x1 + pad) & (y >= y0 - pad) & (y <= y1 + pad), axis=1
+            )
         )
 
     gap = LABEL_GAP * pixels
@@ -1324,7 +1403,7 @@ def _place_labels(
     obstacles: _Obstacles,
     distances: Sequence[float],
     narrow: bool = False,
-) -> int:
+) -> list[Annotation]:
     """Place the names and counts of one panel together, each at a free position near its point.
 
     Parameters
@@ -1341,8 +1420,8 @@ def _place_labels(
 
     Returns
     -------
-    int
-        Number of labels without a free position; each takes its position of fewest conflicts.
+    list[Annotation]
+        Notes without a free position; each takes its position of fewest conflicts.
 
     Notes
     -----
@@ -1355,12 +1434,12 @@ def _place_labels(
     and the placement starts again, so the most constrained label chooses first.
     """
     if not notes:
-        return 0
+        return []
     axes = notes[0].axes
     figure = None if axes is None else axes.get_figure(root=True)
     renderer = None if figure is None else getattr(figure.canvas, "get_renderer", lambda: None)()
     if axes is None or figure is None or renderer is None:
-        return 0
+        return []
     axes.apply_aspect()
     scale = figure.dpi / 72.0
     inset = LABEL_INSET * scale
@@ -1371,12 +1450,14 @@ def _place_labels(
     def near_area(points: np.ndarray, margin: float = 0.0) -> np.ndarray:
         """Keep the obstacles that reach the area of the axes."""
         reach = margin + (points[:, 2] if points.shape[1] == 3 else 0.0)
-        return points[
-            (points[:, 0] >= box.x0 - reach)
-            & (points[:, 0] <= box.x1 + reach)
-            & (points[:, 1] >= box.y0 - reach)
-            & (points[:, 1] <= box.y1 + reach)
-        ]
+        return np.asarray(
+            points[
+                (points[:, 0] >= box.x0 - reach)
+                & (points[:, 0] <= box.x1 + reach)
+                & (points[:, 1] >= box.y0 - reach)
+                & (points[:, 1] <= box.y1 + reach)
+            ]
+        )
 
     obstacles = _Obstacles(*(near_area(points, 2.0) for points in obstacles))
     labels = []
@@ -1393,12 +1474,13 @@ def _place_labels(
         candidates = _label_candidates(point, sizes, steps, area)
         labels.append((note, texts, point, candidates, float(note.get_fontsize()) * scale))
 
-    def attempt(order: list[int]) -> tuple[int, float, list[tuple[int, int]], int | None]:
-        """Place the labels in ``order``; return the failures, total score, and choices."""
+    def attempt(order: list[int]) -> tuple[int, float, list[tuple[int, int]], list[int]]:
+        """Place the labels in ``order``; return the failures, total score, choices, and failed."""
         placed: list[np.ndarray] = []
         leaders: list[np.ndarray] = []
         extra = obstacles
-        failed, total, chosen, first_failed = 0, 0.0, [], None
+        total, chosen = 0.0, []
+        failed: list[int] = []
         for index in order:
             _, _, point, candidates, pixels = labels[index]
             # The positions near the point come first; the grid over the panel only when none
@@ -1416,9 +1498,7 @@ def _place_labels(
                 costs = conflicts * 1.0e6 + score
                 best = int(np.argmin(costs))
             if np.min(conflicts) > 0.0:
-                failed += 1
-                if first_failed is None:
-                    first_failed = index
+                failed.append(index)
             total += float(np.min(costs))
             chosen.append((index, best))
             placed.append(candidates[best, :4])
@@ -1428,12 +1508,12 @@ def _place_labels(
             extra = extra._replace(
                 lines=np.vstack((extra.lines, _line_samples(np.vstack((point, end)))))
             )
-        return failed, total, chosen, first_failed
+        return len(failed), total, chosen, failed
 
     order = list(range(len(labels)))
     best_result = current = attempt(order)
     for _ in range(len(labels) - 1):
-        failed_index = current[3]
+        failed_index = current[3][0] if current[3] else None
         if failed_index is None or order[0] == failed_index:
             break
         order = [failed_index, *(index for index in order if index != failed_index)]
@@ -1455,7 +1535,7 @@ def _place_labels(
         note.set_horizontalalignment(cast(Literal["left", "right", "center"], horizontal))
         note.set_verticalalignment("bottom")
         note.set_position(((anchor - point[0]) / scale, (y0 - point[1]) / scale))
-    return best_result[0]
+    return [labels[index][0] for index in best_result[3]]
 
 
 def _flatten_artists(values: Iterable[object]) -> list[Artist]:
@@ -1500,8 +1580,11 @@ arrow, which ends at the recorded donor vector, is not always F times the differ
 STACK_FOOTNOTE_GID = "stage-stack-footnote"
 """Identifier of the footnote of a stage figure: the contour note and the stack-count note."""
 
+ONE_BAND_NOTE = "no contour line in the zoomed views: each lies inside one objective band"
+"""Contour line of a zoomed population figure whose panels each show one band of the shading."""
+
 _FOOTNOTE_LINES: WeakKeyDictionary[Figure, tuple[str, str]] = WeakKeyDictionary()
-"""Notes (one sentence per line, the contour note first) and stack-count note of each figure.
+"""Notes (one sentence per line, the contour note last) and stack-count note of each figure.
 
 The lines are not broken to the figure width; :func:`_set_footnote_text` breaks them."""
 
@@ -1598,7 +1681,11 @@ def _add_footnote(figure: Figure, note: str) -> None:
     size = text_size("note")
     wrapped = _wrap_to_width(note, 72.0 * figure.get_figwidth() - 12.0, size)
     notes, stack = _FOOTNOTE_LINES.get(figure, ("", ""))
-    _FOOTNOTE_LINES[figure] = ("\n".join(line for line in (notes, note) if line), stack)
+    # The contour line explains the background, so it follows the notes about the marks.
+    lines = [line for line in notes.split("\n") if line]
+    contour = [line for line in lines if line.startswith(("shaded bands", ONE_BAND_NOTE))]
+    rest = [line for line in lines if line not in contour]
+    _FOOTNOTE_LINES[figure] = ("\n".join([*rest, note, *contour]), stack)
     _set_footnote_text(figure, [*_FOOTNOTE_LINES[figure][0].split("\n"), stack])
     if figure in _UNTITLED_HEIGHTS:
         untitled, shaped = _UNTITLED_HEIGHTS[figure]
@@ -3091,9 +3178,6 @@ def _differential_evolution_stage_update(
                     first,
                     second,
                     names[stage_index],
-                    # At one column, the donor panel names the donor only: the first panel
-                    # names r1, r2, r3 at the same positions.
-                    ("member",) if stage_index == 1 and narrow_notes else (),
                 )
             _show_stack(
                 panel["selection_stack"],
@@ -3115,7 +3199,7 @@ def _differential_evolution_stage_update(
             # Names and counts are placed together, after every mark of the frame is set.
             flat = _flatten_artists(panel.values())
             _place_panel_labels(
-                dict.fromkeys(artist.axes for artist in flat if artist.axes is not None),
+                dict.fromkeys(artist.axes for artist in flat if isinstance(artist.axes, Axes)),
                 label_distances,
                 narrow_notes,
             )
@@ -3510,18 +3594,7 @@ def _genetic_algorithm_stage_update(
             )
             _set_stage_offsets(panel["survivor_population_kept"], current[~use_new], first, second)
             _set_stage_offsets(panel["survivor_mutation_kept"], mutated[use_new], first, second)
-            # Names and counts come last: they avoid the markers of this generation. A small
-            # survivor panel with the window of the mutation panel leaves its candidates to the
-            # names of the mutation panel, at the same positions, so its own names fit.
-            mutation_axis = panel["highlight_2"][1].axes
-            survivor_axis = panel["highlight_3"][1].axes
-            shared_window = (
-                narrow_notes
-                and mutation_axis is not None
-                and survivor_axis is not None
-                and mutation_axis.get_xlim() == survivor_axis.get_xlim()
-                and mutation_axis.get_ylim() == survivor_axis.get_ylim()
-            )
+            # Names and counts come last: they avoid the markers of this generation.
             for stage_index, (segments, rings) in enumerate(highlight):
                 _show_highlight(
                     panel[f"highlight_{stage_index}"],
@@ -3530,7 +3603,6 @@ def _genetic_algorithm_stage_update(
                     first,
                     second,
                     names[stage_index],
-                    ("candidate",) if stage_index == 3 and shared_window else (),
                 )
             _show_stack(
                 panel["selection_stack"],
@@ -3552,7 +3624,7 @@ def _genetic_algorithm_stage_update(
             # Names and counts are placed together, after every mark of the frame is set.
             flat = _flatten_artists(panel.values())
             _place_panel_labels(
-                dict.fromkeys(artist.axes for artist in flat if artist.axes is not None),
+                dict.fromkeys(artist.axes for artist in flat if isinstance(artist.axes, Axes)),
                 label_distances,
                 narrow_notes,
             )
@@ -3818,7 +3890,7 @@ def _particle_swarm_stage_update(
             # Names and counts are placed together, after every mark of the frame is set.
             flat = _flatten_artists(panel.values())
             _place_panel_labels(
-                dict.fromkeys(artist.axes for artist in flat if artist.axes is not None),
+                dict.fromkeys(artist.axes for artist in flat if isinstance(artist.axes, Axes)),
                 label_distances,
                 narrow_notes,
             )

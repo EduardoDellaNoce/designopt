@@ -446,6 +446,25 @@ def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies()
     animated.figure.canvas.draw()
 
 
+def test_line_search_animation_frames_keep_the_ring_and_dot_key() -> None:
+    """An animated line search changes frames with its overlaid ring-and-dot legend key."""
+    problem = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] - 0.25) ** 2 + (points[:, 1] + 0.1) ** 2,
+        [0.8, 0.8],
+        [-1.0, -1.0],
+        [1.0, 1.0],
+    )
+    result = steepest_descent(problem, options=LocalOptions(max_iterations=1))
+    animated = plot_point_line_search_progress(result, animate=True)
+    try:
+        assert isinstance(animated, AnimationController)
+        animated.set_frame(0)
+        animated.set_frame(animated.frame_count - 1)
+        animated.figure.canvas.draw()
+    finally:
+        plt.close(animated.figure)
+
+
 def test_stem_history_hides_future_segments() -> None:
     """A stem animation frame shows no segment of a later iteration."""
     result = two_step_result(

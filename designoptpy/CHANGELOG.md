@@ -4,6 +4,20 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- A static population stage view moves a ring name that has no free position into the legend
+  entry of its ring role, such as "competing members 1, 2", so no name covers a mark or a link.
+  The one-column stage panels now name every ring, also the candidates of the survivor panel and
+  the donor members of the donor panel.
+- The zoom note of a population stage view is one statement, such as "each panel zoomed in x1, x2
+  to the designs of its stage (not the bounds)". The count of the markers outside the views comes
+  first, the note "no contour line in the zoomed views: each lies inside one objective band"
+  comes last, and the name leaders are dark gray.
+- The line-search progress view marks the selected trial with a small dot in the center of its
+  ring, and the legend key shows the ring and the dot together.
+- The design panel of the constrained progress view sits at the top of its cell, level with the
+  objective legend.
+- The stack note of the scalarized-objectives view takes the note color and size. The normalized
+  panel note reads "each objective scaled to [0, 1] over its recorded range".
 - Cross-validation figures with metrics define RMSE once, in a note line under the panels.
 - The classifier key of the predicted accepted region has a thin gray edge, so it stays visible
   in a gray print.

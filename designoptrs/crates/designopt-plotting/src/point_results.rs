@@ -3170,9 +3170,20 @@ fn draw_final_stack_note(
         .map(|(at, _)| at)
         .min_by_key(|at| at.abs_diff(middle))
         .map(|at| vec![escape(&text[..at]), escape(&text[at + 1..])]);
-    let variants: Vec<Vec<String>> = std::iter::once(one.clone())
-        .chain(two.filter(|lines| lines.len() > one.len()))
+    // One line where it fits, then the balanced two lines; the wrapped form only when the
+    // balanced lines are wider than the data area.
+    let fits = |lines: &Vec<String>| {
+        lines
+            .iter()
+            .all(|line| crate::fonts::text_width(line, font) <= canvas.width - 8.0)
+    };
+    let mut variants: Vec<Vec<String>> = std::iter::once(one.clone())
+        .filter(|lines| lines.len() == 1)
+        .chain(two.filter(fits))
         .collect();
+    if variants.is_empty() {
+        variants.push(one);
+    }
     let size_of = |lines: &[String]| {
         let width = lines
             .iter()
@@ -4115,8 +4126,7 @@ fn outside_member_color() -> [u8; 3] {
 const OUTSIDE_MEMBER_WIDTH: f64 = 1.5;
 
 /// Note above the normalized panels of the scalarized view: the reference range of each column.
-const NORMALIZED_OBJECTIVES_NOTE: &str =
-    "each objective scaled to [0, 1]\nby its own recorded minimum and maximum";
+const NORMALIZED_OBJECTIVES_NOTE: &str = "each objective scaled to [0, 1]\nover its recorded range";
 
 /// About how many ticks each axis of the scalarized-objective panels takes, so narrow panels keep
 /// at least four ticks.
@@ -4305,14 +4315,16 @@ fn scalarized_columns(rows: ArrayView2<'_, f64>) -> ScalarizedColumns {
 /// panel. Output: one figure grid of `max(k, 2)` columns for `k` objectives, in row groups; the
 /// empty cells of a group stay empty. The panel height changes so that the whole grid takes the
 /// figure shape nearest to its natural size ([`crate::style::nearest_shape_height`]), at least
-/// 200 pixels per panel. The panels of one row align their data areas.
+/// 200 pixels per panel. The panels of one row align their data areas. Every panel has one data
+/// width: the grid column of the shared key is wider by the key band, and the figure keeps its
+/// width of `max(k, 2)` panels.
 ///
 /// | Row group | Content |
 /// | --- | --- |
 /// | first row, `k` panels | raw objective `i` against the iteration, in the item color, marker, and dash of column `i`; vertical label its name |
 /// | next rows, one panel per pair `i < j` | the recorded designs at `(f_i, f_j)` colored by their recorded scalar on the order ramp (dark navy edge), over a thin grey line in recorded order ("recorded order"), with the start (open circle) and final (open diamond) markers under the colored marker of their design; the note "final + n earlier records here" when n drawn earlier designs lie within one marker diameter of the final design on the page; the first pair panel has the legend; the first free cell of these rows shows the recorded scalar against the iteration in the same colors (a logarithmic axis with a logarithmic key) and carries the shared color key `"recorded {scalar_name}"`; without a free cell, the last pair panel carries the key |
 /// | next row, `k` panels | `f_i(final) - f_i` with a dotted zero line, label `"final minus current {name}"`; without a final value, no curve and the centered text "final value unavailable" |
-/// | last row, 2 panels | the normalized values of all objectives (range `[-0.05, 1.05]`, the note "each objective scaled to [0, 1] / by its own recorded minimum and maximum" above the legend, label "normalized objective"), and `normalized[last] - normalized` with a dotted zero line for the columns with a final value (label "final minus current, normalized"); a line that covers an earlier line of its panel is dashed with open markers |
+/// | last row, 2 panels | the normalized values of all objectives (range `[-0.05, 1.05]`, the note "each objective scaled to [0, 1] / over its recorded range" above the legend, label "normalized objective"), and `normalized[last] - normalized` with a dotted zero line for the columns with a final value (label "final minus current, normalized"); a line that covers an earlier line of its panel is dashed with open markers |
 ///
 /// Masking: a display copy replaces each `+inf` (an unavailable value) with NaN, so every panel
 /// shows it as a gap and the projections leave it out. A design is drawn in a projection only
@@ -4446,19 +4458,46 @@ pub fn scalarized_objectives_svg(
         dash: series_dash(column, dense),
         open: false,
     };
+    // Each pair once: the swapped panel would show the same designs mirrored.
+    let pairs: Vec<[usize; 2]> = (0..k)
+        .flat_map(|i| (i + 1..k).map(move |j| [i, j]))
+        .collect();
+    let key_label = format!("recorded {}", style.scalar_name);
+    // The first free cell of the pair rows shows the recorded scalar against the iteration, in
+    // the colors of the projections, and carries the shared key: the key then reads with a panel
+    // that uses it, the row has no empty cell, and the projections keep the whole cell width.
+    let scalar_history = key.is_some() && pairs.len() < pair_rows * grid_columns;
+    // The key of the scalar history stands in a band right of its panel. Only that grid column is
+    // wider, by the band, and every cell keeps one data width, so the columns compare at one
+    // iteration scale. The figure keeps its width: the band comes out of all the cells.
+    let key_column = pairs.len() % grid_columns;
+    let key_band = match key.filter(|_| scalar_history) {
+        Some(key) => scalar_key_band(key, &key_label, figure)?,
+        None => 0,
+    };
+    let cell_width = figure
+        .width
+        .saturating_sub(key_band.div_ceil(grid_columns as u32));
+    let mut column_widths = vec![cell_width; grid_columns];
+    column_widths[key_column] =
+        (figure.width * grid_columns as u32).saturating_sub(cell_width * (grid_columns as u32 - 1));
+    let cell_figure = FigureOptions {
+        width: cell_width,
+        ..figure.clone()
+    };
     let history_figure = |index: usize| FigureOptions {
         title: if index == 0 {
             figure.title.clone()
         } else {
             String::new()
         },
-        ..figure.clone()
+        ..cell_figure.clone()
     };
     // An empty cell ends a row group, so every group starts a new grid row.
     let blank = SvgPlot {
         svg: format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{0}\" height=\"{1}\" viewBox=\"0 0 {0} {1}\"></svg>",
-            figure.width, figure.height
+            cell_width, figure.height
         ),
         plotted: 0,
         skipped: 0,
@@ -4471,7 +4510,7 @@ pub fn scalarized_objectives_svg(
     };
     // The panels are built first, so each grid column gets one left margin: the widest
     // vertical tick-label band of its panels. The axis lines of one column then align.
-    let mut raw: Vec<HistoryPanel<'_>> = (0..k)
+    let raw: Vec<HistoryPanel<'_>> = (0..k)
         .map(|i| HistoryPanel {
             y_limits: style.fit_objective_axis_limits.then(|| fitted[i]),
             tick_count: Some(SCALARIZED_TICKS),
@@ -4483,15 +4522,6 @@ pub fn scalarized_objectives_svg(
             )
         })
         .collect();
-    // Each pair once: the swapped panel would show the same designs mirrored.
-    let pairs: Vec<[usize; 2]> = (0..k)
-        .flat_map(|i| (i + 1..k).map(move |j| [i, j]))
-        .collect();
-    let key_label = format!("recorded {}", style.scalar_name);
-    // The first free cell of the pair rows shows the recorded scalar against the iteration, in
-    // the colors of the projections, and carries the shared key: the key then reads with a panel
-    // that uses it, the row has no empty cell, and the projections keep the whole cell width.
-    let scalar_history = key.is_some() && pairs.len() < pair_rows * grid_columns;
     let mut projections = Vec::with_capacity(pairs.len() + 1);
     for (index, &[i, j]) in pairs.iter().enumerate() {
         let points: Vec<[f64; 2]> = columns
@@ -4566,7 +4596,7 @@ pub fn scalarized_objectives_svg(
             left_margin: None,
         });
     }
-    let mut differences: Vec<HistoryPanel<'_>> = names
+    let differences: Vec<HistoryPanel<'_>> = names
         .iter()
         .enumerate()
         .map(|(i, name)| {
@@ -4622,37 +4652,6 @@ pub fn scalarized_objectives_svg(
             scales,
         )
     };
-    // The panels of the grid column of the scalar history reserve the band of its key, so the
-    // iteration axes of that column keep one data width and line up.
-    if scalar_history && let Some(key) = key {
-        let column = pairs.len() % grid_columns;
-        let room = Colorbar {
-            axis: key.axis,
-            label: figure.text().markup(&key.label(&key_label)),
-            map: ColorMap::Order,
-            integer: false,
-            data: None,
-            bands: None,
-        };
-        for (i, panel) in raw.iter_mut().chain(differences.iter_mut()).enumerate() {
-            if i % k % grid_columns == column {
-                panel.key_room = vec![room.clone()];
-            }
-        }
-        for (index, panel) in projections.iter_mut().enumerate() {
-            if index % grid_columns == column && !panel.scalar_history {
-                panel.reserve_key = true;
-            }
-        }
-        for (index, panel) in [&mut normalized, &mut normalized_differences]
-            .into_iter()
-            .enumerate()
-        {
-            if index == column {
-                panel.key_room = vec![room.clone()];
-            }
-        }
-    }
     // One left margin per grid column. A projection with one screen scale sets its own widths.
     let text = figure.text();
     let history_margin = |panel: &HistoryPanel<'_>| {
@@ -4712,7 +4711,11 @@ pub fn scalarized_objectives_svg(
     // The first panel is the history of f1, so a projection has no title.
     let projection_figure = FigureOptions {
         title: String::new(),
-        ..figure.clone()
+        ..cell_figure.clone()
+    };
+    let key_figure = FigureOptions {
+        width: column_widths[key_column],
+        ..projection_figure.clone()
     };
     let mut pair_top = None;
     for (index, mut panel) in projections.into_iter().enumerate() {
@@ -4722,7 +4725,12 @@ pub fn scalarized_objectives_svg(
         panel.top_band = pair_top;
         // A record without a finite scalar is already counted by the projections, so the scalar
         // history adds no omission of its own.
-        let (plot, top) = draw_projection_panel(&panel, &projection_figure, &mut records)?;
+        let panel_figure = if panel.scalar_history {
+            &key_figure
+        } else {
+            &projection_figure
+        };
+        let (plot, top) = draw_projection_panel(&panel, panel_figure, &mut records)?;
         pair_top = pair_top.or(Some(top));
         plots.push(plot);
     }
@@ -4757,10 +4765,39 @@ pub fn scalarized_objectives_svg(
     )?);
     end_row(&mut plots);
     with_count_note(
-        svg_grid(&plots, grid_columns)?,
+        crate::panels::svg_grid_with_widths(&plots, &column_widths)?,
         &[ItemCount::of("records", &records, true)],
         figure,
     )
+}
+
+/// Return the width in whole pixels that the color key `key` of the scalarized view adds to the
+/// right margin of its panel: the key margin of [`Canvas::new`] less the margin of a panel without
+/// a key.
+fn scalar_key_band(key: ScalarKey, key_label: &str, figure: &FigureOptions) -> Result<u32> {
+    let decor = Decor {
+        colorbar_room: vec![Colorbar {
+            axis: key.axis,
+            label: figure.text().markup(&key.label(key_label)),
+            map: ColorMap::Order,
+            integer: false,
+            data: None,
+            bands: None,
+        }],
+        count_note: crate::frame::CountNote::InFigure,
+        ..Decor::default()
+    };
+    let probe = FigureOptions {
+        title: String::new(),
+        ..figure.clone()
+    };
+    let unit = Axis {
+        low: 0.0,
+        high: 1.0,
+    };
+    let canvas = Canvas::new(&probe, &AxesOptions::default(), unit, unit, &decor)?;
+    let right = probe.width as f64 - canvas.left - canvas.width;
+    Ok((right - crate::frame::RIGHT_MARGIN).max(0.0).ceil() as u32)
 }
 
 /// Return a composed figure with its one count note of the distinct source items `counts` below

@@ -34,7 +34,7 @@ use crate::diagnostic::label_check;
 use crate::field::ContourData;
 use crate::frame::{Handle, ItemCount, LegendEntry};
 use crate::landscape::ObjectiveBackground;
-use crate::style::{BACKGROUND, FONT_FAMILY, PHASE_COLOR, TEXT, hex};
+use crate::style::{BACKGROUND, FONT_FAMILY, MUTED_TEXT, PHASE_COLOR, TEXT, hex};
 use crate::{
     AxesOptions, AxisScale, Canvas, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
 };
@@ -756,6 +756,38 @@ pub(crate) struct Captions<'a> {
     /// lines of the count-note band, so every frame keeps one size. The static view passes its
     /// own counts.
     pub(crate) bound: &'a [ItemCount],
+    /// Legend of the whole figure, in a band between the title band and the cells.
+    pub(crate) key: Option<FigureKey<'a>>,
+}
+
+/// The legend of a whole composed figure: muted title lines, then the entries in aligned columns,
+/// filled row by row. A key over all cells keeps its columns aligned where a cell is too narrow
+/// for them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FigureKey<'a> {
+    /// Lines above the entries in the muted note color, such as what the point colors mean.
+    pub(crate) title: &'a [String],
+    /// Legend entries.
+    pub(crate) entries: &'a [LegendEntry],
+    /// Most columns; a figure too narrow for them takes fewer.
+    pub(crate) columns: usize,
+}
+
+impl FigureKey<'_> {
+    /// Return the grid of the key in a figure `width` pixels wide and the height in pixels of its
+    /// band.
+    pub(crate) fn layout(&self, width: f64, text: FigureText) -> (crate::frame::LegendGrid, f64) {
+        let size = text.legend;
+        let grid = (1..=self.columns.max(1))
+            .rev()
+            .map(|count| crate::frame::legend_columns(self.entries, count, size))
+            .find(|grid| grid.width <= width - 24.0)
+            .unwrap_or_else(|| crate::frame::legend_columns(self.entries, 1, size));
+        let height = self.title.len() as f64 * (title_note_size(text) + 5.0)
+            + crate::frame::legend_height(self.entries, &grid.rows, size)
+            + 12.0;
+        (grid, height.round())
+    }
 }
 
 impl Captions<'_> {
@@ -822,6 +854,11 @@ pub(crate) fn compose(
         .collect();
     let (count, count_lines) = captions.count_note(width as f64, note_size);
     let footer = footer_band(footnote_lines.len(), count_lines, text);
+    let key = captions
+        .key
+        .map(|key| (key, key.layout(width as f64, text)));
+    let title_band = band;
+    let band = band + key.as_ref().map_or(0.0, |(_, (_, height))| *height);
     // The height stays a number until it passes the size check, so a huge title size gives the
     // size error instead of an integer overflow.
     let height = band + (cell.1 as usize * rows) as f64 + footer;
@@ -834,6 +871,38 @@ pub(crate) fn compose(
         escape(&accessible_title(title, notes))
     );
     write_title_band(&mut svg, title, notes, width as f64, text);
+    if let Some((key, (grid, _))) = &key {
+        let mut key_svg =
+            format!("<g class=\"figure-legend\" font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">");
+        let mut top = title_band;
+        for line in key.title {
+            top += note_size + 5.0;
+            write!(
+                key_svg,
+                "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-size=\"{note_size}\" fill=\"{MUTED_TEXT}\">{}</text>",
+                width as f64 / 2.0,
+                top - 5.0,
+                text.markup(line)
+            )
+            .unwrap();
+        }
+        crate::frame::draw_legend(
+            &mut key_svg,
+            key.entries,
+            grid,
+            width as f64,
+            top + 2.0,
+            None,
+            text.legend,
+        );
+        key_svg.push_str("</g>");
+        // The hatch entry of unavailable values needs the pattern in the figure itself: the
+        // patterns of the cells are renamed when they are nested.
+        if key_svg.contains("url(#missing)") {
+            crate::chart::missing_pattern(&mut svg);
+        }
+        svg.push_str(&key_svg);
+    }
     let (mut plotted, mut skipped) = (0usize, 0usize);
     for (index, placed) in panels.iter().enumerate() {
         let text = &placed.plot.svg;
