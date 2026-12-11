@@ -77,8 +77,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   ("+3 hidden under S001: 0.995 to 1.000").
 - The non-dominated note of the batch cost view reads "no other run has at least its measure at
   no more cost and is strictly better in one".
-- An SSO caption note stays on one line only when it fits in 90 % of the figure width; a longer
-  note wraps into balanced lines.
 - History panels leave room for their largest mark (a marker, the open marker around an equal
   marker, or a feasibility ring) at the lowest and highest value, so no mark is cut or touches an
   axis. Design-variable histories show at least three value ticks. The contour panel of the
@@ -107,8 +105,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   light line, and the filled square of the trim-grow-trim view.
 - The lines of a wrapped legend entry are one legend size apart; entries are 1.3 apart. A group
   header in a legend has half a line more space above it.
-- The root `<title>` of a figure is one line, keeps underscores of option names, and names every
-  panel title of an untitled multipanel figure.
 - In-plot scale notes of the gradient and constraint progress views use the note size.
 - The constraint progress view marks the start with a smaller feasibility marker inside the start
   ring, so the cross of an infeasible start stays apart from the ring.
@@ -133,9 +129,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The batch cost views draw a white halo around each run marker, so two runs at almost one point
   stay two marks.
 - Batch final-value labels start past the reference line instead of on it.
-- SSO figure notes stay on one line when they fit the figure width less 16 pixels. Longer notes
-  wrap within 85 % of the figure width, break after a clause ("; ", then ", "), never after a
-  short function word such as "at", and take the narrowest width with the same line count.
+- SSO figure notes stay on one line when they fit 90 % of the figure width (at most the width less
+  16 pixels). Longer notes wrap within 85 % of the figure width, break after a clause ("; ", then
+  ", "), never after a short function word such as "at", and take the narrowest width with the
+  same line count.
 - SSO frame axes take Matplotlib's `AutoLocator` tick density: one bin per two tick-label sizes
   of height and per three of width, at most nine.
 - Equal-scale diagnostic axes share the finer automatic tick step of the two axes, as the
@@ -170,7 +167,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   that use it embed a one-glyph font for it.
 - The constraint progress view marks an infeasible design with a filled cross with a dark edge,
   as DesignOptPy does.
-- The SVG title of a figure with several panels names all panels, not only the first.
 - `point_optimization_results_svg` gives a contour or surface row 1.6 times the height of a
   history row, as DesignOptPy does. The start ring of a design path at a domain corner is not
   clipped.
@@ -292,7 +288,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Text and axis lines are black, as in DesignOptPy; they were #222222 and #444444. The values and
   names of the SSO batch views use the same text ink.
 - The root `<title>` of every figure, the accessible name of `role="img"`, holds the plain figure
-  title, or a description of the figure when it has no title. It was empty for several figures.
+  title on one line, with the underscores of option names, or a description of the figure when
+  it has no title. An untitled figure with several panels names every panel title. The title was
+  empty for several figures.
 - A legend key shows one marker per entry, centered in the key. A dashed key ends on a whole dash
   and shows at least two whole dashes; a short key scales its dash pattern. A dashed key with a
   marker shows three whole dashes, with a gap visible on each side of the marker.
