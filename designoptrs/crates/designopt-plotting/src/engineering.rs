@@ -651,9 +651,9 @@ pub fn surrogate_validation_svg(
 /// with the arrow rules of [`truss_structure_svg`](crate::truss_structure_svg): the largest load
 /// gets 0.08 times the largest coordinate span, and an arrow along a bar pulls instead of pushing.
 /// The legend fills two columns by rows, so each pair (undeformed and deformed, support and load,
-/// the two signs) shares a row. Up to 40 nodes get node markers; denser trusses show members only. Both screen axes use one
-/// scale, so the drawn geometry keeps its shape; the figure keeps its requested size, and a wide
-/// structure gets a lower data area centered in the figure. The figure draws supplied geometry; it
+/// the two signs) shares a row. Up to 40 nodes get node markers; denser trusses show members
+/// only. Both screen axes use one scale, so the drawn geometry keeps its shape; the figure keeps
+/// its requested size, and a wide structure gets a lower data area centered in the figure. The figure draws supplied geometry; it
 /// does no structural analysis.
 ///
 /// # Errors
