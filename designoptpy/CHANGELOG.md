@@ -30,9 +30,17 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The candidate-region trim, grow, and trim-again figure names the region of its triangles "the
   candidate region", not "the drawn region".
 - The movable-node truss comparison draws the node movements in dark gray with a white casing,
-  so a movement line no longer reads as a slender optimized bar, and a label such as "3 nodes"
-  marks optimized nodes that lie at one point.
-- The legend of the spatial truss cases is centered in the fourth cell of the figure.
+  so a movement line no longer reads as a slender optimized bar. A line stops at the node markers
+  at its ends, so no marker is cut. A label such as "3 nodes coincide" above the drawing, with a
+  thin leader, marks optimized nodes that lie at one point.
+- A deformed truss is dark gray (`NEUTRAL_COLOR`) by default in `plot_truss_deformation`, because
+  blue means compression in the signed response panels. A truss without displacements stays blue.
+- The legend of the truss cases is centered in the fourth cell of the figure. The planar cases
+  are 9.6 inches square, as in DesignOptRs, and the three axes of a spatial case share one tick
+  step.
+- A dense X-Ray projection draws the solution-box outline above the marks.
+- `plot_selective_projection` adds a note that counts, per panel, the samples inside the box and
+  the bad (not valid) samples among them.
 - The 3D panel of the result dashboards draws the stubs of its floor axes toward their labels,
   with the length of the vertical stubs, and leaves out the gray box edges beside the floor axes.
 - The SSO purity view adds a caption note when consolidation iterations share points, such as

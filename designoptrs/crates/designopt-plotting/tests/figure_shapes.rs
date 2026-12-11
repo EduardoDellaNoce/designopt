@@ -60,6 +60,7 @@ fn side_view(depth: f64, width: u32, height: u32) -> String {
         elevation: 0.0,
         normalize_axes: false,
         axis_labels: ["x", "y", "z"].map(String::from),
+        ..Camera3d::default()
     };
     let options = FigureOptions {
         width,

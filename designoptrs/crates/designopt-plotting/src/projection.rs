@@ -171,8 +171,9 @@ pub struct ProjectionStyle {
     /// such as "inside the solution box: 1,589 rows", and each class entry its share, such as
     /// "valid design: 19 %". A share never rounds a partial share to 0 or 100 %. A row with
     /// several marks counts in each of its classes, so the shares can add up to more than 100 %.
-    /// The overlapping marks of a dense projection hide these numbers. `None` lists no shares, and
-    /// a box without rows lists none either. Default: `None`.
+    /// The overlapping marks of a dense projection hide these numbers, so with shares the box
+    /// outline lies above the marks (see [`projection_svg`]). `None` lists no shares, and a box
+    /// without rows lists none either. Default: `None`.
     pub box_shares: Option<String>,
 }
 
@@ -405,7 +406,9 @@ pub(crate) fn matplotlib_area_factor(shape: MarkerShape) -> f64 {
 /// count and no class covers all others. Dashed guides
 /// extend the solution-box bounds across the plot below the marks. The solution box is a full
 /// stroke below the marks, so a mark on the outline keeps its shape, and a 0.6-point centerline
-/// above them, so the outline stays continuous over dense marks. When no failure lies inside the
+/// above them, so the outline stays continuous among the marks. With
+/// [`ProjectionStyle::box_shares`] (a dense projection, whose overlapping marks the legend counts),
+/// the full stroke lies above the marks instead, as in DesignOptPy. When no failure lies inside the
 /// box, the failure marks outside it within 3 % of the axis span are drawn again above the
 /// centerline, so they keep their shape. The layers are separate diagnostics, not the acceptance
 /// set of a requirement space. Physical feasibility and performance are labeled independently, so
@@ -531,7 +534,7 @@ pub fn projection_svg(
             }
         }
     }
-    let spec = FigureSpec {
+    let mut spec = FigureSpec {
         width: f64::from(figure.width),
         title: figure.title.clone(),
         legend,
@@ -548,6 +551,20 @@ pub fn projection_svg(
             ..FrameOptions::default()
         },
     };
+    if style.legend_beside {
+        // The frame grows the row toward the fixed height in one proportional step from the
+        // natural height. A legend column taller than the panel sets that natural height, so the
+        // step would see less free height than the panel has. The row therefore starts at least
+        // as tall as the legend column; then the panel sets the natural height and fills the
+        // figure. The bands of the row do not depend on its height, so two layouts measure them.
+        let mut free = spec.clone();
+        free.fixed_height = None;
+        let natural = crate::sso_frame::total_height(&free);
+        let tall = f64::from(figure.height);
+        free.rows[0].height = tall;
+        let bands = crate::sso_frame::total_height(&free) - tall;
+        spec.rows[0].height = spec.rows[0].height.max(natural - bands);
+    }
     crate::sso_frame::render(&spec)
 }
 
@@ -1478,18 +1495,29 @@ fn projection_panel(
             ),
         };
         let outline = outline_of(width);
-        // The full stroke lies below the marks, so a mark on the outline keeps its shape. A thin
-        // centerline above the marks keeps the outline continuous where the marks are dense.
-        panel.marks.push(Mark::Polygon {
-            points: corners.clone(),
-            fill: outline.clone(),
-        });
-        panel.marks.extend(marks);
-        panel.marks.push(Mark::Raise);
-        panel.marks.push(Mark::Polygon {
-            points: corners,
-            fill: outline_of(width.min(BOX_CENTERLINE * PIXELS_PER_POINT)),
-        });
+        if style.box_shares.is_some() {
+            // A dense projection: the marks overlap, the legend counts the classes inside the
+            // box, and the full stroke above the marks shows where the box is.
+            panel.marks.extend(marks);
+            panel.marks.push(Mark::Raise);
+            panel.marks.push(Mark::Polygon {
+                points: corners,
+                fill: outline.clone(),
+            });
+        } else {
+            // The full stroke lies below the marks, so a mark on the outline keeps its shape. A
+            // thin centerline above the marks keeps the outline continuous among the marks.
+            panel.marks.push(Mark::Polygon {
+                points: corners.clone(),
+                fill: outline.clone(),
+            });
+            panel.marks.extend(marks);
+            panel.marks.push(Mark::Raise);
+            panel.marks.push(Mark::Polygon {
+                points: corners,
+                fill: outline_of(width.min(BOX_CENTERLINE * PIXELS_PER_POINT)),
+            });
+        }
         panel.marks.extend(outline_marks);
         // The legend rule of the layers: an empty label names nothing, so it gets no key.
         if !style.box_label.is_empty() {

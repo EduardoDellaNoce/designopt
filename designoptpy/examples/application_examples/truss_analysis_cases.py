@@ -319,10 +319,12 @@ def run(
                     for case in cases:
                         spatial = case.model.node_positions.shape[1] == 3
                         # A 2 x 2 grid: the three panels and, in the fourth cell, the legend of
-                        # the deformation panel. A planar figure is square for the tall planar
-                        # trusses. A spatial figure has the sqrt(2):1 landscape shape, as in
-                        # DesignOptRs, because the 3-D boxes are flat.
-                        size = (9.6, 9.6 / np.sqrt(2.0)) if spatial else (7.2, 7.2)
+                        # the deformation panel. The figures have the DesignOptRs sizes: a
+                        # planar figure is square for the tall planar trusses, and a spatial
+                        # figure has the sqrt(2):1 landscape shape, because the 3-D boxes are
+                        # flat. The width of 9.6 inches gives the two-column legend room in the
+                        # fourth cell.
+                        size = (9.6, 9.6 / np.sqrt(2.0)) if spatial else (9.6, 9.6)
                         figure = plt.figure(figsize=size)
                         figures.append(figure)
                         if spatial:
@@ -548,8 +550,7 @@ def _draw_case(
         axes.set_ylabel("y (mm)")
         if isinstance(axes, Axes3D):
             axes.set_zlabel("z (mm)")
-            # The z axis at the left edge, as in DesignOptRs, keeps the right side free for the
-            # colorbar.
+            # The z axis at the left edge keeps the right side free for the colorbar.
             axes.zaxis.set_ticks_position("lower")
             axes.zaxis.set_label_position("lower")
             axes.set_proj_type("ortho")
@@ -566,8 +567,15 @@ def _draw_case(
             # layout leaves room for them; the layout does not count 3-D axis labels.
             axes.set_box_aspect(shared[:, 1] - shared[:, 0], zoom=0.9)
             # Few ticks: the orthographic view foreshortens the depth axis, and dense tick
-            # labels there would overlap.
-            axes.locator_params(nbins=3)
+            # labels there would overlap. The box is drawn to scale, so the three axes share
+            # one step, as in DesignOptRs: the finest step of about three ticks per axis.
+            step = min(
+                float(np.diff(tick_locator(3).tick_values(*limits)[:2])[0])
+                for limits in shared
+                if limits[1] > limits[0]
+            )
+            for axis in (axes.xaxis, axes.yaxis, axes.zaxis):
+                axis.set_major_locator(MultipleLocator(step))
         else:
             axes.set_xlim(*shared[0])
             axes.set_ylim(*shared[1])

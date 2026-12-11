@@ -306,7 +306,8 @@ _DENSE_DENSITY = _DENSE_SAMPLES / _SINGLE_PLOT_SIDE**2
 _SAMPLE_BOX_WIDTH = 1.9
 # Over the samples, the box of the shown samples is two lines: the full stroke below every sample
 # class and a centerline of this width, in points, above them. A mark on the outline then keeps
-# its shape, and the outline stays continuous where the marks are dense.
+# its shape, and the outline stays continuous among the marks. A dense scatter (see
+# _dense_scatter) draws the full stroke above the marks instead.
 _BOX_CENTER_WIDTH = 0.6
 _BOX_UNDER_ZORDER = 0.9
 _CURRENT_BOX_WIDTH = 1.6
@@ -3068,7 +3069,7 @@ class XRayController:
                 offset_transform=axes.transAxes,
                 facecolors=handle.get_facecolor()[:1],
                 edgecolors=handle.get_edgecolor()[:1],
-                linewidths=handle.get_linewidths()[:1],
+                linewidths=np.atleast_1d(handle.get_linewidth())[:1],
             )
             mark.set_transform(IdentityTransform())
             axes.add_collection(mark)
@@ -5132,11 +5133,13 @@ class XRayController:
             "linewidth": _SAMPLE_BOX_WIDTH,
             **dict(self.domain.plot_options_box),
         }
-        if shares:
+        if shares or self._dense_scatter((x, y)):
+            # Share cells have no marks to keep. In a dense scatter the marks overlap, the key
+            # counts the classes inside the box, and the whole outline above them shows the box.
             cast(Any, axes).plot(*outline, **box_style)
         else:
             # The full stroke lies below the samples, so a mark on the outline keeps its shape.
-            # A thin centerline above the samples keeps the outline continuous in dense regions.
+            # A thin centerline above the samples keeps the outline continuous among the marks.
             cast(Any, axes).plot(*outline, **{"zorder": _BOX_UNDER_ZORDER, **box_style})
             cast(Any, axes).plot(*outline, **{**box_style, "linewidth": _BOX_CENTER_WIDTH})
         inside, accepted, physical = _box_counts(projection)
