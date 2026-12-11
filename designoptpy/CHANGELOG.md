@@ -54,12 +54,14 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   "consolidation: 20 iterations at 14 distinct points", because the markers of a shared point
   draw as one.
 - The SSO item views (component measures, interval widths) draw an earlier item larger, around
-  a later item at about the same value, in place of its normal marker, for open and filled
-  markers. A run of close neighbors keeps the enlarged form while the enlarged marker still
-  contains the later one (0.3 marker sizes). A filled marker within 0.3 sizes of the open
-  marker of its own item is not enlarged, so each point has one form. No marker is enlarged when
-  it would be wider than 0.8 of the iteration pitch. A note explains the enlarged marker
-  ("enlarged marker: two components at about the same value").
+  a later item whose center lies within 0.2 marker sizes (open markers) or 0.3 sizes (filled
+  markers), in place of its normal marker. The enlarged marker contains the later marker with a
+  clear gap of 1 point. Where it would touch a marker of the previous or next iteration, the
+  earlier marker is drawn on top of the later one at its normal size instead. Where the open
+  marker of the item already rings its filled marker, the markers stay as they are. Both forms
+  take the marker settings of the line, so the caller `line_options` (such as `marker` and
+  `alpha`) apply. A note explains the enlarged marker ("enlarged marker: two components at
+  about the same value").
 - The SSO purity view draws the consolidation squares in two passes, white underlays first, so
   overlapping squares merge into one shape. The marker of each callout point lies on top with a
   white edge, so the ring shows which of two overlapping markers it names.
@@ -246,7 +248,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   component run is the product of the returned region measures. With requirement spaces, a box
   run notes that the iteration V is weighted by the sampled useful fraction. The band between
   the two lines reads "decrease in V by trimming", not "trimmed away": it is not the removed
-  volume. A value that both share reads "returned V = ... (= last iteration)". IntervalBounds
+  volume. Only equal values read "returned V = ... (= last iteration)": unequal values that
+  round alike are written with the digits that tell them apart, and a run without a returned
+  measure states only the last value, with the note "returned V: not recorded". IntervalBounds
   writes "last iteration [a, b]" instead of "final [a, b]".
 - The size-purity path (NormalizedMeasureSample) places the "last" callout first, so the
   "first" leader no longer crosses it, keeps a ring near zero inside the axes, and draws smaller

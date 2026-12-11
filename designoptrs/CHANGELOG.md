@@ -60,12 +60,15 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   "consolidation: 20 iterations at 14 distinct points", because the markers of a shared point
   draw as one.
 - The SSO item views (component measures, interval widths) draw an earlier item larger, around
-  a later item at about the same value, in place of its normal marker, for open and filled
-  markers. A run of close neighbors keeps the enlarged form while the enlarged marker still
-  contains the later one (0.3 marker sizes). A filled marker within 0.3 sizes of the open
-  marker of its own item is not enlarged, so each point has one form. No marker is enlarged when
-  it would be wider than 0.8 of the iteration pitch. A note explains the enlarged marker
-  ("enlarged marker: two components at about the same value").
+  a later item whose center lies within 0.2 marker sizes (open markers) or 0.3 sizes (filled
+  markers), in place of its normal marker. The enlarged marker contains the later marker with a
+  clear gap of 1 pixel. Where it would touch a marker of the previous or next iteration, the
+  earlier marker is drawn on top of the later one at its normal size instead. Where the open
+  marker of the item already rings its filled marker, the markers stay as they are. The markers
+  after trimming lie above all markers before trimming, as in DesignOptPy. A note explains the
+  enlarged marker ("enlarged marker: two components at about the same value").
+- The SSO purity view (`NormalizedMeasureSample`) joins two consolidation squares less than one
+  square width apart with a white band, so no piece of the path shows in the narrow gap.
 - The SSO purity view draws the consolidation squares in two passes, white underlays first, so
   overlapping squares merge into one shape. The marker of each callout point lies on top with a
   white edge, so the ring shows which of two overlapping markers it names.
@@ -349,8 +352,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   iteration is weighted by the sampled useful fraction, so trimming can raise it. A note states
   what the returned V is when it differs: the unweighted box measure, or the product of the
   returned region measures of a component run. The band between the two lines reads "decrease
-  in V by trimming", not "trimmed away". Equal values read "returned V = ... (= last
-  iteration)", not "final", as in DesignOptPy.
+  in V by trimming", not "trimmed away". Only equal values read "returned V = ... (= last
+  iteration)", not "final", as in DesignOptPy: unequal values that round alike are written with
+  the digits that tell them apart. A run without a returned measure has the note "returned V:
+  not recorded".
 - `IntervalBounds` writes "last iteration [a, b]", not "final [a, b]", in the text color. Its
   panels are about twice as high, and every marker is solid in its line color, as in
   DesignOptPy.
