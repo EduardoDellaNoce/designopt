@@ -4259,7 +4259,7 @@ def _add_direction_arrows(
         )
 
 
-def _hidden_marker_runs(gap: FloatArray, size: float) -> BoolArray:
+def _hidden_marker_runs(gap: FloatArray, size: float, limit: float) -> BoolArray:
     """Return where a later marker hides an earlier one, over whole runs of close points.
 
     Parameters
@@ -4269,12 +4269,16 @@ def _hidden_marker_runs(gap: FloatArray, size: float) -> BoolArray:
         iteration; NaN where a value is not finite.
     size : float
         Positive size (diameter) of the later marker, in points.
+    limit : float
+        Largest center distance of a hidden marker, in sizes, in ``(0, 0.5)``: 0.2 for open
+        markers, whose larger ring shows its arcs early, and 0.35 for filled markers, whose
+        visible cap does not read as their shape.
 
     Returns
     -------
     BoolArray
-        True where the earlier marker is hidden: its center lies within 0.2 sizes of the later
-        center, or within 0.5 sizes in a run of such points that holds a hidden one.
+        True where the earlier marker is hidden: its center lies within ``limit`` sizes of the
+        later center, or within 0.5 sizes in a run of such points that holds a hidden one.
 
     Notes
     -----
@@ -4283,7 +4287,7 @@ def _hidden_marker_runs(gap: FloatArray, size: float) -> BoolArray:
     data.
     """
     close = np.isfinite(gap) & (gap < 0.5 * size)
-    hidden = close & (gap < 0.2 * size)
+    hidden = close & (gap < limit * size)
     start = 0
     while start < close.size:
         if not close[start]:
@@ -5688,9 +5692,9 @@ def _metric_views(
                 # later one (nested markers), in place of its normal marker, so both items stay
                 # visible. Both centers stay at the recorded value.
                 points_per_unit: float = 72.0 * _PLOT_HEIGHT / top
-                for columns, markers, zorder in (
-                    (before_columns, open_markers, 1.95),
-                    (after_columns, filled_markers, 2.45),
+                for columns, markers, zorder, limit in (
+                    (before_columns, open_markers, 1.95, 0.2),
+                    (after_columns, filled_markers, 2.45, 0.35),
                 ):
                     if columns is None:
                         continue
@@ -5701,7 +5705,7 @@ def _metric_views(
                         for later, (later_group, _, later_size, *_) in markers.items():
                             if later > earlier and later_group == group_index:
                                 distance = np.abs(columns[:, later] - values) * points_per_unit
-                                nested |= _hidden_marker_runs(distance, later_size)
+                                nested |= _hidden_marker_runs(distance, later_size, limit)
                                 later_sizes.append(later_size)
                         if not np.any(nested):
                             continue

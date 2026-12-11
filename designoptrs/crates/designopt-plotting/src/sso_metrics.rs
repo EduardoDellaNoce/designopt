@@ -1482,6 +1482,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                         shape,
                         run.marker_radius(MARKER * 1.4),
                         open(color),
+                        0.2,
                     );
                 }
                 count_into(&mut figure, values);
@@ -1530,6 +1531,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                         shape,
                         run.marker_radius(MARKER),
                         filled(color),
+                        0.35,
                     );
                 }
                 count_into(&mut figure, values);
@@ -1658,7 +1660,12 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
 /// marker is then drawn larger, around the later one (nested markers), in place of its normal
 /// marker, so both items stay visible. Both centers stay at the recorded value. `later` holds the
 /// values of the later items of the panel in the same state, `pixels_per_unit` converts a value
-/// gap to pixels, and `radius` is the marker radius of every item in this state.
+/// gap to pixels, `radius` is the marker radius of every item in this state, and `limit` is the
+/// limit of [`hidden_marker_runs`].
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The panel, the points, the later values, the scale, the marker, and its limit are distinct inputs of one marker rule."
+)]
 fn push_nested_glyphs(
     panel: &mut Panel,
     points: Vec<[f64; 2]>,
@@ -1667,6 +1674,7 @@ fn push_nested_glyphs(
     shape: MarkerShape,
     radius: f64,
     paint: GlyphPaint,
+    limit: f64,
 ) -> bool {
     let mut nested = vec![false; points.len()];
     for other in later {
@@ -1677,7 +1685,7 @@ fn push_nested_glyphs(
             .collect();
         for (flag, hidden) in nested
             .iter_mut()
-            .zip(hidden_marker_runs(&gap, 2.0 * radius))
+            .zip(hidden_marker_runs(&gap, 2.0 * radius, limit))
         {
             *flag |= hidden;
         }
@@ -1710,18 +1718,20 @@ fn push_nested_glyphs(
 ///
 /// `gap` holds the distance between the centers of the earlier and the later marker per
 /// iteration (NaN where a value is not finite), and `size` the diameter of the later marker, in
-/// the same unit. A marker is hidden when its center lies within 0.2 sizes of the later center,
-/// or within 0.5 sizes in a run of such points that holds a hidden one. The two limits form a
+/// the same unit. A marker is hidden when its center lies within `limit` sizes of the later
+/// center, or within 0.5 sizes in a run of such points that holds a hidden one. `limit` lies in
+/// (0, 0.5): 0.2 for open markers, whose larger ring shows its arcs early, and 0.35 for filled
+/// markers, whose visible cap does not read as their shape. The two limits form a
 /// hysteresis: with one limit, nearly equal neighbors would switch between the normal and the
 /// enlarged marker, and the switch would look like a change in the data.
-fn hidden_marker_runs(gap: &[f64], size: f64) -> Vec<bool> {
+fn hidden_marker_runs(gap: &[f64], size: f64, limit: f64) -> Vec<bool> {
     let close: Vec<bool> = gap
         .iter()
         .map(|g| g.is_finite() && *g < 0.5 * size)
         .collect();
     let mut hidden: Vec<bool> = gap
         .iter()
-        .map(|g| g.is_finite() && *g < 0.2 * size)
+        .map(|g| g.is_finite() && *g < limit * size)
         .collect();
     let mut start = 0;
     while start < close.len() {
