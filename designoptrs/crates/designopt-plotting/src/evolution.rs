@@ -307,6 +307,18 @@ pub struct EvolutionLegend {
     pub notes: Vec<String>,
 }
 
+impl EvolutionLegend {
+    /// Check every text of the legend: the title, the region and class labels, and the notes.
+    fn validate(&self) -> Result<()> {
+        [&self.title]
+            .into_iter()
+            .chain(&self.region_labels)
+            .chain(self.class_labels.iter().map(|(_, label)| label))
+            .chain(&self.notes)
+            .try_for_each(|text| crate::diagnostic::label_check(text))
+    }
+}
+
 /// Validate a panel for `coordinates` displayed coordinates.
 fn validate_panel(panel: &EvolutionPanel) -> Result<usize> {
     let k = panel.axis_labels.len();
@@ -547,6 +559,8 @@ fn class_color(panels: &[EvolutionPanel], class: EvolutionSampleClass) -> [u8; 3
 ///   class and color per sample; a point size that is not finite and positive; a style opacity
 ///   outside `[0, 1]` or an edge width that is not positive; a label over 4096 bytes or with a
 ///   character that XML 1.0 forbids;
+/// - a legend title, region label, class label, or note over 4096 bytes or with a character that
+///   XML 1.0 forbids;
 /// - more sample rows than `figure.max_points` or invalid `figure`;
 /// - text sizes whose margins leave no data area inside the figure width or make the figure
 ///   taller than 4294967295 pixels ("figure is too small for its text sizes").
@@ -601,10 +615,7 @@ impl EvolutionPanel {
                 "an evolution grid needs one to 64 panels and a column count in 1..=panels",
             ));
         }
-        crate::diagnostic::label_check(&legend.title)?;
-        for note in &legend.notes {
-            crate::diagnostic::label_check(note)?;
-        }
+        legend.validate()?;
         let mut k = 0;
         for panel in panels {
             let count = validate_panel(panel)?;
@@ -726,7 +737,7 @@ fn validate_svg_inputs(
             "use component_evolution_scene for three coordinates",
         ));
     }
-    crate::diagnostic::label_check(&legend.title)?;
+    legend.validate()?;
     if panel.sample_points.nrows() > figure.max_points {
         return Err(invalid("evolution samples exceed max_points"));
     }
@@ -1271,7 +1282,8 @@ fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64)
 /// # Errors
 ///
 /// [`crate::DesignOptError::InvalidInput`] for one or two coordinates (use
-/// [`component_evolution_svg`]) and for the panel validation of [`component_evolution_svg`].
+/// [`component_evolution_svg`]) and for the panel and legend validation of
+/// [`component_evolution_svg`].
 pub fn component_evolution_scene(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
@@ -1282,7 +1294,7 @@ pub fn component_evolution_scene(
             "use component_evolution_svg for one or two coordinates",
         ));
     }
-    crate::diagnostic::label_check(&legend.title)?;
+    legend.validate()?;
     // The box axes span the design-space ranges, so every iteration keeps one frame. The panel
     // title is the title of the scene.
     let mut scene = Scene3d {

@@ -25,14 +25,20 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   box, one row per projection, in the tile after the last projection, and its note says so. A
   projection is dense above 1,500 marks on the plot of a single image (about 270 marks per
   square inch), so the smaller plots of a combined export are dense with fewer marks.
+- A combined Box X-Ray export with the share table draws the full solution-box stroke above the
+  marks of every projection, as a dense single-projection image does.
 - The key of a dense X-Ray single-projection image starts the "Inside the solution box" block at
   the key column, half a line below the entries above it.
 - The candidate-region trim, grow, and trim-again figure names the region of its triangles "the
   candidate region", not "the drawn region".
 - The movable-node truss comparison draws the node movements in dark gray with a white casing,
   so a movement line no longer reads as a slender optimized bar. A line stops at the node markers
-  at its ends, so no marker is cut. A label such as "3 nodes coincide" above the drawing, with a
-  thin leader, marks optimized nodes that lie at one point.
+  at its ends, so no marker is cut. A label such as "3 node markers overlap" above the drawing,
+  with a dotted leader, marks optimized nodes whose markers cover each other.
+- A pinned support triangle is light gray (`PHASE_COLOR`) with a dark gray outline, so it stays
+  apart from a dark gray deformed truss. A roller support stays white inside.
+- `plot_truss_supports_and_loads` accepts one support-marker area per node in
+  `support_options["s"]` and centers those triangles on their nodes. It raised `TypeError`.
 - A deformed truss is dark gray (`NEUTRAL_COLOR`) by default in `plot_truss_deformation`, because
   blue means compression in the signed response panels. A truss without displacements stays blue.
 - The legend of the truss cases is centered in the fourth cell of the figure. The planar cases
@@ -269,9 +275,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - X-Ray projection titles state their scope: "Inside the solution box: 65 of 264 good (25 %)"
   (was "Solution box: ..."), and the note of a single-projection export says that the legend
   counts all shown samples. The note calls the key the legend, as the figure does. The band outside the design space has the gray outline of its key.
-- A dense X-Ray single-projection export (more than 1,500 marks) lists the share of each class
-  inside the box in its key, as DesignOptRs does, and its note says so. The note pointed to the
-  Class shares display of the window.
+- A dense X-Ray single-projection export (more than 1,500 marks) lists the samples inside the
+  box and the share of each class among them in its key, as DesignOptRs does, and its note says
+  so. A physically infeasible sample that also violates a requirement counts once in the sample
+  count and in each of its two classes, so the shares can add up to more than 100 %. The note
+  pointed to the Class shares display of the window.
 - The candidate-region stage figures write their notes below the panels in the note style
   (were the legend title). The growth note states the design-space bounds ("grown by 0.12: 1 %
   of the design-space width, from -6 to 6"), and the trim-grow-trim figure explains why a not
