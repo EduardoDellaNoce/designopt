@@ -18,6 +18,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   objective legend.
 - The stack note of the scalarized-objectives view takes the note color and size. The normalized
   panel note reads "each objective scaled to [0, 1] over its recorded range".
+- Cross-validation figures with metrics define RMSE once, in a note line under the panels.
+- The classifier key of the predicted accepted region has a thin gray edge, so it stays visible
+  in a gray print.
 - A combined Box X-Ray export with a dense projection adds a table of the class shares inside the
   box, one row per projection, in the tile after the last projection, and its note says so. A
   projection is dense above 1,500 marks on the plot of a single image (about 270 marks per
@@ -37,8 +40,16 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   draw as one.
 - The SSO item views (component measures, interval widths) draw an earlier item larger, around
   a later item at about the same value, in place of its normal marker, for open and filled
-  markers. A run of close neighbors keeps the enlarged form, and a note explains it
-  ("enlarged marker: two components at about one value").
+  markers. A run of close neighbors keeps the enlarged form while the enlarged marker still
+  contains the later one (0.3 marker sizes). A filled marker within 0.3 sizes of the open
+  marker of its own item is not enlarged, so each point has one form. No marker is enlarged when
+  it would be wider than 0.8 of the iteration pitch. A note explains the enlarged marker
+  ("enlarged marker: two components at about the same value").
+- The SSO purity view draws the consolidation squares in two passes, white underlays first, so
+  overlapping squares merge into one shape. The marker of each callout point lies on top with a
+  white edge, so the ring shows which of two overlapping markers it names.
+- The batch cost view writes "(non-dominated)" after the name of a ringed run when its ring
+  encloses the marker center of a dominated run.
 - The SSO purity view draws each callout on an opaque white box, so a gridline does not show
   between its glyphs.
 - The batch sensitivity view names the reference run in a count under its marker
@@ -52,8 +63,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Design-variable histories draw a larger open marker of an earlier variable where a later
   variable has the same value, so a shared start value keeps both markers visible. The legend
   names it "same value as the marker inside".
-- Objective histories of the result views widen their value range after the layout, so no marker,
-  such as the feasibility ring of the final design, touches an axis.
+- History panels of the result views widen their value range after the layout, so no marker,
+  such as a feasibility ring or the open marker around an equal marker, touches an axis.
 - Logarithmic axes of the point histories, the SSO measure views, and the batch views label
   decades at exponents that are multiples of 1, 2, or 5 times a power of ten (`DecadeLocator`),
   such as 10^0, 10^-5, 10^-10.

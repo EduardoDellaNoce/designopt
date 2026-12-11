@@ -195,6 +195,28 @@ fn tied_runs_are_both_non_dominated() {
     assert!(svg.contains(">other runs (5)</text>"));
 }
 
+#[test]
+fn cost_view_names_the_ringed_run_when_its_ring_encloses_a_dominated_run() {
+    // Run b lies just below run a at the same cost, inside the ring of a; run c is far away.
+    let ids = ["a", "b", "c"];
+    let runs = [
+        one_iteration(10, 1.0, 2.0),
+        one_iteration(10, 1.0, 1.995),
+        one_iteration(20, 1.0, 1.0),
+    ];
+    let views = batch_comparison_svgs(
+        &batch(&ids, &runs),
+        None,
+        &BatchMeasureScale::default(),
+        &BatchViewOptions::default(),
+    )
+    .unwrap();
+    let svg = parsed(&views[1].plot.svg);
+    assert!(svg.contains(">a (non-dominated)</text>"));
+    assert!(!svg.contains(">b (non-dominated)</text>"));
+    assert!(!svg.contains(">c (non-dominated)</text>"));
+}
+
 /// Return a sensitivity point of a run with the given option value and last values.
 fn point(value: f64, measure: f64, evaluations: f64, purity: f64) -> SensitivityPoint {
     SensitivityPoint {

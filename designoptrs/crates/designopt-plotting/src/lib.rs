@@ -435,6 +435,11 @@ pub struct AxesOptions {
     /// input error. `Some(true)` needs linear axes: one data unit has no fixed length on a
     /// logarithmic axis.
     pub equal_aspect: Option<bool>,
+    /// Number of legend columns, at least 1, filled row by row. `Some(1)` gives each entry its
+    /// own row. [`diagnostic_svg`] honors it; the other views choose the legend layout of their
+    /// content. A grid wider than the figure falls back to the automatic layout. Default: `None`
+    /// (the most columns that fit the figure width).
+    pub legend_columns: Option<usize>,
 }
 
 impl Default for AxesOptions {
@@ -448,6 +453,7 @@ impl Default for AxesOptions {
             x_scale: AxisScale::Linear,
             y_scale: AxisScale::Linear,
             equal_aspect: None,
+            legend_columns: None,
         }
     }
 }
@@ -462,7 +468,8 @@ impl AxesOptions {
     /// - a label over 4096 bytes or with a character that XML 1.0 forbids;
     /// - a symmetric logarithmic threshold that is not finite and positive;
     /// - a logarithmic axis with explicit limits whose lower limit is zero or negative;
-    /// - `equal_aspect == Some(true)` with a scale that is not linear.
+    /// - `equal_aspect == Some(true)` with a scale that is not linear;
+    /// - `legend_columns == Some(0)`.
     pub fn validate(&self) -> Result<()> {
         for (low, high) in [self.x_limits, self.y_limits].into_iter().flatten() {
             if !low.is_finite() || !high.is_finite() || low >= high {
@@ -494,6 +501,9 @@ impl AxesOptions {
             return Err(invalid(
                 "equal_aspect needs linear axes: set equal_aspect to false or both scales to linear",
             ));
+        }
+        if self.legend_columns == Some(0) {
+            return Err(invalid("legend_columns must be at least 1"));
         }
         Ok(())
     }

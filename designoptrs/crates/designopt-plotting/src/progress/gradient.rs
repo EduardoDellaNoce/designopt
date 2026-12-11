@@ -256,6 +256,11 @@ pub(crate) fn frame_geometry(
 /// Smallest width of a drawn local-view window, as a fraction of the larger whole-space span.
 const WINDOW_MIN_DRAWN: f64 = 0.02;
 
+/// Radius of the open start circle and its stroke width, in pixels.
+const START_RING: (f64, f64) = (5.0, 1.4);
+/// Radius-equivalent of the open final diamond and its stroke width, in pixels.
+const FINAL_DIAMOND: (f64, f64) = (6.0, 1.4);
+
 /// Draw the gradient and search-direction progress of a two- or three-variable gradient run.
 ///
 /// A gradient points to the local increase of the objective; the method builds a search direction
@@ -567,6 +572,8 @@ fn local_panel(
             edge: NEUTRAL_COLOR,
             shape: OpenShape::Circle,
             dash: None,
+            radius: START_RING.0,
+            width: START_RING.1,
         },
     )];
     if options.arrow_scale.is_some() {
@@ -609,6 +616,8 @@ fn local_panel(
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
                 dash: None,
+                radius: FINAL_DIAMOND.0,
+                width: FINAL_DIAMOND.1,
             },
         ),
     ]);
@@ -691,9 +700,9 @@ fn local_panel(
         OpenShape::Circle,
         start.0,
         start.1,
-        5.0,
+        START_RING.0,
         NEUTRAL_COLOR,
-        1.4,
+        START_RING.1,
     );
     group(&mut canvas.svg, "step-start", &marks);
     let mut marks = String::new();
@@ -714,9 +723,9 @@ fn local_panel(
             OpenShape::Diamond,
             end.0,
             end.1,
-            6.0,
+            FINAL_DIAMOND.0,
             NEUTRAL_COLOR,
-            1.4,
+            FINAL_DIAMOND.1,
         );
         group(&mut canvas.svg, "final-design", &marks);
     }
@@ -865,6 +874,8 @@ fn whole_panel(
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Circle,
                 dash: None,
+                radius: START_RING.0,
+                width: START_RING.1,
             },
         ),
         entry(
@@ -881,6 +892,8 @@ fn whole_panel(
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
                 dash: None,
+                radius: FINAL_DIAMOND.0,
+                width: FINAL_DIAMOND.1,
             },
         ),
     ];
@@ -963,9 +976,9 @@ fn whole_panel(
         OpenShape::Circle,
         points[0].0,
         points[0].1,
-        5.0,
+        START_RING.0,
         NEUTRAL_COLOR,
-        1.4,
+        START_RING.1,
     );
     group(&mut canvas.svg, "start", &marks);
     // The step end of the local panel, so the current step can be found on the path.
@@ -990,9 +1003,9 @@ fn whole_panel(
             OpenShape::Diamond,
             px,
             py,
-            6.0,
+            FINAL_DIAMOND.0,
             NEUTRAL_COLOR,
-            1.4,
+            FINAL_DIAMOND.1,
         );
         group(&mut canvas.svg, "final-design", &marks);
     }
@@ -1146,6 +1159,8 @@ fn start_entry(text: &str) -> crate::frame::LegendEntry {
             edge: NEUTRAL_COLOR,
             shape: OpenShape::Circle,
             dash: None,
+            radius: START_RING.0,
+            width: START_RING.1,
         },
     )
 }
@@ -1163,6 +1178,8 @@ fn final_entry(animated: bool, shown: bool) -> crate::frame::LegendEntry {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
                 dash: None,
+                radius: FINAL_DIAMOND.0,
+                width: FINAL_DIAMOND.1,
             },
         );
     }
@@ -1172,6 +1189,8 @@ fn final_entry(animated: bool, shown: bool) -> crate::frame::LegendEntry {
             edge: [196, 196, 196],
             shape: OpenShape::Diamond,
             dash: None,
+            radius: FINAL_DIAMOND.0,
+            width: FINAL_DIAMOND.1,
         },
     }
 }

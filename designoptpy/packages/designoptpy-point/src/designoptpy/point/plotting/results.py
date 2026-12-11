@@ -423,7 +423,8 @@ def plot_results(
                 width_factor=1.6,
             )
     _finish_owned_figure(figure)
-    _keep_markers_inside(axes[1])
+    for axis in axes[:2]:
+        _keep_markers_inside(axis)
     _center_legends(axes)
     return PlotResult(figure=figure, axes=axes)
 
@@ -1202,8 +1203,9 @@ def plot_point_optimization_results(
             ],
         )
     _finish_owned_figure(figure)
+    # Every history panel keeps its markers, nested rings, and feasibility rings off the axes.
     for axis, (panel, _) in zip(axes_list, panels, strict=True):
-        if panel == "objective_history":
+        if panel not in {"pairwise", "contour", "surface"}:
             _keep_markers_inside(axis)
     _center_legends([axis for axis in axes_list if axis not in row_legend_axes])
     return _finalize_plot(

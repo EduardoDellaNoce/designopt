@@ -1439,10 +1439,12 @@ pub fn classifier_training_svg(
             ),
             (
                 "predicted accepted (score above 0)",
+                // The pale tint has a thin grey edge, so its key stays visible in a grey print;
+                // the hatch marks the rejected key.
                 Handle::Patch {
                     fill: rgb(accepted_tint()),
                     opacity: 1.0,
-                    stroke: None,
+                    stroke: Some(PHASE_EDGE_COLOR),
                 },
             ),
             (
@@ -1861,7 +1863,8 @@ fn held_out_marker(count: usize, text: FigureText) -> (f64, f64) {
 /// `None` fold record reads `unavailable`. Without `show_metrics`, a `PerFold` panel title is
 /// `fold <k + 1>`, and a `Pooled` panel has none. With `PerFold` and `show_metrics`, a note line
 /// under the panels gives the pooled metrics of each measure:
-/// `all folds pooled: <name>: R² = ..., RMSE = ...; ...`. The count note below the panels appears only when a marker was omitted. The axes read
+/// `all folds pooled: <name>: R² = ..., RMSE = ...; ...`. With `show_metrics`, the note line
+/// `RMSE: root-mean-square error` follows. The count note below the panels appears only when a marker was omitted. The axes read
 /// `predicted <name>` and
 /// `observed <name>`. The legend reads `held-out prediction (<n> samples, <K> folds)` and, with
 /// the identity line, `predicted = observed`.
@@ -2355,6 +2358,10 @@ pub fn cross_validation_svg(
                 .collect::<Vec<_>>()
                 .join("; ")
         )));
+    }
+    if options.show_metrics {
+        // The panel titles use the abbreviation; it is defined once, under the panels.
+        footer.push("RMSE: root-mean-square error".into());
     }
     if residuals {
         footer.push("error = held-out prediction − observation".into());

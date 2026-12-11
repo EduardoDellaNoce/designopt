@@ -579,6 +579,7 @@ pub fn bayesian_frame_svg(
         x_scale: AxisScale::Linear,
         y_scale: AxisScale::Linear,
         equal_aspect: Some(false),
+        legend_columns: None,
     };
     let upper_decor = Decor {
         legend,
@@ -705,6 +706,7 @@ pub fn bayesian_frame_svg(
         x_scale: AxisScale::Linear,
         y_scale: AxisScale::Linear,
         equal_aspect: Some(false),
+        legend_columns: None,
     };
     let lower_decor = Decor {
         y_tick_labels: curve.is_some(),
@@ -1354,6 +1356,7 @@ pub fn bayesian_history_svg(
                         color: item_color(0),
                         shape: Shape::Circle,
                         width: 1.5,
+                        radius: None,
                     },
                 });
             }
@@ -1371,6 +1374,7 @@ pub fn bayesian_history_svg(
         x_scale: AxisScale::Linear,
         y_scale,
         equal_aspect: Some(false),
+        legend_columns: None,
     };
 
     // Best-objective panel: title and legend above, no horizontal tick labels (shared axis).

@@ -482,6 +482,11 @@ const EQUALITY_DASHES: [&str; 3] = ["4.8 2.4", "9.6 3.2", "2.4 2.4 2.4 5.6"];
 /// Largest number of boundaries of one kind that get one legend entry each.
 const MAX_BOUNDARY_ENTRIES: usize = 4;
 
+/// Radius of the open start circle and its stroke width, in pixels.
+const START_RING: (f64, f64) = (5.5, 1.5);
+/// Radius-equivalent of the open final diamond and its stroke width, in pixels.
+const FINAL_DIAMOND: (f64, f64) = (6.5, 1.6);
+
 /// Return the color of a constraint boundary: dark grey for inequalities, purple for equalities.
 fn boundary_color(inequality: bool) -> [u8; 3] {
     if inequality {
@@ -962,6 +967,8 @@ fn design_panel(
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Circle,
                 dash: None,
+                radius: START_RING.0,
+                width: START_RING.1,
             },
         ));
         legend.extend(feasibility_entries(
@@ -978,6 +985,8 @@ fn design_panel(
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
                 dash: None,
+                radius: FINAL_DIAMOND.0,
+                width: FINAL_DIAMOND.1,
             },
         ));
         if !region.is_empty() {
@@ -1134,9 +1143,9 @@ fn design_panel(
         OpenShape::Circle,
         points[0].0,
         points[0].1,
-        5.5,
+        START_RING.0,
         NEUTRAL_COLOR,
-        1.5,
+        START_RING.1,
     );
     group(&mut canvas.svg, "start", &marks);
     // The start ring holds a smaller marker of the start (below), so a full-size marker does not
@@ -1167,9 +1176,9 @@ fn design_panel(
             OpenShape::Diamond,
             points[k].0,
             points[k].1,
-            6.5,
+            FINAL_DIAMOND.0,
             NEUTRAL_COLOR,
-            1.6,
+            FINAL_DIAMOND.1,
         );
         group(&mut canvas.svg, "final-design", &marks);
     }
@@ -1610,6 +1619,8 @@ fn history_objective_panel(
                 edge: start_edge,
                 shape: start_shape,
                 dash: None,
+                radius: START_RING.0,
+                width: START_RING.1,
             },
         });
     }
@@ -1655,7 +1666,15 @@ fn history_objective_panel(
         // The start marker lies outside the clipped data group, so a mark at the edge stays whole.
         canvas.svg.push_str("</g>");
         let mut marks = String::new();
-        open_shape_svg(&mut marks, start_shape, sx, sy, 5.5, start_edge, 1.5);
+        open_shape_svg(
+            &mut marks,
+            start_shape,
+            sx,
+            sy,
+            START_RING.0,
+            start_edge,
+            START_RING.1,
+        );
         group(&mut canvas.svg, "start", &marks);
         canvas.svg.push_str("<g>");
     } else {

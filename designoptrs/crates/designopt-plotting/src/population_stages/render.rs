@@ -1885,6 +1885,7 @@ fn draw_panel(
         x_scale: AxisScale::Linear,
         y_scale: AxisScale::Linear,
         equal_aspect: Some(panel.equal_aspect),
+        legend_columns: None,
     };
     let decor = Decor {
         equal_aspect: panel.equal_aspect,

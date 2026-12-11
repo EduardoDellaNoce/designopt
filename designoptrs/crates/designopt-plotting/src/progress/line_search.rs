@@ -676,8 +676,17 @@ pub fn line_search_progress_svg(
     Ok(canvas.finish(plotted, skipped))
 }
 
-/// Return the legend symbol of a selection kind: an open green circle, dashed as on the plot when
-/// the criterion is unmet, or a red cross.
+/// Radius in pixels of the ring around the selected trial.
+const SELECTED_RING: f64 = 8.2;
+/// Stroke width in pixels of the ring of an accepted step.
+const ACCEPTED_WIDTH: f64 = 2.0;
+/// Stroke width in pixels of the dashed ring of a step whose criterion is unmet.
+const UNMET_WIDTH: f64 = 1.6;
+/// Dash array of the ring of a step whose criterion is unmet.
+const UNMET_DASH: &str = "4 2.5";
+
+/// Return the legend symbol of a selection kind: the plotted green ring with its center dot,
+/// dashed as on the plot when the criterion is unmet, or a red cross.
 fn selection_handle(selection: LineSearchSelection) -> Handle {
     // The key of a ring is the plotted ring and its center dot, scaled to the key limit.
     let ring = |dashed: bool| {
@@ -685,7 +694,7 @@ fn selection_handle(selection: LineSearchSelection) -> Handle {
         selection_ring(&mut markup, 0.0, 0.0, dashed);
         Handle::Mark {
             markup,
-            half_height: SELECTION_RING_RADIUS + 1.0,
+            half_height: SELECTED_RING + 1.0,
         }
     };
     match selection {
@@ -698,21 +707,18 @@ fn selection_handle(selection: LineSearchSelection) -> Handle {
     }
 }
 
-/// Radius in pixels of the selection ring of a line-search view.
-const SELECTION_RING_RADIUS: f64 = 8.2;
-
 /// Draw the green selection ring at `(px, py)` (dashed when the criterion was unmet) and a small
 /// green dot at its center. The ring is wide enough to surround the neighboring trial markers;
 /// the dot marks the selected step itself among them.
 fn selection_ring(svg: &mut String, px: f64, py: f64, dashed: bool) {
     let (width, dash) = if dashed {
-        (1.6, " stroke-dasharray=\"4 2.5\"")
+        (UNMET_WIDTH, format!(" stroke-dasharray=\"{UNMET_DASH}\""))
     } else {
-        (2.0, "")
+        (ACCEPTED_WIDTH, String::new())
     };
     write!(
         svg,
-        "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{SELECTION_RING_RADIUS}\" fill=\"none\" stroke=\"{0}\" stroke-width=\"{width}\"{dash}/><circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"2.2\" fill=\"{0}\" stroke=\"{1}\" stroke-width=\"0.8\"/>",
+        "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{SELECTED_RING}\" fill=\"none\" stroke=\"{0}\" stroke-width=\"{width}\"{dash}/><circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"2.2\" fill=\"{0}\" stroke=\"{1}\" stroke-width=\"0.8\"/>",
         hex(GOOD_COLOR),
         hex(crate::style::BACKGROUND_COLOR),
     )

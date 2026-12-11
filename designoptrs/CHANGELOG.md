@@ -26,6 +26,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   ring, and the legend key copies the plotted ring and dot.
 - The design panel of the constrained progress view sits at the top of its cell, and the two
   history panels of two variables share one left edge.
+- New `AxesOptions::legend_columns` sets the legend columns of `diagnostic_svg`; `Some(1)` gives
+  each entry its own row. The component requirement space example uses it, as DesignOptPy does.
+- Cross-validation figures with metrics define RMSE once, in a note line under the panels.
+- The classifier key of the predicted accepted region has a thin gray edge, so it stays visible
+  in a gray print.
 - Projection figures (X-Ray exports and solution-box projections) draw the solution-box key as a
   line in the box stroke, wrap legend texts at 28 characters, and deal each class over
   interleaved drawing layers (at most 16, about 100 marks or more each), as DesignOptPy does, so
@@ -39,8 +44,16 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   draw as one.
 - The SSO item views (component measures, interval widths) draw an earlier item larger, around
   a later item at about the same value, in place of its normal marker, for open and filled
-  markers. A run of close neighbors keeps the enlarged form, and a note explains it
-  ("enlarged marker: two components at about one value").
+  markers. A run of close neighbors keeps the enlarged form while the enlarged marker still
+  contains the later one (0.3 marker sizes). A filled marker within 0.3 sizes of the open
+  marker of its own item is not enlarged, so each point has one form. No marker is enlarged when
+  it would be wider than 0.8 of the iteration pitch. A note explains the enlarged marker
+  ("enlarged marker: two components at about the same value").
+- The SSO purity view draws the consolidation squares in two passes, white underlays first, so
+  overlapping squares merge into one shape. The marker of each callout point lies on top with a
+  white edge, so the ring shows which of two overlapping markers it names.
+- The batch cost view writes "(non-dominated)" after the name of a ringed run when its ring
+  encloses the marker center of a dominated run.
 - The SSO purity view draws each callout on an opaque white box, so a gridline does not show
   between its glyphs.
 - The batch sensitivity view names the reference run in a count under its marker
@@ -49,15 +62,17 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   no more cost and is strictly better in one".
 - An SSO caption note stays on one line only when it fits in 90 % of the figure width; a longer
   note wraps into balanced lines.
-- Objective histories leave room for a feasibility ring at the lowest and highest value, so no
-  ring is cut or touches an axis. Design-variable histories show at least three value ticks.
+- History panels leave room for their largest mark (a marker, the open marker around an equal
+  marker, or a feasibility ring) at the lowest and highest value, so no mark is cut or touches an
+  axis. Design-variable histories show at least three value ticks.
 - Design-variable histories draw a larger open marker of an earlier variable where a later
   variable has the same value, so a shared start value keeps both markers visible. The legend
   names it "same value as the marker inside".
 - Logarithmic axes label decades at exponents that are multiples of 1, 2, or 5 times a power of
   ten, and keep at most one tick more than their bin count, as linear axes do.
 - A marker key is at most one text line high (1.1 legend sizes), also when it copies a larger
-  plotted mark.
+  plotted mark. The keys of open start circles, final diamonds, and selection rings copy the
+  plotted size and stroke width up to this limit.
 - New `SvgPlot::with_description`: sets the accessible name and adds a `<desc>` that states the
   result. The surrogate examples describe their results, and the solution-box projections name
   the box and the fitted model.

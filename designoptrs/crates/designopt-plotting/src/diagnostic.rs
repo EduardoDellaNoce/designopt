@@ -599,6 +599,7 @@ pub(crate) fn diagnostic_layout(
         note: extras.note.clone(),
         reserved_note: (!extras.footer.is_empty()).then(|| extras.footer.clone()),
         axis_scales: extras.axis_scales,
+        legend_columns: axes.legend_columns,
         // A data area narrowed by one screen scale stands under the centered title, legend, and
         // note, as far as the margins allow, not off center between unequal margins.
         center_under_title: extras.equal_aspect,

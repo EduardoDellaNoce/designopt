@@ -984,7 +984,8 @@ def plot_cross_validation_predictions(
         ``panels="per-fold"`` the record of the panel's fold in ``result.fold_metrics``. A
         pooled title starts with the measure name. With ``panels="per-fold"``, a line under
         the panels also gives the pooled metrics of every measure, the reference for the fold
-        spread. A metric that is not finite reads "unavailable".
+        spread. A line under the panels defines RMSE. A metric that is not finite reads
+        "unavailable".
     show_residuals : bool, default=False
         True adds a residual panel below each panel: predicted minus observed, against the
         observed value, on the same horizontal axis. Its vertical range is symmetric about
@@ -1241,6 +1242,9 @@ def plot_cross_validation_predictions(
                         for index in range(count)
                     )
                 )
+            if show_metrics:
+                # The panel titles use the abbreviation; it is defined once, under the panels.
+                footer.append("RMSE: root-mean-square error")
             if show_residuals:
                 # The residual panels share one definition, stated once under the panels.
                 footer.append("error = held-out prediction $-$ observation")
