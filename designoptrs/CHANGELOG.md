@@ -148,6 +148,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The scalarized-objectives view reserves the color-key band in every panel of the key column,
   so the panels of one column share one plotting width and the iteration ticks line up.
 - The objective progress key of a 3D population view takes two aligned columns.
+- An equal-aspect panel too small for a common tick step with room between its labels gives
+  the vertical axis the horizontal step, so both axes keep one step.
+- The line-search trial keys and the scalarized recorded-design key copy the plotted marker
+  size, as the other progress keys do.
 - The X-Ray bundle export draws each projection at the full-width ISO landscape size (640 × 453
   pixels, was 900 × 636), with the panel title at the axes-title size, so its text has the size
   of the DesignOptPy export.

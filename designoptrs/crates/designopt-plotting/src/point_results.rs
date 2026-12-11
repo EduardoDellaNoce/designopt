@@ -2923,6 +2923,8 @@ fn draw_projection_panel(
     let rows = panel.points.len();
     let dense = rows > DENSE_POINTS;
     let markers = panel.key.is_some() && panel.shown.iter().any(|&s| s);
+    // Radius of a recorded design in pixels; its legend key copies it.
+    let radius = if dense { 2.2 } else { 3.5 };
     let (line_color_rgb, line_width, line_label) = panel.line;
     let mut legend = Vec::new();
     if panel.legend {
@@ -2980,6 +2982,7 @@ fn draw_projection_panel(
         integer_x: panel.scalar_history,
         axis_scales: log_y,
         items: "designs",
+        legend_marker: Some((radius, 1.0)),
         // The composed figure writes one count note for all panels.
         count_note: crate::frame::CountNote::InFigure,
         ..Decor::default()
@@ -3030,7 +3033,6 @@ fn draw_projection_panel(
     );
     draw_path_ends(&mut canvas, start, last);
     let mut plotted = 0;
-    let radius = if dense { 2.2 } else { 3.5 };
     if let Some(key) = panel.key.filter(|_| markers) {
         for ((point, &shown), &scalar) in screen.iter().zip(&panel.shown).zip(panel.scalars) {
             if let (Some((px, py)), true) = (*point, shown) {

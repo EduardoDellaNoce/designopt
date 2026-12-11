@@ -13,6 +13,9 @@ use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, NEUTRAL_COLOR, PHASE_COLOR, hex,
 use crate::{Axis, AxisScale, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
 use std::fmt::Write;
 
+/// Radius of a trial marker in pixels.
+const TRIAL_RADIUS: f64 = 4.0;
+
 /// Ratio of the largest to the smallest positive trial step above which the step axis is
 /// symmetric logarithmic: about six halvings or doublings of the step.
 const WIDE_STEP_RATIO: f64 = 50.0;
@@ -521,6 +524,8 @@ pub fn line_search_progress_svg(
         // Five bins on a linear step axis, as in DesignOptPy: the step labels then need at most
         // one decimal.
         x_tick_count: (scale == AxisScale::Linear).then_some(5),
+        // The trial keys copy the plotted trial markers.
+        legend_marker: Some((TRIAL_RADIUS, 1.0)),
         ..Decor::default()
     };
     // The canvas takes its vertical range from `y`; the limits above only mark it as explicit.
@@ -616,7 +621,7 @@ pub fn line_search_progress_svg(
             }
             if let (true, Some(value)) = (trial.step_size.is_finite(), objective(trial)) {
                 let (px, py) = canvas.point(at(trial.step_size), y_at(value));
-                marker_svg(&mut marks, shape, px, py, 4.0, color, 1.0);
+                marker_svg(&mut marks, shape, px, py, TRIAL_RADIUS, color, 1.0);
             }
         }
         group(

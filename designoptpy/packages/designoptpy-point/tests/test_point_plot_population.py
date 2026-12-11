@@ -1017,7 +1017,7 @@ def test_stage_label_moves_off_markers_links_and_other_labels() -> None:
             np.column_stack((np.linspace(0.0, 0.5, 60), np.full(60, 0.3)))
         )
         notes = [
-            axis.annotate(text, xy=(0.5, y), textcoords="offset points")
+            axis.annotate(text, xy=(0.5, y), xytext=(0.0, 0.0), textcoords="offset points")
             for text, y in (("member 1", 0.5), ("member 2", 0.55))
         ]
         obstacles = _Obstacles(marks, np.empty((0, 3)), lines, np.empty((0, 2)))
