@@ -27,7 +27,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   contains the later one (0.3 marker sizes). A filled marker within 0.3 sizes of the open
   marker of its own item is not enlarged, so each point has one form. No marker is enlarged when
   it would be wider than 0.8 of the iteration pitch. A note explains the enlarged marker
-  ("enlarged marker: two components at about one value").
+  ("enlarged marker: two components at about the same value").
 - The SSO purity view draws the consolidation squares in two passes, white underlays first, so
   overlapping squares merge into one shape. The marker of each callout point lies on top with a
   white edge, so the ring shows which of two overlapping markers it names.

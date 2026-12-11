@@ -5871,7 +5871,7 @@ def _metric_views(
                     [],
                     [],
                     linestyle="none",
-                    label=f"enlarged marker: two {items_name} at about one value",
+                    label=f"enlarged marker: two {items_name} at about the same value",
                 )
             )
         if missing is not None:

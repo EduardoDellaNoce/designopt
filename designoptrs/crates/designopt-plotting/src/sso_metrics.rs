@@ -1660,7 +1660,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     let missing: Vec<(&str, &[f64])> = missing.iter().map(|(n, v)| (*n, v.as_slice())).collect();
     if nested_any {
         figure.notes.push(format!(
-            "enlarged marker: two {} at about one value",
+            "enlarged marker: two {} at about the same value",
             match h.kind {
                 SsoRunKind::Box => "variables",
                 SsoRunKind::Component => "components",
