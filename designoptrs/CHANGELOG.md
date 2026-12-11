@@ -26,6 +26,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The objective progress view of three or more variables (the triangle) has one key below the
   title, over all cells, in up to three aligned columns, as in DesignOptPy. The objective history
   no longer shares its cell with the key.
+- The local-view note of the gradient progress view writes a norm or step length in power form
+  as a power ("4.6×10⁻⁵"). Before, it showed the escaped superscript markup as text.
 - The scalarized-objectives view gives every panel one data width; the grid column of the shared
   key is wider by the key. The final-design stack note takes one line when it fits. The
   normalized panel note reads "each objective scaled to [0, 1] over its recorded range".

@@ -408,6 +408,40 @@ fn gradient_progress_omits_and_counts_a_nonfinite_gradient() {
     assert_eq!(root.group_count("search-direction-arrow"), 1);
 }
 
+/// A step length in power form reads as a power in the local-view note, not as escaped markup.
+#[test]
+fn gradient_progress_note_writes_a_small_step_length_as_a_power() {
+    let (start, end) = (array![0.0, 0.0], array![4.6e-5, 0.0]);
+    let (gradient, direction) = (array![-1.0, 0.0], array![1.0, 0.0]);
+    let steps = [GradientStep {
+        iteration: 1,
+        starting_point: start.view(),
+        point: end.view(),
+        gradient: gradient.view(),
+        search_direction: direction.view(),
+    }];
+    let (lower, upper) = (array![-1.0, -1.0], array![1.0, 1.0]);
+    let data = GradientProgressData {
+        initial_point: start.view(),
+        steps: &steps,
+        lower: lower.view(),
+        upper: upper.view(),
+        contour: None,
+    };
+    let plot = gradient_progress_svg(
+        &data,
+        Some(0),
+        &GradientProgressOptions::default(),
+        &FigureOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        !plot.svg.contains("&lt;tspan"),
+        "escaped markup in the note"
+    );
+    assert!(parse(&plot).all_text().contains("4.6×10"));
+}
+
 /// Every line search case of the reference vector gives the recorded selection and phases.
 #[test]
 fn line_search_selection_matches_reference_vectors() {

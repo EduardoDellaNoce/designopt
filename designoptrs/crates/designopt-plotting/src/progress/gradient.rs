@@ -10,9 +10,7 @@ use super::{
     panel_options, push_arrow_3d, shaped_cell, shown_frame, variable_names,
 };
 use crate::diagnostic::{halo_text, label_check, label_chip};
-use crate::frame::{
-    Handle, ItemCount, Omission, OpenShape, Shape, marker_svg, number, open_shape_svg,
-};
+use crate::frame::{Handle, ItemCount, Omission, OpenShape, Shape, marker_svg, open_shape_svg};
 use crate::landscape::ObjectiveBackground;
 use crate::style::{
     BLUE, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, SPINE_PIXELS, TEXT, fitted_columns, hex,
@@ -505,13 +503,19 @@ fn legend_title(
         format!("local view of iteration {}:", step.iteration),
         format!(
             "‖∇$f$‖$_{{2}}$ = {}, ‖$d$‖$_{{2}}$ = {}",
-            number(norm(step.gradient.iter().copied())),
-            number(norm(step.search_direction.iter().copied())),
+            crate::field::number_text(norm(step.gradient.iter().copied())),
+            crate::field::number_text(norm(step.search_direction.iter().copied())),
         ),
-        format!("step length ‖$α$$d$‖$_{{2}}$ = {}", number(displacement)),
+        format!(
+            "step length ‖$α$$d$‖$_{{2}}$ = {}",
+            crate::field::number_text(displacement)
+        ),
         match arrow_scale {
             None => "arrows: directions only, as long as the step".to_string(),
-            Some(scale) => format!("arrows drawn at {} × their vectors", number(scale)),
+            Some(scale) => format!(
+                "arrows drawn at {} × their vectors",
+                crate::field::number_text(scale)
+            ),
         },
     ];
     if reserve_grey {
