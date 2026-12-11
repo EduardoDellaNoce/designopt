@@ -2963,8 +2963,8 @@ def plot_selective_projection(
             physical_required = False
             for projection in projections:
                 x, y = projection.dimensions
-                columns = [0, 1] if projection.samples_are_projected else [x, y]
-                shown = projection.samples[:, columns]
+                shown_columns = [0, 1] if projection.samples_are_projected else [x, y]
+                shown = projection.samples[:, shown_columns]
                 bounds = projection.solution_box
                 inside = np.all(
                     (shown >= bounds.lower[[x, y]]) & (shown <= bounds.upper[[x, y]]), axis=1

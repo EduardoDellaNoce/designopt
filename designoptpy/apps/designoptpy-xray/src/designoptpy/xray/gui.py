@@ -3069,7 +3069,7 @@ class XRayController:
                 offset_transform=axes.transAxes,
                 facecolors=handle.get_facecolor()[:1],
                 edgecolors=handle.get_edgecolor()[:1],
-                linewidths=handle.get_linewidths()[:1],
+                linewidths=np.atleast_1d(handle.get_linewidth())[:1],
             )
             mark.set_transform(IdentityTransform())
             axes.add_collection(mark)

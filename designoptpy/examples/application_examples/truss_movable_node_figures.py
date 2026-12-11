@@ -733,7 +733,7 @@ def _draw_node_movement(
             layer.set_zorder(layer.get_zorder() + 0.02)
     zorder = optimized[0].get_zorder() - 0.01
     if isinstance(axes, Axes3D):
-        lines = Line3DCollection(
+        lines: Artist = Line3DCollection(
             list(np.stack([initial[moved], final[moved]], axis=1)),
             colors=NEUTRAL_COLOR,
             linewidths=_MOVEMENT_WIDTH,
@@ -782,8 +782,8 @@ def _draw_node_movement(
     # The text bottom stands 3 points above the highest node plus half of the widest bar.
     above = offset_copy(
         axes.transData,
-        fig=axes.figure,
-        y=0.5 * float(np.max(optimized[0].get_linewidths())) + 3.0,
+        fig=cast(Figure, axes.get_figure(root=True)),
+        y=0.5 * float(np.max(np.atleast_1d(optimized[0].get_linewidth()))) + 3.0,
         units="points",
     )
     for point, count in groups:
