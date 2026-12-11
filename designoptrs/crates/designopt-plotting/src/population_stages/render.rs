@@ -127,8 +127,11 @@ const MIN_COMPACT_COLUMN_WIDTH: u32 = 150;
 ///   figure is fit to a screen. A panel with one screen scale on both axes drops the empty side
 ///   bands of its data area, so each grid column is as wide as its panels and its stage legend
 ///   need, and two panels are apart by the label margin only. A particle-swarm legend wider than
-///   these columns widens the two outer margins equally, not the columns. The panel height then
-///   changes so that the whole view takes the nearest figure shape
+///   these columns widens the two outer margins equally, not the columns. At full width, a view of
+///   two or more grid columns has the DesignOptPy width, unless `figure.width` is wider: 760
+///   pixels for two by two stage panels, and 360 pixels per column otherwise. Its data areas grow
+///   or shrink until the columns fill that width, and the height follows. In a view of one grid column, the panel
+///   height changes so that the whole view takes the nearest figure shape
 ///   ([`crate::style::nearest_shape_height`]).
 /// - `figure.max_points` bounds the total design markers of the figure.
 /// - `figure.title`, when not empty, replaces the first title line (method, pair note, iteration,
@@ -163,17 +166,17 @@ const MIN_COMPACT_COLUMN_WIDTH: u32 = 150;
 /// again (so a ring does not hide it), the stack note, and the grey edge triangles of a zoom. The
 /// halo of one ring therefore hides neither a marker nor another outline. Rings closer than two
 /// thirds of their diameter shrink to the marker size, so two outlines do not merge into one
-/// glyph, and rings that overlap share one name. A stack note at a named ring is the second line of
+/// glyph, and rings that overlap share one name. A stack note at a named ring is the last line of
 /// that name. A donor ring on its base member x_r1 hides the
 /// step, so its name gives the step in the two panel coordinates (`r1, donor: step (+0.05,
 /// −0.04)`). Trial vectors and candidates are upward triangles, and stars are as large
 /// as the Matplotlib stars of DesignOptPy. Green filled markers are kept designs and red open markers discarded
 /// designs. Unlike the red crosses of the other figures, the stage views keep the role shape
 /// (circle for a member, triangle for a candidate) as the second cue, because the shape tells
-/// which design of a decision it is. Ring names and stack notes take the candidate position of
-/// lowest cost around their design (see `place_note`): they avoid the panel edges, the rings, the
-/// texts and leaders placed before, the markers, and the highlighted and grey lines, and their
-/// leaders avoid the markers. Rings of one role that
+/// which design of a decision it is. Ring names and the stack note are placed together, each at
+/// the nearest free position (see `place_labels`): its text covers no marker, ring, highlighted
+/// link, arrow, other label, or the axes, and its leader crosses no marker, ring, label, or other
+/// leader. Rings of one role that
 /// coincide on the screen are drawn once. Each data group
 /// carries a `class` attribute: its role in lowercase with hyphens (`population-member`,
 /// `donor-members-joined`, `velocity-displacement`), and `highlight-link`, `highlight-step`,
@@ -221,7 +224,19 @@ pub fn population_stage_svg(
     };
     let height =
         ((f64::from(figure.height) / grid[1] as f64 / rows).round() as u32).max(min_cell as u32);
-    let view_width = f64::from(figure.width);
+    // At full width, a grid of two or more columns takes the DesignOptPy figure width when it is
+    // wider: 7.6 inches (760 pixels) for two by two stage panels, each under its own legend, and
+    // 3.6 inches per column otherwise.
+    let view_width = if figure.column == FigureColumn::Full && grid[1] > 1 {
+        let natural = if grid == [2, 2] && stage != PopulationStage::ParticleSwarm {
+            760.0
+        } else {
+            360.0 * grid[1] as f64
+        };
+        f64::from(figure.width).max(natural)
+    } else {
+        f64::from(figure.width)
+    };
     let cell = FigureOptions {
         width: figure.width / grid[1] as u32,
         height,
@@ -258,10 +273,11 @@ pub fn population_stage_svg(
             Some((columns, margin)),
         )
     };
-    // A single-column figure keeps the column width: the data areas grow or shrink until the
-    // columns fill `figure.width`, and the height follows. No figure shape applies to the stack.
+    // A single-column figure and a view of two or more grid columns keep their width, as
+    // DesignOptPy does: the data areas grow or shrink until the columns fill `view_width`, and
+    // the height follows. No figure shape applies to them.
     let scaled = first.scalable.iter().filter(|&&s| s).count();
-    if figure.column == FigureColumn::Single && scaled > 0 {
+    if (figure.column == FigureColumn::Single || grid[1] > 1) && scaled > 0 {
         // The width is piecewise linear in `d`; a few secant steps reach the target, and the
         // last steps down keep the view inside it. A cell is at least `min_cell` pixels high.
         let lowest = d0 + min_cell - f64::from(figure.height);
@@ -1227,15 +1243,6 @@ fn signed(value: f64) -> String {
     text.replace('-', "−")
 }
 
-/// Return whether the segment `a`-`b` properly crosses the segment `c`-`d`; segments that only
-/// touch at an end point (two leaders from one ring) do not cross.
-fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
-    let side = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
-        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
-    };
-    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
-}
-
 /// Draw an arrow from `start` to `end` in screen coordinates with a filled head of `head` pixels.
 /// An arrow shorter than half a pixel draws nothing.
 fn draw_arrow(
@@ -1390,17 +1397,59 @@ type Rect = [f64; 4];
 /// A leader in page pixels: from its mark to the nearest point of its text box.
 type Leader = [(f64, f64); 2];
 
-/// Candidate distances in pixels from a ring to its name, nearest first.
-const NAME_DISTANCES: [f64; 5] = [9.0, 16.0, 24.0, 34.0, 48.0];
+/// Distances in pixels from a ring or stack to its label, nearest first. A grid over the panel
+/// follows them (see [`place_labels`]).
+const LABEL_DISTANCES: [f64; 7] = [8.0, 14.0, 21.0, 30.0, 42.0, 56.0, 72.0];
 
-/// Candidate distances in pixels from a stack to its count note, nearest first.
-const STACK_DISTANCES: [f64; 6] = [14.0, 20.0, 28.0, 40.0, 55.0, 75.0];
+/// Distance in pixels that a name or count keeps from the axes edges and the edge triangles.
+const LABEL_INSET: f64 = 4.0;
 
-/// Position of a placed note: anchor x, baseline y, `text-anchor` value, and text box.
-struct NoteSpot {
-    x: f64,
-    baseline: f64,
-    anchor: &'static str,
+/// Clear space between two labels, in font sizes, so two names never read as one phrase.
+const LABEL_GAP: f64 = 0.6;
+
+/// Distance in pixels between the points sampled along a line obstacle.
+const SAMPLE_SPACING: f64 = 3.0;
+
+/// Page-space obstacles of the labels of one panel, in pixels.
+#[derive(Default)]
+struct Obstacles {
+    /// Center and outer radius of each drawn marker and edge triangle.
+    marks: Vec<[f64; 3]>,
+    /// Center and radius of each highlight ring or square.
+    rings: Vec<[f64; 3]>,
+    /// Points along the lines that a label must not cover: highlight links, the step and
+    /// velocity arrows, the bounds outline, and the leaders placed before.
+    lines: Vec<(f64, f64)>,
+    /// Points along the grey connector lines. A label covers them only when no position is free
+    /// of them.
+    soft: Vec<(f64, f64)>,
+}
+
+/// Append points every [`SAMPLE_SPACING`] pixels along the segment from `a` to `b`.
+fn sample_line(out: &mut Vec<(f64, f64)>, a: (f64, f64), b: (f64, f64)) {
+    let length = (b.0 - a.0).hypot(b.1 - a.1);
+    if !length.is_finite() {
+        return;
+    }
+    let steps = ((length / SAMPLE_SPACING).ceil() as usize).clamp(1, 2000);
+    out.extend((0..=steps).map(|k| {
+        let t = k as f64 / steps as f64;
+        (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+    }));
+}
+
+/// One label of a panel: the point it names, and its text forms, fewest lines first, with the
+/// width of each.
+struct Label {
+    point: (f64, f64),
+    forms: Vec<Vec<String>>,
+    widths: Vec<f64>,
+}
+
+/// The chosen position of a label: its text form and text box.
+#[derive(Clone, Copy)]
+struct Spot {
+    form: usize,
     rect: Rect,
 }
 
@@ -1413,6 +1462,31 @@ fn two_lines(text: &str) -> Vec<&str> {
         .map_or_else(|| vec![text], |at| vec![&text[..at], &text[at + 1..]])
 }
 
+/// Return the text forms of a label, fewest lines first: the text on one line, then a list of
+/// names one name per line (a numbered group such as "members 1, 2" stays whole), or another
+/// text of three or more words at the space nearest its middle.
+fn text_forms(text: &str) -> Vec<Vec<String>> {
+    let mut forms = vec![vec![text.to_string()]];
+    let breaks: Vec<usize> = text
+        .match_indices(", ")
+        .map(|(at, _)| at)
+        .filter(|&at| text[at + 2..].starts_with(|c: char| c.is_alphabetic()))
+        .collect();
+    if !breaks.is_empty() {
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for at in breaks {
+            lines.push(text[start..=at].to_string());
+            start = at + 2;
+        }
+        lines.push(text[start..].to_string());
+        forms.push(lines);
+    } else if text.matches(' ').count() >= 2 {
+        forms.push(two_lines(text).into_iter().map(String::from).collect());
+    }
+    forms
+}
+
 /// Return the point of `rect` nearest to `point`.
 fn nearest_on(rect: Rect, point: (f64, f64)) -> (f64, f64) {
     (
@@ -1421,251 +1495,297 @@ fn nearest_on(rect: Rect, point: (f64, f64)) -> (f64, f64) {
     )
 }
 
-/// Place a note of `lines` lines, `width` pixels wide, in font `size` beside `point` at the
-/// candidate position of lowest cost. Lines are [`NOTE_LINE_STEP`] font sizes apart.
-///
-/// At each distance of `distances`, the candidates are the two diagonal positions, the centered
-/// position, and two positions beside the vertical through the point, below and above the point.
-/// `inward` (`right`, `top`) names the side tried first: a note toward the right or top of
-/// `point` when true. The cost adds, in square pixels: a very large cost per pixel outside
-/// `area` and per pixel past the left or right edge of the panel document, `cell` pixels wide; a hundred times the area shared with `placed`, each box widened by one character width,
-/// so two notes never touch and read as one phrase, and ten times that again for the area shared
-/// without the widening, so two texts never print over each other; a marker footprint times the weight of each
-/// of `marks` (`(x, y, weight)`) under the text, where a mark counts as under the text when the
-/// text box widened by `reach` pixels (the marker radius) holds it; half that footprint per weight
-/// of each mark within `reach` of the leader (the segment from `point` to the nearest point of the
-/// text box), except the marks within `skip` pixels of `point` (its own ring or stack), and two
-/// footprints per 4 pixels of leader inside a box of `placed` that does not hold `point` (a leader
-/// through another name or ring); a hundred times one square text height per crossing with one
-/// of `leaders` (segments placed before) and per such box that the leader enters, so two leaders
-/// do not form an X that swaps their names and a leader does not cut through a name;
-/// four footprints times
-/// the squared excess, in text heights, of a leader longer than three text heights, so a long
-/// leader does not read as a data line; and half the squared distance, so a near position wins
-/// when the other costs are equal. `placed` and `leaders` come as one pair. A note that still
-/// passes an edge of the panel document, such as a name wider than its panel, moves inside it:
-/// the panel is a nested document, so text past its edge would leave the figure or cover the
-/// next panel. `narrow`, for the small panels of a single-column figure, adds the corners and the
-/// top and bottom edge centers of `area` as candidates (2 pixels inside), with the squared leader
-/// length as their distance term.
-#[allow(clippy::too_many_arguments)]
-fn place_note(
-    point: (f64, f64),
-    width: f64,
-    (size, lines): (f64, usize),
-    inward: (bool, bool),
-    distances: &[f64],
-    (area, cell): (Rect, f64),
-    (placed, leaders): (&[Rect], &[Leader]),
-    marks: &[(f64, f64, f64)],
-    (reach, skip): (f64, f64),
-    narrow: bool,
-) -> NoteSpot {
-    let (ascent, descent) = (0.8 * size, 0.25 * size);
-    // The lines after the first add their height below the first baseline.
-    let extra = lines.saturating_sub(1) as f64 * NOTE_LINE_STEP * size;
-    let gap = 0.6 * size;
-    let footprint = 5.0 * size * size;
-    // Candidates: anchor x, `text-anchor`, left edge, baseline, and the squared distance that
-    // breaks ties toward a near position.
-    let mut candidates: Vec<(f64, &'static str, f64, f64, f64)> = Vec::new();
-    for &distance in distances {
-        for up in [inward.1, !inward.1] {
-            // Screen y grows downward: a note above the point ends `distance` above it.
-            let baseline = if up {
-                point.1 - distance - descent - extra
-            } else {
-                point.1 + distance + ascent
-            };
-            for (dx, right) in [
-                (distance, inward.0),
-                (distance, !inward.0),
-                (0.0, true),
-                (3.0, inward.0),
-                (3.0, !inward.0),
-            ] {
-                let (x, anchor, left) = if dx == 0.0 {
-                    (point.0, "middle", point.0 - 0.5 * width)
-                } else if right {
-                    (point.0 + dx, "start", point.0 + dx)
-                } else {
-                    (point.0 - dx, "end", point.0 - dx - width)
-                };
-                candidates.push((x, anchor, left, baseline, dx * dx + distance * distance));
-            }
-        }
-    }
-    if narrow {
-        // The corners and the top and bottom edge centers of `area`, 2 pixels inside: in a small
-        // crowded panel, often the only free room.
-        for (x, anchor, left) in [
-            (area[0] + 2.0, "start", area[0] + 2.0),
-            (
-                0.5 * (area[0] + area[2]),
-                "middle",
-                0.5 * (area[0] + area[2] - width),
-            ),
-            (area[2] - 2.0, "end", area[2] - 2.0 - width),
-        ] {
-            for baseline in [area[1] + 2.0 + ascent, area[3] - 2.0 - descent - extra] {
-                let end = nearest_on(
-                    [
-                        left,
-                        baseline - ascent,
-                        left + width,
-                        baseline + descent + extra,
-                    ],
-                    point,
-                );
-                let length2 = (end.0 - point.0).powi(2) + (end.1 - point.1).powi(2);
-                candidates.push((x, anchor, left, baseline, length2));
-            }
-        }
-    }
-    let mut best: Option<(f64, NoteSpot)> = None;
-    for (x, anchor, left, baseline, tie) in candidates {
-        let rect = [
-            left,
-            baseline - ascent,
-            left + width,
-            baseline + descent + extra,
-        ];
-        let outside = (area[0] - rect[0]).max(0.0)
-            + (rect[2] - area[2]).max(0.0)
-            + (area[1] - rect[1]).max(0.0)
-            + (rect[3] - area[3]).max(0.0)
-            + (-rect[0]).max(0.0)
-            + (rect[2] - cell).max(0.0);
-        let shared: f64 = placed
-            .iter()
-            .map(|other| {
-                let w = (rect[2] + gap).min(other[2]) - (rect[0] - gap).max(other[0]);
-                let h = (rect[3] + gap).min(other[3]) - (rect[1] - gap).max(other[1]);
-                w.max(0.0) * h.max(0.0)
-            })
-            .sum();
-        // Text on text (without the widening) costs ten times more again.
-        let collided: f64 = placed
-            .iter()
-            .map(|other| {
-                let w = rect[2].min(other[2]) - rect[0].max(other[0]);
-                let h = rect[3].min(other[3]) - rect[1].max(other[1]);
-                w.max(0.0) * h.max(0.0)
-            })
-            .sum();
-        let covered: f64 = marks
-            .iter()
-            .filter(|(mx, my, _)| {
-                *mx >= rect[0] - reach
-                    && *mx <= rect[2] + reach
-                    && *my >= rect[1] - reach
-                    && *my <= rect[3] + reach
-            })
-            .map(|(_, _, weight)| weight)
-            .sum();
-        let end = nearest_on(rect, point);
-        let (lx, ly) = (end.0 - point.0, end.1 - point.1);
-        let length2 = lx * lx + ly * ly;
-        let mut entered = 0;
-        let crossed: f64 = if length2 > skip * skip {
-            let near: f64 = marks
-                .iter()
-                .filter(|(mx, my, _)| {
-                    let (px, py) = (mx - point.0, my - point.1);
-                    let t = ((px * lx + py * ly) / length2).clamp(0.0, 1.0);
-                    px.hypot(py) > skip && (px - t * lx).hypot(py - t * ly) <= reach
-                })
-                .map(|(_, _, weight)| weight)
-                .sum();
-            let inside =
-                |r: &Rect, (x, y): (f64, f64)| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
-            let length = length2.sqrt();
-            let steps = (length / 4.0).ceil() as usize;
-            let samples: Vec<(f64, f64)> = (1..steps)
-                .map(|k| k as f64 / steps as f64)
-                .filter(|t| t * length > skip)
-                .map(|t| (point.0 + t * lx, point.1 + t * ly))
-                .collect();
-            let through = samples
-                .iter()
-                .filter(|&&at| placed.iter().any(|r| !inside(r, point) && inside(r, at)))
-                .count();
-            // A leader through a name or ring costs as much as a leader crossing.
-            entered = placed
-                .iter()
-                .filter(|r| !inside(r, point) && samples.iter().any(|&at| inside(r, at)))
-                .count();
-            0.5 * near + 2.0 * through as f64
-        } else {
-            0.0
-        };
-        let crossings = (entered
-            + leaders
-                .iter()
-                .filter(|[a, b]| segments_cross(point, end, *a, *b))
-                .count()) as f64;
-        let excess = ((length2.sqrt() - 3.0 * size) / size).max(0.0);
-        let cost = 1.0e6 * outside
-            + 100.0 * (shared + 10.0 * collided + size * size * crossings)
-            + footprint * (covered + crossed + 4.0 * excess * excess)
-            + 0.5 * tie;
-        if best.as_ref().is_none_or(|(c, _)| cost < *c) {
-            best = Some((
-                cost,
-                NoteSpot {
-                    x,
-                    baseline,
-                    anchor,
-                    rect,
-                },
-            ));
-        }
-    }
-    let mut spot = best
-        .map(|(_, spot)| spot)
-        .expect("at least one candidate distance");
-    // Keep the note inside the panel document; a note wider than the panel starts at its left edge.
-    let shift = if spot.rect[2] > cell - 1.0 {
-        (cell - 1.0 - spot.rect[2]).max(1.0 - spot.rect[0])
-    } else {
-        (1.0 - spot.rect[0]).max(0.0)
-    };
-    spot.x += shift;
-    spot.rect[0] += shift;
-    spot.rect[2] += shift;
-    spot
+/// Return the distance from `p` to the segment from `a` to `b`.
+fn segment_distance(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length2 = (dx * dx + dy * dy).max(1e-12);
+    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length2).clamp(0.0, 1.0);
+    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
 }
 
-/// Return the panel corner `(right, top)` with the fewest markers, where a stack note points:
-/// corner zones of 65 % of the width and 20 % of the height; rings weigh 100 markers; ties keep
-/// the order upper left, lower left, upper right, lower right.
-fn emptiest_corner(panel: &StagePanel) -> (bool, bool) {
-    let (x0, x1) = panel.x_limits;
-    let (y0, y1) = panel.y_limits;
-    let marks = panel
-        .layers
-        .iter()
-        .flat_map(|l| l.points.iter().map(|p| (*p, 1.0)))
-        .chain(panel.highlight.rings.iter().map(|r| (r.point, 100.0)));
-    let mut weights = [0.0f64; 4];
-    let corners = [(false, true), (false, false), (true, true), (true, false)];
-    for (p, weight) in marks {
-        let (rx, ry) = ((p[0] - x0) / (x1 - x0), (p[1] - y0) / (y1 - y0));
-        for (k, &(right, top)) in corners.iter().enumerate() {
-            let in_x = if right { rx >= 0.35 } else { rx <= 0.65 };
-            let in_y = if top { ry >= 0.80 } else { ry <= 0.20 };
-            if in_x && in_y {
-                weights[k] += weight;
+/// Return whether the segment from `a` to `b` passes through `rect` (Liang-Barsky clipping).
+fn segment_enters(a: (f64, f64), b: (f64, f64), rect: &Rect) -> bool {
+    let (mut low, mut high) = (0.0f64, 1.0f64);
+    for (start, step, lower, upper) in [
+        (a.0, b.0 - a.0, rect[0], rect[2]),
+        (a.1, b.1 - a.1, rect[1], rect[3]),
+    ] {
+        if step.abs() < 1e-12 {
+            if start < lower || start > upper {
+                return false;
+            }
+        } else {
+            let (t0, t1) = ((lower - start) / step, (upper - start) / step);
+            low = low.max(t0.min(t1));
+            high = high.min(t0.max(t1));
+        }
+    }
+    low < high
+}
+
+/// Return whether the segment `a`-`b` properly crosses the segment `c`-`d`; segments that only
+/// touch at an end point (two leaders from one ring) do not cross.
+fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
+    let side = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
+        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+    };
+    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+}
+
+/// Return the candidate text boxes of `label` in font `size`, with their text form and whether
+/// they come from the grid: around the point, at each of [`LABEL_DISTANCES`], right, left, above,
+/// below, the four diagonals, and four places above or below beside the vertical through the
+/// point; then a grid over `area`, one text height apart.
+fn label_candidates(label: &Label, size: f64, area: Rect) -> Vec<(Rect, usize, bool)> {
+    let (px, py) = label.point;
+    let mut out = Vec::new();
+    for (form, (lines, &width)) in label.forms.iter().zip(&label.widths).enumerate() {
+        let height = (lines.len() as f64 - 1.0) * NOTE_LINE_STEP * size + 1.05 * size;
+        let mut corner = |x: f64, y: f64, grid: bool| {
+            out.push(([x, y, x + width, y + height], form, grid));
+        };
+        for distance in LABEL_DISTANCES {
+            let diagonal = distance * std::f64::consts::FRAC_1_SQRT_2;
+            // Screen y grows downward: a box above the point ends `distance` above it.
+            for (x, y) in [
+                (px + distance, py - 0.5 * height),
+                (px - distance - width, py - 0.5 * height),
+                (px - 0.5 * width, py - distance - height),
+                (px - 0.5 * width, py + distance),
+                (px + diagonal, py - diagonal - height),
+                (px - diagonal - width, py - diagonal - height),
+                (px + diagonal, py + diagonal),
+                (px - diagonal - width, py + diagonal),
+                (px + 2.0, py - distance - height),
+                (px - 2.0 - width, py - distance - height),
+                (px + 2.0, py + distance),
+                (px - 2.0 - width, py + distance),
+            ] {
+                corner(x, y, false);
+            }
+        }
+        let (free_x, free_y) = (area[2] - area[0] - width, area[3] - area[1] - height);
+        if free_x > 0.0 && free_y > 0.0 {
+            let columns = ((free_x / height) as usize + 1).max(2);
+            let rows = ((free_y / height) as usize + 1).max(2);
+            for i in 0..columns {
+                for j in 0..rows {
+                    corner(
+                        area[0] + free_x * i as f64 / (columns - 1) as f64,
+                        area[1] + free_y * j as f64 / (rows - 1) as f64,
+                        true,
+                    );
+                }
             }
         }
     }
-    let mut best = 0;
-    for k in 1..4 {
-        if weights[k] < weights[best] {
-            best = k;
+    out
+}
+
+/// Return the conflicts and the ranking score of text box `rect` (text form `form`) of a label
+/// at `point` in font `size`. The conflicts weigh what the label must not touch (see
+/// [`place_labels`]); zero means a free position. The score is the leader length, plus half a
+/// text height per covered point of a grey connector and per extra text line.
+fn label_cost(
+    (rect, form): (Rect, usize),
+    point: (f64, f64),
+    size: f64,
+    obstacles: &Obstacles,
+    area: Rect,
+    (placed, leaders): (&[Rect], &[Leader]),
+) -> (f64, f64) {
+    let pad = 0.15 * size;
+    let outside = (area[0] - rect[0]).max(0.0)
+        + (rect[2] - area[2]).max(0.0)
+        + (area[1] - rect[1]).max(0.0)
+        + (rect[3] - area[3]).max(0.0);
+    let gap = LABEL_GAP * size;
+    let labels = placed
+        .iter()
+        .filter(|o| {
+            (rect[2] + gap).min(o[2]) > (rect[0] - gap).max(o[0])
+                && (rect[3] + gap).min(o[3]) > (rect[1] - gap).max(o[1])
+        })
+        .count() as f64;
+    let circles_under = |circles: &[[f64; 3]]| {
+        circles
+            .iter()
+            .filter(|c| {
+                let dx = (rect[0] - c[0]).max(0.0).max(c[0] - rect[2]);
+                let dy = (rect[1] - c[1]).max(0.0).max(c[1] - rect[3]);
+                dx * dx + dy * dy < (c[2] + pad).powi(2)
+            })
+            .count() as f64
+    };
+    let points_under = |points: &[(f64, f64)]| {
+        points
+            .iter()
+            .filter(|(x, y)| {
+                *x >= rect[0] - pad
+                    && *x <= rect[2] + pad
+                    && *y >= rect[1] - pad
+                    && *y <= rect[3] + pad
+            })
+            .count() as f64
+    };
+    // Conflict weights rank the positions of a label without a free position: text on text
+    // first, then text on a ring, a leader through a label or ring, crossing leaders, text on a
+    // marker, text on a line, a leader across a marker, and last a thin leader across a line.
+    let mut conflicts = 1000.0 * (outside + labels)
+        + 300.0 * circles_under(&obstacles.rings)
+        + 50.0 * circles_under(&obstacles.marks)
+        + 20.0 * points_under(&obstacles.lines);
+    let end = nearest_on(rect, point);
+    let length = (end.0 - point.0).hypot(end.1 - point.1);
+    let score = length + 0.5 * size * (points_under(&obstacles.soft) + form as f64);
+    // The marks and rings that cover the point belong to it: the leader starts beyond them.
+    let skip = obstacles
+        .marks
+        .iter()
+        .chain(&obstacles.rings)
+        .map(|c| ((c[0] - point.0).hypot(c[1] - point.1), c[2]))
+        .filter(|(d, r)| d < r)
+        .map(|(d, r)| d + r)
+        .fold(2.0 * pad, f64::max);
+    if length > skip + 1.0 {
+        let start = (
+            point.0 + (end.0 - point.0) * skip / length,
+            point.1 + (end.1 - point.1) * skip / length,
+        );
+        for (circles, weight) in [(&obstacles.marks, 30.0), (&obstacles.rings, 200.0)] {
+            conflicts += weight
+                * circles
+                    .iter()
+                    .filter(|c| {
+                        (c[0] - point.0).hypot(c[1] - point.1) >= skip
+                            && segment_distance(start, end, (c[0], c[1])) < c[2] + 0.5
+                    })
+                    .count() as f64;
+        }
+        // Line points lie one sample spacing apart, so a crossing leader passes within half a
+        // spacing of one of them.
+        conflicts += 10.0
+            * obstacles
+                .lines
+                .iter()
+                .filter(|&&p| segment_distance(start, end, p) < 0.5 * SAMPLE_SPACING + 0.5)
+                .count() as f64;
+        conflicts += 200.0
+            * placed
+                .iter()
+                .filter(|r| segment_enters(start, end, r))
+                .count() as f64;
+        conflicts += 150.0
+            * leaders
+                .iter()
+                .filter(|[a, b]| segments_cross(start, end, *a, *b))
+                .count() as f64;
+    }
+    (conflicts, score)
+}
+
+/// Place the labels of one panel together, each at a free position near its point, in font
+/// `size` inside the data area `area` (inset by [`LABEL_INSET`] here). Return the chosen spot of
+/// each label, in label order, and the number of labels without a free position; each of these
+/// takes its position of fewest conflicts.
+///
+/// A position is free when the text box, widened by its white halo, lies inside the area, keeps
+/// [`LABEL_GAP`] from every other label, and covers no marker, ring, highlight link, arrow, or
+/// bounds outline; and when its leader, beyond the marks of its own point, crosses no marker,
+/// ring, highlight link, label, or leader. Free positions rank by leader length; covered grey
+/// connectors and extra text lines add to it. The positions near the point come first, and the
+/// grid over the panel only when none of them is free. The labels are placed one by one. When a
+/// label finds no free position, it moves to the front and the placement starts again, so the
+/// most constrained label chooses first.
+fn place_labels(
+    labels: &[Label],
+    size: f64,
+    area: Rect,
+    obstacles: &Obstacles,
+) -> (Vec<Spot>, usize) {
+    let area = [
+        area[0] + LABEL_INSET,
+        area[1] + LABEL_INSET,
+        area[2] - LABEL_INSET,
+        area[3] - LABEL_INSET,
+    ];
+    let candidates: Vec<Vec<(Rect, usize, bool)>> = labels
+        .iter()
+        .map(|label| label_candidates(label, size, area))
+        .collect();
+    // One pass in `order`: the failures, the total cost, the spots, and the first failed label.
+    let attempt = |order: &[usize]| {
+        let mut spots = vec![
+            Spot {
+                form: 0,
+                rect: [0.0; 4],
+            };
+            labels.len()
+        ];
+        let (mut placed, mut leaders): (Vec<Rect>, Vec<Leader>) = (Vec::new(), Vec::new());
+        let mut lines = Obstacles {
+            marks: obstacles.marks.clone(),
+            rings: obstacles.rings.clone(),
+            lines: obstacles.lines.clone(),
+            soft: obstacles.soft.clone(),
+        };
+        let (mut failed, mut total, mut first_failed) = (0usize, 0.0f64, None);
+        for &index in order {
+            let point = labels[index].point;
+            let best = |grid: bool| {
+                candidates[index]
+                    .iter()
+                    .filter(|(_, _, g)| grid || !g)
+                    .map(|&(rect, form, _)| {
+                        let (conflicts, score) = label_cost(
+                            (rect, form),
+                            point,
+                            size,
+                            &lines,
+                            area,
+                            (&placed, &leaders),
+                        );
+                        (conflicts, conflicts * 1.0e6 + score, Spot { form, rect })
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+            };
+            let mut choice = best(false);
+            if choice.as_ref().is_none_or(|c| c.0 > 0.0) {
+                choice = best(true);
+            }
+            let Some((conflicts, cost, spot)) = choice else {
+                continue;
+            };
+            if conflicts > 0.0 {
+                failed += 1;
+                first_failed.get_or_insert(index);
+            }
+            total += cost;
+            spots[index] = spot;
+            let end = nearest_on(spot.rect, point);
+            placed.push(spot.rect);
+            leaders.push([point, end]);
+            // Later labels do not cover this leader.
+            sample_line(&mut lines.lines, point, end);
+        }
+        (failed, total, spots, first_failed)
+    };
+    let mut order: Vec<usize> = (0..labels.len()).collect();
+    let mut current = attempt(&order);
+    let mut best = (current.0, current.1, current.2.clone());
+    for _ in 1..labels.len() {
+        let Some(failed) = current.3 else { break };
+        if order[0] == failed {
+            break;
+        }
+        order.retain(|&k| k != failed);
+        order.insert(0, failed);
+        current = attempt(&order);
+        if (current.0, current.1) < (best.0, best.1) {
+            best = (current.0, current.1, current.2.clone());
         }
     }
-    corners[best]
+    (best.2, best.0)
 }
 
 /// Draw one panel of a view as its own SVG document and return its content and counts. `sizes`
@@ -1965,74 +2085,76 @@ fn draw_panel(
             }
         }
     }
-    svg.push_str("<g class=\"ring-name\">");
-    // Names and the stack note are placed one by one (rings first, then the stack note) at the
-    // candidate position of lowest cost (see `place_note`). The rings and the marks are
-    // obstacles, and so is each text placed before.
+    // Names and the stack count are placed together (see `place_labels`). The markers, edge
+    // triangles, rings, highlighted links, arrows, and the bounds outline are obstacles; the grey
+    // connectors are covered only when no position is free of them.
     let area = [
         canvas.left,
         canvas.top,
         canvas.left + canvas.width,
         canvas.top + canvas.height,
     ];
-    let narrow = figure.column == FigureColumn::Single;
-    // Obstacles of the names: every marker (weight 1), and points every 4 pixels along the
-    // highlighted links and the step (weight 1) and along the grey connectors (weight 0.2), so a
-    // name does not sit on a line that it would hide.
-    let mut marks: Vec<(f64, f64, f64)> = panel
-        .layers
-        .iter()
-        .flat_map(|layer| layer.points.iter())
-        .filter(|p| finite(p))
-        .map(|p| {
+    let mut obstacles = Obstacles::default();
+    for (layer, style) in panel.layers.iter().zip(styles) {
+        // The outer radius of the drawn shape: a triangle reaches farther than a circle of the
+        // same area.
+        let reach = match style.shape {
+            Shape::Circle => 1.0,
+            Shape::Triangle => 1.55,
+            _ => 1.3,
+        };
+        let radius = reach * view.base_radius * style.area.sqrt();
+        for p in layer.points.iter().filter(|p| finite(p) && inside(p)) {
             let (x, y) = canvas.point(p[0], p[1]);
-            (x, y, 1.0)
-        })
+            obstacles.marks.push([x, y, radius]);
+        }
+    }
+    for p in panel.outside.iter().filter(|p| finite(p)) {
+        let (x, y) = canvas.point(
+            p[0].clamp(panel.x_limits.0, panel.x_limits.1),
+            p[1].clamp(panel.y_limits.0, panel.y_limits.1),
+        );
+        obstacles.marks.push([x, y, 5.0]);
+    }
+    obstacles.rings = drawn_rings
+        .iter()
+        .map(|&(_, (x, y), radius)| [x, y, radius])
         .collect();
-    let mut sample = |line: &[[f64; 2]], weight: f64| {
+    let polyline = |out: &mut Vec<(f64, f64)>, line: &[[f64; 2]]| {
         for pair in line.windows(2) {
-            if !(finite(&pair[0]) && finite(&pair[1])) {
-                continue;
-            }
-            let (a, b) = (
-                canvas.point(pair[0][0], pair[0][1]),
-                canvas.point(pair[1][0], pair[1][1]),
-            );
-            let steps = ((b.0 - a.0).hypot(b.1 - a.1) / 4.0)
-                .ceil()
-                .clamp(1.0, 500.0) as usize;
-            for k in 1..steps {
-                let t = k as f64 / steps as f64;
-                marks.push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1), weight));
+            if finite(&pair[0]) && finite(&pair[1]) {
+                sample_line(
+                    out,
+                    canvas.point(pair[0][0], pair[0][1]),
+                    canvas.point(pair[1][0], pair[1][1]),
+                );
             }
         }
     };
     for line in &highlight.links {
-        sample(line, 1.0);
+        polyline(&mut obstacles.lines, line);
     }
     if let Some(step) = highlight.step {
-        sample(&step, 1.0);
+        polyline(&mut obstacles.lines, &step);
+    }
+    for set in &panel.arrows {
+        for arrow in &set.arrows {
+            polyline(&mut obstacles.lines, arrow);
+        }
+    }
+    if view.design_limits {
+        let (la, ua) = view.bounds[a];
+        let (lb, ub) = view.bounds[b];
+        polyline(
+            &mut obstacles.lines,
+            &[[la, lb], [ua, lb], [ua, ub], [la, ub], [la, lb]],
+        );
     }
     for set in &panel.connectors {
         for line in &set.polylines {
-            sample(line, 0.2);
+            polyline(&mut obstacles.soft, line);
         }
     }
-    let reach = view.base_radius;
-    let mut placed: Vec<Rect> = highlight
-        .rings
-        .iter()
-        .filter(|r| finite(&r.point))
-        .map(|ring| {
-            let (x, y) = canvas.point(ring.point[0], ring.point[1]);
-            [
-                x - ring_radius,
-                y - ring_radius,
-                x + ring_radius,
-                y + ring_radius,
-            ]
-        })
-        .collect();
     let font = sizes.note;
     // Rings that overlap on the screen (centers closer than one ring diameter) share one name, so
     // two leaders do not end at one spot.
@@ -2058,11 +2180,25 @@ fn draw_panel(
             .find(|ring| ring.role == role && finite(&ring.point))
             .map(|ring| ring.point)
     };
-    // A stack count at a named ring is a second line of that name, so the two labels of one
-    // point do not compete for space and their leaders do not cross.
+    // A stack count at a named ring is the last line of that name, so the two labels of one
+    // point do not compete for space. A count breaks after its comma when it is wide.
     let stack_note = panel.stack_note.as_ref().filter(|note| finite(&note.at));
     let joined = stack_note.and_then(|note| named.iter().position(|(p, _)| overlap(p, &note.at)));
-    let mut leaders: Vec<Leader> = Vec::new();
+    let count_forms: Vec<Vec<String>> = stack_note.map_or_else(Vec::new, |note| {
+        let text = note.text.as_str();
+        let mut forms = vec![vec![text.to_string()]];
+        if let Some(at) = text.find(", ") {
+            forms.push(vec![text[..=at].to_string(), text[at + 2..].to_string()]);
+        }
+        forms
+    });
+    let width_of = |lines: &[String]| {
+        lines
+            .iter()
+            .map(|line| text_width(&sizes.markup(line), font))
+            .fold(0.0, f64::max)
+    };
+    let mut labels: Vec<Label> = Vec::new();
     for (index, (point_data, names)) in named.iter().enumerate() {
         let parts: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut name = join_names(&parts);
@@ -2078,97 +2214,61 @@ fn draw_panel(
                 signed(donor[1] - base[1])
             );
         }
-        let name = &name;
-        let ring_point = *point_data;
-        // The name tries the side toward the panel center first, with a thin leader to its ring.
-        let inward = (
-            ring_point[0] - panel.x_limits.0 <= 0.5 * spans[0],
-            ring_point[1] - panel.y_limits.0 <= 0.5 * spans[1],
-        );
-        let point = canvas.point(ring_point[0], ring_point[1]);
-        // A name wider than the plot area, such as the donor step, breaks into two lines.
-        let mut lines = if text_width(&sizes.markup(name), font) > area[2] - area[0] {
-            two_lines(name)
-        } else {
-            vec![name.as_str()]
-        };
-        if let Some(note) = stack_note.filter(|_| joined == Some(index)) {
-            // A count wider than the plot area, such as "3 kept, 1 discarded here" in a small
-            // panel, breaks after its comma (or at its middle space), so it stays inside the axes.
-            let text = note.text.as_str();
-            if text_width(&sizes.markup(text), font) > area[2] - area[0] {
-                match text.find(", ") {
-                    Some(at) => lines.extend([&text[..=at], &text[at + 2..]]),
-                    None => lines.extend(two_lines(text)),
-                }
-            } else {
-                lines.push(text);
-            }
+        let mut forms = text_forms(&name);
+        if joined == Some(index) {
+            forms = forms
+                .iter()
+                .flat_map(|form| {
+                    count_forms
+                        .iter()
+                        .map(move |count| [form.clone(), count.clone()].concat())
+                })
+                .collect();
         }
-        let width = lines
-            .iter()
-            .map(|line| text_width(&sizes.markup(line), font))
-            .fold(0.0, f64::max);
-        let spot = place_note(
-            point,
-            width,
-            (font, lines.len()),
-            inward,
-            &NAME_DISTANCES,
-            (area, f64::from(panel_options.width)),
-            (&placed, &leaders),
-            &marks,
-            (reach, ring_radius + 2.0),
-            narrow,
-        );
-        placed.push(spot.rect);
-        leaders.push([point, nearest_on(spot.rect, point)]);
-        // The leader runs from the ring edge to the nearest point of the text box.
+        let widths = forms.iter().map(|form| width_of(form)).collect();
+        labels.push(Label {
+            point: at(point_data),
+            forms,
+            widths,
+        });
+    }
+    let stack_label = stack_note.filter(|_| joined.is_none()).map(|note| {
+        labels.push(Label {
+            point: at(&note.at),
+            widths: count_forms.iter().map(|form| width_of(form)).collect(),
+            forms: count_forms.clone(),
+        });
+        labels.len() - 1
+    });
+    let (spots, _) = place_labels(&labels, font, area, &obstacles);
+    let mut stack_svg = String::new();
+    svg.push_str("<g class=\"ring-name\">");
+    for (index, (label, spot)) in labels.iter().zip(&spots).enumerate() {
+        let point = label.point;
         let end = nearest_on(spot.rect, point);
         let length = (end.0 - point.0).hypot(end.1 - point.1);
-        if length > ring_radius + 2.0 {
-            let start = (
-                point.0 + (end.0 - point.0) * ring_radius / length,
-                point.1 + (end.1 - point.1) * ring_radius / length,
-            );
-            // Later names and the stack note avoid this leader.
-            let steps = (length / 4.0).ceil().clamp(1.0, 500.0) as usize;
-            marks.extend((1..steps).map(|k| {
-                let t = k as f64 / steps as f64;
-                (
-                    start.0 + t * (end.0 - start.0),
-                    start.1 + t * (end.1 - start.1),
-                    1.0,
-                )
-            }));
-            write!(
-                svg,
-                "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"{LEADER_WIDTH}\"/>",
-                start.0,
-                start.1,
-                end.0,
-                end.1,
-                hex(PHASE_COLOR),
-            )
-            .unwrap();
-        }
-        write!(
-            svg,
-            "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text>",
-            spot.x,
-            spot.baseline,
-            spot.anchor,
-            font,
+        let lines = &label.forms[spot.form];
+        // Text left of the point aligns at its end, text across the point at its middle, so the
+        // lines of a multi-line label justify toward the point.
+        let (x, anchor) = if spot.rect[2] <= point.0 + 1.0 {
+            (spot.rect[2], "end")
+        } else if spot.rect[0] >= point.0 - 1.0 {
+            (spot.rect[0], "start")
+        } else {
+            (0.5 * (spot.rect[0] + spot.rect[2]), "middle")
+        };
+        let text = format!(
+            "<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"{anchor}\" font-size=\"{font}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text>",
+            spot.rect[1] + 0.8 * font,
             if lines.len() == 1 {
-                sizes.markup(name)
+                sizes.markup(&lines[0])
             } else {
                 lines
                     .iter()
                     .enumerate()
                     .map(|(k, line)| {
                         format!(
-                            "<tspan x=\"{:.2}\" dy=\"{:.2}\">{}</tspan>",
-                            spot.x,
+                            "<tspan x=\"{x:.2}\" dy=\"{:.2}\">{}</tspan>",
                             if k == 0 { 0.0 } else { NOTE_LINE_STEP * font },
                             sizes.markup(line)
                         )
@@ -2176,48 +2276,45 @@ fn draw_panel(
                     .collect::<String>()
             },
             h = hex(HIGHLIGHT_COLOR),
-        )
-        .unwrap();
+        );
+        if stack_label == Some(index) {
+            // The count leader ends in a dot at the counted point.
+            write!(
+                stack_svg,
+                "<g class=\"stack-note\"><path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{l}\" stroke-width=\"{LEADER_WIDTH}\"/><circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"1.6\" fill=\"{n}\" stroke=\"{BACKGROUND}\" stroke-width=\"0.5\"/>{text}</g>",
+                point.0,
+                point.1,
+                end.0,
+                end.1,
+                point.0,
+                point.1,
+                n = hex(NEUTRAL_COLOR),
+                l = hex(PHASE_COLOR),
+            )
+            .unwrap();
+            continue;
+        }
+        // The leader runs from the ring edge to the nearest point of the text box.
+        let radius = drawn_rings
+            .iter()
+            .find(|(_, p, _)| (p.0 - point.0).hypot(p.1 - point.1) <= 2.0)
+            .map_or(ring_radius, |(_, _, r)| *r);
+        if length > radius + 2.0 {
+            write!(
+                svg,
+                "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"{LEADER_WIDTH}\"/>",
+                point.0 + (end.0 - point.0) * radius / length,
+                point.1 + (end.1 - point.1) * radius / length,
+                end.0,
+                end.1,
+                hex(PHASE_COLOR),
+            )
+            .unwrap();
+        }
+        svg.push_str(&text);
     }
     svg.push_str("</g>");
-    if let Some(note) = stack_note.filter(|_| joined.is_none()) {
-        // The count first tries the side toward the panel corner with the fewest markers.
-        let (right, top) = emptiest_corner(panel);
-        let point = canvas.point(note.at[0], note.at[1]);
-        let width = text_width(&sizes.markup(&note.text), font);
-        let spot = place_note(
-            point,
-            width,
-            (font, 1),
-            (right, top),
-            &STACK_DISTANCES,
-            (area, f64::from(panel_options.width)),
-            (&placed, &leaders),
-            &marks,
-            (reach, 2.0 * reach),
-            narrow,
-        );
-        let end = nearest_on(spot.rect, point);
-        write!(
-            svg,
-            "<g class=\"stack-note\"><path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{l}\" stroke-width=\"{LEADER_WIDTH}\"/><circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"1.6\" fill=\"{n}\" stroke=\"{BACKGROUND}\" stroke-width=\"0.5\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text></g>",
-            point.0,
-            point.1,
-            end.0,
-            end.1,
-            point.0,
-            point.1,
-            spot.x,
-            spot.baseline,
-            spot.anchor,
-            font,
-            sizes.markup(&note.text),
-            h = hex(HIGHLIGHT_COLOR),
-            n = hex(NEUTRAL_COLOR),
-            l = hex(PHASE_COLOR),
-        )
-        .unwrap();
-    }
+    svg.push_str(&stack_svg);
     // An edge glyph takes the drawing of the marker that it stands for (the first layer that
     // holds the position), so a counted legend entry keeps a visible mark.
     let ink = |p: &[f64; 2]| {
@@ -2316,3 +2413,7 @@ pub(crate) fn edge_glyphs_svg(
     }
     svg.push_str("</g>");
 }
+
+#[cfg(test)]
+#[path = "../../tests/private/stage_label_placement.rs"]
+mod stage_label_placement;
