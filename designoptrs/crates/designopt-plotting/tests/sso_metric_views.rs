@@ -373,61 +373,66 @@ fn single_column_scales_data_lines_and_markers() {
     }
 }
 
-/// Enlarged markers do not overlap the markers of the previous or next iteration.
+/// Enlarged markers keep 1 pixel of space to the markers of the previous and next iteration.
 #[test]
 fn enlarged_markers_keep_clear_of_neighbor_markers() {
-    // Two equal components over 30 iterations: every marker of component 1 (a circle) lies
-    // under the marker of component 2, at the same values in each iteration.
-    let n = 30;
-    let before = Array2::from_elem((n, 2), 1.0);
-    let after = Array2::from_elem((n, 2), 0.5);
-    let history = SsoRunHistory {
-        kind: SsoRunKind::Component,
-        phase: vec![SsoPhase::Exploration; n],
-        evaluations: vec![20; n],
-        cumulative_evaluations: (1..=n).map(|k| 20 * k).collect(),
-        purity: vec![0.5; n],
-        measure_before_trim: vec![2.0; n],
-        measure_after_trim: vec![1.0; n],
-        growth_rate: vec![0.1; n],
-        cumulative_time: (1..=n).map(|k| 0.1 * k as f64).collect(),
-        component_measure_before_trim: Some(before),
-        component_measure_after_trim: Some(after),
-        ..SsoRunHistory::default()
-    };
-    let views = sso_metric_views(&history, &SsoMetricOptions::default()).unwrap();
-    let svg = &views
-        .iter()
-        .find(|v| v.name == "ComponentMeasures")
-        .unwrap()
-        .plot
-        .svg;
-    // Each circle: center and the radius of its outline with half its edge width.
-    let circles: Vec<[f64; 3]> = svg
-        .split("<circle")
-        .skip(1)
-        .map(|element| {
-            let element = &element[..element.find('>').unwrap()];
-            let value = |name: &str| attribute(element, name).unwrap_or(0.0);
-            [
-                value("cx"),
-                value("cy"),
-                value("r") + 0.5 * value("stroke-width"),
-            ]
-        })
-        .collect();
-    let mut checked = 0;
-    for a in &circles {
-        for b in &circles {
-            // Markers of one iteration share a center line; nested markers lie there.
-            if b[0] - a[0] > 1.0 {
-                checked += 1;
-                let distance = (b[0] - a[0]).hypot(b[1] - a[1]);
-                assert!(distance >= a[2] + b[2], "{a:?} overlaps {b:?}");
+    // Equal components: every marker of an earlier component lies under the marker of the next
+    // one, at the same values in each iteration. Two components fill one panel; 13 components
+    // split into three stacked panels.
+    for (n, items) in [(30, 2), (25, 13)] {
+        let history = SsoRunHistory {
+            kind: SsoRunKind::Component,
+            phase: vec![SsoPhase::Exploration; n],
+            evaluations: vec![20; n],
+            cumulative_evaluations: (1..=n).map(|k| 20 * k).collect(),
+            purity: vec![0.5; n],
+            measure_before_trim: vec![2.0; n],
+            measure_after_trim: vec![1.0; n],
+            growth_rate: vec![0.1; n],
+            cumulative_time: (1..=n).map(|k| 0.1 * k as f64).collect(),
+            component_measure_before_trim: Some(Array2::from_elem((n, items), 1.0)),
+            component_measure_after_trim: Some(Array2::from_elem((n, items), 0.5)),
+            ..SsoRunHistory::default()
+        };
+        let views = sso_metric_views(&history, &SsoMetricOptions::default()).unwrap();
+        let svg = &views
+            .iter()
+            .find(|v| v.name == "ComponentMeasures")
+            .unwrap()
+            .plot
+            .svg;
+        // Each circle: center and the radius of its outline with half its edge width. The
+        // stacked panels share the coordinates of the root.
+        let circles: Vec<[f64; 3]> = svg
+            .split("<circle")
+            .skip(1)
+            .map(|element| {
+                let element = &element[..element.find('>').unwrap()];
+                let value = |name: &str| attribute(element, name).unwrap_or(0.0);
+                [
+                    value("cx"),
+                    value("cy"),
+                    value("r") + 0.5 * value("stroke-width"),
+                ]
+            })
+            .collect();
+        let mut checked = 0;
+        for a in &circles {
+            for b in &circles {
+                // Markers of one iteration share a center line; nested markers lie there.
+                if b[0] - a[0] > 1.0 {
+                    checked += 1;
+                    let gap = (b[0] - a[0]).hypot(b[1] - a[1]) - a[2] - b[2];
+                    // The SVG states coordinates to 0.01 pixels.
+                    assert!(
+                        gap >= 0.98,
+                        "{items} items: {a:?} and {b:?} are {gap} apart"
+                    );
+                }
             }
         }
+        assert!(checked > 0);
     }
-    assert!(checked > 0);
 }
 
 /// A tall line-end name stack names only the highest and lowest lines, inside the 396-pixel frame.

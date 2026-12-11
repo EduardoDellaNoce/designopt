@@ -14,6 +14,7 @@ use crate::style::{
     MarkerShape, SPINE_PIXELS, TEXT, hex, nearest_shape_height,
 };
 use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, invalid, label_markup};
+use std::borrow::Cow;
 use std::fmt::Write;
 
 /// Text sizes of the frame in pixels, from the categories of a [`FigureText`]: tick labels take
@@ -1928,6 +1929,26 @@ fn figure_description(figure: &FigureSpec) -> String {
 /// and the legend. The drawing (title, legend, panels, and notes) is then centered vertically in
 /// the fixed height. It can still shrink to fit.
 pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
+    let (figure, canvas) = fit_fixed_height(figure);
+    draw(&figure, canvas)
+}
+
+/// Return the data width and height in pixels of the narrowest panel of each row, as [`render`]
+/// lays the figure out.
+pub(crate) fn data_areas(figure: &FigureSpec) -> Vec<[f64; 2]> {
+    let (figure, _) = fit_fixed_height(figure);
+    let figure = settled(&figure);
+    let text = FrameText::of(figure.text);
+    figure
+        .rows
+        .iter()
+        .map(|row| [square_room(&figure, row, text), row.height])
+        .collect()
+}
+
+/// Return the figure with its row heights scaled to [`FigureSpec::fixed_height`], and that height
+/// as the canvas of [`draw`]; the figure itself and no canvas without a fixed height.
+fn fit_fixed_height(figure: &FigureSpec) -> (Cow<'_, FigureSpec>, Option<f64>) {
     if let Some(total) = figure.fixed_height
         && !figure.rows.is_empty()
     {
@@ -1960,9 +1981,30 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
             }
             .max(floor);
         }
-        return draw(&adjusted, Some(total));
+        return (Cow::Owned(adjusted), Some(total));
     }
-    draw(figure, None)
+    (Cow::Borrowed(figure), None)
+}
+
+/// Return the figure with every row at least as high as its panels need and every panel title
+/// fitted to its panel (see [`fit_panel_titles`]).
+fn settled(figure: &FigureSpec) -> Cow<'_, FigureSpec> {
+    let mut figure = Cow::Borrowed(figure);
+    loop {
+        // A row that keeps its height still grows to what its panels need; a row that has the
+        // room draws as before.
+        if figure.rows.iter().any(|row| panel_need(row) > row.height) {
+            let mut grown = figure.into_owned();
+            for row in &mut grown.rows {
+                row.height = row.height.max(panel_need(row));
+            }
+            figure = Cow::Owned(grown);
+        } else if let Some(fitted) = fit_panel_titles(&figure) {
+            figure = Cow::Owned(fitted);
+        } else {
+            return figure;
+        }
+    }
 }
 
 /// Return the data width of the narrowest cell of `row` in pixels, as [`draw`] lays it out: the
@@ -2004,18 +2046,7 @@ fn square_room(figure: &FigureSpec, row: &PanelRow, text: FrameText) -> f64 {
 /// Draw a figure whose rows keep their heights (see [`render`]). With `canvas`, the root is that
 /// many pixels high, or the drawing height when that is more, and the drawing is centered in it.
 fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
-    // A row that keeps its height still grows to what its panels need; a row that has the room
-    // draws as before.
-    if figure.rows.iter().any(|row| panel_need(row) > row.height) {
-        let mut grown = figure.clone();
-        for row in &mut grown.rows {
-            row.height = row.height.max(panel_need(row));
-        }
-        return draw(&grown, canvas);
-    }
-    if let Some(fitted) = fit_panel_titles(figure) {
-        return draw(&fitted, canvas);
-    }
+    let figure = &*settled(figure);
     let text = FrameText::of(figure.text);
     let width = figure.width;
     // A legend beside the panels takes a column at the right; the panels share the rest.

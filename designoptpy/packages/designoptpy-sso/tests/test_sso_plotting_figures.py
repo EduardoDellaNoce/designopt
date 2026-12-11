@@ -22,6 +22,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib.axes import Axes
+from matplotlib.backend_bases import GraphicsContextBase
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import Collection, PathCollection
 from matplotlib.colors import to_rgba
 from matplotlib.container import BarContainer
@@ -32,8 +34,10 @@ from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.markers import MarkerStyle
 from matplotlib.patches import Patch, Rectangle
+from matplotlib.path import Path as MplPath
 from matplotlib.text import Text
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import Bbox, Transform
+from matplotlib.typing import ColorType, MarkEveryType
 from mpl_toolkits.mplot3d import Axes3D, proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from scipy.spatial import ConvexHull
@@ -1428,6 +1432,65 @@ def test_enlarged_component_markers_follow_caller_marker_options() -> None:
         ], options
         for figure in hidden:
             plt.close(figure)
+
+
+def _matplotlib_marker_rows(markevery: MarkEveryType, count: int) -> set[int]:
+    """Return the rows where Matplotlib draws the markers of a plain line with ``markevery``."""
+    figure = Figure()
+    axis = figure.add_subplot()
+    axis.plot(np.arange(count), np.zeros(count), marker="o", markevery=markevery)
+    # Without axes, the tick marks (also drawn as markers) are not recorded.
+    axis.set_axis_off()
+    renderer = FigureCanvasAgg(figure).get_renderer()
+    draw_markers = renderer.draw_markers
+    rows: set[int] = set()
+
+    def record(
+        gc: GraphicsContextBase,
+        marker_path: MplPath,
+        marker_trans: Transform,
+        path: MplPath,
+        trans: Transform,
+        rgbFace: ColorType | None = None,  # noqa: N803 (the Matplotlib parameter name)
+    ) -> None:
+        rows.update(round(x) for x in path.vertices[:, 0])
+        draw_markers(gc, marker_path, marker_trans, path, trans, rgbFace)
+
+    renderer.draw_markers = record  # type: ignore[method-assign]
+    figure.draw(renderer)
+    return rows
+
+
+@pytest.mark.parametrize(
+    "markevery", [(1, -1), (-1, 1), -2, [-1], slice(None, None, -1), [True, False], [], 1]
+)
+def test_enlarged_component_markers_keep_the_caller_marker_selection(
+    markevery: MarkEveryType,
+) -> None:
+    """Nested markers appear exactly at the iterations whose markers the caller selects."""
+    # Both components start at 0.6 before and 0.5 after trimming, so their markers coincide
+    # at iteration 1.
+    selected = _matplotlib_marker_rows(markevery, 2)
+    figures = plot_component_metrics(_component_metrics(), line_options={"markevery": markevery})
+    for figure in figures:
+        for axis in figure.axes:
+            for line in axis.lines:
+                if line.get_label() != "component 1":
+                    continue
+                steps = list(np.asarray(line.get_xdata()))
+                drawn = _matplotlib_marker_rows(line.get_markevery(), len(steps))
+                nested = [
+                    other
+                    for other in axis.lines
+                    if other.get_label() == "_nolegend_"
+                    and other.get_marker() == line.get_marker()
+                    and to_rgba(other.get_markeredgecolor()) == to_rgba(line.get_markeredgecolor())
+                    and to_rgba(other.get_markerfacecolor()) == to_rgba(line.get_markerfacecolor())
+                ]
+                drawn.update(steps.index(x) for other in nested for x in other.get_xdata())
+                assert drawn == selected
+                assert bool(nested) == (0 in selected)
+        plt.close(figure)
 
 
 def test_enlarged_component_markers_keep_clear_of_neighbor_markers() -> None:

@@ -7,7 +7,7 @@ use crate::fonts::text_width;
 use crate::frame::{GlyphPaint, scale_by_power_of_ten};
 use crate::sso_frame::{
     Anchor, AxisSpec, DASHED, DOTTED, FigureSpec, Fill, Hatch, Key, LabelCenter, Mark, Panel,
-    PanelRow, Pos, Stroke, TickSpec, TopAxis, label_stack_height, render, shape_frame,
+    PanelRow, Pos, Stroke, TickSpec, TopAxis, data_areas, label_stack_height, render, shape_frame,
     spread_labels,
 };
 use crate::sso_history::validate_history;
@@ -224,14 +224,44 @@ pub fn sso_metric_views(
             }
         };
         axes_floor(&mut figure);
+        let mut fitted = None;
         if let Some((height, factor)) = shape_frame(&figure, options.column, content_height) {
-            let fitted = Run {
+            let shaped = Run {
                 height_scale: run.height_scale * factor,
                 ..run.clone()
             };
-            figure = build(&fitted).unwrap_or(figure);
+            figure = build(&shaped).unwrap_or(figure);
             axes_floor(&mut figure);
             figure.fixed_height = Some(height);
+            fitted = Some(shaped);
+        }
+        if matches!(name, "IntervalSizeNormalized" | "ComponentMeasures") {
+            // The nested markers keep their clearance in pixels of the final layout: the view is
+            // built again with the data areas of its layout. Its caption can change with the
+            // markers and so change the row heights; a further pass then takes the smaller
+            // areas, which every outcome reaches.
+            let mut scaled = fitted.unwrap_or_else(|| run.clone());
+            let mut areas = data_areas(&figure);
+            for _ in 0..3 {
+                scaled.data_areas = areas.clone();
+                let Some(mut next) = build(&scaled) else {
+                    break;
+                };
+                axes_floor(&mut next);
+                next.fixed_height = figure.fixed_height;
+                let laid_out = data_areas(&next);
+                figure = next;
+                if laid_out
+                    .iter()
+                    .zip(&areas)
+                    .all(|(new, old)| new[0] >= old[0] && new[1] >= old[1])
+                {
+                    break;
+                }
+                for (old, new) in areas.iter_mut().zip(&laid_out) {
+                    *old = [old[0].min(new[0]), old[1].min(new[1])];
+                }
+            }
         }
         if figure.plotted + figure.skipped > limit {
             return Err(invalid("view records exceed max_points"));
@@ -338,6 +368,9 @@ pub(crate) struct Run<'a> {
     /// Factor of every row height: the height scale of the width class, times the factor of the
     /// shape frame when a view is built for it.
     pub(crate) height_scale: f64,
+    /// Data width and height in pixels of each panel row, from a layout of the same view; empty
+    /// before the first layout. The nested markers of [`item_view`] read it for their clearance.
+    pub(crate) data_areas: Vec<[f64; 2]>,
 }
 
 /// Replace infinite values by NaN, so they read as unavailable.
@@ -445,6 +478,7 @@ impl<'a> Run<'a> {
             width: f64::from(column.width()),
             text: FigureText::for_column(column),
             height_scale: column.height_scale(),
+            data_areas: Vec::new(),
         }
     }
 
@@ -1413,18 +1447,24 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     let split = groups.len() > 1;
     // Whether a nested marker is drawn, so the caption explains it.
     let mut nested_any = false;
-    // The iteration pitch of the nested-marker rule (see `push_nested_glyphs`) is an estimate
-    // from the data width of the view without the room of the line-end names.
+    // The scales of the nested-marker rule (see `push_nested_glyphs`), per panel: pixels per
+    // iteration and data height in pixels. They come from a layout of the view
+    // (`run.data_areas`); the first build estimates them from the figure width without the room
+    // of the line-end names.
     let names_room = (0..items)
         .map(|j| text_width(&(series.item_name)(j), run.text.text))
         .fold(0.0, f64::max);
-    let pitch = (run.width - 110.0 - names_room) / (run.x_range[1] - run.x_range[0]);
+    let span = run.x_range[1] - run.x_range[0];
     let height = if split {
         SPLIT_PANEL_HEIGHT * run.height_scale
     } else {
         run.axes_height()
     };
     for (g, group) in groups.iter().enumerate() {
+        let [pitch, data_height] = run.data_areas.get(g).map_or(
+            [(run.width - 110.0 - names_room) / span, height],
+            |[width, height]| [width / span, *height],
+        );
         let last_panel = g + 1 == groups.len();
         // Stacked panels share one label at the middle of the stack: on the middle panel of an
         // odd stack, else on the gap between the two middle panels.
@@ -1536,7 +1576,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                             })
                             .collect::<Vec<_>>(),
                         NestRule {
-                            pixels_per_unit: height / top,
+                            pixels_per_unit: data_height / top,
                             limit: 0.2,
                             pitch,
                             own: (j, false),
@@ -1596,7 +1636,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                             })
                             .collect::<Vec<_>>(),
                         NestRule {
-                            pixels_per_unit: height / top,
+                            pixels_per_unit: data_height / top,
                             limit: 0.3,
                             pitch,
                             own: (j, true),
