@@ -195,6 +195,9 @@ def test_dense_combined_export_tables_the_class_shares_of_each_projection() -> N
                 gui._share_text(good, total).removesuffix(" %"),
             ]
             assert "the table lists the share of each class" in controller._sampling_note()
+            # The full box stroke lies above the marks, as in a dense single image.
+            box = [line for line in controller.axes[(0, 1)].lines if line.get_linewidth() > 1.0]
+            assert box and all(line.get_zorder() > 2.0 - 1e-9 for line in box)
         assert controller._share_table_axes is None
     finally:
         controller.close()

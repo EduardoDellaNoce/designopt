@@ -25,6 +25,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   box, one row per projection, in the tile after the last projection, and its note says so. A
   projection is dense above 1,500 marks on the plot of a single image (about 270 marks per
   square inch), so the smaller plots of a combined export are dense with fewer marks.
+- A combined Box X-Ray export with the share table draws the full solution-box stroke above the
+  marks of every projection, as a dense single-projection image does.
 - The key of a dense X-Ray single-projection image starts the "Inside the solution box" block at
   the key column, half a line below the entries above it.
 - The candidate-region trim, grow, and trim-again figure names the region of its triangles "the
@@ -33,6 +35,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   so a movement line no longer reads as a slender optimized bar. A line stops at the node markers
   at its ends, so no marker is cut. A label such as "3 node markers overlap" above the drawing,
   with a dotted leader, marks optimized nodes whose markers cover each other.
+- A pinned support triangle is light gray (`PHASE_COLOR`) with a dark gray outline, so it stays
+  apart from a dark gray deformed truss. A roller support stays white inside.
 - `plot_truss_supports_and_loads` accepts one support-marker area per node in
   `support_options["s"]` and centers those triangles on their nodes. It raised `TypeError`.
 - A deformed truss is dark gray (`NEUTRAL_COLOR`) by default in `plot_truss_deformation`, because

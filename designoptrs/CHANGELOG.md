@@ -39,6 +39,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   and stop at the node markers at their ends, so no marker is cut. A label such as "3 node
   markers overlap" above the drawing, with a dotted leader, marks optimized nodes whose markers
   cover each other. The vertical range grows until the label fits inside the plot.
+- A pinned support triangle is light gray (`PHASE_COLOR`) with a dark gray outline, so it stays
+  apart from a dark gray deformed truss. A roller support stays white inside.
+- The name of a steep 3D axis, such as the z axis, keeps 6 pixels from its tick labels (was about
+  19), as the name of a vertical 2D axis does.
 - A deformed truss is dark gray (`NEUTRAL_COLOR`) by default in the truss structure figure and
   the truss diagram, because blue means compression in the signed response panels. A truss
   without displacements stays blue.

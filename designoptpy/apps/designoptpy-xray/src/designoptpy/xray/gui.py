@@ -307,7 +307,8 @@ _SAMPLE_BOX_WIDTH = 1.9
 # Over the samples, the box of the shown samples is two lines: the full stroke below every sample
 # class and a centerline of this width, in points, above them. A mark on the outline then keeps
 # its shape, and the outline stays continuous among the marks. A dense scatter (see
-# _dense_scatter) draws the full stroke above the marks instead.
+# _dense_scatter), and every projection of a combined export with the share table, draws the full
+# stroke above the marks instead.
 _BOX_CENTER_WIDTH = 0.6
 _BOX_UNDER_ZORDER = 0.9
 _CURRENT_BOX_WIDTH = 1.6
@@ -2289,8 +2290,9 @@ class XRayController:
         box, the export draws the solid box alone and its texts name it the solution box. When a
         projection is dense at the plot size of the export (see :meth:`_dense_scatter`), a table
         of the class shares inside the box takes one more tile after the projections; see
-        :meth:`_draw_share_table`. At the end, the method restores the window layout and redraws
-        the canvas, so the kept pixels match the window again.
+        :meth:`_draw_share_table`. Every projection of such an export then draws the full box
+        stroke above its marks, as a dense single image does. At the end, the method restores the
+        window layout and redraws the canvas, so the kept pixels match the window again.
         """
         figure, legend_axes = self.figure, self.legend_axes
         if legend_axes is None:
@@ -2382,6 +2384,16 @@ class XRayController:
         legend_axes.set_visible(True)
         for outline in hidden:
             outline.set_visible(False)
+        # The note of an export with the share table says that the marks overlap, so the full box
+        # stroke lies above the marks of every projection, as in a dense scatter.
+        lifted = [
+            line
+            for axes in self.axes.values()
+            for line in axes.lines
+            if table and line.get_zorder() == _BOX_UNDER_ZORDER
+        ]
+        for line in lifted:
+            line.set_zorder(Line2D.zorder)
         try:
             self._place_axes(legend_tile=True)
             # The export tiles can differ in size from the window tiles, so the Auto marker size
@@ -2458,6 +2470,8 @@ class XRayController:
             self._short_titles.update(titles[1])
             for outline in hidden:
                 outline.set_visible(True)
+            for line in lifted:
+                line.set_zorder(_BOX_UNDER_ZORDER)
             legend_axes.set_visible(False)
             self._grid_shape = grid
             figure.set_size_inches(width, height, forward=False)

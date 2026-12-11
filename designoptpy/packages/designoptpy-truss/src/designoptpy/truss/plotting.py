@@ -1050,11 +1050,12 @@ def plot_truss_supports_and_loads(
 ) -> tuple[list[PathCollection], list[Artist]]:
     """Mark the supported nodes and draw the applied nodal loads as arrows.
 
-    A node with every coordinate prescribed (a pinned support) gets a filled dark grey
-    (``NEUTRAL_COLOR``) triangle. A node with only some coordinates prescribed (a roller support)
-    gets an open triangle with a dark grey outline. The fill tells the two kinds apart, also in
-    grayscale. The apex of each triangle touches its node and the triangle hangs below it, so the
-    node and its bars stay visible. The labels ``"pinned support"`` and ``"roller support"`` let
+    A node with every coordinate prescribed (a pinned support) gets a light grey
+    (``PHASE_COLOR``) triangle with a dark grey (``NEUTRAL_COLOR``) outline. A node with only some
+    coordinates prescribed (a roller support) gets a white triangle with the same outline. The fill
+    tells the two kinds apart, also in grayscale. A light fill keeps a pinned support apart from a
+    dark grey deformed truss. The apex of each triangle touches its node and the triangle hangs
+    below it, so the node and its bars stay visible. The labels ``"pinned support"`` and ``"roller support"`` let
     ``axes.legend()`` list them.
 
     Each arrow ends at its node and points in the load direction: the arrow pushes on the node.
@@ -1160,7 +1161,7 @@ def plot_truss_supports_and_loads(
         raise ValueError("support_options['s'] must be one area or one area per node")
     full = np.all(supported, axis=1)
     kinds = [
-        (full, {"facecolors": NEUTRAL_COLOR, "label": "pinned support"}),
+        (full, {"facecolors": PHASE_COLOR, "label": "pinned support"}),
         (np.any(supported, axis=1) & ~full, {"facecolors": "white", "label": "roller support"}),
     ]
     supports: list[PathCollection] = []
