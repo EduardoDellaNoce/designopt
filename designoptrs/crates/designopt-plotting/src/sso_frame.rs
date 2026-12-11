@@ -2081,7 +2081,40 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
     }
     // The panels and the legend column end here, before the centering shift.
     let content = content - spare;
+    // The title stands over the data areas when the legend stands beside them, so the title names
+    // the plot; otherwise over the panels and the legend above them. A title wider than the data
+    // areas stays inside the figure.
+    let title_half = 0.5 * text_width(&text.markup(&figure.title), text.title) + 4.0;
+    let title_x = if figure.options.legend_beside && !placed.is_empty() {
+        let left = placed
+            .iter()
+            .map(|(_, _, r)| r.left)
+            .fold(f64::INFINITY, f64::min);
+        let right = placed
+            .iter()
+            .map(|(_, _, r)| r.left + r.width)
+            .fold(f64::NEG_INFINITY, f64::max);
+        (0.5 * (left + right)).clamp(
+            title_half.min(0.5 * width),
+            (width - title_half).max(0.5 * width),
+        )
+    } else {
+        content / 2.0 + 0.5 * spare
+    };
+    // The legend is one centered block whose grids start at its left edge, as the columns of a
+    // Matplotlib legend do.
+    let block_left = if figure.options.legend_beside {
+        content + 8.0 + 0.5 * spare
+    } else {
+        let block = rows.iter().map(|grid| grid.width).fold(0.0, f64::max);
+        ((width - block) / 2.0).max(4.0)
+    };
     if figure.options.legend_beside {
+        // A title that reaches over the legend column would read as the legend heading: the
+        // legend then starts one legend row lower.
+        if title_y.is_some() && title_x + title_half - 4.0 > block_left {
+            legend_top += text.legend_row;
+        }
         // The legend column is centered on the panels, and starts below the title when it is
         // taller than they are.
         let data_top = placed
@@ -2182,23 +2215,6 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
     )
     .unwrap();
     if let Some(baseline) = title_y {
-        // Over the data areas when the legend stands beside them, so the title names the plot;
-        // otherwise over the panels and the legend above them.
-        let title_x = if figure.options.legend_beside && !placed.is_empty() {
-            let left = placed
-                .iter()
-                .map(|(_, _, r)| r.left)
-                .fold(f64::INFINITY, f64::min);
-            let right = placed
-                .iter()
-                .map(|(_, _, r)| r.left + r.width)
-                .fold(f64::NEG_INFINITY, f64::max);
-            // A title wider than the data areas stays inside the figure.
-            let half = 0.5 * text_width(&text.markup(&figure.title), text.title) + 4.0;
-            (0.5 * (left + right)).clamp(half.min(0.5 * width), (width - half).max(0.5 * width))
-        } else {
-            content / 2.0 + 0.5 * spare
-        };
         write!(
             svg,
             "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
@@ -2208,14 +2224,6 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
         )
         .unwrap();
     }
-    // The legend is one centered block whose grids start at its left edge, as the columns of a
-    // Matplotlib legend do.
-    let block = rows.iter().map(|grid| grid.width).fold(0.0, f64::max);
-    let block_left = if figure.options.legend_beside {
-        content + 8.0 + 0.5 * spare
-    } else {
-        ((width - block) / 2.0).max(4.0)
-    };
     let mut row_top = legend_top;
     for grid in &rows {
         for (row, lefts) in grid.rows.iter().zip(&grid.lefts) {

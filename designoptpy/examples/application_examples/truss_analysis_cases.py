@@ -543,6 +543,9 @@ def _draw_case(
             axes.zaxis.set_ticks_position("lower")
             axes.zaxis.set_label_position("lower")
             axes.set_proj_type("ortho")
+            # Azimuth -75 degrees, as in DesignOptRs: at the default -60, two compressed bars
+            # of the twelve-bar truss share one projected path.
+            axes.view_init(elev=30.0, azim=-75.0)
             # The rotated x and y labels move outward, clear of the tick labels.
             for axis in (axes.xaxis, axes.yaxis):
                 axis.labelpad = 10

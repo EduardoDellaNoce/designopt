@@ -4,6 +4,15 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The 3D panel of the result dashboards draws its vertical axis above the wire box: a black line
+  that ends at the box corners, with outward stubs of the 2D tick length. The gray box no longer
+  covers the axis, and no black cap shows after the top label.
+- The movable-node truss example joins each moved node of the initial truss to its optimized
+  position with a thin blue line, keyed "node movement".
+- The spatial truss cases use the camera azimuth -75 degrees (was -60), so the two compressed
+  bars of the twelve-bar truss no longer share one projected path.
+- The trim, grow, and trim-again figure of the candidate-region example outlines the region of the
+  previous stage (dashed, "previous stage"), so the growth step is visible.
 - Figure notes use one line spacing (`NOTE_LINE_SPACING`, 1.4 lines), so wrapped note lines
   no longer touch. The omission note and the SSO and batch notes use it.
 - The batch sensitivity view counts a run as hidden ("+n hidden") when its marker lies inside the
