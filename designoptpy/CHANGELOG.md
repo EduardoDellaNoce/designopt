@@ -370,7 +370,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Point-result coordinate ticks and colorbar labels write a whole number without decimals
   ("0, 0.25, 0.50, 0.75, 1"), also below a tick step of 0.001 ("1, 1.00025, 1.00050"); ticks
   below 0.001 share one power of ten. The colorbar end labels are padded to the tick decimals,
-  also for a negative range and in power form: "$-1.80$" beside "$-1.75$" (#34).
+  also for a negative range and in power form: "$-1.80$" beside "$-1.75$" (#34). A contour key
+  adds digits when two levels would get the same label, so levels on a large offset read
+  "1.0000002 × 10⁶, 1.0000004 × 10⁶" and not "1 × 10⁶" for each.
 - Truss colorbar ticks share one decimal count, and the end labels have at least that count.
   When the round ticks are below 0.001 or at least 100000, all labels are mantissas of one
   common factor, shown once at the colorbar end: "1.50, 1.55, ..., 1.80" with "×10⁻⁵".

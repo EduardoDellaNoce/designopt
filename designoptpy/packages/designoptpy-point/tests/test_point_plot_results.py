@@ -1498,3 +1498,20 @@ def test_surface_vertical_axis_shows_the_offset_of_its_labels(
         assert offset in drawn
     finally:
         plt.close(plot.figure)
+
+
+def test_contour_key_on_a_large_offset_gives_each_level_its_own_label() -> None:
+    """Contour key labels of levels on a large offset differ from each other."""
+    plot = plot_point_optimization_contour_2d(
+        lambda points: 1e6 + np.sum(points**2, axis=1),
+        Bounds([-1.0, -1.0], [1.0, 1.0]),
+        grid_relative_step_size=0.25,
+    )
+    try:
+        plot.figure.canvas.draw()
+        (colorbar_axis,) = plot.axes[0].child_axes
+        labels = [label.get_text() for label in colorbar_axis.get_yticklabels()]
+        assert len(labels) > 1
+        assert len(set(labels)) == len(labels)
+    finally:
+        plt.close(plot.figure)

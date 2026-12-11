@@ -3225,7 +3225,9 @@ class _LevelFormatter(Formatter):
     Each label keeps three significant digits, as :func:`_tick_number` writes it, and all labels
     take the largest decimal count of them, so the key reads ``-1.94, -2.80, -10.90`` and not
     ``-1.94, -2.8, -10.9``. The extra digits are those of the level value, so every label stays
-    true. A key with a label in power form keeps :func:`_tick_number` for each label.
+    true. A key with a label in power form keeps :func:`_tick_number` for each label. If two
+    different levels would get the same label, all labels take more digits until they differ, so
+    levels on a large offset, such as ``1000001`` and ``1000002``, keep distinct labels.
     """
 
     _levels: tuple[float, ...] = ()
@@ -3239,11 +3241,21 @@ class _LevelFormatter(Formatter):
         """Return the label of level ``x``; ``pos`` is not used by this formatter."""
         values = list(self._levels)
         rounded = [abs(float(f"{v:.2e}")) for v in values]
+        distinct = len(set(values))
         if not values or any(m != 0.0 and (m < 1e-3 or m >= 1e5) for m in rounded):
-            return _tick_number(x, pos)
+            digits = 3
+            while digits < 17 and len({f"{v:.{digits - 1}e}" for v in values}) < distinct:
+                digits += 1
+            if digits == 3:
+                return _tick_number(x, pos)
+            mantissa, exponent = f"{x:.{digits - 1}e}".split("e")
+            mantissa = mantissa.rstrip("0").rstrip(".")
+            return f"${mantissa} \\times 10^{{{int(exponent)}}}$"
         decimals = max(
             (max(0, 2 - int(np.floor(np.log10(m)))) for m in rounded if m != 0.0), default=0
         )
+        while decimals < 16 and len({f"{v:.{decimals}f}" for v in values}) < distinct:
+            decimals += 1
         text = f"{x:.{decimals}f}"
         if float(text) == 0.0:
             text = text.lstrip("-")
