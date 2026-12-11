@@ -12,6 +12,15 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   its size and opacity.
 - The steepest-descent example minimizes the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2`, so
   its objective history shows linear convergence over several iterations.
+- The 3D panel of the result dashboards draws its vertical axis above the wire box: a black line
+  that ends at the box corners, with outward stubs of the 2D tick length. The gray box no longer
+  covers the axis, and no black cap shows after the top label.
+- The movable-node truss example joins each moved node of the initial truss to its optimized
+  position with a thin blue line, keyed "node movement".
+- The spatial truss cases use the camera azimuth -75 degrees (was -60), so the two compressed
+  bars of the twelve-bar truss no longer share one projected path.
+- The trim, grow, and trim-again figure of the candidate-region example outlines the region of the
+  previous stage (dashed, "previous stage"), so the growth step is visible.
 - Figure notes use one line spacing (`NOTE_LINE_SPACING`, 1.4 lines), so wrapped note lines
   no longer touch. The omission note and the SSO and batch notes use it.
 - The batch sensitivity view counts a run as hidden ("+n hidden") when its marker lies inside the
@@ -62,6 +71,13 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   minima are plus signs above the paths, and an earlier run has larger markers, so runs that end
   at one design stay visible as nested shapes.
 - A column legend that would pass the right figure edge ends at that edge.
+- The search-path lesson figure draws a marker of a design on a bound whole, not clipped.
+- The line-search view on a linear step axis leaves 8 % of the objective range below the curve and
+  5 % above it, so the accepted-trial ring clears the axis.
+- The objective progress key of a population method reads "best-design color: light early, dark
+  late": the population points are gray, not colored by iteration.
+- Differential-evolution recombination draws the donor stars with a faded fill and a full edge.
+- Stage-note placement counts each placed name that a leader passes through as one crossing.
 - The gradient arrow of `plot_point_optimization_results` starts at the start design. It shows
   the gradient when at least half of it fits in the domain, otherwise the negative gradient. The
   key names the drawn direction.

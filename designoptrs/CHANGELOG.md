@@ -22,6 +22,17 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The surrogate regression example uses the full-column text sizes.
 - The steepest-descent example minimizes the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2`, so
   its objective history shows linear convergence over several iterations.
+- New `TrussStructureOptions::show_node_movement`: a thin line in the optimized color joins each
+  moved node of the initial truss to its optimized position. The movable-node example draws it in
+  the comparison figures, keyed "node movement".
+- `truss_svg` fills its legend by rows of two, so each pair (undeformed and deformed, support and
+  load, tension and compression) shares a row.
+- The spatial truss cases use the camera azimuth -75 degrees (was -60), so the two compressed
+  bars of the twelve-bar truss no longer share one projected path.
+- The trim, grow, and trim-again figure of the candidate-region example outlines the region of the
+  previous stage (dashed, "previous stage"), so the growth step is visible.
+- An X-Ray projection whose title reaches over the legend column starts its legend one row
+  lower, so the title does not read as the legend heading.
 - The batch sensitivity view counts a run as hidden ("+n hidden") when its marker lies inside the
   outline of the marker above it, as DesignOptPy does. A count stands below left of its marker
   and states how many hidden runs have the other fill, such as "+1 hidden (1 filled)".
@@ -104,6 +115,23 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The gradient-progress local-view label has an opaque chip, and the local panel draws its axis
   lines above the contour bands. The scalarized stack-count note has an opaque chip inside the
   data area.
+- `contour_overlay_svg` has at most five tick intervals per axis, as the DesignOptPy contour
+  view, so the lesson search paths label every second integer on [-4, 4].
+- Objective backgrounds fill the bands of the piecewise-linear interpolant of the grid values, so
+  band edges are smooth lines, not cell steps.
+- `scalarized_objectives_svg` draws the scalar-objective history, with the shared color key, in
+  the free cell of the projection rows. All panels of a grid column share one left margin, so
+  their axis lines align. The final stack note sits near its design, off the grid lines, with a
+  muted leader.
+- The line-search view on a linear step axis leaves 8 % of the objective range below the curve and
+  5 % above it, so the accepted-trial ring clears the axis.
+- A symmetric-logarithmic violation axis labels every decade, as in DesignOptPy.
+- The objective progress key of a population method reads "best-design color: light early, dark
+  late": the population points are gray, not colored by iteration.
+- Stage notes: a stack count wider than the plot area breaks after its comma, a leader does not
+  pass through a placed name, and single-width panels also try the corners and edge centers of
+  the plot area. A faded filled marker keeps its edge at full opacity, so faded donor stars stay
+  visible.
 - The X-Ray bundle export draws each projection at the full-width ISO landscape size (640 × 453
   pixels, was 900 × 636), with the panel title at the axes-title size, so its text has the size
   of the DesignOptPy export.
@@ -122,8 +150,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The undeformed reference of `truss_svg` and `truss_diagnostic_svg` is 0.75 of the member width
   (was 1.6 pixels), as in the planar truss figures. Truss node markers have a radius of 3.5
   pixels on the result and 2.5 on the reference (were 2.8 and 2.0), as in DesignOptPy.
-- New `TrussStructureOptions::key_room`: a 3D truss scene keeps the room of a color key without
-  drawing it, so a deformation panel lines up with the response panels beside it.
+- New `TrussStructureOptions::key_room` and `TrussPlotOptions::key_room`: a truss panel keeps
+  the room of the widest of these color keys without drawing them, so the deformation, strain,
+  and stress scenes of one figure take one offset in their cells.
 - At a 3D box corner, a tick label of a flat axis moves out of the way of the label column of a
   steep axis, so the z labels stay aligned beside their ticks.
 - New `EvolutionLegend::class_labels`: replaces the legend text of chosen sample classes.
@@ -522,7 +551,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   high; stage colors follow the stage identity; TotalTimeElapsed uses the full width.
 - sso_metric_views: value axes keep at least three ticks; legends
   are a centered block of left-aligned rows.
-- New ProjectionData::grid_svg, EvolutionPanel::grid_svg, EvolutionLegend::region_label,
+- New ProjectionData::grid_svg, EvolutionPanel::grid_svg, EvolutionLegend::region_labels,
   CandidateSliceData::layered_svg, and CandidateSliceData::layered_row_svg: several square panels
   below one legend.
 - Figures of square panels place the legend directly above the panels, give every row equal gaps,

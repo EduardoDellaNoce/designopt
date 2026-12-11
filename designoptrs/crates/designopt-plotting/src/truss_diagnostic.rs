@@ -194,6 +194,30 @@ pub struct TrussPlotOptions {
     /// when some member takes `negative_linestyle`. Set `false` when a shared figure
     /// key names the patterns. Default: `true`.
     pub sign_key: bool,
+    /// Response ranges `(low, high)` and labels of color keys whose room the figure keeps right of
+    /// the truss without drawing them. The room is that of the widest of these keys and the drawn
+    /// key. The panels of a figure grid with different keys pass each other's keys, so their
+    /// drawings take one offset in their cells. Default: empty.
+    pub key_room: Vec<((f64, f64), String)>,
+}
+
+/// Return the color keys of `rooms`, each a response range and a label, for a reserved key room
+/// ([`TrussPlotOptions::key_room`], [`crate::TrussStructureOptions::key_room`]).
+pub(crate) fn room_keys(rooms: &[((f64, f64), String)], figure: &FigureOptions) -> Vec<Colorbar> {
+    rooms
+        .iter()
+        .map(|((low, high), label)| {
+            let (axis, map) = scalar_key([*low, *high].into_iter(), None);
+            Colorbar {
+                axis,
+                label: figure.text().markup(label),
+                map,
+                integer: false,
+                data: None,
+                bands: None,
+            }
+        })
+        .collect()
 }
 
 impl Default for TrussPlotOptions {
@@ -217,6 +241,7 @@ impl Default for TrussPlotOptions {
             negative_linestyle: Some(LinePattern::Dashed),
             mark_zero: false,
             sign_key: true,
+            key_room: Vec::new(),
         }
     }
 }
@@ -606,6 +631,7 @@ pub fn truss_diagnostic_svg(
         let decor = crate::Decor {
             legend,
             colorbar,
+            colorbar_room: room_keys(&style.key_room, figure),
             note: escape(&note),
             equal_aspect: true,
             center_under_title: true,
@@ -812,6 +838,7 @@ pub fn truss_diagnostic_svg(
         SceneRenderExtras {
             legend,
             colorbar,
+            colorbar_room: room_keys(&style.key_room, figure),
             extra_note: escape(&note),
             count_note: Some(count),
             label_font_size: Some(number_size),

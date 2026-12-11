@@ -17,8 +17,7 @@ use crate::style::{
 use crate::{
     AxesOptions, Axis, Camera3d, CandidateSliceData, Canvas, Decor, FigureOptions, Label3d, Line3d,
     LineLayer, LinePattern, Point3d, PointRole, Result, Scene3d, SceneLegendEntry, SceneMarker,
-    SceneSymbol, SvgPlot, Triangle3d, TrussLineStyle, TrussTextStyle, escape, frame::Colorbar,
-    invalid,
+    SceneSymbol, SvgPlot, Triangle3d, TrussLineStyle, TrussTextStyle, escape, invalid,
 };
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3, Axis as ArrayAxis};
 use std::fmt::Write;
@@ -84,6 +83,9 @@ const REGION_BOX_WIDTH: f64 = 2.8;
 /// Width, in pixels, of the same-color stroke around the triangles of a 2D region slice. It closes
 /// the anti-aliasing seams between neighboring triangles; it is not an edge in another color.
 const REGION_SEAM_WIDTH: f64 = 0.3;
+/// Width, in pixels, of a node-movement line ([`TrussStructureOptions::show_node_movement`]): a
+/// quarter of the default member width, so it never reads as a member.
+const MOVEMENT_WIDTH: f64 = 1.05;
 
 /// One solution space layer of a truss structure figure, drawn in the coordinates of the movable
 /// nodes.
@@ -319,12 +321,18 @@ pub struct TrussStructureOptions {
     /// Use it for a figure that stands alone; a panel of a figure grid keeps its size. Not used
     /// in 3D. Default: `false`.
     pub fit_height: bool,
-    /// Response range `(low, high)` and label of a color key whose room a 3D scene keeps right of
-    /// the truss without drawing the key: the key of a
-    /// [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) panel with these response extremes.
-    /// A figure grid sets it on its structure panel, so the scenes of the grid take one offset in
-    /// their cells. Not used on 2D axes. Default: `None`.
-    pub key_room: Option<((f64, f64), String)>,
+    /// Response ranges `(low, high)` and labels of color keys whose room a 3D scene keeps right of
+    /// the truss without drawing them: the keys of
+    /// [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) panels with these response extremes.
+    /// The room is that of the widest key. A figure grid sets the keys of its response panels on
+    /// its structure panel, so the scenes of the grid take one offset in their cells. Not used on
+    /// 2D axes. Default: empty.
+    pub key_room: Vec<((f64, f64), String)>,
+    /// With an initial and an optimized truss, join each node of the initial truss to the same
+    /// node of the optimized truss by a thin line in the optimized color, drawn above the initial
+    /// truss and below the optimized truss, so a reader can trace where each node moved. Nodes
+    /// that do not move get no line. Without both trusses, nothing is added. Default: `false`.
+    pub show_node_movement: bool,
 }
 
 impl Default for TrussStructureOptions {
@@ -353,7 +361,8 @@ impl Default for TrussStructureOptions {
             camera: None,
             scene_limits: None,
             fit_height: false,
-            key_room: None,
+            key_room: Vec::new(),
+            show_node_movement: false,
         }
     }
 }
@@ -429,8 +438,8 @@ impl Default for TrussStructureOptions {
 /// The legend (`show_legend`) lists only the drawn groups, in this order: "initial truss",
 /// "initial truss, deformed, displacement × s", "optimized truss", "optimized truss, deformed,
 /// displacement × s", "sampled trusses (n)", "sampled trusses, deformed, displacement × s",
-/// "support wall", "pinned support", "roller support", "applied load", then the entries of
-/// `extra_legend`. Here `s` is the deformation scale of that truss, and `n` is the sample count;
+/// "support wall", "pinned support", "roller support", "applied load", "node movement" (with
+/// `show_node_movement`), then the entries of `extra_legend`. Here `s` is the deformation scale of that truss, and `n` is the sample count;
 /// one sample reads "sampled truss". When only one truss is drawn, no second truss needs a name:
 /// its entries read "undeformed" and "deformed, displacement × s", or "truss" without
 /// displacements. The keys copy the effective color, the width of the first member, and the
@@ -1473,6 +1482,16 @@ fn legend_entries(
             },
         });
     }
+    if let Some((_, color)) = node_movements(plan, style) {
+        legend.push(LegendEntry {
+            text: "node movement".into(),
+            handle: Handle::PatternLine {
+                color,
+                width: MOVEMENT_WIDTH * scale,
+                dash: None,
+            },
+        });
+    }
     legend.extend(
         style
             .extra_legend
@@ -1600,6 +1619,46 @@ fn region_legend_entries(layers: &[TrussRegionLayer], spatial: bool) -> Vec<Lege
 ///
 /// Inputs: the validated plan, the figure inputs, and the validated region layers. Output: the SVG
 /// figure in the paint order of [`truss_structure_with_regions_svg`].
+/// One node movement: the node coordinates in the initial and in the optimized truss.
+type NodeMovement = (Vec<f64>, Vec<f64>);
+
+/// Return the node movements of [`TrussStructureOptions::show_node_movement`] with their color.
+///
+/// Output: one `(initial, optimized)` coordinate pair per marked node that moves by more than
+/// 1e-9 of the largest coordinate span, and the color of the optimized truss; `None` without the
+/// option, without an initial and an optimized truss, or when no node moves.
+fn node_movements(
+    plan: &StructurePlan<'_>,
+    style: &TrussStructureOptions,
+) -> Option<(Vec<NodeMovement>, [u8; 3])> {
+    if !style.show_node_movement {
+        return None;
+    }
+    let find = |kind: TrussKind| plan.trusses.iter().find(|t| t.kind == kind);
+    let (initial, optimized) = (find(TrussKind::Initial)?, find(TrussKind::Optimized)?);
+    let tolerance = 1e-9 * largest_span(optimized.geometry.view());
+    let pairs: Vec<NodeMovement> = plan
+        .marked_nodes
+        .iter()
+        .map(|&node| {
+            (
+                initial.geometry.row(node).to_vec(),
+                optimized.geometry.row(node).to_vec(),
+            )
+        })
+        .filter(|(from, to)| {
+            from.iter()
+                .zip(to)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt()
+                > tolerance
+        })
+        .collect();
+    let color = optimized.shared.color.unwrap_or(BLUE);
+    (!pairs.is_empty()).then_some((pairs, color))
+}
+
 fn draw_plane(
     plan: &StructurePlan<'_>,
     data: &TrussStructureData<'_>,
@@ -1755,7 +1814,24 @@ fn draw_plane(
         let end = canvas.point(end[0], end[1]);
         load_arrow_svg(&mut canvas.svg, start, end, pull);
     }
-    for (_, front) in &layers {
+    let movements = node_movements(plan, style);
+    for (truss, (_, front)) in plan.trusses.iter().zip(&layers) {
+        // The movement lines lie above the initial truss and below the optimized truss.
+        if truss.kind == TrussKind::Optimized
+            && let Some((pairs, color)) = &movements
+        {
+            let width = MOVEMENT_WIDTH * figure.column.scale();
+            for (from, to) in pairs {
+                let (x1, y1) = canvas.point(from[0], from[1]);
+                let (x2, y2) = canvas.point(to[0], to[1]);
+                write!(
+                    canvas.svg,
+                    "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"{width:.2}\" fill=\"none\"/>",
+                    hex(line_color(*color))
+                )
+                .unwrap();
+            }
+        }
         draw_plane_layer(
             &mut canvas,
             front,
@@ -1980,6 +2056,19 @@ fn spatial_scene(
             }
         }
     }
+    if let Some((pairs, color)) = node_movements(plan, style) {
+        let width = MOVEMENT_WIDTH * figure.column.scale();
+        for (from, to) in pairs {
+            scene.lines.push(Line3d {
+                points: [[from[0], from[1], from[2]], [to[0], to[1], to[2]]],
+                color,
+                width,
+                pattern: LinePattern::Solid,
+                opacity: 1.0,
+                layer: LineLayer::Data,
+            });
+        }
+    }
     if let Some(extent) = &plan.wall {
         let wall = style.wall_position;
         let [[y0, y1], [z0, z1]] = [extent[0], extent[1]];
@@ -2116,17 +2205,7 @@ fn draw_spatial(
         axes,
         SceneRenderExtras {
             legend,
-            colorbar_room: style.key_room.as_ref().map(|((low, high), label)| {
-                let (axis, map) = crate::frame::scalar_key([*low, *high].into_iter(), None);
-                Colorbar {
-                    axis,
-                    label: figure.text().markup(label),
-                    map,
-                    integer: false,
-                    data: None,
-                    bands: None,
-                }
-            }),
+            colorbar_room: crate::truss_diagnostic::room_keys(&style.key_room, figure),
             // A structure figure omits nothing, so it writes no count note.
             count_note: Some(String::new()),
             supports,

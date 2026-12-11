@@ -259,14 +259,14 @@ impl LandscapeGrid {
 /// Objective background of a progress panel: grey filled bands of a sampled objective, under its
 /// level lines. Build it with [`LandscapeGrid::background`].
 ///
-/// Each grid cell takes the band that holds the mean of its four corner values. The band edges
-/// are the finite minimum, the levels inside the finite range, and the finite maximum, so every
-/// cell with finite corners is filled. Band `b` of `B` takes the light-to-slate field color
-/// `b / max(B - 1, 1)`: lighter is lower. A cell with an unavailable corner (`+inf`) is left
-/// unfilled and hatched, as the lines leave it out. Each band takes the next shade, whatever its
-/// value step, so quantile levels give an even shading. The cell fill is exact at the cell
-/// resolution: a band boundary follows the cell edges, and the level lines show the exact
-/// piecewise-linear contour on top.
+/// The bands fill the piecewise-linear interpolant of the level lines ([`contours_2d`]): each
+/// grid cell splits along its lower-left/upper-right diagonal, and a band boundary is the level
+/// line itself, not a staircase of cell edges. The band edges are the finite minimum, the levels
+/// inside the finite range, and the finite maximum, so every cell with finite corners is filled.
+/// Band `b` of `B` takes the light-to-slate field color `b / max(B - 1, 1)`: lighter is lower. A
+/// cell with an unavailable corner (`+inf`) is left unfilled and hatched, as the lines leave it
+/// out. Each band takes the next shade, whatever its value step, so quantile levels give an even
+/// shading.
 #[derive(Clone, Debug)]
 pub struct ObjectiveBackground {
     /// Zero-based `[across, up]` design coordinates: `first` and `second` of the grid.
@@ -326,15 +326,41 @@ impl ObjectiveBackground {
     pub(crate) fn draw_into(&self, svg: &mut String, canvas: &crate::frame::Canvas, opacity: f64) {
         let bands = self.edges.len().saturating_sub(1);
         if bands > 0 && self.x.len() > 1 {
-            let band_of = crate::point_results::cell_bands(self.values.view(), &self.edges);
+            // A cell whose four corners lie in one band is part of a rectangle run; the other
+            // cells give the band pieces of their two triangles.
+            let values = self.values.view();
+            let band_of = |value: f64| {
+                self.edges[1..bands]
+                    .iter()
+                    .take_while(|&&edge| edge <= value)
+                    .count()
+            };
+            let (rows, columns) = values.dim();
+            let whole = Array2::from_shape_fn((rows - 1, columns - 1), |(j, i)| {
+                let corners = [
+                    values[[j, i]],
+                    values[[j, i + 1]],
+                    values[[j + 1, i + 1]],
+                    values[[j + 1, i]],
+                ];
+                if corners.iter().any(|v| !v.is_finite()) {
+                    return None;
+                }
+                let low = corners.iter().copied().fold(f64::INFINITY, f64::min);
+                let high = corners.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                // A corner on an inner edge belongs to the band above it, as in `band_of`; a
+                // cell from that edge up stays whole.
+                (band_of(low) == band_of(high)).then(|| band_of(low))
+            });
             for band in 0..bands {
-                let cells = crate::point_results::cell_runs(
+                let mut cells = crate::point_results::cell_runs(
                     canvas,
                     &self.x,
                     &self.y,
-                    |i, j| band_of[[j, i]] == Some(band),
-                    0.6,
+                    |i, j| whole[[j, i]] == Some(band),
+                    0.0,
                 );
+                self.band_pieces(&mut cells, canvas, band, &whole);
                 if cells.is_empty() {
                     continue;
                 }
@@ -353,6 +379,72 @@ impl ObjectiveBackground {
         }
         canvas.draw_grid_into(svg);
         crate::progress::draw_contour_lines(svg, canvas, &self.lines);
+    }
+
+    /// Append to `path` the part of band `band` in each finite cell that `whole` does not assign
+    /// to one band. Each such cell is split along its lower-left/upper-right diagonal, and each
+    /// triangle is clipped to the band edges by linear interpolation: the rule of
+    /// [`contours_2d`], so the band boundaries are the level lines. Each piece winds as the runs
+    /// of [`crate::point_results::cell_runs`], so the subpaths of one path abut without a seam.
+    fn band_pieces(
+        &self,
+        path: &mut String,
+        canvas: &crate::frame::Canvas,
+        band: usize,
+        whole: &Array2<Option<usize>>,
+    ) {
+        let last = self.edges.len() - 2;
+        // Keep the side of `level` above it (`above`) or below it, with the crossing points.
+        let clip = |polygon: &[([f64; 2], f64)], level: f64, above: bool| {
+            let keep = |v: f64| if above { v >= level } else { v <= level };
+            let mut kept = Vec::with_capacity(polygon.len() + 2);
+            for (k, &(p, v)) in polygon.iter().enumerate() {
+                let (q, w) = polygon[(k + 1) % polygon.len()];
+                if keep(v) {
+                    kept.push((p, v));
+                }
+                if keep(v) != keep(w) {
+                    // Finite corners and a level inside their range give a finite point.
+                    if let Ok(point) = crate::field::interpolate(p, q, v, w, level) {
+                        kept.push((point, level));
+                    }
+                }
+            }
+            kept
+        };
+        let values = self.values.view();
+        for ((j, i), cell) in whole.indexed_iter() {
+            if cell.is_some() {
+                continue;
+            }
+            let corners = [
+                ([self.x[i], self.y[j]], values[[j, i]]),
+                ([self.x[i + 1], self.y[j]], values[[j, i + 1]]),
+                ([self.x[i + 1], self.y[j + 1]], values[[j + 1, i + 1]]),
+                ([self.x[i], self.y[j + 1]], values[[j + 1, i]]),
+            ];
+            if corners.iter().any(|(_, v)| !v.is_finite()) {
+                continue;
+            }
+            for triangle in [[0, 1, 2], [0, 2, 3]] {
+                let mut piece: Vec<([f64; 2], f64)> = triangle.map(|k| corners[k]).to_vec();
+                if band > 0 {
+                    piece = clip(&piece, self.edges[band], true);
+                }
+                if band < last && piece.len() >= 3 {
+                    piece = clip(&piece, self.edges[band + 1], false);
+                }
+                if piece.len() < 3 {
+                    continue;
+                }
+                // Reversed: clockwise in data coordinates, as the rectangle runs.
+                for (k, (p, _)) in piece.iter().rev().enumerate() {
+                    let (x, y) = canvas.point(p[0], p[1]);
+                    write!(path, "{}{x:.2},{y:.2}", if k == 0 { "M" } else { "L" }).unwrap();
+                }
+                path.push('Z');
+            }
+        }
     }
 }
 

@@ -925,6 +925,9 @@ struct Stage<'a> {
     /// The region drawn under the samples with its state, or `None` for a samples-only panel. The state only selects
     /// a legend key, which these figures hide.
     region: Option<(&'a Region, RegionState)>,
+    /// The region of the stage before, drawn as a dashed outline, or `None`. A small change, such as a growth step,
+    /// is then visible inside one panel.
+    previous: Option<&'a Region>,
     /// Panel title; it names the region.
     title: String,
 }
@@ -933,7 +936,8 @@ struct Stage<'a> {
 ///
 /// Inputs: the stages in row order (three per row), the two axis labels, the limits of both axes, the note below
 /// the panels, which states the label rule, and legend labels that replace the default label of a class. Each region is classified on a grid of its plot envelope with step [`STAGE_STEP`]
-/// (`region_slice`) and drawn as a blue fill at opacity 0.25 with a darker blue edge of width 1. Acceptable samples
+/// (`region_slice`) and drawn as a blue fill at opacity 0.25 with a darker blue edge of width 1; the region of the
+/// stage before is a dashed darker blue outline without fill, keyed "previous stage". Acceptable samples
 /// are green circles, not acceptable samples red crosses, in the marker of their class. The legend names the region
 /// once as "candidate region", because the same figure shows fitted, grown, trimmed, and updated regions and the panel
 /// titles name the stage, and it names only the sample classes that the figure draws. The figure is 1020 pixels wide, and its height is the
@@ -957,9 +961,15 @@ fn stage_figure(
         .into_iter()
         .filter(|class| stages.iter().any(|stage| stage.classes.contains(class)))
         .collect();
+    let previous_style = RegionStyle {
+        fill_alpha: 0.0,
+        edge_width: 0.8,
+        dashed: true,
+        ..style.clone()
+    };
     let mut panels = Vec::new();
     for stage in stages {
-        let regions = match stage.region {
+        let mut regions = match stage.region {
             Some((region, state)) => vec![EvolutionRegion {
                 state,
                 slice: region_slice(region, None, STAGE_STEP)?,
@@ -967,6 +977,13 @@ fn stage_figure(
             }],
             None => Vec::new(),
         };
+        if let Some(region) = stage.previous {
+            regions.push(EvolutionRegion {
+                state: RegionState::Trimmed,
+                slice: region_slice(region, None, STAGE_STEP)?,
+                style: previous_style.clone(),
+            });
+        }
         panels.push(EvolutionPanel {
             title: stage.title.clone(),
             axis_labels: axis_labels
@@ -998,7 +1015,7 @@ fn stage_figure(
         title: String::new(),
         states: Some(Vec::new()),
         classes: Some(classes),
-        region_label: Some("candidate region".into()),
+        region_labels: vec!["candidate region".into(), "previous stage".into()],
         class_labels,
         // The note style of the figure, as in DesignOptPy: the rule is not a legend entry.
         notes: vec![note.to_owned()],
@@ -1078,18 +1095,21 @@ fn draw_growth(lessons: &[GrowthLesson]) -> Result<SvgPlot> {
             points: points.clone(),
             classes: label_classes(&item.labels),
             region: None,
+            previous: None,
             title: format!("{method}: labeled samples"),
         });
         stages.push(Stage {
             points: points.clone(),
             classes: label_classes(&item.labels),
             region: Some((&item.candidate, RegionState::Trimmed)),
+            previous: None,
             title: format!("{method}: fitted region"),
         });
         stages.push(Stage {
             points,
             classes: label_classes(&item.labels),
             region: Some((&item.grown_candidate, RegionState::Grown)),
+            previous: None,
             title: format!("{method}: grown by {}", short_number(item.growth_rate)),
         });
     }
@@ -1153,18 +1173,21 @@ fn draw_update(lessons: &[UpdateLesson]) -> Result<SvgPlot> {
             points: points.clone(),
             classes: label_classes(&item.labels),
             region: None,
+            previous: None,
             title: format!("{method}: first batch"),
         });
         stages.push(Stage {
             points,
             classes: label_classes(&item.labels),
             region: Some((&item.candidate, RegionState::Trimmed)),
+            previous: None,
             title: format!("{method}: fitted to the first batch"),
         });
         stages.push(Stage {
             points: columns_of(&item.new_samples, &[0, 1]),
             classes: label_classes(&item.new_labels),
             region: Some((&item.updated_candidate, RegionState::Trimmed)),
+            previous: None,
             title: format!("{method}: updated with the second batch"),
         });
     }
@@ -1192,12 +1215,14 @@ fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
     let (lower, upper) = (bounds.lower()[0], bounds.upper()[0]);
     let width = upper - lower;
     let mut stages = Vec::new();
-    for (samples, labels, regions, state, title) in [
+    // Each later panel draws the outline of the stage before, so the growth step of 1 % of the width shows.
+    for (samples, labels, regions, state, previous, title) in [
         (
             &lesson.samples,
             &lesson.labels,
             &lesson.candidates,
             RegionState::Trimmed,
+            None,
             "component 1: trimmed with batch 1".to_owned(),
         ),
         (
@@ -1205,6 +1230,7 @@ fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
             &lesson.labels,
             &lesson.grown_candidates,
             RegionState::Grown,
+            Some(&lesson.candidates[0]),
             format!(
                 "component 1: grown by {}, batch 1",
                 short_number(lesson.growth_rate * width)
@@ -1215,6 +1241,7 @@ fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
             &lesson.new_labels,
             &lesson.trimmed_candidates,
             RegionState::Trimmed,
+            Some(&lesson.grown_candidates[0]),
             "component 1: trimmed with batch 2".to_owned(),
         ),
     ] {
@@ -1222,6 +1249,7 @@ fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
             points: columns_of(samples, columns),
             classes: component_classes(samples, labels, regions, indices)?,
             region: Some((&regions[0], state)),
+            previous,
             title,
         });
     }

@@ -2089,7 +2089,9 @@ pub struct MovableNodeTrussFigure {
 /// planar-trimming (purple) and corner-removal (cyan) component regions, each drawn at its node
 /// (module documentation, Theory); then the trusses and loads: sampled trusses yellow, the initial
 /// truss light grey, and the optimized truss blue. Each truss gets a deformed copy, magnified 25
-/// times, when its displacements are given. Regions are filled with opacity 0.25 in 2D and drawn
+/// times, when its displacements are given. With an initial and an optimized truss and no
+/// displacements, a thin blue line joins each moved node to its optimized position
+/// (`TrussStructureOptions::show_node_movement`). Regions are filled with opacity 0.25 in 2D and drawn
 /// as surfaces with opacity 0.2 in 3D. The 3D surfaces have no edge lines, because an edge on
 /// every small triangle would make the surface look opaque. The legend sits above the data area
 /// and names every drawn group; a region layer gets an entry only when its slices hold geometry.
@@ -2255,6 +2257,12 @@ pub fn movable_node_truss_figure(
         camera: camera.clone(),
         // A standalone figure: a wide plane truss gets no blank bands above and below it.
         fit_height: true,
+        // The comparison of the two shapes shows where each node moved; the deformation figures
+        // compare displacements and keep their nodes free of extra lines.
+        show_node_movement: layers.initial_design.is_some()
+            && layers.optimized_design.is_some()
+            && layers.initial_displacements.is_none()
+            && layers.optimized_displacements.is_none(),
         ..TrussStructureOptions::default()
     };
     let defaults = FigureOptions {

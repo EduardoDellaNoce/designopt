@@ -233,6 +233,8 @@ pub(crate) struct DiagnosticExtras {
     pub(crate) max_data_height: Option<f64>,
     /// Integer ticks on the horizontal axis, for record or box numbers.
     pub(crate) integer_x: bool,
+    /// Tick intervals of both axes in place of the density rule (see `Decor::tick_count`).
+    pub(crate) tick_count: Option<usize>,
     /// Draw the horizontal tick labels (false for upper panels of a stack).
     pub(crate) x_tick_labels: bool,
     /// Escaped method note below the title.
@@ -263,6 +265,7 @@ impl Default for DiagnosticExtras {
             left_margin: None,
             max_data_height: None,
             integer_x: false,
+            tick_count: None,
             x_tick_labels: true,
             note: String::new(),
             footer: String::new(),
@@ -591,6 +594,7 @@ pub(crate) fn diagnostic_layout(
         left_margin: extras.left_margin,
         max_data_height: extras.max_data_height,
         integer_x: extras.integer_x,
+        tick_count: extras.tick_count,
         x_tick_labels: extras.x_tick_labels,
         note: extras.note.clone(),
         reserved_note: (!extras.footer.is_empty()).then(|| extras.footer.clone()),

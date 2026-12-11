@@ -490,9 +490,9 @@ const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [480, 380];
 /// shown in units of 10^-6 (microstrain), so its key needs no separate power of ten. The three panels share explicit
 /// limits (planar axes limits, or spatial scene limits), so the three drawings have one scale. The fourth cell is
 /// the shared key (`legend_only`), in rows of two. Every bar has the same area, so no area widths are given. Spatial
-/// cases use an orthographic camera at azimuth -60 degrees and elevation 30 degrees, the default view of the
-/// DesignOptPy example, with the axis names `x (mm)`, `y (mm)`, and `z (mm)`. The three spatial panels draw thinner
-/// bars (2.8 pixels), so the small scenes keep the dotted reference apart from the deformed truss and the zero-force
+/// cases use an orthographic camera at azimuth -75 degrees and elevation 30 degrees, as the DesignOptPy example (at
+/// the default azimuth -60, two compressed bars of the twelve-bar truss share one projected path), with the axis
+/// names `x (mm)`, `y (mm)`, and `z (mm)`. The three spatial panels draw thinner bars (2.8 pixels), so the small scenes keep the dotted reference apart from the deformed truss and the zero-force
 /// circles clear of the bars.
 /// Errors: the input errors of the three figure functions and of `svg_grid_with_title`.
 fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
@@ -505,7 +505,7 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         .collect();
     let spatial = data.node_positions.ncols() == 3;
     let camera = spatial.then(|| Camera3d {
-        azimuth: -60.0,
+        azimuth: -75.0,
         elevation: 30.0,
         axis_labels: ["x (mm)".into(), "y (mm)".into(), "z (mm)".into()],
         ..Camera3d::default()
@@ -629,21 +629,31 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         scene_limits,
         ..Default::default()
     };
-    // A 3D deformation panel keeps the room of the strain key, so its scene takes the offset of
-    // the response scenes and the two scenes of a grid column line up.
+    // Each 3D panel keeps the room of the widest response key, so the three scenes take one
+    // offset in their cells and the scenes of a grid column line up.
     let microstrain = &case.geometric_strain * 1e6;
+    let extremes = |values: &Array1<f64>| {
+        (
+            values.fold(f64::INFINITY, |m, &v| m.min(v)),
+            values.fold(f64::NEG_INFINITY, |m, &v| m.max(v)),
+        )
+    };
+    let strain_key = (
+        extremes(&microstrain),
+        "geometric strain (10^-6)".to_owned(),
+    );
+    let stress_key = (extremes(&case.stress), "stress (MPa)".to_owned());
+    let room = |keys: &[&((f64, f64), String)]| -> Vec<((f64, f64), String)> {
+        if spatial {
+            keys.iter().map(|&key| key.clone()).collect()
+        } else {
+            Vec::new()
+        }
+    };
     let deformation = truss_structure_svg(
         &structure,
         &TrussStructureOptions {
-            key_room: spatial.then(|| {
-                (
-                    (
-                        microstrain.fold(f64::INFINITY, |m, &v| m.min(v)),
-                        microstrain.fold(f64::NEG_INFINITY, |m, &v| m.max(v)),
-                    ),
-                    "geometric strain (10^-6)".to_owned(),
-                )
-            }),
+            key_room: room(&[&strain_key, &stress_key]),
             ..structure_style.clone()
         },
         &panel_figure("Deformation"),
@@ -680,7 +690,11 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         &panel_axes,
     )?;
     // The shared key names the line styles, so the panels draw no sign keys of their own.
-    let response = |values: &Array1<f64>, label: &str, title: &str, mark_zero: bool| {
+    let response = |values: &Array1<f64>,
+                    label: &str,
+                    title: &str,
+                    mark_zero: bool,
+                    key_room: Vec<((f64, f64), String)>| {
         truss_diagnostic_svg(
             &TrussData {
                 node_positions: data.node_positions.view(),
@@ -701,6 +715,7 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
                 scene_limits,
                 mark_zero,
                 sign_key: false,
+                key_room,
                 ..Default::default()
             },
             &panel_figure(title),
@@ -712,9 +727,16 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         "geometric strain (10^-6)",
         "Geometric strain",
         false,
+        room(&[&stress_key]),
     )?;
     // Open circles mark the zero-force bars: a small stress is also grey on the diverging map.
-    let stress = response(&case.stress, "stress (MPa)", "Stress", true)?;
+    let stress = response(
+        &case.stress,
+        "stress (MPa)",
+        "Stress",
+        true,
+        room(&[&strain_key]),
+    )?;
     svg_grid_with_title(
         &[deformation, strain, stress, key],
         2,

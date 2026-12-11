@@ -551,9 +551,17 @@ pub fn objective_progress_svg(
         }
         title
     };
+    // With populations, only the best designs carry the iteration color; the population points
+    // are gray (earlier) or white (final).
+    // The population key is shorter, so it stays on one line above the objective panel.
+    let color_key = if data.populations.is_some() {
+        "best-design color: light early, dark late"
+    } else {
+        "point color: iteration (light early, dark late)"
+    };
     let background = if !data.contours.is_empty() {
         Some(format!(
-            "background: {}{} (lighter = lower)\npoint color: iteration (light early, dark late)",
+            "background: {}{} (lighter = lower)\n{color_key}",
             crate::escape(&options.background_label),
             if n > 2 {
                 ", slice through the initial design"
@@ -562,7 +570,7 @@ pub fn objective_progress_svg(
             }
         ))
     } else if triangle {
-        Some("point color: iteration (light early, dark late)".to_string())
+        Some(color_key.to_string())
     } else {
         None
     };

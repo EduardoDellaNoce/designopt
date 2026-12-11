@@ -496,10 +496,11 @@ pub(crate) struct Decor {
     pub(crate) legend: Vec<LegendEntry>,
     /// Optional color key right of the data area.
     pub(crate) colorbar: Option<Colorbar>,
-    /// Color key whose band the frame reserves right of the data area without drawing it, when
-    /// `colorbar` is `None`. The panels of a grid that share one key, drawn beside one of them,
-    /// reserve it, so every panel keeps the same data width.
-    pub(crate) colorbar_room: Option<Colorbar>,
+    /// Color keys whose band the frame reserves right of the data area without drawing them. The
+    /// band is as wide as the widest of these keys and `colorbar`. The panels of a grid that
+    /// share one key, drawn beside one of them, reserve it, so every panel keeps the same data
+    /// width; panels with keys of different widths reserve each other's keys.
+    pub(crate) colorbar_room: Vec<Colorbar>,
     /// Equal screen scale on both axes, for geometry in one physical unit.
     pub(crate) equal_aspect: bool,
     /// Add 4 % of the span on each side of automatic axes, so edge markers stay whole.
@@ -540,6 +541,8 @@ pub(crate) struct Decor {
     /// Matplotlib's `MaxNLocator`: while fewer ticks fit, the axis takes one bin more, up to 9
     /// bins. A flat history needs three, so the reader can read its start and final values.
     pub(crate) min_y_ticks: usize,
+    /// Bin count of the vertical axis only, in place of `tick_count` there.
+    pub(crate) y_tick_count: Option<usize>,
     /// Escaped method note below the title. Empty means no note. A note wider than the figure
     /// wraps at its "; " separators, and a "\n" always starts a new line.
     pub(crate) note: String,
@@ -636,7 +639,7 @@ impl Default for Decor {
         Self {
             legend: Vec::new(),
             colorbar: None,
-            colorbar_room: None,
+            colorbar_room: Vec::new(),
             equal_aspect: false,
             pad: true,
             y_pad_pixels: 0.0,
@@ -651,6 +654,7 @@ impl Default for Decor {
             tick_count: None,
             x_tick_count: None,
             min_y_ticks: 2,
+            y_tick_count: None,
             note: String::new(),
             note_wrap_text: None,
             note_heading: false,
@@ -1097,14 +1101,17 @@ impl Canvas {
         let legend_top = top + 6.0;
         let legend_bottom = legend_top + legend_height(&decor.legend, &rows.rows, text.legend);
         top = legend_bottom + if decor.axes { 12.0 } else { 6.0 };
-        // The key that sets the layout: the drawn key, or the reserved one.
-        let key_layout = decor.colorbar.as_ref().or(decor.colorbar_room.as_ref());
+        // The keys that set the layout: the drawn key and the reserved ones.
+        let key_layouts: Vec<&Colorbar> =
+            decor.colorbar.iter().chain(&decor.colorbar_room).collect();
+        let has_key = !key_layouts.is_empty();
         // A continuous key with a factor writes the factor above its top end label, so the band
         // above the data area holds the factor text, one tick-label size high, and 4 pixels.
         // The drawn key chooses its bin count later, from 1 to 9; any of them can be drawn.
-        let key_factor = key_layout
+        let key_factor = key_layouts
+            .iter()
             .filter(|c| c.bands.is_none())
-            .and_then(|c| (1..=9).find_map(|count| Ticks::new(c.axis, count, c.integer).factor));
+            .find_map(|c| (1..=9).find_map(|count| Ticks::new(c.axis, count, c.integer).factor));
         if key_factor.is_some() {
             top = top.max(legend_bottom + 4.0 + key_factor_baseline(text.axes) + text.axes);
         }
@@ -1142,7 +1149,7 @@ impl Canvas {
                 8.0
             };
             tick_band + if label_band { text.label + 10.0 } else { 0.0 } + count_band
-        } else if key_layout.is_some() {
+        } else if has_key {
             // A color key as tall as the data area centers its lowest label on the lower edge.
             count_band + 6.0 + text.axes / 2.0
         } else {
@@ -1154,7 +1161,7 @@ impl Canvas {
         // Horizontal layout: the color key on the right of the data area. Left of the bar, a mark
         // column holds the labels of the data extremes inside the key ("min −1.75"); right of
         // the bar, the label column holds the tick labels and the end labels.
-        let colorbar_columns = key_layout.map(|c| {
+        let key_columns = |c: &Colorbar| {
             if let Some(edges) = &c.bands {
                 // A banded key labels its edges and has no data marks on its left.
                 let width = level_labels(edges)
@@ -1183,12 +1190,23 @@ impl Canvas {
                 .map(|(_, label)| text_width(label, text.axes) - 4.0)
                 .fold(0.0, f64::max);
             (width, marks)
+        };
+        // The widest columns of all layout keys.
+        let colorbar_columns = has_key.then(|| {
+            key_layouts
+                .iter()
+                .map(|c| key_columns(c))
+                .fold((0.0, 0.0), |(w, m), (cw, cm)| {
+                    (f64::max(w, cw), f64::max(m, cm))
+                })
         });
         let right = match &colorbar_columns {
             Some((width, marks)) => {
-                let lines = key_layout
-                    .map_or(1, |c| key_title_lines(&c.label, 120.0, text.label).len())
-                    as f64;
+                let lines = key_layouts
+                    .iter()
+                    .map(|c| key_title_lines(&c.label, 120.0, text.label).len())
+                    .max()
+                    .unwrap_or(1) as f64;
                 18.0 + marks + 14.0 + 7.0 + width + 10.0 + lines * (text.label + 2.0) + 10.0
             }
             None if decor.compact => COMPACT_RIGHT_MARGIN,
@@ -1263,7 +1281,7 @@ impl Canvas {
                     let units_per_pixel = (base_x.high / width - base_x.low / width).abs();
                     let content = (base_y.high - base_y.low) / units_per_pixel;
                     // A color key needs some height to stay readable.
-                    let key = if key_layout.is_some() { 110.0 } else { 60.0 };
+                    let key = if has_key { 110.0 } else { 60.0 };
                     let lowest = (MIN_FIGURE_HEIGHT - top - bottom).max(key);
                     // With both ranges given, no floor applies: a floor would break the scale.
                     if both && content.is_finite() && content < 1.0 {
@@ -1290,7 +1308,8 @@ impl Canvas {
                 ((height / 15.0).floor() as usize).clamp(2, 40)
             } else {
                 decor
-                    .tick_count
+                    .y_tick_count
+                    .or(decor.tick_count)
                     .unwrap_or_else(|| auto_bins(height, 2.0 * text.axes))
             };
             y_ticks = match &decor.y_ticks {

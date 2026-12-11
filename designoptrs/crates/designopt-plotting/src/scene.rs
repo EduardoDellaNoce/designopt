@@ -894,9 +894,9 @@ pub(crate) struct SceneRenderExtras {
     pub(crate) legend: Vec<LegendEntry>,
     /// Optional color key beside the scene. Default: none.
     pub(crate) colorbar: Option<Colorbar>,
-    /// Color key whose room the scene keeps beside it without drawing it, when `colorbar` is
-    /// `None` (see [`crate::frame::Decor::colorbar_room`]). Default: none.
-    pub(crate) colorbar_room: Option<Colorbar>,
+    /// Color keys whose room the scene keeps beside it without drawing them; the widest of these
+    /// and `colorbar` sets the room (see [`crate::frame::Decor::colorbar_room`]). Default: none.
+    pub(crate) colorbar_room: Vec<Colorbar>,
     /// Escaped note below the title, after the axis-scaling note of a normalized camera. Default:
     /// empty, which adds nothing.
     pub(crate) extra_note: String,
@@ -977,7 +977,7 @@ impl Default for SceneRenderExtras {
         Self {
             legend: Vec::new(),
             colorbar: None,
-            colorbar_room: None,
+            colorbar_room: Vec::new(),
             extra_note: String::new(),
             camera_note: true,
             count_note: None,
@@ -1518,7 +1518,7 @@ pub(crate) fn render_scene(
         // layouts the last one stays. Explicit limits and the shared scale of a turn frame keep
         // the first layout.
         if !turn_frame && axes.x_limits.is_none() && axes.y_limits.is_none() {
-            let key = decor.colorbar.is_some() || decor.colorbar_room.is_some();
+            let key = decor.colorbar.is_some() || !decor.colorbar_room.is_empty();
             // The data height of the first layout. A new layout keeps it, so the data area and
             // the color key keep the size that they have without the new layout.
             let first_height = canvas.height;

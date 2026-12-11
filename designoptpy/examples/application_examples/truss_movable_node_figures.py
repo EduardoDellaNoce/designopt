@@ -60,12 +60,13 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import RendererAgg
+from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 from matplotlib.legend import Legend
 from matplotlib.patches import Patch
 from matplotlib.transforms import Bbox
 from mpl_toolkits.mplot3d import Axes3D
-from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core import CallableMapping
@@ -95,6 +96,7 @@ from designoptpy.truss import (
 )
 from designoptpy.truss.plotting import (
     TrussDeformationOptions,
+    TrussLayers,
     TrussStructureArtists,
     plot_truss_structure,
 )
@@ -127,6 +129,9 @@ ROTATION_FRAMES_PER_SECOND: Final[float] = 30.0
 _PLANAR_COLOR: Final[str] = TOL_BRIGHT["purple"]
 _CORNER_COLOR: Final[str] = TOL_BRIGHT["cyan"]
 _SAMPLE_COLOR: Final[str] = TOL_BRIGHT["yellow"]
+_MOVEMENT_WIDTH: Final[float] = 0.75
+"""Width in points of a node-movement line: a quarter of the member width, so it never reads as
+a member."""
 _BOX_LABEL: Final[str] = "box solution space"
 _PLANAR_LABEL: Final[str] = "planar-trimming component solution spaces"
 _CORNER_LABEL: Final[str] = "corner-removal component solution spaces"
@@ -442,7 +447,10 @@ def plot_movable_node_truss(
        when its displacements are given (displacement scale 25, line width at most 3 points, 2
        points for the initial truss). More than one sampled truss is drawn at most 1.5 points
        wide with opacity 0.5, so the samples do not hide each other, the initial truss, or the
-       boxes. A spatial wall covers the supports with a margin of 0.2 of their range.
+       boxes. A spatial wall covers the supports with a margin of 0.2 of their range. With an
+       initial and an optimized truss and no displacements, a thin blue line joins each moved
+       node of the initial truss to its optimized position, above the initial truss and below
+       the optimized truss, so a reader can trace where each node moved.
     2. The box solution space (``box``): one box per movable node in that node's coordinates,
        neutral grey outlines of 2 points.
     3. The planar-trimming component regions (purple) and the corner-removal component regions
@@ -550,6 +558,20 @@ def plot_movable_node_truss(
         show_legend=show_legend,
     )
 
+    # The node movements: the comparison of the two shapes shows where each node moved; the
+    # deformation figures compare displacements and keep their nodes free of extra lines.
+    movement: Artist | None = None
+    if (
+        initial_design is not None
+        and optimized_design is not None
+        and initial_displacements is None
+        and optimized_displacements is None
+        and structure.optimized is not None
+    ):
+        movement = _draw_node_movement(
+            axes, study, initial_design, optimized_design, structure.optimized
+        )
+
     # Step 3: the regions, one per movable node in that node's coordinates. The 3-D box
     # plotter scales the axes to the boxes alone, so the truss limits are kept here and joined
     # with the region limits afterwards.
@@ -623,6 +645,8 @@ def plot_movable_node_truss(
             for handle, text in zip(legend.legend_handles, legend.get_texts(), strict=True)
             if handle is not None
         ]
+        if movement is not None:
+            entries.append((movement, "node movement"))
         handles = [handle for handle, _ in entries] + proxies
         texts = [text for _, text in entries] + [str(proxy.get_label()) for proxy in proxies]
         legend.remove()
@@ -646,6 +670,62 @@ def plot_movable_node_truss(
         corner=layers[1][0],
         legend=legend,
     )
+
+
+def _draw_node_movement(
+    axes: Axes,
+    study: MovableNodeTrussStudy,
+    initial_design: ArrayLike,
+    optimized_design: ArrayLike,
+    optimized: TrussLayers,
+) -> Artist | None:
+    """Join each moved node of the initial truss to its optimized position by a thin line.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Axes of the truss figure, two- or three-dimensional.
+    study : MovableNodeTrussStudy
+        Study whose base geometry the designs complete.
+    initial_design, optimized_design : array_like
+        Designs of ``n_movable_coordinates`` values, node-major.
+    optimized : TrussLayers
+        Drawn layers of the optimized truss. They move up by 0.02 in drawing order, so the lines
+        lie above the initial truss and below the optimized truss.
+
+    Returns
+    -------
+    Artist or None
+        The line collection, or None when no node moves by more than 1e-9 of the largest
+        coordinate span.
+    """
+    positions = np.asarray(study.definition.node_positions, dtype=np.float64)
+    movable = np.isnan(positions)
+    initial = positions.copy()
+    initial[movable] = np.asarray(initial_design, dtype=np.float64)
+    final = positions.copy()
+    final[movable] = np.asarray(optimized_design, dtype=np.float64)
+    tolerance = 1e-9 * float(np.max(np.ptp(final, axis=0)))
+    moved = np.linalg.norm(final - initial, axis=1) > tolerance
+    if not np.any(moved):
+        return None
+    for layer in optimized:
+        if layer is not None:
+            layer.set_zorder(layer.get_zorder() + 0.02)
+    segments = list(np.stack([initial[moved], final[moved]], axis=1))
+    zorder = optimized[0].get_zorder() - 0.01
+    lines: Artist
+    if isinstance(axes, Axes3D):
+        lines = Line3DCollection(
+            segments, colors=TOL_BRIGHT["blue"], linewidths=_MOVEMENT_WIDTH, zorder=zorder
+        )
+        axes.add_collection3d(lines)
+    else:
+        lines = LineCollection(
+            segments, colors=TOL_BRIGHT["blue"], linewidths=_MOVEMENT_WIDTH, zorder=zorder
+        )
+        axes.add_collection(lines)
+    return lines
 
 
 def movable_node_figure_size(study: MovableNodeTrussStudy) -> tuple[float, float]:
