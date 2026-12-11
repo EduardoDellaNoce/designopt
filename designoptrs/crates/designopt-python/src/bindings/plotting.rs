@@ -87,9 +87,10 @@ pub(super) fn figure_options(figure: Option<&Bound<'_, PyDict>>) -> PyResult<Fig
     Ok(result)
 }
 
-/// Parse the `axes` dict into [`AxesOptions`]: labels, limits, aspect, and scales.
+/// Parse the `axes` dict into [`AxesOptions`]: labels, limits, aspect, scales, and legend columns.
 ///
-/// An omitted key keeps its default. `x_scale` and `y_scale` take `"linear"`, `"log"`, or
+/// An omitted key keeps its default. `legend_columns` (a positive integer or None) sets the
+/// legend columns of `diagnostic_svg`. `x_scale` and `y_scale` take `"linear"`, `"log"`, or
 /// `"symlog"`. A `"symlog"` axis needs its finite positive threshold in `x_linear_threshold` or
 /// `y_linear_threshold` (the Matplotlib `linthresh`). A threshold with another scale is an error,
 /// so no key is silently ignored. Errors are `ValueError` for values and an unknown key, and
@@ -108,6 +109,7 @@ pub(super) fn axes_options(axes: Option<&Bound<'_, PyDict>>) -> PyResult<AxesOpt
             "x_limits" => result.x_limits = checked_extract(&value)?,
             "y_limits" => result.y_limits = checked_extract(&value)?,
             "equal_aspect" => result.equal_aspect = value.extract()?,
+            "legend_columns" => result.legend_columns = checked_extract(&value)?,
             "x_scale" => scales[0] = Some(checked_extract(&value)?),
             "y_scale" => scales[1] = Some(checked_extract(&value)?),
             "x_linear_threshold" => thresholds[0] = Some(checked_extract(&value)?),
@@ -444,17 +446,19 @@ fn py_heatmap(
 /// Draw a diagnostic plot of labeled series, bands, and reference lines.
 ///
 /// Each `series` dict holds `points` (two columns), `label`, `color` ([r, g, b]), `style` ("line" by default,
-/// "scatter", or "line-and-markers"), `order` (default "as-provided"), `dashed`, and `marker`, a marker shape
+/// "scatter", "line-and-markers", or "bar", a line 4 points wide with flat ends), `order` (default "as-provided"), `dashed`, and `marker`, a marker shape
 /// name such as "cross" for a "scatter" series (default: the shape of the series index). Each `bands` dict holds
 /// `values` (`[x, lower, upper]` rows), `label`, `color`, and `order`. Each `references` dict holds `axis`
-/// ("x" or "y"), `value`, `label`, and `color`. An unknown key raises `ValueError`.
-#[pyfunction(name="diagnostic_svg",signature=(series,*,bands=None,references=None,figure=None,axes=None))]
+/// ("x" or "y"), `value`, `label`, and `color`. `note` (markup, at most 4096 bytes) is drawn
+/// centered below the plot; an empty note draws nothing. An unknown key raises `ValueError`.
+#[pyfunction(name="diagnostic_svg",signature=(series,*,bands=None,references=None,figure=None,axes=None,note=""))]
 fn py_diagnostic(
     series: Vec<Bound<'_, PyDict>>,
     bands: Option<Vec<Bound<'_, PyDict>>>,
     references: Option<Vec<Bound<'_, PyDict>>>,
     figure: Option<&Bound<'_, PyDict>>,
     axes: Option<&Bound<'_, PyDict>>,
+    note: &str,
 ) -> PyResult<PySvgPlot> {
     let mut native_series = Vec::new();
     let mut native_bands = Vec::new();
@@ -498,9 +502,10 @@ fn py_diagnostic(
             "line" => SeriesStyle::Line(order),
             "scatter" => SeriesStyle::Scatter,
             "line-and-markers" => SeriesStyle::LineAndMarkers(order),
+            "bar" => SeriesStyle::Bar,
             _ => {
                 return Err(PyValueError::new_err(
-                    "style must be line, scatter, or line-and-markers",
+                    "style must be line, scatter, line-and-markers, or bar",
                 ));
             }
         };
@@ -588,12 +593,13 @@ fn py_diagnostic(
         );
     }
     Ok(PySvgPlot {
-        inner: diagnostic_svg(
+        inner: diagnostic_svg_with_note(
             &native_series,
             &native_bands,
             &native_references,
             &figure_options(figure)?,
             &axes_options(axes)?,
+            note,
         )
         .map_err(native_error)?,
     })

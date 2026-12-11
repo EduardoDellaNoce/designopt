@@ -3176,7 +3176,7 @@ def heatmap_svg(x_edges: ArrayLike, y_edges: ArrayLike, values: ArrayLike, *, co
     """Draw sampled cells shaped y-by-x with a numerical color key."""
     ...
 
-def diagnostic_svg(series: Sequence[Series2d], *, bands: Sequence[Band2d] | None=None, references: Sequence[ReferenceLine] | None=None, figure: FigureOptions | None=None, axes: AxesOptions | None=None) -> SvgPlot:
+def diagnostic_svg(series: Sequence[Series2d], *, bands: Sequence[Band2d] | None=None, references: Sequence[ReferenceLine] | None=None, figure: FigureOptions | None=None, axes: AxesOptions | None=None, note: str='') -> SvgPlot:
     """Draw a diagnostic plot of labeled series, bands, and reference lines."""
     ...
 

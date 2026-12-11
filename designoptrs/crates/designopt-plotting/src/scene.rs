@@ -2531,8 +2531,14 @@ fn draw_box_axes(
             .as_ref()
             .map(|factor| format!(" {factor}"))
             .unwrap_or_default();
-        // The axis name sits beyond the tick labels: further out for labels beside the edge.
-        let beside = 14.0 + sizes.axes + widest[i] * ox.abs();
+        // The axis name sits beyond the tick labels: further out for labels beside the edge. A
+        // name beside a steep edge (a column of labels, as the z labels) keeps 6 pixels from the
+        // labels, which start 9 pixels out from the edge, as the name of a vertical 2D axis does.
+        let beside = if chosen.horizontal {
+            14.0 + sizes.axes + widest[i] * ox.abs()
+        } else {
+            9.0 + widest[i] + 6.0
+        };
         let reach = if anchor == "middle" {
             14.0 + sizes.axes + 4.0
         } else {

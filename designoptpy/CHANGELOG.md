@@ -11,7 +11,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The zoom note of a population stage view is one statement, such as "each panel zoomed in x1, x2
   to the designs of its stage (not the bounds)". The count of the markers outside the views comes
   first, the note "no contour line in the zoomed views: each lies inside one objective band"
-  comes last, and the name leaders are dark gray.
+  comes last, and the name leaders are dark gray. That note counts a level line that crosses a
+  view between its vertices, so it no longer appears when two bands show.
 - The line-search progress view marks the selected trial with a small dot in the center of its
   ring, and the legend key shows the ring and the dot together.
 - The design panel of the constrained progress view sits at the top of its cell, level with the
@@ -25,14 +26,20 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   box, one row per projection, in the tile after the last projection, and its note says so. A
   projection is dense above 1,500 marks on the plot of a single image (about 270 marks per
   square inch), so the smaller plots of a combined export are dense with fewer marks.
+- A combined Box X-Ray export with the share table draws the full solution-box stroke above the
+  marks of every projection, as a dense single-projection image does.
 - The key of a dense X-Ray single-projection image starts the "Inside the solution box" block at
   the key column, half a line below the entries above it.
 - The candidate-region trim, grow, and trim-again figure names the region of its triangles "the
   candidate region", not "the drawn region".
 - The movable-node truss comparison draws the node movements in dark gray with a white casing,
   so a movement line no longer reads as a slender optimized bar. A line stops at the node markers
-  at its ends, so no marker is cut. A label such as "3 nodes coincide" above the drawing, with a
-  thin leader, marks optimized nodes that lie at one point.
+  at its ends, so no marker is cut. A label such as "3 node markers overlap" above the drawing,
+  with a dotted leader, marks optimized nodes whose markers cover each other.
+- A pinned support triangle is light gray (`PHASE_COLOR`) with a dark gray outline, so it stays
+  apart from a dark gray deformed truss. A roller support stays white inside.
+- `plot_truss_supports_and_loads` accepts one support-marker area per node in
+  `support_options["s"]` and centers those triangles on their nodes. It raised `TypeError`.
 - A deformed truss is dark gray (`NEUTRAL_COLOR`) by default in `plot_truss_deformation`, because
   blue means compression in the signed response panels. A truss without displacements stays blue.
 - The legend of the truss cases is centered in the fourth cell of the figure. The planar cases
@@ -71,10 +78,17 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The infeasible region of the point contour views draws its faint red fill under the hatch, as
   its legend key shows. The fill was not drawn.
 - Design-variable histories draw a larger open marker of an earlier variable where a later
-  variable has the same value, so a shared start value keeps both markers visible. The legend
-  names it "same value as the marker inside".
+  variable has the same value, so a shared start value keeps both markers visible. Two values are
+  the same when their positions on the value axis differ by at most 1e-9 of the panel span, so a
+  large offset or a log axis gives no false ring. The open marker takes the marker, size, and
+  edge color of its history, caller path options included. The legend names it "same value as
+  the marker inside".
 - History panels of the result views widen their value range after the layout, so no marker,
-  such as a feasibility ring or the open marker around an equal marker, touches an axis.
+  such as a feasibility ring or the open marker around an equal marker, touches an axis. The
+  contour panel of the result dashboards widens both ranges the same way, so a start ring or a
+  final diamond on a bound stays clear of the axis lines.
+- The 3D surface panel of the point dashboard shows the offset or factor of its vertical tick
+  labels, such as "+10⁶", above the axis line. It was hidden with the replaced labels.
 - Logarithmic axes of the point histories, the SSO measure views, and the batch views label
   decades at exponents that are multiples of 1, 2, or 5 times a power of ten (`DecadeLocator`),
   such as 10^0, 10^-5, 10^-10.
@@ -273,9 +287,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - X-Ray projection titles state their scope: "Inside the solution box: 65 of 264 good (25 %)"
   (was "Solution box: ..."), and the note of a single-projection export says that the legend
   counts all shown samples. The note calls the key the legend, as the figure does. The band outside the design space has the gray outline of its key.
-- A dense X-Ray single-projection export (more than 1,500 marks) lists the share of each class
-  inside the box in its key, as DesignOptRs does, and its note says so. The note pointed to the
-  Class shares display of the window.
+- A dense X-Ray single-projection export (more than 1,500 marks) lists the samples inside the
+  box and the share of each class among them in its key, as DesignOptRs does, and its note says
+  so. A physically infeasible sample that also violates a requirement counts once in the sample
+  count and in each of its two classes, so the shares can add up to more than 100 %. The note
+  pointed to the Class shares display of the window.
 - The candidate-region stage figures write their notes below the panels in the note style
   (were the legend title). The growth note states the design-space bounds ("grown by 0.12: 1 %
   of the design-space width, from -6 to 6"), and the trim-grow-trim figure explains why a not
@@ -366,7 +382,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Point-result coordinate ticks and colorbar labels write a whole number without decimals
   ("0, 0.25, 0.50, 0.75, 1"), also below a tick step of 0.001 ("1, 1.00025, 1.00050"); ticks
   below 0.001 share one power of ten. The colorbar end labels are padded to the tick decimals,
-  also for a negative range and in power form: "$-1.80$" beside "$-1.75$" (#34).
+  also for a negative range and in power form: "$-1.80$" beside "$-1.75$" (#34). A contour key
+  adds digits when two levels would get the same label, so levels on a large offset read
+  "1.0000002 × 10⁶, 1.0000004 × 10⁶" and not "1 × 10⁶" for each.
 - Truss colorbar ticks share one decimal count, and the end labels have at least that count.
   When the round ticks are below 0.001 or at least 100000, all labels are mantissas of one
   common factor, shown once at the colorbar end: "1.50, 1.55, ..., 1.80" with "×10⁻⁵".
