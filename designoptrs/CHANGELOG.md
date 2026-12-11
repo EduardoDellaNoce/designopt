@@ -36,6 +36,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - TotalTimeElapsed writes its long row names on two lines, names the unattributed rows "time not
   attributed to a stage" and "n minor stages and time not attributed", and breaks its panel note
   after the comma.
+- An equal-scale `diagnostic_svg` plot that is narrower than the figure stands under the
+  centered title, as far as the axis margins allow.
+- The two-ellipse box lesson figure is 35 pixels taller, so its plot keeps two thirds of the
+  width above the three-line note.
 - The timing views report time not attributed to a stage once it exceeds a millionth of the run
   time (was 0.1 %), so the stage shares add up to the run time.
 - New `SeriesStyle::Bar` of `diagnostic_svg`: a 4-point bar in the exact series color. The

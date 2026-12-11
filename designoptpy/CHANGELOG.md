@@ -29,6 +29,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   "last, k = 35 to 40".
 - TotalTimeElapsed names the unattributed rows "time not attributed to a stage" and
   "n minor stages and time not attributed", and its time axes follow the AutoLocator tick count.
+- The two-ellipse box lesson figure is 0.35 inch taller, so its plot keeps two thirds of the
+  width above the three-line note.
 - The timing views report time not attributed to a stage once it exceeds a millionth of the run
   time (was 0.1 %), so the stage shares add up to the run time.
 - The contour panel of `plot_point_optimization_results` puts its legend in two columns: path
