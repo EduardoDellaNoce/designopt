@@ -4673,14 +4673,15 @@ def _measure_log_range(values: FloatArray) -> tuple[float, float, list[float], f
     Returns
     -------
     tuple of (float, float, list of float, float or None)
-        Lower limit; upper limit, a power of ten; decade ticks from the upper limit down,
-        every decade up to four decades, else every second decade; and the lower limit when
-        values lie below it (they are marked off scale), else None.
+        Lower limit; upper limit, a power of ten; decade ticks from the upper limit down, every
+        decade up to four decades, else the decades with even exponents; and the lower limit
+        when values lie below it (they are marked off scale), else None.
 
     Notes
     -----
-    The upper limit is the power of ten at or above the largest value, so a labeled tick lies
-    at or above the peak. The range spans at most ``_MEASURE_DECADES`` decades: the first
+    The upper limit is the power of ten at or above the largest value. Tick exponents are
+    multiples of the step, so the axis counts decades from a round anchor, as the point views
+    do. The range spans at most ``_MEASURE_DECADES`` decades: the first
     iterations of a run in many dimensions can lie twenty decades below the later boxes, and a
     range that holds them leaves the collapse and the convergence a thin strip. A smaller range
     ends 5 % of its decades below the smallest value.
@@ -4695,9 +4696,9 @@ def _measure_log_range(values: FloatArray) -> tuple[float, float, list[float], f
         low, off_floor = smallest / 10.0 ** (0.05 * (top - math.log10(smallest))), None
     stride = 1 if top - math.log10(low) <= 4.0 + 1e-9 else 2
     ticks = [
-        10.0 ** (top - step)
-        for step in range(0, _MEASURE_DECADES + 1, stride)
-        if 10.0 ** (top - step) >= low * (1.0 - 1e-9)
+        10.0**exponent
+        for exponent in range(top, top - _MEASURE_DECADES - 1, -1)
+        if exponent % stride == 0 and 10.0**exponent >= low * (1.0 - 1e-9)
     ]
     return low, 10.0**top, ticks, off_floor
 

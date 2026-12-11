@@ -26,8 +26,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   names it "same value as the marker inside".
 - Objective histories of the result views widen their value range after the layout, so no marker,
   such as the feasibility ring of the final design, touches an axis.
-- Logarithmic history axes of the point views label decades at exponents that are multiples of
-  1, 2, or 5 times a power of ten (`DecadeLocator`), such as 10^0, 10^-5, 10^-10.
+- Logarithmic axes of the point histories, the SSO measure views, and the batch views label
+  decades at exponents that are multiples of 1, 2, or 5 times a power of ten (`DecadeLocator`),
+  such as 10^0, 10^-5, 10^-10.
 - `plot_point_optimization_results` defaults `show_surface` and `contour_levels` to None: a
   single-column dashboard leaves out the 3D surface and uses 5 contour levels, so its key labels
   every level. A full-width dashboard keeps the surface and 10 levels.

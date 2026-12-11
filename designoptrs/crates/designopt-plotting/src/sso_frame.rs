@@ -237,9 +237,10 @@ fn ordered(low: f64, high: f64) -> (f64, f64) {
     }
 }
 
-/// Return the ticks of a logarithmic axis: the decades inside the range, every `s`-th decade
-/// (exponents that are multiples of `s`) when more than `count` decades fit, and the 2 and 5
-/// multiples when fewer than three decades fit. Labels write `10^k` (drawn as a superscript)
+/// Return the ticks of a logarithmic axis: the decades inside the range whose exponents are
+/// multiples of a stride of 1, 2, or 5 times a power of ten, the smallest that keeps at most
+/// `count` decades and at least two (as the point views), and the 2 and 5 multiples when fewer
+/// than three decades fit. Labels write `10^k` (drawn as a superscript)
 /// for decades outside `[0.001, 10 000)` and plain numbers otherwise.
 fn log_ticks(low: f64, high: f64, count: usize) -> Vec<(f64, String)> {
     let first = low.log10().floor() as i32;
@@ -251,8 +252,24 @@ fn log_ticks(low: f64, high: f64, count: usize) -> Vec<(f64, String)> {
             v >= low * (1.0 - 1e-9) && v <= high * (1.0 + 1e-9)
         })
         .count();
-    // The smallest stride that keeps at most `count` decades, as Matplotlib's `LogLocator`.
-    let stride = decades.div_ceil(count.max(2)).max(1) as i32;
+    // The smallest stride of 1, 2, or 5 times a power of ten that keeps at most `count` decades,
+    // and at least two. Exponents at multiples of the stride give a round anchor: 10^0, 10^-2,
+    // 10^-4, never 10^1, 10^-2, 10^-5.
+    let kept = |stride: i32| {
+        (first..=last)
+            .filter(|&k| {
+                let v = scale_by_power_of_ten(1.0, k);
+                k.rem_euclid(stride) == 0 && v >= low * (1.0 - 1e-9) && v <= high * (1.0 + 1e-9)
+            })
+            .count()
+    };
+    let mut stride = 1;
+    for candidate in (0..9).flat_map(|power| [2, 5, 10].map(|factor| factor * 10i32.pow(power))) {
+        if kept(stride) <= count.max(2) || kept(candidate) < 2 {
+            break;
+        }
+        stride = candidate;
+    }
     for k in (first..=last).filter(|k| k.rem_euclid(stride) == 0) {
         let multiples: &[f64] = if decades < 3 {
             &[1.0, 2.0, 5.0]

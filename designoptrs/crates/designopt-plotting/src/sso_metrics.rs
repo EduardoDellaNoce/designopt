@@ -957,8 +957,8 @@ const MEASURE_DECADES: i32 = 8;
 pub(crate) struct LogRange {
     /// Lower and upper limit; the upper limit is a power of ten.
     pub(crate) limits: [f64; 2],
-    /// Decade ticks from the upper limit down, every decade up to four decades, else every
-    /// second decade, each written as a power of ten.
+    /// Decade ticks from the upper limit down, every decade up to four decades, else the decades
+    /// with even exponents, each written as a power of ten.
     pub(crate) ticks: Vec<(f64, String)>,
     /// Decades between two ticks: 1 or 2.
     pub(crate) stride: i32,
@@ -968,8 +968,9 @@ pub(crate) struct LogRange {
 
 /// Return the logarithmic range of `TotalMeasure` for positive finite `values` (at least one).
 ///
-/// The upper limit is the power of ten at or above the largest value, so a labeled tick lies at
-/// or above the peak. The range spans at most [`MEASURE_DECADES`] decades: the first iterations
+/// The upper limit is the power of ten at or above the largest value. Tick exponents are
+/// multiples of the stride, so the axis counts decades from a round anchor, as the point views
+/// do. The range spans at most [`MEASURE_DECADES`] decades: the first iterations
 /// of a run in many dimensions can lie twenty decades below the later boxes, and a range that
 /// holds them leaves the collapse and the convergence a thin strip. Values below the floor are
 /// marked off scale. A smaller range ends 5 % of its decades below the smallest value.
@@ -988,8 +989,8 @@ pub(crate) fn measure_log_range(values: &[f64]) -> LogRange {
     let span = f64::from(top) - low.log10();
     let stride = if span <= 4.0 + 1e-9 { 1 } else { 2 };
     let ticks = (0..=MEASURE_DECADES)
-        .step_by(stride)
         .map(|step| top - step)
+        .filter(|k| k.rem_euclid(stride) == 0)
         .map(|k| (scale_by_power_of_ten(1.0, k), k))
         .filter(|(value, _)| *value >= low * (1.0 - 1e-9))
         .map(|(value, k)| (value, format!("10^{k}")))
@@ -997,7 +998,7 @@ pub(crate) fn measure_log_range(values: &[f64]) -> LogRange {
     LogRange {
         limits: [low, scale_by_power_of_ten(1.0, top)],
         ticks,
-        stride: stride as i32,
+        stride,
         floor,
     }
 }

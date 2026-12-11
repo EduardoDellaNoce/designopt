@@ -122,6 +122,7 @@ from numpy.typing import ArrayLike
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import (
     TICK_STEPS,
+    DecadeLocator,
     ItemCount,
     omission_note,
     tick_locator,
@@ -1134,7 +1135,19 @@ def _fraction_axis(axis: Axes, which: str = "y") -> None:
 def _log_if_wide(axis: Axes, values: Sequence[np.ndarray], which: str = "y") -> None:
     """Give the ``"x"`` or ``"y"`` coordinate a logarithmic scale when :func:`_is_wide` holds."""
     if _is_wide(values):
-        (axis.set_xscale if which == "x" else axis.set_yscale)("log")
+        _set_log_scale(axis, which)
+
+
+def _set_log_scale(axis: Axes, which: str = "y") -> None:
+    """Make the ``"x"`` or ``"y"`` coordinate logarithmic, with decades at one round step.
+
+    The decades are those whose exponents are multiples of a step of 1, 2, or 5 times a power
+    of ten (:class:`~designoptpy.core.plotting.figures.DecadeLocator`), as in the point views.
+    """
+    (axis.set_xscale if which == "x" else axis.set_yscale)("log")
+    target = axis.xaxis if which == "x" else axis.yaxis
+    target.set_major_locator(DecadeLocator())
+    target.set_minor_locator(DecadeLocator(minor=True))
 
 
 def _is_wide(values: Sequence[np.ndarray]) -> bool:
@@ -1372,7 +1385,7 @@ def _break_axes(strip: Axes, main: Axes, threshold: float, values: Sequence[np.n
     main.set_ylim(top=below_top + 0.05 * (below_top - bottom))
     smallest = float(upper.min())
     if largest > 10.0 * smallest:
-        strip.set_yscale("log")
+        _set_log_scale(strip)
         strip.set_ylim(max(smallest / 1.3, threshold + 0.5 * (smallest - threshold)), largest * 1.3)
     else:
         spread = largest - smallest if largest > smallest else 0.2 * smallest
@@ -2085,7 +2098,7 @@ def _history_figure(
     mains = [block_axes[-1] for block_axes, _, _ in layout]
     for main in mains:
         if wide:
-            main.set_yscale("log")
+            _set_log_scale(main)
         elif finite and min(float(values.min()) for values in finite) >= 0.0:
             main.set_ylim(bottom=0.0)
         if main.get_yscale() == "linear":
