@@ -4259,6 +4259,45 @@ def _add_direction_arrows(
         )
 
 
+def _hidden_marker_runs(gap: FloatArray, size: float) -> BoolArray:
+    """Return where a later marker hides an earlier one, over whole runs of close points.
+
+    Parameters
+    ----------
+    gap : FloatArray
+        Distance in points between the centers of the earlier and the later marker, per
+        iteration; NaN where a value is not finite.
+    size : float
+        Positive size (diameter) of the later marker, in points.
+
+    Returns
+    -------
+    BoolArray
+        True where the earlier marker is hidden: its center lies within 0.2 sizes of the later
+        center, or within 0.5 sizes in a run of such points that holds a hidden one.
+
+    Notes
+    -----
+    The two limits form a hysteresis. With one limit, nearly equal neighbors would switch
+    between the normal and the enlarged marker, and the switch would look like a change in the
+    data.
+    """
+    close = np.isfinite(gap) & (gap < 0.5 * size)
+    hidden = close & (gap < 0.2 * size)
+    start = 0
+    while start < close.size:
+        if not close[start]:
+            start += 1
+            continue
+        stop = start
+        while stop < close.size and close[stop]:
+            stop += 1
+        if np.any(hidden[start:stop]):
+            hidden[start:stop] = True
+        start = stop
+    return hidden
+
+
 # Text measurement without a drawn canvas, in points, with the current font settings.
 _TEXT_TO_PATH = TextToPath()
 
@@ -4544,7 +4583,8 @@ def _label_iterations(
         assert best is not None
         _, offset_x, offset_y, horizontal, vertical, center_x, center_y = best
         point = (float(x[index]), float(y[index]))
-        # A white halo keeps the label readable where it meets a line.
+        # A white halo keeps the label readable where it meets a line. A callout also has an
+        # opaque white box, so a gridline that no place avoids does not show between its glyphs.
         axis.annotate(
             text,
             xy=point,
@@ -4555,6 +4595,11 @@ def _label_iterations(
             fontsize=size,
             zorder=5,
             path_effects=[patheffects.withStroke(linewidth=3.0, foreground="white")],
+            bbox=(
+                {"boxstyle": "square,pad=0.1", "facecolor": "white", "edgecolor": "none"}
+                if leader
+                else None
+            ),
         )
         if leader:
             # The leader is a separate patch at zorder 2: above the path (zorder 1) and below
@@ -5479,8 +5524,11 @@ def _metric_views(
                 ratio = math.sqrt(2.0) if len(groups) > 3 else 1.0
             figure.set_size_inches(layout.width, layout.width * ratio)
         panel_entries: list[list[LegendHandle]] = [[] for _ in groups]
-        # Open markers before trimming of each item: panel, marker, size, and edge color.
-        open_markers: dict[int, tuple[int, str, float, str]] = {}
+        # Markers of each item before (open) and after (filled) trimming: panel, marker, size,
+        # face color, edge color, and line.
+        open_markers: dict[int, tuple[int, str, float, str, str, Line2D]] = {}
+        filled_markers: dict[int, tuple[int, str, float, str, str, Line2D]] = {}
+        nested_any = False
         for index in range(items):
             group_index = next(g for g, group in enumerate(groups) if index in group)
             axis = panels[group_index]
@@ -5559,7 +5607,7 @@ def _metric_views(
                         label=item_label(index),
                     ),
                 )
-                open_markers[index] = (group_index, marker, 1.4 * size, marker_edge)
+                open_markers[index] = (group_index, marker, 1.4 * size, "white", marker_edge, line)
                 if after_columns is None:
                     entries.append(line)
             if after_columns is not None and index < after_columns.shape[1]:
@@ -5580,6 +5628,7 @@ def _metric_views(
                         zorder=2.5 + 0.01 * index,
                     ),
                 )
+                filled_markers[index] = (group_index, marker, size, color, marker_edge, line)
                 if dense and not any(key.startswith("marker") for key in options):
                     # Over many iterations a marker on every point hides the line, but lines
                     # told apart by color alone fail in grayscale. A few markers, about five per
@@ -5628,37 +5677,46 @@ def _metric_views(
                     # The fitted ticks up to the top, also on low stacked panels, as in
                     # DesignOptRs.
                     axis.set_yticks([float(tick) for tick in fit_ticks if 0.0 <= tick <= top])
-            if not dense and before_columns is not None:
-                # Coincident open markers: the marker of a later item hides the open marker of
-                # an earlier item at the same value, as at the first iteration, where every
-                # component starts at one measure. The earlier marker is drawn again, larger,
-                # around the later one (nested markers), so both items stay visible. Both
-                # centers stay at the recorded value.
+            if not dense:
+                # Coincident markers: the marker of a later item hides the marker of an earlier
+                # item at about the same value, as at the first iteration, where every component
+                # starts at one measure. The earlier marker is then drawn larger, around the
+                # later one (nested markers), in place of its normal marker, so both items stay
+                # visible. Both centers stay at the recorded value.
                 points_per_unit = 72.0 * _PLOT_HEIGHT / top
-                for earlier, (group_index, marker, _, edge) in open_markers.items():
-                    values = before_columns[:, earlier]
-                    hidden = np.zeros(count, dtype=bool)
-                    later_sizes = [0.0]
-                    for later, (later_group, _, later_size, _) in open_markers.items():
-                        if later > earlier and later_group == group_index:
-                            gap = np.abs(before_columns[:, later] - values) * points_per_unit
-                            # Hidden: the earlier center lies within a fifth of the later
-                            # size, so little of the earlier marker shows.
-                            hidden |= np.isfinite(gap) & (gap < 0.2 * later_size)
-                            later_sizes.append(later_size)
-                    if np.any(hidden):
-                        # About the circle around a square of the later size, with a white
-                        # gap of about 1 point.
+                for columns, markers, zorder in (
+                    (before_columns, open_markers, 1.95),
+                    (after_columns, filled_markers, 2.45),
+                ):
+                    if columns is None:
+                        continue
+                    for earlier, (group_index, marker, _, face, edge, line) in markers.items():
+                        values = columns[:, earlier]
+                        nested = np.zeros(count, dtype=bool)
+                        later_sizes = [0.0]
+                        for later, (later_group, _, later_size, *_) in markers.items():
+                            if later > earlier and later_group == group_index:
+                                gap = np.abs(columns[:, later] - values) * points_per_unit
+                                nested |= _hidden_marker_runs(gap, later_size)
+                                later_sizes.append(later_size)
+                        if not np.any(nested):
+                            continue
+                        nested_any = True
+                        if "markevery" not in options:
+                            line.set_markevery([int(row) for row in np.flatnonzero(~nested)])
+                        # About the circle around a square of the later size, with a gap of
+                        # about 1 point: white inside an open marker, the item color inside a
+                        # filled one.
                         panels[group_index].plot(
-                            steps[hidden],
-                            values[hidden],
+                            steps[nested],
+                            values[nested],
                             linestyle="none",
                             marker=marker,
                             markersize=(1.45 * max(later_sizes) + 2.0) * print_scale,
-                            markerfacecolor="white",
+                            markerfacecolor=face,
                             markeredgecolor=edge,
-                            markeredgewidth=0.85 * print_scale,
-                            zorder=1.95,
+                            markeredgewidth=(0.85 if face == "white" else 0.6) * print_scale,
+                            zorder=zorder,
                             label="_nolegend_",
                         )
         else:
@@ -5772,6 +5830,16 @@ def _metric_views(
                 if columns is not None
             ]
         )
+        if nested_any:
+            items_name = "variables" if name == "IntervalSizeNormalized" else "components"
+            key.append(
+                Line2D(
+                    [],
+                    [],
+                    linestyle="none",
+                    label=f"enlarged marker: two {items_name} at about one value",
+                )
+            )
         if missing is not None:
             key.append(Line2D([], [], linestyle="none", label=missing))
         finish(name, figure, [[] if split else panel_entries[0], key], fixed_height=not split)

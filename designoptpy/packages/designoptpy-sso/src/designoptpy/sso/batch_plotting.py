@@ -2929,6 +2929,7 @@ def _count_hidden(
     shown: tuple[np.ndarray, ...],
     context: tuple[np.ndarray, ...],
     outlines: tuple[Sequence[tuple[str, float, float]], Sequence[tuple[str, float, float]]],
+    reference_name: str,
 ) -> tuple[bool, set[str]]:
     """Write "+n hidden" beside each marker that hides n context runs, with what it does not show.
 
@@ -2946,6 +2947,9 @@ def _count_hidden(
     outlines : tuple of two sequences of (str, float, float)
         Shape, inner radius, and outer radius in points (:func:`_outline`) of each marker of
         ``shown`` and of ``context``, as drawn.
+    reference_name : str
+        Name of the reference run. A count under the reference marker names it ("+3 hidden
+        under S001"), so a visible marker beside the count does not read as its owner.
 
     Returns
     -------
@@ -3015,7 +3019,7 @@ def _count_hidden(
             if not hidden:
                 continue
             written = True
-            text = f"+{len(hidden)} hidden"
+            text = f"+{len(hidden)} hidden" + (f" under {reference_name}" if top == 0 else "")
             if {texts[index] for index in hidden} != {texts[top]}:
                 lowest = min(hidden, key=lambda index: float(values[index]))
                 highest = max(hidden, key=lambda index: float(values[index]))
@@ -3528,6 +3532,7 @@ def _sensitivity_figures(
                 ],
                 [context_outline[bool(purity < 1.0)] for purity in context_values[3]],
             ),
+            _identifier(reference.id),
         )
         if counted:
             figure_notes.append(
@@ -4271,7 +4276,8 @@ def _cost_figure(
         *notes,
         "non-dominated ("
         + ", ".join(sorted(_identifier(cases[index].id) for index in front))
-        + "): no other run has at least its measure at no more cost, one strictly better",
+        + "): no other run has at least its measure at no more cost"
+        " and is strictly better in one",
     )
     # The box run is one more point of the plane.
     omitted = _omission_lines(

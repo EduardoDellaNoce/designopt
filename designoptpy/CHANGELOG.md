@@ -4,6 +4,18 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The SSO item views (component measures, interval widths) draw an earlier item larger, around
+  a later item at about the same value, in place of its normal marker, for open and filled
+  markers. A run of close neighbors keeps the enlarged form, and a note explains it
+  ("enlarged marker: two components at about one value").
+- The SSO purity view draws each callout on an opaque white box, so a gridline does not show
+  between its glyphs.
+- The batch sensitivity view names the reference run in a count under its marker
+  ("+3 hidden under S001: 0.995 to 1.000").
+- The non-dominated note of the batch cost view reads "no other run has at least its measure at
+  no more cost and is strictly better in one".
+- The callouts of the SSO purity view measure their text width, so a long callout finds a free
+  place beside its point and no longer covers the path.
 - The infeasible region of the point contour views draws its faint red fill under the hatch, as
   its legend key shows. The fill was not drawn.
 - Design-variable histories draw a larger open marker of an earlier variable where a later

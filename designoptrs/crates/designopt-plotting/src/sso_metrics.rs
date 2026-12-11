@@ -1400,6 +1400,8 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     // line; the panels share the iteration and width scales.
     let groups = item_groups(items);
     let split = groups.len() > 1;
+    // Whether a nested marker is drawn, so the caption explains it.
+    let mut nested_any = false;
     let height = if split {
         SPLIT_PANEL_HEIGHT * run.height_scale
     } else {
@@ -1468,46 +1470,19 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     stroke,
                 });
                 if !run.dense {
-                    // Coincident open markers: the marker of a later item hides the open marker
-                    // of this item at the same value, as at the first iteration, where every
-                    // component starts at one measure. This marker is drawn again, larger,
-                    // around the later one (nested markers), so both items stay visible. Both
-                    // centers stay at the recorded value.
-                    let radius = run.marker_radius(MARKER * 1.4);
-                    let later: Vec<Vec<f64>> = (j + 1..group.end)
-                        .filter_map(|k| column(series.before, k))
-                        .collect();
-                    let hidden: Vec<[f64; 2]> = run
-                        .points(values)
-                        .into_iter()
-                        .enumerate()
-                        .filter(|(i, point)| {
-                            later.iter().any(|other| {
-                                // Hidden: this center lies within 0.4 of the later radius,
-                                // so little of this marker shows.
-                                (other[*i] - point[1]).abs() * height / top < 0.4 * radius
-                            })
-                        })
-                        .map(|(_, point)| point)
-                        .collect();
-                    if !hidden.is_empty() {
-                        // About the circle around a square of the later size, with a white gap
-                        // of about 1 pixel.
-                        panel.marks.push(Mark::Glyphs {
-                            points: hidden,
-                            shape,
-                            radius: 1.3 * radius + 2.0,
-                            paint: open(color),
-                        });
-                    }
                     // A larger open marker than the filled one after trimming: where the two
                     // values coincide, the open marker stays a ring around the filled one.
-                    panel.marks.push(Mark::Glyphs {
-                        points: run.points(values),
+                    nested_any |= push_nested_glyphs(
+                        &mut panel,
+                        run.points(values),
+                        &(j + 1..group.end)
+                            .filter_map(|k| column(series.before, k))
+                            .collect::<Vec<_>>(),
+                        height / top,
                         shape,
-                        radius: run.marker_radius(MARKER * 1.4),
-                        paint: open(color),
-                    });
+                        run.marker_radius(MARKER * 1.4),
+                        open(color),
+                    );
                 }
                 count_into(&mut figure, values);
             }
@@ -1534,20 +1509,29 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     },
                 });
                 let points = run.points(values);
-                let marked: Vec<[f64; 2]> = if run.dense {
+                if run.dense {
                     // About five markers per line, staggered between the items of the panel.
                     let spacing = (run.n / 5).max(1);
                     let offset = position * spacing / group.len().max(1);
-                    points.into_iter().skip(offset).step_by(spacing).collect()
+                    panel.marks.push(Mark::Glyphs {
+                        points: points.into_iter().skip(offset).step_by(spacing).collect(),
+                        shape,
+                        radius: run.marker_radius(MARKER * 0.8),
+                        paint: filled(color),
+                    });
                 } else {
-                    points
-                };
-                panel.marks.push(Mark::Glyphs {
-                    points: marked,
-                    shape,
-                    radius: run.marker_radius(if run.dense { MARKER * 0.8 } else { MARKER }),
-                    paint: filled(color),
-                });
+                    nested_any |= push_nested_glyphs(
+                        &mut panel,
+                        points,
+                        &(j + 1..group.end)
+                            .filter_map(|k| column(series.after, k))
+                            .collect::<Vec<_>>(),
+                        height / top,
+                        shape,
+                        run.marker_radius(MARKER),
+                        filled(color),
+                    );
+                }
                 count_into(&mut figure, values);
             }
             // Direct label at the last recorded value: the after line first, else the before
@@ -1654,8 +1638,107 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
         .filter_map(|(name, matrix)| matrix.map(|m| (name, any_missing(m))))
         .collect();
     let missing: Vec<(&str, &[f64])> = missing.iter().map(|(n, v)| (*n, v.as_slice())).collect();
+    if nested_any {
+        figure.notes.push(format!(
+            "enlarged marker: two {} at about one value",
+            match h.kind {
+                SsoRunKind::Box => "variables",
+                SsoRunKind::Component => "components",
+            }
+        ));
+    }
     figure.notes.extend(missing_note(&missing));
     Some(figure)
+}
+
+/// Push the markers of one item and return whether some are nested.
+///
+/// Coincident markers: the marker of a later item hides the marker of this item at about the
+/// same value, as at the first iteration, where every component starts at one measure. This
+/// marker is then drawn larger, around the later one (nested markers), in place of its normal
+/// marker, so both items stay visible. Both centers stay at the recorded value. `later` holds the
+/// values of the later items of the panel in the same state, `pixels_per_unit` converts a value
+/// gap to pixels, and `radius` is the marker radius of every item in this state.
+fn push_nested_glyphs(
+    panel: &mut Panel,
+    points: Vec<[f64; 2]>,
+    later: &[Vec<f64>],
+    pixels_per_unit: f64,
+    shape: MarkerShape,
+    radius: f64,
+    paint: GlyphPaint,
+) -> bool {
+    let mut nested = vec![false; points.len()];
+    for other in later {
+        let gap: Vec<f64> = points
+            .iter()
+            .zip(other)
+            .map(|(point, value)| (value - point[1]).abs() * pixels_per_unit)
+            .collect();
+        for (flag, hidden) in nested
+            .iter_mut()
+            .zip(hidden_marker_runs(&gap, 2.0 * radius))
+        {
+            *flag |= hidden;
+        }
+    }
+    let (inner, normal): (Vec<_>, Vec<_>) = points
+        .into_iter()
+        .zip(&nested)
+        .partition(|(_, flag)| **flag);
+    let any = !inner.is_empty();
+    if any {
+        // About the circle around a square of the later size, with a gap of about 1 pixel:
+        // white inside an open marker, the item color inside a filled one.
+        panel.marks.push(Mark::Glyphs {
+            points: inner.into_iter().map(|(point, _)| point).collect(),
+            shape,
+            radius: 1.3 * radius + 2.0,
+            paint,
+        });
+    }
+    panel.marks.push(Mark::Glyphs {
+        points: normal.into_iter().map(|(point, _)| point).collect(),
+        shape,
+        radius,
+        paint,
+    });
+    any
+}
+
+/// Return where a later marker hides an earlier one, over whole runs of close points.
+///
+/// `gap` holds the distance between the centers of the earlier and the later marker per
+/// iteration (NaN where a value is not finite), and `size` the diameter of the later marker, in
+/// the same unit. A marker is hidden when its center lies within 0.2 sizes of the later center,
+/// or within 0.5 sizes in a run of such points that holds a hidden one. The two limits form a
+/// hysteresis: with one limit, nearly equal neighbors would switch between the normal and the
+/// enlarged marker, and the switch would look like a change in the data.
+fn hidden_marker_runs(gap: &[f64], size: f64) -> Vec<bool> {
+    let close: Vec<bool> = gap
+        .iter()
+        .map(|g| g.is_finite() && *g < 0.5 * size)
+        .collect();
+    let mut hidden: Vec<bool> = gap
+        .iter()
+        .map(|g| g.is_finite() && *g < 0.2 * size)
+        .collect();
+    let mut start = 0;
+    while start < close.len() {
+        if !close[start] {
+            start += 1;
+            continue;
+        }
+        let mut stop = start;
+        while stop < close.len() && close[stop] {
+            stop += 1;
+        }
+        if hidden[start..stop].iter().any(|&h| h) {
+            hidden[start..stop].fill(true);
+        }
+        start = stop;
+    }
+    hidden
 }
 
 /// Most items in one panel of the item view: the item colors that stay apart by color alone, so no

@@ -1118,8 +1118,8 @@ fn bottom_band(panel: &Panel, text: FrameText) -> f64 {
 /// Return the lines of a caption note of a figure `width` pixels wide, at the note `size`.
 ///
 /// A note with its own line breaks keeps them and wraps at spaces within `width - 16` pixels.
-/// A note that fits in `width - 16` pixels stays one line. Another note wraps within 85 % of the
-/// figure width, so it stays about as wide as the plot. A line breaks after a "; " clause
+/// A note that fits in 90 % of the figure width stays one line, so no line is much wider than
+/// the plot. Another note wraps within 85 % of the figure width. A line breaks after a "; " clause
 /// separator when it can, so each clause stays whole; a clause too wide breaks after its
 /// commas, and a part still too wide at spaces, but not after a short function word such as
 /// "at" or "no" ([`SHORT_WORDS`]). A comma inside parentheses or a mathematics span is not a
@@ -1129,7 +1129,9 @@ pub(crate) fn note_lines(note: &str, width: f64, size: f64) -> Vec<String> {
     if note.contains('\n') {
         return wrap(note, width - 16.0, size);
     }
-    if text_width(&label_markup(note, TextInterpreter::Tex), size) <= width - 16.0 {
+    if text_width(&label_markup(note, TextInterpreter::Tex), size)
+        <= (width - 16.0).min(0.9 * width)
+    {
         return vec![note.to_string()];
     }
     let limit = (width - 16.0).min(0.85 * width);
@@ -2749,6 +2751,17 @@ fn draw_callout_text(
         CalloutSide::Center => callout.center.0,
         CalloutSide::Right => callout.center.0 + callout.half.0 - 3.0,
     };
+    // An opaque white box under the text (inside its halo), so a gridline that no place avoids
+    // does not show between the glyphs, as in DesignOptPy.
+    write!(
+        svg,
+        "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"#ffffff\"/>",
+        callout.center.0 - callout.half.0 + 1.5,
+        callout.center.1 - callout.half.1 + 1.0,
+        2.0 * callout.half.0 - 3.0,
+        2.0 * callout.half.1 - 2.0,
+    )
+    .unwrap();
     text_lines(
         svg,
         x,
