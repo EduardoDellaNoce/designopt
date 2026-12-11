@@ -1350,6 +1350,21 @@ def test_returned_measure_is_labeled_when_it_differs_from_the_last_iteration() -
     assert "last iteration $V = 1.6$" in texts
 
 
+def test_returned_measure_caption_states_only_supported_equality() -> None:
+    """Unequal measures with equal rounding keep their digits; a missing one is not stated."""
+    # 1.6 is the last measure after trimming. 1.6004 rounds to 1.60 at three digits.
+    titles = {}
+    for final_measure in (1.6004, None):
+        figures = plot_box_metrics(replace(_box_metrics(), final_measure=final_measure))
+        titles[final_measure] = " ".join(
+            axis.get_title(loc="right") for figure in figures for axis in figure.axes
+        )
+    assert "last iteration $V = 1.6$" in titles[1.6004]
+    assert "returned $V = 1.6004$" in titles[1.6004]
+    assert "returned" not in titles[None]
+    assert "last iteration $V = 1.6$" in titles[None]
+
+
 def test_four_digit_values_are_written_without_e_notation() -> None:
     """Four-digit measures and run times are written as whole numbers, not in e notation."""
     # 1234.5 rounds to 1230. 74 070 s is 1234.5 min, the unit of a run of 120 s or more.
@@ -1372,6 +1387,24 @@ def test_four_digit_values_are_written_without_e_notation() -> None:
     }
     assert "returned $V = 1230$" in texts
     assert "total run time, 1230 min" in line_labels
+
+
+def test_enlarged_component_markers_follow_caller_marker_options() -> None:
+    """Enlarged markers of coincident components keep the caller marker and opacity."""
+    # Both components start at 0.6 before and 0.5 after trimming, so their markers coincide.
+    figures = plot_component_metrics(
+        _component_metrics(), line_options={"marker": "D", "alpha": 0.5}
+    )
+    lines = [
+        line
+        for figure in figures
+        for axis in figure.axes
+        if any(line.get_label() == "component 1" for line in axis.lines)
+        for line in axis.lines
+        if line.get_marker() not in ("None", "")
+    ]
+    assert any(line.get_label() == "_nolegend_" for line in lines)
+    assert {(line.get_marker(), line.get_alpha()) for line in lines} == {("D", 0.5)}
 
 
 def test_component_metric_series_are_rendered() -> None:

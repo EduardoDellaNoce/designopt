@@ -482,6 +482,21 @@ fn off_scale_measure_names_its_value() {
     );
 }
 
+/// A returned measure that differs from the last one only after three digits keeps its digits.
+#[test]
+fn returned_measure_equal_to_three_digits_is_not_called_equal() {
+    // The last measure after trimming is 1.5; 1.5004 rounds to 1.50 at three digits.
+    let history = SsoRunHistory {
+        final_measure: Some(1.5004),
+        ..box_fixture()
+    };
+    let views = sso_metric_views(&history, &SsoMetricOptions::default()).unwrap();
+    let text = visible(&views[0].plot.svg);
+    assert!(text.contains("last iteration V = 1.5 "), "{text}");
+    assert!(text.contains("returned V = 1.5004"), "{text}");
+    assert!(!text.contains("= last iteration"), "{text}");
+}
+
 /// Measures more than eight decades below the peak are marked on the bottom edge and named.
 #[test]
 fn tiny_early_measures_are_marked_below_the_log_axis() {

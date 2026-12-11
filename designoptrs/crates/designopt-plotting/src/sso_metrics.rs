@@ -11,7 +11,9 @@ use crate::sso_frame::{
     spread_labels,
 };
 use crate::sso_history::validate_history;
-use crate::sso_text::{general, math_number, percent_text, thousands, three_digits, time_unit};
+use crate::sso_text::{
+    distinct_math_numbers, general, math_number, percent_text, thousands, three_digits, time_unit,
+};
 use crate::style::{
     BAD_COLOR, BLUE, FigureColumn, GOOD_COLOR, ITEM_COLORS, ITEMS_PER_LINE_STYLE, MarkerShape,
     NEUTRAL_COLOR, PHASE_COLOR, PHASE_EDGE_COLOR, PURPLE, UNATTRIBUTED_COLOR, YELLOW, darker_color,
@@ -1024,7 +1026,8 @@ fn axis_power(top: f64) -> Option<i32> {
         .then(|| top.log10().floor() as i32)
 }
 
-/// View 1, `TotalMeasure`: the measure before and after trimming, the trimmed-away band, the
+/// View 1, `TotalMeasure`: the measure before and after trimming, the band of the decrease by
+/// each trim (not the removed volume when a box run weights its measures), the
 /// normalized right axis, the reference line, the measure cap with off-scale marks (or a
 /// logarithmic axis, see [`measure_log_scale`]), the final value, and the cost axis.
 fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -> FigureSpec {
@@ -1182,8 +1185,8 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
     // leanness, or without the useful-fraction weight) has a diamond: each mark has a legend key.
     let last = run.after[run.n - 1];
     let mut final_keys = Vec::new();
-    let returned_differs =
-        last.is_finite() && returned.is_some_and(|r| math_number(r) != math_number(last));
+    // Only equal values are written once; unequal values take the digits that tell them apart.
+    let returned_differs = last.is_finite() && returned.is_some_and(|r| r != last);
     if last.is_finite() {
         let differs = returned_differs;
         let final_value = if differs {
@@ -1192,13 +1195,16 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
             last
         };
         let (mut lines, ring_text) = match returned {
-            Some(r) if differs => (
-                vec![
-                    format!("last iteration $V = {}$", math_number(last)),
-                    format!("returned $V = {}$", math_number(r)),
-                ],
-                "last iteration",
-            ),
+            Some(r) if differs => {
+                let (last_text, returned_text) = distinct_math_numbers(last, r);
+                (
+                    vec![
+                        format!("last iteration $V = {last_text}$"),
+                        format!("returned $V = {returned_text}$"),
+                    ],
+                    "last iteration",
+                )
+            }
             Some(_) => (
                 vec![format!(
                     "returned $V = {}$ (= last iteration)",
@@ -1403,13 +1409,12 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     let split = groups.len() > 1;
     // Whether a nested marker is drawn, so the caption explains it.
     let mut nested_any = false;
-    // An enlarged marker wider than 0.8 of the iteration pitch would touch its neighbors and form
-    // a chain heavier than the lines: then no marker is enlarged. The pitch is an estimate from
-    // the data width of the view without the room of the line-end names.
+    // The iteration pitch of the nested-marker rule (see `push_nested_glyphs`) is an estimate
+    // from the data width of the view without the room of the line-end names.
     let names_room = (0..items)
         .map(|j| text_width(&(series.item_name)(j), run.text.text))
         .fold(0.0, f64::max);
-    let widest_nested = 0.8 * (run.width - 110.0 - names_room) / (run.x_range[1] - run.x_range[0]);
+    let pitch = (run.width - 110.0 - names_room) / (run.x_range[1] - run.x_range[0]);
     let height = if split {
         SPLIT_PANEL_HEIGHT * run.height_scale
     } else {
@@ -1440,6 +1445,11 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
         panel.marks.extend(run.shading());
         let mut ends: Vec<(f64, usize, f64)> = Vec::new();
         let mut keys: Vec<Key> = Vec::new();
+        // The lines and markers after trimming lie above every line and marker before trimming,
+        // as in DesignOptPy; between them lie the open markers drawn on top of a later item.
+        let mut filled_layer: Vec<Mark> = Vec::new();
+        let mut open_on_top: Vec<Mark> = Vec::new();
+        let mut filled_on_top: Vec<Mark> = Vec::new();
         for j in group.clone() {
             // Colors and markers follow the position in the panel: within a panel of up to four
             // items, every item has its own color and marker.
@@ -1480,23 +1490,28 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 if !run.dense {
                     // A larger open marker than the filled one after trimming: where the two
                     // values coincide, the open marker stays a ring around the filled one.
-                    let nested = push_nested_glyphs(
-                        &mut panel,
+                    let (nested, on_top) = push_nested_glyphs(
+                        &mut panel.marks,
                         run.points(values),
                         &(j + 1..group.end)
-                            .filter_map(|k| column(series.before, k))
+                            .filter_map(|k| {
+                                let shape = ITEM_MARKERS[(k - group.start) % ITEM_MARKERS.len()];
+                                let paint = open(item_color(k - group.start));
+                                column(series.before, k).map(|values| (values, shape, paint))
+                            })
                             .collect::<Vec<_>>(),
                         NestRule {
                             pixels_per_unit: height / top,
                             limit: 0.2,
-                            widest: widest_nested,
-                            own_open: None,
+                            pitch,
+                            own_other: after.as_deref(),
                         },
                         shape,
                         run.marker_radius(MARKER * 1.4),
                         open(color),
                     );
-                    nested_any |= nested.contains(&true);
+                    nested_any |= nested;
+                    open_on_top.extend(on_top);
                 }
                 count_into(&mut figure, values);
             }
@@ -1505,7 +1520,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 if light {
                     // A darker line 0.4 (long runs) or 0.5 pixels wider lies under a light line,
                     // so a dark edge outlines it on white and on the shading (as in DesignOptPy).
-                    panel.marks.push(Mark::Line {
+                    filled_layer.push(Mark::Line {
                         points: run.points(values),
                         stroke: Stroke::solid(
                             edge,
@@ -1514,7 +1529,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     });
                 }
                 // The core of a cased light line keeps the exact item color.
-                panel.marks.push(Mark::Line {
+                filled_layer.push(Mark::Line {
                     points: run.points(values),
                     stroke: if light {
                         Stroke::exact(color, width)
@@ -1527,30 +1542,35 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     // About five markers per line, staggered between the items of the panel.
                     let spacing = (run.n / 5).max(1);
                     let offset = position * spacing / group.len().max(1);
-                    panel.marks.push(Mark::Glyphs {
+                    filled_layer.push(Mark::Glyphs {
                         points: points.into_iter().skip(offset).step_by(spacing).collect(),
                         shape,
                         radius: run.marker_radius(MARKER * 0.8),
                         paint: filled(color),
                     });
                 } else {
-                    let nested = push_nested_glyphs(
-                        &mut panel,
+                    let (nested, on_top) = push_nested_glyphs(
+                        &mut filled_layer,
                         points,
                         &(j + 1..group.end)
-                            .filter_map(|k| column(series.after, k))
+                            .filter_map(|k| {
+                                let shape = ITEM_MARKERS[(k - group.start) % ITEM_MARKERS.len()];
+                                let paint = filled(item_color(k - group.start));
+                                column(series.after, k).map(|values| (values, shape, paint))
+                            })
                             .collect::<Vec<_>>(),
                         NestRule {
                             pixels_per_unit: height / top,
                             limit: 0.3,
-                            widest: widest_nested,
-                            own_open: before.as_deref(),
+                            pitch,
+                            own_other: before.as_deref(),
                         },
                         shape,
                         run.marker_radius(MARKER),
                         filled(color),
                     );
-                    nested_any |= nested.contains(&true);
+                    nested_any |= nested;
+                    filled_on_top.extend(on_top);
                 }
                 count_into(&mut figure, values);
             }
@@ -1588,6 +1608,9 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 )),
             });
         }
+        panel.marks.extend(open_on_top);
+        panel.marks.extend(filled_layer);
+        panel.marks.extend(filled_on_top);
         if split {
             // The key of the panel stands beside it, in place of line-end names.
             let [room, need] = crate::sso_frame::side_key_size(&keys, run.text);
@@ -1675,119 +1698,167 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
 struct NestRule<'a> {
     /// Pixels per value unit of the vertical axis.
     pixels_per_unit: f64,
-    /// The limit of [`hidden_marker_runs`].
+    /// Largest center gap of a hidden marker, in sizes (diameters) of the later marker: 0.2 for
+    /// open markers, whose larger ring shows its arcs early, and 0.3 for filled markers, whose
+    /// visible cap does not read as their shape.
     limit: f64,
-    /// Largest diameter in pixels of an enlarged marker; a wider one is not drawn.
-    widest: f64,
-    /// For a filled marker: the values of the open markers of the same item.
-    own_open: Option<&'a [f64]>,
+    /// Pixels per iteration of the horizontal axis.
+    pitch: f64,
+    /// The values of the markers of the same item in the other state.
+    own_other: Option<&'a [f64]>,
 }
 
-/// Push the markers of one item and return where they are nested.
+/// Push the markers of one item; return whether a marker is enlarged, and the markers to draw
+/// on top of the later items.
 ///
 /// Coincident markers: the marker of a later item hides the marker of this item at about the
 /// same value, as at the first iteration, where every component starts at one measure. This
 /// marker is then drawn larger, around the later one (nested markers), in place of its normal
-/// marker, so both items stay visible. Both centers stay at the recorded value. `later` holds the
-/// values of the later items of the panel in the same state, and `radius` is the marker radius of
-/// every item in this state. No marker is enlarged when the enlarged marker is wider than
-/// `rule.widest`. One form per point: a filled marker within 0.3 sizes of the open marker of its
-/// item (`rule.own_open`) is not enlarged, because that open marker rings it, and only that ring
-/// can be enlarged there.
+/// marker, so both items stay visible. Where an enlarged marker does not fit, the marker is drawn
+/// on top of the later one at its normal size (the returned mark, which the caller draws above the
+/// later items). Both centers stay at the recorded value. `later` holds the values, shapes, and
+/// paints of the later items of the panel in the same state, and `radius` is the marker radius of
+/// every item in this state.
+///
+/// A marker is hidden where a later center lies within `rule.limit` sizes. The enlarged marker
+/// contains every later marker up to that gap, with a clear gap of 1 pixel inside its edge. It does
+/// not fit where it would touch a marker of the previous or next iteration (1 pixel of space, also
+/// to an enlarged neighbor), so runs of close values form no chain of rings. Where the marker of
+/// this item in the other state (`rule.own_other`) lies within 0.3 sizes, the point is already a
+/// stack: the open marker rings the filled one and names the item. The markers there stay as
+/// they are, because a further ring or a marker on top would only add weight.
 fn push_nested_glyphs(
-    panel: &mut Panel,
+    marks: &mut Vec<Mark>,
     points: Vec<[f64; 2]>,
-    later: &[Vec<f64>],
+    later: &[(Vec<f64>, MarkerShape, GlyphPaint)],
     rule: NestRule<'_>,
     shape: MarkerShape,
     radius: f64,
     paint: GlyphPaint,
-) -> Vec<bool> {
-    let enlarged = 1.3 * radius + 2.0;
-    let mut nested = vec![false; points.len()];
-    if 2.0 * enlarged <= rule.widest {
-        for other in later {
-            let gap: Vec<f64> = points
-                .iter()
-                .zip(other)
-                .map(|(point, value)| (value - point[1]).abs() * rule.pixels_per_unit)
-                .collect();
-            for (flag, hidden) in
-                nested
-                    .iter_mut()
-                    .zip(hidden_marker_runs(&gap, 2.0 * radius, rule.limit))
-            {
-                *flag |= hidden;
-            }
+) -> (bool, Option<Mark>) {
+    let edge_width = |paint: &GlyphPaint| paint.edge.map_or(0.0, |(_, width)| width);
+    let size = 2.0 * radius;
+    let reach = later
+        .iter()
+        .map(|(_, later_shape, later_paint)| {
+            glyph_reach(*later_shape, radius, rule.limit * size) + 0.5 * edge_width(later_paint)
+        })
+        .fold(0.0, f64::max);
+    let enlarged = (reach + 0.5 * edge_width(&paint) + 1.0) / glyph_inradius(shape);
+    let mut hidden = vec![false; points.len()];
+    for (values, ..) in later {
+        for (flag, (point, value)) in hidden.iter_mut().zip(points.iter().zip(values)) {
+            let gap = (value - point[1]).abs() * rule.pixels_per_unit;
+            *flag |= gap.is_finite() && gap < rule.limit * size;
         }
     }
-    if let Some(values) = rule.own_open {
-        for ((flag, point), value) in nested.iter_mut().zip(&points).zip(values) {
-            if (value - point[1]).abs() * rule.pixels_per_unit < 0.3 * 2.0 * radius {
+    if let Some(values) = rule.own_other {
+        for ((flag, point), value) in hidden.iter_mut().zip(&points).zip(values) {
+            if (value - point[1]).abs() * rule.pixels_per_unit < 0.3 * size {
                 *flag = false;
             }
         }
     }
-    let (inner, normal): (Vec<_>, Vec<_>) = points
-        .into_iter()
-        .zip(&nested)
-        .partition(|(_, flag)| **flag);
-    if !inner.is_empty() {
-        // About the circle around a square of the later size, with a gap of about 1 pixel:
-        // white inside an open marker, the item color inside a filled one.
-        panel.marks.push(Mark::Glyphs {
-            points: inner.into_iter().map(|(point, _)| point).collect(),
+    let mut nested = hidden.clone();
+    for k in 0..points.len() {
+        if !nested[k] {
+            continue;
+        }
+        for j in [k.wrapping_sub(1), k + 1] {
+            if j >= points.len() {
+                continue;
+            }
+            let run = (points[j][0] - points[k][0]) * rule.pitch;
+            let neighbors =
+                std::iter::once(points[j][1]).chain(later.iter().map(|(values, ..)| values[j]));
+            for value in neighbors.filter(|value| value.is_finite()) {
+                let rise = (value - points[k][1]) * rule.pixels_per_unit;
+                if enlarged + 1.0 > run.hypot(rise) {
+                    nested[k] = false;
+                }
+            }
+        }
+    }
+    let pick = |flags: &[bool], wanted: bool| -> Vec<[f64; 2]> {
+        points
+            .iter()
+            .zip(flags)
+            .filter(|(_, flag)| **flag == wanted)
+            .map(|(point, _)| *point)
+            .collect()
+    };
+    let inner = pick(&nested, true);
+    let any_nested = !inner.is_empty();
+    if any_nested {
+        // White inside an open marker, the item color inside a filled one.
+        marks.push(Mark::Glyphs {
+            points: inner,
             shape,
             radius: enlarged,
             paint,
         });
     }
-    panel.marks.push(Mark::Glyphs {
-        points: normal.into_iter().map(|(point, _)| point).collect(),
+    marks.push(Mark::Glyphs {
+        points: pick(&hidden, false),
         shape,
         radius,
         paint,
     });
-    nested
+    let on_top: Vec<bool> = hidden.iter().zip(&nested).map(|(h, n)| *h && !n).collect();
+    let on_top = pick(&on_top, true);
+    (
+        any_nested,
+        (!on_top.is_empty()).then_some(Mark::Glyphs {
+            points: on_top,
+            shape,
+            radius,
+            paint,
+        }),
+    )
 }
 
-/// Return where a later marker hides an earlier one, over whole runs of close points.
+/// Return the largest distance from a point to the outline of a glyph of radius `radius` whose
+/// center lies `offset` away along the vertical axis, without the edge width.
 ///
-/// `gap` holds the distance between the centers of the earlier and the later marker per
-/// iteration (NaN where a value is not finite), and `size` the diameter of the later marker, in
-/// the same unit. A marker is hidden when its center lies within `limit` sizes of the later
-/// center, or within 0.3 sizes in a run of such points that holds a hidden one. `limit` lies in
-/// (0, 0.3]: 0.2 for open markers, whose larger ring shows its arcs early, and 0.3 for filled
-/// markers, whose visible cap does not read as their shape. The run limit of 0.3 sizes is the
-/// largest gap at which the enlarged marker still contains the later marker. Below it, the lower
-/// limit of open markers forms a hysteresis: with one limit, nearly equal neighbors would switch
-/// between the normal and the enlarged marker, and the switch would look like a change in the
-/// data.
-fn hidden_marker_runs(gap: &[f64], size: f64, limit: f64) -> Vec<bool> {
-    let close: Vec<bool> = gap
-        .iter()
-        .map(|g| g.is_finite() && *g < 0.3 * size)
-        .collect();
-    let mut hidden: Vec<bool> = gap
-        .iter()
-        .map(|g| g.is_finite() && *g < limit * size)
-        .collect();
-    let mut start = 0;
-    while start < close.len() {
-        if !close[start] {
-            start += 1;
-            continue;
+/// The circle and the square are exact; other shapes use their circumradius, an upper bound. The
+/// shape factors follow the glyph geometry of `frame.rs`.
+fn glyph_reach(shape: MarkerShape, radius: f64, offset: f64) -> f64 {
+    match shape {
+        MarkerShape::Circle => radius + offset,
+        MarkerShape::Dot => 0.5 * radius + offset,
+        MarkerShape::Square => {
+            let half = 0.886 * radius;
+            half.hypot(half + offset)
         }
-        let mut stop = start;
-        while stop < close.len() && close[stop] {
-            stop += 1;
-        }
-        if hidden[start..stop].iter().any(|&h| h) {
-            hidden[start..stop].fill(true);
-        }
-        start = stop;
+        MarkerShape::Diamond => 1.253 * radius + offset,
+        MarkerShape::ThinDiamond => 1.618 * radius + offset,
+        MarkerShape::TriangleUp
+        | MarkerShape::TriangleDown
+        | MarkerShape::TriangleLeft
+        | MarkerShape::TriangleRight => 1.555 * radius + offset,
+        MarkerShape::Pentagon => 1.150 * radius + offset,
+        MarkerShape::Hexagon => 1.100 * radius + offset,
+        _ => 1.253 * radius + offset,
     }
-    hidden
+}
+
+/// Return the radius of the largest circle about the center inside a glyph of radius 1.
+///
+/// The shape factors follow the glyph geometry of `frame.rs`.
+fn glyph_inradius(shape: MarkerShape) -> f64 {
+    match shape {
+        MarkerShape::Circle => 1.0,
+        MarkerShape::Dot => 0.5,
+        MarkerShape::Square | MarkerShape::Diamond => 0.886,
+        MarkerShape::ThinDiamond => 0.833,
+        MarkerShape::TriangleUp
+        | MarkerShape::TriangleDown
+        | MarkerShape::TriangleLeft
+        | MarkerShape::TriangleRight => 0.778,
+        MarkerShape::Pentagon => 0.930,
+        MarkerShape::Hexagon => 0.953,
+        _ => 0.396,
+    }
 }
 
 /// Most items in one panel of the item view: the item colors that stay apart by color alone, so no
@@ -2803,6 +2874,34 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
     // solid shape with one white outline, without stripes or path pieces in the narrow gaps
     // between them. The visible fill equals a square with a white edge of 0.8 pixels.
     if !squares.is_empty() {
+        // Two squares side by side with a gap of less than one square width between their white
+        // squares: a white band joins them, so no path piece shows in the gap. The pixel
+        // positions are estimates before the layout, from the data width without the margins.
+        let underlay = 0.886 * (radius + 0.8);
+        let pixels: Vec<Option<[f64; 2]>> = squares
+            .iter()
+            .map(|p| {
+                Some([
+                    panel.x.fraction(p[0])? * (run.width - 110.0),
+                    panel.y.fraction(p[1])? * run.axes_height(),
+                ])
+            })
+            .collect();
+        for (i, a) in pixels.iter().enumerate() {
+            for (j, b) in pixels.iter().enumerate().skip(i + 1) {
+                let (Some(a), Some(b)) = (a, b) else {
+                    continue;
+                };
+                let (dx, dy) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+                let gap = dx.max(dy) - 2.0 * underlay;
+                if dx.min(dy) < 2.0 * underlay && gap > 0.0 && gap < 2.0 * 0.886 * radius {
+                    panel.marks.push(Mark::Line {
+                        points: vec![squares[i], squares[j]],
+                        stroke: Stroke::exact([0xFF; 3], 2.0 * underlay),
+                    });
+                }
+            }
+        }
         panel.marks.push(Mark::Glyphs {
             points: squares.clone(),
             shape: MarkerShape::Square,

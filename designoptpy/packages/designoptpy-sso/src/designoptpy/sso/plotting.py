@@ -128,6 +128,7 @@ from matplotlib.ticker import (
     NullLocator,
 )
 from matplotlib.transforms import Transform, offset_copy
+from matplotlib.typing import MarkerType
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import ArrayLike, NDArray
 
@@ -3633,13 +3634,15 @@ def _three_digits(value: float) -> str:
     return f"{value:#.3g}".rstrip(".")
 
 
-def _math_number(value: float) -> str:
-    """Return a number with three significant digits as mathtext, without ``e`` notation.
+def _math_number(value: float, digits: int = 3) -> str:
+    """Return a number with ``digits`` significant digits as mathtext, without ``e`` notation.
 
     Parameters
     ----------
     value : float
         Finite number to show inside ``$...$``.
+    digits : int, default=3
+        Significant digits, at least 3.
 
     Returns
     -------
@@ -3651,19 +3654,42 @@ def _math_number(value: float) -> str:
 
     Notes
     -----
-    The ``g`` format switches to e notation when the rounded value reaches 1000, also for a
-    value from 999.5 to below 1000. The rounded value therefore decides the form: a plain value
-    that rounds to 1000 or more is written as that whole number.
+    The ``g`` format switches to e notation when the rounded value reaches ``10**digits``, also
+    for a value from 999.5 to below 1000 at three digits. The rounded value therefore decides
+    the form: a plain value that rounds to ``10**digits`` or more is written as that whole
+    number.
     """
     if value == 0.0 or 1e-3 <= abs(value) < 1e4:
-        rounded = float(f"{value:.3g}")
-        if abs(rounded) >= 1e3:
-            # Three significant digits of a value that rounds to 1000 or more, written without
-            # e notation.
+        rounded = float(f"{value:.{digits}g}")
+        if abs(rounded) >= 10.0**digits:
+            # The significant digits of a value that rounds to 10**digits or more, written
+            # without e notation.
             return f"{rounded:.0f}"
-        return f"{value:.3g}"
-    mantissa, exponent = f"{value:.2e}".split("e")
+        return f"{value:.{digits}g}"
+    mantissa, exponent = f"{value:.{digits - 1}e}".split("e")
     return rf"{mantissa} \times 10^{{{int(exponent)}}}"
+
+
+def _distinct_math_numbers(first: float, second: float) -> tuple[str, str]:
+    """Return two different finite numbers as mathtext that writes them differently.
+
+    Parameters
+    ----------
+    first, second : float
+        Finite numbers that are not equal.
+
+    Returns
+    -------
+    tuple[str, str]
+        The :func:`_math_number` texts with three significant digits, or with the fewest more
+        digits (at most 17, which tell any two binary64 values apart) at which the texts
+        differ. A caption then never shows two unequal values as one number.
+    """
+    for digits in range(3, 18):
+        texts = _math_number(first, digits), _math_number(second, digits)
+        if texts[0] != texts[1]:
+            return texts
+    return _math_number(first, 17), _math_number(second, 17)
 
 
 def _off_scale_note(
@@ -4295,48 +4321,88 @@ def _add_direction_arrows(
         )
 
 
-def _hidden_marker_runs(gap: FloatArray, size: float, limit: float) -> BoolArray:
-    """Return where a later marker hides an earlier one, over whole runs of close points.
+def _draws_marker(line: Line2D) -> bool:
+    """Return whether a line draws a marker at its points.
 
     Parameters
     ----------
-    gap : FloatArray
-        Distance in points between the centers of the earlier and the later marker, per
-        iteration; NaN where a value is not finite.
-    size : float
-        Positive size (diameter) of the later marker, in points.
-    limit : float
-        Largest center distance of a hidden marker, in sizes, in ``(0, 0.3]``: 0.2 for open
-        markers, whose larger ring shows its arcs early, and 0.3 for filled markers, whose
-        visible cap does not read as their shape.
+    line : Line2D
+        Line with the final marker settings, caller options included.
 
     Returns
     -------
-    BoolArray
-        True where the earlier marker is hidden: its center lies within ``limit`` sizes of the
-        later center, or within 0.3 sizes in a run of such points that holds a hidden one.
-
-    Notes
-    -----
-    The run limit of 0.3 sizes is the largest gap at which the enlarged marker still contains
-    the later marker. Below it, the lower limit of open markers forms a hysteresis: with one
-    limit, nearly equal neighbors would switch between the normal and the enlarged marker, and
-    the switch would look like a change in the data.
+    bool
+        False for an empty marker (``""``, ``" "``, ``"None"``, ``"none"``, or None) or a
+        marker size of zero.
     """
-    close = np.isfinite(gap) & (gap < 0.3 * size)
-    hidden = close & (gap < limit * size)
-    start = 0
-    while start < close.size:
-        if not close[start]:
-            start += 1
-            continue
-        stop = start
-        while stop < close.size and close[stop]:
-            stop += 1
-        if np.any(hidden[start:stop]):
-            hidden[start:stop] = True
-        start = stop
-    return hidden
+    return line.get_marker() not in ("", " ", "None", "none", None) and line.get_markersize() > 0
+
+
+def _marker_outline(marker: MarkerType) -> FloatArray:
+    """Return the outline of a Matplotlib marker of size 1 as polygon vertices.
+
+    Parameters
+    ----------
+    marker : MarkerType
+        Matplotlib marker specification.
+
+    Returns
+    -------
+    FloatArray
+        Shape ``(n, 2)``: the vertices of the outline in marker-size units, centered on the
+        marker point. Curves (the circle) are flattened to line segments.
+    """
+    style = MarkerStyle(marker)
+    polygons = style.get_path().transformed(style.get_transform()).to_polygons(closed_only=False)
+    return np.vstack(polygons) if polygons else np.zeros((1, 2))
+
+
+def _marker_reach(marker: MarkerType, size: float, offset: float) -> float:
+    """Return the largest distance from a point to the outline of a marker beside it.
+
+    Parameters
+    ----------
+    marker : MarkerType
+        Matplotlib marker specification.
+    size : float
+        Marker size in points, at least 0.
+    offset : float
+        Distance in points from the point to the marker center, along the vertical axis; at
+        least 0.
+
+    Returns
+    -------
+    float
+        Distance in points to the farthest outline point, without the edge width.
+    """
+    vertices = _marker_outline(marker) * size
+    return float(np.max(np.hypot(vertices[:, 0], np.abs(vertices[:, 1]) + offset)))
+
+
+def _marker_inradius(marker: MarkerType) -> float:
+    """Return the radius of the largest circle about the center inside a marker of size 1.
+
+    Parameters
+    ----------
+    marker : MarkerType
+        Matplotlib marker specification.
+
+    Returns
+    -------
+    float
+        Smallest distance from the center to the outline, in marker-size units: 0.5 for a
+        circle or a square. A marker without area (a line marker) gives 0.5, the circle value.
+    """
+    vertices = _marker_outline(marker)
+    start, stop = vertices, np.roll(vertices, -1, axis=0)
+    edge = stop - start
+    length = np.hypot(edge[:, 0], edge[:, 1])
+    valid = length > 0.0
+    # Distance from the center to the line of each outline segment.
+    cross = start[:, 0] * edge[:, 1] - start[:, 1] * edge[:, 0]
+    distance = np.abs(cross[valid]) / length[valid]
+    inner = float(distance.min()) if distance.size else 0.0
+    return inner if inner > 0.0 else 0.5
 
 
 # Text measurement without a drawn canvas, in points, with the current font settings.
@@ -5566,14 +5632,10 @@ def _metric_views(
                 ratio = math.sqrt(2.0) if len(groups) > 3 else 1.0
             figure.set_size_inches(layout.width, layout.width * ratio)
         panel_entries: list[list[LegendHandle]] = [[] for _ in groups]
-        # Markers of each item before (open) and after (filled) trimming: panel, marker, size,
-        # face color, edge color, and line.
-        open_markers: dict[
-            int, tuple[int, str, float, str, tuple[float, float, float] | str, Line2D]
-        ] = {}
-        filled_markers: dict[
-            int, tuple[int, str, float, str, tuple[float, float, float] | str, Line2D]
-        ] = {}
+        # Lines of each item before (open markers) and after (filled markers) trimming, with
+        # their panel.
+        open_markers: dict[int, tuple[int, Line2D]] = {}
+        filled_markers: dict[int, tuple[int, Line2D]] = {}
         nested_any = False
         for index in range(items):
             group_index = next(g for g, group in enumerate(groups) if index in group)
@@ -5653,7 +5715,7 @@ def _metric_views(
                         label=item_label(index),
                     ),
                 )
-                open_markers[index] = (group_index, marker, 1.4 * size, "white", marker_edge, line)
+                open_markers[index] = (group_index, line)
                 if after_columns is None:
                     entries.append(line)
             if after_columns is not None and index < after_columns.shape[1]:
@@ -5674,7 +5736,7 @@ def _metric_views(
                         zorder=2.5 + 0.01 * index,
                     ),
                 )
-                filled_markers[index] = (group_index, marker, size, color, marker_edge, line)
+                filled_markers[index] = (group_index, line)
                 if dense and not any(key.startswith("marker") for key in options):
                     # Over many iterations a marker on every point hides the line, but lines
                     # told apart by color alone fail in grayscale. A few markers, about five per
@@ -5728,10 +5790,11 @@ def _metric_views(
                 # item at about the same value, as at the first iteration, where every component
                 # starts at one measure. The earlier marker is then drawn larger, around the
                 # later one (nested markers), in place of its normal marker, so both items stay
-                # visible. Both centers stay at the recorded value.
+                # visible. Where an enlarged marker does not fit, the earlier marker is drawn on
+                # top of the later one at its normal size. Both centers stay at the recorded
+                # value. Both forms use the marker settings of the line, so caller marker
+                # options apply.
                 points_per_unit: float = 72.0 * _PLOT_HEIGHT / top
-                # An enlarged marker wider than 0.8 of the iteration pitch would touch its
-                # neighbors and form a chain heavier than the lines: then no marker is enlarged.
                 # The pitch is an estimate before the layout: the axes width without the room
                 # of the line-end names (or of the side keys of split panels).
                 names_room = max(
@@ -5741,54 +5804,102 @@ def _metric_views(
                     for index in range(items)
                 )
                 pitch = (_axes_points(panels[0])[0] - names_room) / max(count, 1)
-                for columns, markers, zorder, limit in (
-                    (before_columns, open_markers, 1.95, 0.2),
-                    (after_columns, filled_markers, 2.45, 0.3),
+                # Each state: columns, its lines, the other state, and the z-orders of the
+                # enlarged marker (under the later line) and of the marker on top (above the
+                # later lines, below the filled markers for the open state).
+                for columns, markers, other_columns, zorder, top_zorder, limit in (
+                    (before_columns, open_markers, after_columns, 1.95, 2.05, 0.2),
+                    (after_columns, filled_markers, before_columns, 2.45, 2.6, 0.3),
                 ):
                     if columns is None:
                         continue
-                    for earlier, (group_index, marker, _, face, edge, line) in markers.items():
+                    for earlier, (group_index, line) in markers.items():
+                        if not _draws_marker(line):
+                            continue
                         values = columns[:, earlier]
-                        nested = np.zeros(count, dtype=bool)
-                        later_sizes = [0.0]
-                        for later, (later_group, _, later_size, *_) in markers.items():
-                            if later > earlier and later_group == group_index:
-                                distance = np.abs(columns[:, later] - values) * points_per_unit
-                                nested |= _hidden_marker_runs(distance, later_size, limit)
-                                later_sizes.append(later_size)
-                        enlarged = (1.45 * max(later_sizes) + 2.0) * print_scale
-                        if enlarged > 0.8 * pitch:
+                        later = [
+                            (columns[:, other], other_line)
+                            for other, (other_group, other_line) in markers.items()
+                            if other > earlier
+                            and other_group == group_index
+                            and _draws_marker(other_line)
+                        ]
+                        if not later:
                             continue
-                        if (
-                            face != "white"
-                            and before_columns is not None
-                            and earlier < before_columns.shape[1]
-                        ):
-                            # One form per point: where the open marker of this item lies
-                            # within 0.3 sizes, it rings the filled marker, so only that ring
-                            # can be enlarged there.
-                            own_gap = np.abs(before_columns[:, earlier] - values) * points_per_unit
-                            nested &= ~(own_gap < 0.3 * max(later_sizes))
-                        if not np.any(nested):
-                            continue
-                        nested_any = True
-                        if "markevery" not in options:
-                            line.set_markevery([int(row) for row in np.flatnonzero(~nested)])
-                        # About the circle around a square of the later size, with a gap of
-                        # about 1 point: white inside an open marker, the item color inside a
-                        # filled one.
-                        panels[group_index].plot(
-                            steps[nested],
-                            values[nested],
-                            linestyle="none",
-                            marker=marker,
-                            markersize=enlarged,
-                            markerfacecolor=face,
-                            markeredgecolor=edge,
-                            markeredgewidth=(0.85 if face == "white" else 0.6) * print_scale,
-                            zorder=zorder,
-                            label="_nolegend_",
+                        # A later marker hides this one where its center lies within `limit`
+                        # of its sizes: 0.2 for open markers, whose larger ring shows its arcs
+                        # early, and 0.3 for filled markers, whose visible cap does not read as
+                        # their shape.
+                        hidden = np.zeros(count, dtype=bool)
+                        for later_values, later_line in later:
+                            later_gap = np.abs(later_values - values) * points_per_unit
+                            hidden |= np.isfinite(later_gap) & (
+                                later_gap < limit * later_line.get_markersize()
+                            )
+                        # The enlarged marker contains each later marker up to that gap, with a
+                        # clear gap of 1 point inside its edge.
+                        reach = max(
+                            _marker_reach(
+                                later_line.get_marker(),
+                                later_line.get_markersize(),
+                                limit * later_line.get_markersize(),
+                            )
+                            + 0.5 * later_line.get_markeredgewidth()
+                            for _, later_line in later
                         )
+                        enlarged = (
+                            reach + 0.5 * line.get_markeredgewidth() + print_scale
+                        ) / _marker_inradius(line.get_marker())
+                        stack = np.zeros(count, dtype=bool)
+                        if other_columns is not None and earlier < other_columns.shape[1]:
+                            # A point where the open and the filled marker of this item lie
+                            # within 0.3 sizes is already a stack: the open marker rings the
+                            # filled one and names the item. A further ring or a marker on top
+                            # there would only add weight, so the markers stay as they are.
+                            own_gap = np.abs(other_columns[:, earlier] - values) * points_per_unit
+                            stack = own_gap < 0.3 * line.get_markersize()
+                        hidden &= ~stack
+                        nested = hidden.copy()
+                        # An enlarged marker must not touch a marker of the previous or next
+                        # iteration (1 point of space, also to an enlarged neighbor), so runs of
+                        # close values form no chain of rings.
+                        centers = np.column_stack([values, *(other for other, _ in later)])
+                        for point in np.flatnonzero(nested).tolist():
+                            for neighbor in (point - 1, point + 1):
+                                if not 0 <= neighbor < count:
+                                    continue
+                                rise = (centers[neighbor] - values[point]) * points_per_unit
+                                rise = rise[np.isfinite(rise)]
+                                if rise.size and enlarged + print_scale > float(
+                                    np.hypot(pitch, rise).min()
+                                ):
+                                    nested[point] = False
+                        on_top = hidden & ~nested
+                        if not np.any(hidden):
+                            continue
+                        nested_any |= bool(np.any(nested))
+                        if "markevery" not in options:
+                            line.set_markevery([int(row) for row in np.flatnonzero(~hidden)])
+                        for drawn, size, order in (
+                            (nested, enlarged, zorder),
+                            (on_top, line.get_markersize(), top_zorder),
+                        ):
+                            if not np.any(drawn):
+                                continue
+                            panels[group_index].plot(
+                                steps[drawn],
+                                values[drawn],
+                                linestyle="none",
+                                marker=line.get_marker(),
+                                markersize=size,
+                                markerfacecolor=line.get_markerfacecolor(),
+                                markeredgecolor=line.get_markeredgecolor(),
+                                markeredgewidth=line.get_markeredgewidth(),
+                                fillstyle=line.get_fillstyle(),
+                                alpha=line.get_alpha(),
+                                zorder=order,
+                                label="_nolegend_",
+                            )
         else:
             for axis in panels:
                 axis.set_ylim(bottom=0.0)
@@ -6119,16 +6230,16 @@ def _metric_views(
             # The returned measure can differ from the last iteration: a box run measures the
             # returned box after final leanness without a useful-fraction weight, while each
             # iteration weights its box by a sampled useful fraction (a component run: the
-            # product of the returned regions). Then the view marks both. Values that read the
-            # same at the written precision (three significant digits) are written once.
-            returned = metrics.final_measure
-            last = float(after[-1]) if count else math.nan
-            differs = bool(
-                np.isfinite(last)
-                and returned is not None
-                and np.isfinite(returned)
-                and _math_number(float(returned)) != _math_number(last)
+            # product of the returned regions). Then the view marks both, and writes them with
+            # the digits that tell them apart. Only equal values are written once.
+            final_measure = metrics.final_measure
+            returned = (
+                float(final_measure)
+                if final_measure is not None and bool(np.isfinite(final_measure))
+                else None
             )
+            last = float(after[-1]) if count else math.nan
+            differs = bool(np.isfinite(last) and returned is not None and returned != last)
             # The caption block below the axes first says what V means, then defines the
             # symbols and counts the values off the axis.
             if not component and bool(getattr(metrics, "is_using_requirement_spaces", False)):
@@ -6195,15 +6306,18 @@ def _metric_views(
                 band.append(Line2D([], [], linestyle="none", label=missing))
             marks: list[LegendHandle] = []
             if np.isfinite(last):
-                final = float(returned) if differs and returned is not None else last
-                lines = (
-                    [
-                        f"last iteration $V = {_math_number(last)}$",
-                        f"returned $V = {_math_number(final)}$",
+                final = returned if differs and returned is not None else last
+                if differs:
+                    last_text, returned_text = _distinct_math_numbers(last, final)
+                    lines = [
+                        f"last iteration $V = {last_text}$",
+                        f"returned $V = {returned_text}$",
                     ]
-                    if differs
-                    else [f"returned $V = {_math_number(last)}$ (= last iteration)"]
-                )
+                elif returned is not None:
+                    lines = [f"returned $V = {_math_number(last)}$ (= last iteration)"]
+                else:
+                    # No returned measure is available: the view states only the last value.
+                    lines = [f"last iteration $V = {_math_number(last)}$"]
                 if scale is not None:
                     lines[-1] += rf" ($V/V_{{\mathrm{{ds}}}} = {_math_number(final * scale)}$)"
                 # The values sit in the title row above the right end of the axes, as in
@@ -6226,7 +6340,11 @@ def _metric_views(
                     Line2D(
                         [],
                         [],
-                        label="last iteration" if differs else "last iteration = returned",
+                        label=(
+                            "last iteration = returned"
+                            if returned is not None and not differs
+                            else "last iteration"
+                        ),
                         **ring_style,
                     )
                 )
@@ -7990,9 +8108,11 @@ def plot_box_metrics(
     The views come in the order below. A view whose series the metrics do not hold is skipped,
     not drawn empty.
 
-    - ``TotalMeasure``: the measure before and after trimming, the part removed by trimming, the
-      normalized measure on the right axis, and the optional reference measure. The final
-      measure is written above the right end of the axes and its point ringed. The measure axis
+    - ``TotalMeasure``: the measure before and after trimming, the decrease in the measure by
+      each trim, the normalized measure on the right axis, and the optional reference measure.
+      With requirement spaces, each iteration weights its box by a sampled useful fraction, so
+      the decrease is not the removed volume. The final measure is written above the right end
+      of the axes and its point ringed. The measure axis
       is logarithmic when every measure is positive and the measure after trimming spans more
       than a factor of 100. A logarithmic axis spans at most 8 decades below a decade tick at or
       above the peak; smaller measures are marked on the bottom edge and named in a caption
