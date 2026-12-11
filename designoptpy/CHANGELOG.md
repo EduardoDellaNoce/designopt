@@ -4,6 +4,14 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The infeasible region of the point contour views draws its faint red fill under the hatch, as
+  its legend key shows. The fill was not drawn.
+- Design-variable histories draw a larger open marker of an earlier variable where a later
+  variable has the same value, so a shared start value keeps both markers visible.
+- The cross-validation and model-section views draw each point key as the plotted point, with
+  its size and opacity.
+- The steepest-descent example minimizes the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2`, so
+  its objective history shows linear convergence over several iterations.
 - The batch sensitivity view counts a run as hidden ("+n") when its marker lies inside the
   outline of the marker above it, also under the larger reference diamond. A count states how many
   hidden runs have the other fill, such as "+1 (1 open)", and stands inside the axes.
