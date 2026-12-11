@@ -118,6 +118,7 @@ from matplotlib.markers import MarkerStyle
 from matplotlib.offsetbox import HPacker, VPacker
 from matplotlib.patches import ConnectionPatch, Patch
 from matplotlib.path import Path as MplPath
+from matplotlib.textpath import TextToPath
 from matplotlib.ticker import (
     FixedLocator,
     FuncFormatter,
@@ -4258,6 +4259,10 @@ def _add_direction_arrows(
         )
 
 
+# Text measurement without a drawn canvas, in points, with the current font settings.
+_TEXT_TO_PATH = TextToPath()
+
+
 def _label_iterations(
     axis: Axes,
     x: FloatArray,
@@ -4364,10 +4369,13 @@ def _label_iterations(
         if not finite[index]:
             continue
         anchor_x, anchor_y = _to_points(axis, np.asarray(x[index]), np.asarray(y[index]), axes_size)
-        # The label box: about 0.46 text sizes per visible character (measured with the shared
-        # font) and a halo of 0.2 text sizes on each side; 0.9 or 1 text size high.
-        characters = sum(character not in "$\\{}" for character in text)
-        half_width = (0.23 * characters + 0.2) * size
+        # The label box: the measured text width with a halo of 0.2 text sizes on each side;
+        # 0.9 or 1 text size high. A width estimate per character would block free places
+        # beside a long label, so the label could land on the path.
+        text_width = _TEXT_TO_PATH.get_text_width_height_descent(
+            text, FontProperties(size=size), ismath="$" in text
+        )[0]
+        half_width = 0.5 * text_width + 0.2 * size
         half_height = (0.5 if leader else 0.45) * size
         # Position of the point among the finite points, and the two segments that end at it.
         target = int(np.count_nonzero(finite[:index]))
