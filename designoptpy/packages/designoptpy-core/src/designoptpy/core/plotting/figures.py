@@ -468,6 +468,8 @@ class DecadeLocator(Locator):
 
     def __call__(self) -> Sequence[float]:
         """Return the ticks of the current view of the axis."""
+        if self.axis is None:
+            raise RuntimeError("DecadeLocator has no axis. Use tick_values with explicit bounds.")
         low, high = self.axis.get_view_interval()
         return self.tick_values(float(low), float(high))
 

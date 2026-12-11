@@ -4,6 +4,21 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The SSO purity view adds a caption note when consolidation iterations share points, such as
+  "consolidation: 20 iterations at 14 distinct points", because the markers of a shared point
+  draw as one.
+- The SSO item views (component measures, interval widths) draw an earlier item larger, around
+  a later item at about the same value, in place of its normal marker, for open and filled
+  markers. A run of close neighbors keeps the enlarged form, and a note explains it
+  ("enlarged marker: two components at about one value").
+- The SSO purity view draws each callout on an opaque white box, so a gridline does not show
+  between its glyphs.
+- The batch sensitivity view names the reference run in a count under its marker
+  ("+3 hidden under S001: 0.995 to 1.000").
+- The non-dominated note of the batch cost view reads "no other run has at least its measure at
+  no more cost and is strictly better in one".
+- The callouts of the SSO purity view measure their text width, so a long callout finds a free
+  place beside its point and no longer covers the path.
 - The infeasible region of the point contour views draws its faint red fill under the hatch, as
   its legend key shows. The fill was not drawn.
 - Design-variable histories draw a larger open marker of an earlier variable where a later
@@ -11,8 +26,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   names it "same value as the marker inside".
 - Objective histories of the result views widen their value range after the layout, so no marker,
   such as the feasibility ring of the final design, touches an axis.
-- Logarithmic history axes of the point views label decades at exponents that are multiples of
-  1, 2, or 5 times a power of ten (`DecadeLocator`), such as 10^0, 10^-5, 10^-10.
+- Logarithmic axes of the point histories, the SSO measure views, and the batch views label
+  decades at exponents that are multiples of 1, 2, or 5 times a power of ten (`DecadeLocator`),
+  such as 10^0, 10^-5, 10^-10.
 - `plot_point_optimization_results` defaults `show_surface` and `contour_levels` to None: a
   single-column dashboard leaves out the 3D surface and uses 5 contour levels, so its key labels
   every level. A full-width dashboard keeps the surface and 10 levels.

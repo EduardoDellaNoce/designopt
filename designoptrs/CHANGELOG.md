@@ -4,6 +4,21 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The SSO purity view adds a caption note when consolidation iterations share points, such as
+  "consolidation: 20 iterations at 14 distinct points", because the markers of a shared point
+  draw as one.
+- The SSO item views (component measures, interval widths) draw an earlier item larger, around
+  a later item at about the same value, in place of its normal marker, for open and filled
+  markers. A run of close neighbors keeps the enlarged form, and a note explains it
+  ("enlarged marker: two components at about one value").
+- The SSO purity view draws each callout on an opaque white box, so a gridline does not show
+  between its glyphs.
+- The batch sensitivity view names the reference run in a count under its marker
+  ("+3 hidden under S001: 0.995 to 1.000").
+- The non-dominated note of the batch cost view reads "no other run has at least its measure at
+  no more cost and is strictly better in one".
+- An SSO caption note stays on one line only when it fits in 90 % of the figure width; a longer
+  note wraps into balanced lines.
 - Objective histories leave room for a feasibility ring at the lowest and highest value, so no
   ring is cut or touches an axis. Design-variable histories show at least three value ticks.
 - Design-variable histories draw a larger open marker of an earlier variable where a later
