@@ -216,7 +216,7 @@ fn structure_switches_remove_wall_loads_axes_and_legend() {
     )
     .unwrap();
     check_xml(&plot);
-    let pinned = "fill=\"#444444\" stroke=\"#444444\" stroke-width=\"1.4\"";
+    let pinned = "fill=\"#bbbbbb\" stroke=\"#444444\" stroke-width=\"1.4\"";
     // Two triangles at the supports and one in the legend key.
     assert_eq!(plot.svg.matches(pinned).count(), 3);
     let texts = texts(&plot);
