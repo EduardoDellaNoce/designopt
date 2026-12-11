@@ -6,7 +6,7 @@ from xml.etree import ElementTree
 
 import numpy as np
 
-from designoptrs import Scene3d, history_svg, history_xy_svg, truss_diagnostic_svg
+from designoptrs import Scene3d, diagnostic_svg, history_svg, history_xy_svg, truss_diagnostic_svg
 
 SVG = "{http://www.w3.org/2000/svg}svg"
 
@@ -89,6 +89,25 @@ class NativeFigureOptionBehavior(unittest.TestCase):
             truss_diagnostic_svg(nodes, members, style={"bar_number_options": {"size": 2.0}})  # type: ignore[typeddict-unknown-key]
         with self.assertRaisesRegex(ValueError, "line pattern must be solid, dashed, or dotted"):
             truss_diagnostic_svg(nodes, members, style={"deformed_options": {"linestyle": "--"}})  # type: ignore[typeddict-item]
+
+    def test_legend_columns_note_bar_camera_and_key_room_reach_the_svg(self) -> None:
+        """The legend columns, note, bar style, `z_axis_left`, and truss key room change the figure."""
+        series = [{"points": [[0.0, float(k)], [1.0, float(k) + 1.0]], "label": f"series {k}"} for k in range(3)]
+        rows = diagnostic_svg(series, axes={"legend_columns": 1})  # type: ignore[arg-type]
+        self.assertNotEqual(rows.svg, diagnostic_svg(series).svg)  # type: ignore[arg-type]
+        with self.assertRaisesRegex(ValueError, "legend_columns must be at least 1"):
+            diagnostic_svg(series, axes={"legend_columns": 0})  # type: ignore[arg-type]
+        self.assertIn("rule of the figure", diagnostic_svg(series, note="rule of the figure").svg)  # type: ignore[arg-type]
+        bar = diagnostic_svg([{"points": [[0.0, 1.0], [2.0, 1.0]], "style": "bar"}])
+        self.assertEqual((bar.plotted, bar.skipped), (2, 0))
+        scene = Scene3d(points=[{"position": [0.0, 0.0, 0.0]}, {"position": [1.0, 2.0, 3.0]}])
+        self.assertNotEqual(scene.svg(camera={"z_axis_left": True}).svg, scene.svg().svg)
+        nodes = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.5, 1.0, 0.5]]
+        members = [[0, 1], [1, 2]]
+        response = [1.0, -1.0]
+        keyed = truss_diagnostic_svg(nodes, members, element_response=response,
+                                     style={"key_room": [((-1000.0, 1000.0), "a much longer key label")]})
+        self.assertNotEqual(keyed.svg, truss_diagnostic_svg(nodes, members, element_response=response).svg)
 
     def test_scene_axis_limits_and_title_are_kept_and_drawn(self) -> None:
         """The `axis_limits` and `title` of `Scene3d` reach its definition and its SVG."""
