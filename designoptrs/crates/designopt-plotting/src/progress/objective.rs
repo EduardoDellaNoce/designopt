@@ -864,33 +864,56 @@ fn recorded_entry(context: &Context<'_, '_>) -> LegendEntry {
         } else {
             name.into()
         },
-        Handle::Mark(mark(|svg| {
+        mark(RECORDED_RADIUS + 0.5, |svg| {
             recorded_mark(svg, 0.0, 0.0, ColorMap::Order.color(0.6))
-        })),
+        }),
     )
 }
 
-/// Return the SVG of a mark that `draw` draws around (0, 0), for a [`Handle::Mark`] key.
-fn mark(draw: impl FnOnce(&mut String)) -> String {
-    let mut svg = String::new();
-    draw(&mut svg);
-    svg
+/// Return the [`Handle::Mark`] key of a mark that `draw` draws around (0, 0), with its extent
+/// `half_height` above and below (0, 0) in pixels, stroke included.
+fn mark(half_height: f64, draw: impl FnOnce(&mut String)) -> Handle {
+    let mut markup = String::new();
+    draw(&mut markup);
+    Handle::Mark {
+        markup,
+        half_height,
+    }
 }
+
+/// Radius of a recorded design, in pixels.
+const RECORDED_RADIUS: f64 = 3.6;
+/// Radius of the start ring and its stroke width, in pixels.
+const START_RING: (f64, f64) = (5.5, 1.5);
+/// Radius-equivalent of the final diamond and its stroke width, in pixels; the diamond reaches
+/// 1.253 radii from its center.
+const FINAL_DIAMOND: (f64, f64) = (6.5, 1.6);
 
 /// Draw a recorded design at `(x, y)` in `color`, with the dark edge of the order scale.
 fn recorded_mark(svg: &mut String, x: f64, y: f64, color: [u8; 3]) {
-    marker_with_edge(svg, Shape::Circle, x, y, 3.6, color, 1.0, Some(ORDER_EDGE));
+    marker_with_edge(
+        svg,
+        Shape::Circle,
+        x,
+        y,
+        RECORDED_RADIUS,
+        color,
+        1.0,
+        Some(ORDER_EDGE),
+    );
 }
 
 /// Draw the start ring at `(x, y)`: a heavy open circle, so it stays apart from the thin circles
 /// of the final population.
 fn start_mark(svg: &mut String, x: f64, y: f64) {
-    open_shape_svg(svg, OpenShape::Circle, x, y, 5.5, NEUTRAL_COLOR, 1.5);
+    let (radius, width) = START_RING;
+    open_shape_svg(svg, OpenShape::Circle, x, y, radius, NEUTRAL_COLOR, width);
 }
 
 /// Draw the open diamond of the final design at `(x, y)`.
 fn final_mark(svg: &mut String, x: f64, y: f64) {
-    open_shape_svg(svg, OpenShape::Diamond, x, y, 6.5, NEUTRAL_COLOR, 1.6);
+    let (radius, width) = FINAL_DIAMOND;
+    open_shape_svg(svg, OpenShape::Diamond, x, y, radius, NEUTRAL_COLOR, width);
 }
 
 /// Draw one member of the final population at `(x, y)`: a thin open circle, whose transparent
@@ -935,26 +958,33 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
         ),
         recorded_entry(context),
         // Each key is the mark as the panels draw it.
-        entry("start", Handle::Mark(mark(|svg| start_mark(svg, 0.0, 0.0)))),
+        entry(
+            "start",
+            mark(START_RING.0 + START_RING.1 / 2.0, |svg| {
+                start_mark(svg, 0.0, 0.0)
+            }),
+        ),
         entry(
             &if context.animated {
                 at_end("final design")
             } else {
                 "final design".into()
             },
-            Handle::Mark(mark(|svg| final_mark(svg, 0.0, 0.0))),
+            mark(FINAL_DIAMOND.0 * 1.253 + FINAL_DIAMOND.1 / 2.0, |svg| {
+                final_mark(svg, 0.0, 0.0)
+            }),
         ),
     ];
     if population {
         entries.push(entry(
             "final population",
-            Handle::Mark(mark(|svg| population_mark(svg, 0.0, 0.0))),
+            mark(3.45, |svg| population_mark(svg, 0.0, 0.0)),
         ));
     }
     if !context.earlier_populations().is_empty() {
         entries.push(entry(
             "earlier populations",
-            Handle::Mark(mark(|svg| earlier_mark(svg, 0.0, 0.0))),
+            mark(1.6, |svg| earlier_mark(svg, 0.0, 0.0)),
         ));
     }
     if context.bounds_outline {

@@ -87,7 +87,12 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import save_figure, tick_locator, use_exact_decimal_ticks
+from designoptpy.core.plotting.figures import (
+    DecadeLocator,
+    save_figure,
+    tick_locator,
+    use_exact_decimal_ticks,
+)
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
@@ -2438,11 +2443,28 @@ def _log_if_wide(axis: Axes, values: ArrayLike, *, which: Literal["x", "y"] = "y
     finite = finite[np.isfinite(finite)]
     if finite.size < 2 or np.any(finite <= 0.0) or float(finite.max() / finite.min()) <= 100.0:
         return False
+    _set_log_scale(axis, which)
+    return True
+
+
+def _set_log_scale(axis: Axes, which: Literal["x", "y"] = "y") -> None:
+    """Make one axis logarithmic, with decades at one round exponent step (``DecadeLocator``).
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes whose scale changes.
+    which : {"x", "y"}
+        Axis to change.
+    """
     if which == "y":
         axis.set_yscale("log")
+        target = axis.yaxis
     else:
         axis.set_xscale("log")
-    return True
+        target = axis.xaxis
+    target.set_major_locator(DecadeLocator())
+    target.set_minor_locator(DecadeLocator(minor=True))
 
 
 def _draw_design_path(
@@ -3297,6 +3319,10 @@ def _plot_variable_histories(
         _nest_coincident_markers(axis, iterations, values, identities)
 
 
+NESTED_MARKER_LABEL = "same value as the marker inside"
+"""Legend text of the open marker drawn around a history marker of equal value."""
+
+
 def _nest_coincident_markers(
     axis: Axes, iterations: np.ndarray, values: np.ndarray, identities: Sequence[int]
 ) -> None:
@@ -3305,7 +3331,9 @@ def _nest_coincident_markers(
     The marker of the later history would hide the earlier one at a shared value, such as two
     variables with one start value. The open marker on top nests around it, so both stay
     visible. It grows with the distance of the two columns, so three equal values give two
-    rings. Histories that coincide everywhere are left to the dashed-line rule of the views.
+    rings. Histories that coincide everywhere are left to the dashed-line rule of the views. The
+    first open marker carries the legend label :data:`NESTED_MARKER_LABEL`, so it does not read
+    as the open ring of a feasible design.
 
     Parameters
     ----------
@@ -3318,6 +3346,7 @@ def _nest_coincident_markers(
     identities : Sequence[int]
         Zero-based variable index of each column, which selects its color and marker.
     """
+    label = NESTED_MARKER_LABEL
     for later in range(1, values.shape[1]):
         for earlier in range(later):
             first, second = values[:, earlier], values[:, later]
@@ -3339,9 +3368,10 @@ def _nest_coincident_markers(
                 facecolors="none",
                 edgecolors=darker_color(color, 0.6) if is_light_color(color) else color,
                 linewidths=0.9,
-                label="_nolegend_",
+                label=label,
                 zorder=2.5,
             )
+            label = "_nolegend_"
 
 
 def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathCollection | None:
@@ -3457,6 +3487,75 @@ def _draw_feasibility_marks(
         clip_on=False,
         label="infeasible design",
     )
+
+
+MARKER_EDGE_GAP = 2.0
+"""Smallest gap, in points, between a history marker and the top or bottom of its axes."""
+
+
+def _keep_markers_inside(axis: Axes) -> None:
+    """Widen an autoscaled y range until every marker ends :data:`MARKER_EDGE_GAP` inside it.
+
+    Matplotlib pads the y range by a share of the data range, so a large marker at the lowest
+    or highest value, such as a feasibility ring, can touch the axis line. The markers of lines
+    and of scatter collections in data coordinates count, with their radius and half their edge
+    width. Call it when the layout is final, because the room is measured in pixels. An axes
+    with explicit y limits stays unchanged.
+
+    Parameters
+    ----------
+    axis : Axes
+        Two-dimensional axes; another y scale than linear or logarithmic stays unchanged.
+    """
+    figure = axis.get_figure(root=True)
+    if figure is None or not axis.get_autoscaley_on():
+        return
+    figure.draw_without_rendering()
+    height = axis.get_window_extent().height
+    if height <= 0.0:
+        return
+    # (y data values, radius in points) of each marker group.
+    marks: list[tuple[np.ndarray, float]] = []
+    for line in axis.get_lines():
+        if line.get_visible() and line.get_marker() not in {"None", None, "", " "}:
+            radius = 0.5 * float(line.get_markersize()) + 0.5 * float(line.get_markeredgewidth())
+            marks.append((np.asarray(line.get_ydata(), dtype=np.float64), radius))
+    for collection in axis.collections:
+        if (
+            isinstance(collection, PathCollection)
+            and collection.get_visible()
+            and collection.get_offset_transform() == axis.transData
+            and len(collection.get_offsets())
+        ):
+            radius = 0.5 * float(np.sqrt(np.max(collection.get_sizes()))) + 0.5 * float(
+                np.max(collection.get_linewidths(), initial=0.0)
+            )
+            marks.append((np.asarray(collection.get_offsets(), dtype=np.float64)[:, 1], radius))
+    if axis.get_yscale() not in {"linear", "log"}:
+        return
+    log = axis.get_yscale() == "log"
+
+    def scaled(values: np.ndarray) -> np.ndarray:
+        return np.log10(values) if log else values
+
+    # (scaled value, room as a share of the axes height) of every marker that the axis can show.
+    points: list[tuple[float, float]] = []
+    for values, radius in marks:
+        shown = values[np.isfinite(values) & ((values > 0.0) if log else True)]
+        share = (radius + MARKER_EDGE_GAP) * figure.dpi / 72.0 / height
+        points.extend((float(value), share) for value in scaled(shown))
+    if not points:
+        return
+    low, high = (float(value) for value in scaled(np.asarray(axis.get_ylim())))
+    new_low, new_high = low, high
+    # The room grows with the span, so a few passes settle the limits.
+    for _ in range(5):
+        span = new_high - new_low
+        new_low = min(new_low, *(value - share * span for value, share in points))
+        new_high = max(new_high, *(value + share * span for value, share in points))
+    if (new_low, new_high) != (low, high):
+        limits = np.asarray([new_low, new_high])
+        axis.set_ylim(*(10.0**limits if log else limits))
 
 
 def _plot_objective_history(
