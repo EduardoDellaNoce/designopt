@@ -11,7 +11,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The zoom note of a population stage view is one statement, such as "each panel zoomed in x1, x2
   to the designs of its stage (not the bounds)". The count of the markers outside the views comes
   first, the note "no contour line in the zoomed views: each lies inside one objective band"
-  comes last, and the name leaders are dark gray.
+  comes last, and the name leaders are dark gray. That note counts a level line that crosses a
+  view between its vertices, so it no longer appears when two bands show.
 - The line-search progress view marks the selected trial with a small dot in the center of its
   ring, and the legend key shows the ring and the dot together.
 - The design panel of the constrained progress view sits at the top of its cell, level with the
@@ -69,10 +70,17 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The infeasible region of the point contour views draws its faint red fill under the hatch, as
   its legend key shows. The fill was not drawn.
 - Design-variable histories draw a larger open marker of an earlier variable where a later
-  variable has the same value, so a shared start value keeps both markers visible. The legend
-  names it "same value as the marker inside".
+  variable has the same value, so a shared start value keeps both markers visible. Two values are
+  the same when their positions on the value axis differ by at most 1e-9 of the panel span, so a
+  large offset or a log axis gives no false ring. The open marker takes the marker, size, and
+  edge color of its history, caller path options included. The legend names it "same value as
+  the marker inside".
 - History panels of the result views widen their value range after the layout, so no marker,
-  such as a feasibility ring or the open marker around an equal marker, touches an axis.
+  such as a feasibility ring or the open marker around an equal marker, touches an axis. The
+  contour panel of the result dashboards widens both ranges the same way, so a start ring or a
+  final diamond on a bound stays clear of the axis lines.
+- The 3D surface panel of the point dashboard shows the offset or factor of its vertical tick
+  labels, such as "+10⁶", above the axis line. It was hidden with the replaced labels.
 - Logarithmic axes of the point histories, the SSO measure views, and the batch views label
   decades at exponents that are multiples of 1, 2, or 5 times a power of ten (`DecadeLocator`),
   such as 10^0, 10^-5, 10^-10.
