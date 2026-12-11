@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    BOUNDS_OUTLINE_COLOR, Captions, DENSE_POINTS, Placed, arrow_svg, at_end, bottom_aligned,
-    check_records, compose, draw_bounds_outline, draw_unavailable_pattern, end_result, entry,
-    fitted_canvas, group, pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame,
-    snapped_cell, unavailable_entry, variable_names,
+    BOUNDS_OUTLINE_COLOR, Captions, DENSE_POINTS, FigureKey, Placed, arrow_svg, at_end,
+    bottom_aligned, check_records, compose, draw_bounds_outline, draw_unavailable_pattern,
+    end_result, entry, fitted_canvas, group, pair_panel_limits, panel_options, ring_svg,
+    shaped_cell, shown_frame, snapped_cell, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::frame::{
@@ -355,7 +355,9 @@ pub(crate) fn objective_scales(
 /// landscape (sqrt 2), or double portrait when the two panels stack, which sets the cell height. A
 /// grid cell is never lower than the legends of the first pair panel and of the objective panel
 /// need in the static view and in every frame, with 60 pixels of data room; the figure is then
-/// taller than its shape. The triangle has square cells. `figure.max_points` bounds the drawn
+/// taller than its shape. The triangle has one key below the title, over all cells, in up to three
+/// aligned columns, as in DesignOptPy; its square figure gives the key height to the cells.
+/// `figure.max_points` bounds the drawn
 /// records, and a nonempty `figure.title` replaces the generated title. Each panel names, limits, and scales
 /// its own axes. The [crate docs](crate) state the rules that all progress views share.
 ///
@@ -506,7 +508,8 @@ pub fn objective_progress_svg(
     let ((grid_rows, grid_columns), pair_cells, objective_cell) =
         layout(n, &pairs, triangle, fitted_columns(figure.width, 3));
     // The cells take the nearest figure shape, so a figure of several pair panels is not a free
-    // height. The triangle has square cells, so its square pair panels fill their cells.
+    // height. The triangle starts from square cells, so its square pair panels fill them; the key
+    // of the triangle then takes its height from the cells (below).
     let width = figure.width / grid_columns as u32;
     let cell = FigureOptions {
         width,
@@ -553,7 +556,7 @@ pub fn objective_progress_svg(
     };
     // With populations, only the best designs carry the iteration color; the population points
     // are gray (earlier) or white (final).
-    // The population key is shorter, so it stays on one line above the objective panel.
+    // The population key is shorter, so it stays on one line.
     let color_key = if data.populations.is_some() {
         "best-design color: light early, dark late"
     } else {
@@ -601,10 +604,37 @@ pub fn objective_progress_svg(
         bounds_outline,
         ..context
     };
+    // The triangle has one key over all cells, as in DesignOptPy: its columns stay aligned where
+    // the objective cell is too narrow for them. The cells give up its height, so the figure
+    // keeps its shape.
+    let (key_title, key_entries) = match objective_legend(&context, background.clone()) {
+        Some((entries, title)) if triangle => (
+            title
+                .map(|t| t.split('\n').map(String::from).collect())
+                .unwrap_or_default(),
+            entries,
+        ),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let key = (!key_entries.is_empty()).then(|| FigureKey {
+        title: &key_title,
+        entries: &key_entries,
+        columns: 3,
+    });
     // A grid cell can be too low for the legend of the first pair panel or of the objective
     // panel. The cells then grow, so the content height exceeds the chosen shape.
     let figure = if triangle {
-        snapped.clone()
+        let room = key.map_or(0.0, |key| {
+            key.layout(
+                f64::from(snapped.width) * grid_columns as f64,
+                snapped.text(),
+            )
+            .1
+        });
+        FigureOptions {
+            height: ((f64::from(snapped.height) - room / grid_rows as f64).round() as u32).max(200),
+            ..snapped.clone()
+        }
     } else {
         let lowest = legend_cell_height(&context, pairs[0], &background, objective_cell.columns)?;
         FigureOptions {
@@ -667,7 +697,11 @@ pub fn objective_progress_svg(
             column: cell.column,
         });
     }
-    let objective_legend = objective_legend(&context, background);
+    let objective_legend = if triangle {
+        None
+    } else {
+        objective_legend(&context, background)
+    };
     let size = (
         figure.width * objective_cell.columns as u32,
         figure.height * objective_cell.rows as u32,
@@ -696,6 +730,7 @@ pub fn objective_progress_svg(
         Captions {
             counts: &counts,
             bound: &bound,
+            key,
             ..Captions::default()
         },
         figure.text(),
@@ -752,8 +787,9 @@ fn member_count(
     ItemCount::of("population members", &members, pairs.len() > 1)
 }
 
-/// Return the legend of the objective panel and its title: in the triangle, the pair entries with
-/// the objective entries below the `background` title; in the grid, the objective entries only.
+/// Return a legend and its title: in the triangle, the key of the whole figure, with the pair
+/// entries and the objective entries below the `background` title; in the grid, the objective
+/// entries of the objective panel only.
 fn objective_legend(
     context: &Context<'_, '_>,
     background: Option<String>,
@@ -819,7 +855,7 @@ struct Context<'d, 'a> {
     scales: (AxisScale, AxisScale),
     /// Some shown background has cells with an unavailable value; the legend names their hatch.
     unavailable: bool,
-    /// The pairs form a triangular matrix, whose one legend sits above the objective panel.
+    /// The pairs form a triangular matrix, whose one key sits below the title, over all cells.
     triangle: bool,
     /// Some shown pair panel draws the outline of the design bounds; the legend names it.
     bounds_outline: bool,
@@ -1354,8 +1390,6 @@ fn objective_frame(
     }
     let decor = Decor {
         legend: entries,
-        // The long legend of the triangle (pair and objective entries) takes two aligned columns.
-        legend_columns: context.triangle.then_some(2),
         integer_x: true,
         note: note.join("\n"),
         items: "records",
@@ -1439,13 +1473,8 @@ fn objective_panel(
     let line = context.options.line_type.line();
     let y_scale = context.scales.1;
     let iterations: Vec<f64> = data.iterations.iter().map(|&i| i as f64).collect();
-    // The triangle layout lists the pair entries, with the unavailable-value hatch, here.
-    let names_unavailable = legend.is_some() && context.triangle && context.unavailable;
     let (panel, panel_axes, x, y, decor) = objective_frame(context, size, legend);
     let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
-    if names_unavailable {
-        draw_unavailable_pattern(&mut canvas, None);
-    }
     if let Some(last) = context.final_value() {
         let (_, py) = canvas.screen(x.low, y_scale.scaled(last).expect("checked position"));
         let mut line = String::new();

@@ -497,6 +497,7 @@ pub fn population_progress_svg(
                 footnotes: &footnotes,
                 counts: &counts,
                 bound: &bound,
+                key: None,
             },
             text,
             (figure.height, lower_by),
@@ -570,6 +571,7 @@ pub fn population_progress_svg(
         footnotes: &footnotes,
         counts: &counts,
         bound: &bound,
+        key: None,
     };
     compose(&title, captions, text, cell, matrix, matrix, panels)
 }
