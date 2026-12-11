@@ -342,7 +342,8 @@ pub struct TrussStructureOptions {
     /// gray, so a line never reads as a bar; in 2D, a white casing keeps it apart from the bars,
     /// the line stops at the node markers at its ends, and a label such as "3 node markers
     /// overlap" above the drawing, with a dotted leader, marks optimized nodes whose markers
-    /// cover each other. The vertical range grows until the label fits above the drawing. Nodes
+    /// cover each other. The vertical range grows until the label fits above the drawing, and the
+    /// label moves inward until its whole text lies inside the plot. Nodes
     /// that do not move get no line. Without both trusses, nothing is added. Default: `false`.
     pub show_node_movement: bool,
 }
@@ -1970,14 +1971,21 @@ fn draw_plane(
                 2.0 * width
             )
             .unwrap();
-            centered_label(
-                &mut canvas.svg,
-                x,
-                label_y,
-                &format!("{count} node markers overlap"),
-                NEUTRAL_COLOR,
-                size,
-            );
+            // The label keeps its whole text inside the data area: near a side of the plot it
+            // moves inward, and the leader still meets it, because the node lies below the text.
+            // A label wider than the data area stays inside the figure. It is drawn outside the
+            // clipped data group, so no part of it is cut.
+            let text = format!("{count} node markers overlap");
+            let half = crate::fonts::text_width(&text, size) / 2.0;
+            let (low, high) = (canvas.left + half, canvas.left + canvas.width - half);
+            let center = if low <= high {
+                x.clamp(low, high)
+            } else {
+                x.clamp(half, (canvas.figure_width - half).max(half))
+            };
+            canvas.svg.push_str("</g>");
+            centered_label(&mut canvas.svg, center, label_y, &text, NEUTRAL_COLOR, size);
+            canvas.svg.push_str("<g clip-path=\"url(#data)\">");
         }
     }
     for (truss, (_, front)) in plan.trusses.iter().zip(&layers) {

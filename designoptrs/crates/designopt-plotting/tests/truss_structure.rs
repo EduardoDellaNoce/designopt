@@ -466,17 +466,17 @@ fn structure_inputs_are_checked_before_drawing() {
     ));
 }
 
-/// The overlap label of coincident optimized nodes at the top of the truss stays in the plot.
+/// The overlap label of coincident nodes at the top right corner is drawn whole, inside the figure.
 #[test]
-fn overlap_label_of_the_highest_nodes_stays_inside_the_data_area() {
+fn overlap_label_at_the_corner_of_the_truss_is_not_cut() {
     let free = f64::NAN;
-    let nodes = array![[0.0, 0.0], [free, free], [free, free], [1.0, 0.0]];
+    let nodes = array![[0.0, 0.0], [free, free], [free, free], [0.0, 1.0]];
     let prescribed = array![[0.0, 0.0], [free, free], [free, free], [0.0, 0.0]];
     let members = [[0, 1], [1, 3], [0, 2], [2, 3], [0, 3]];
     let data = TrussStructureData {
         prescribed_displacements: Some(prescribed.view()),
-        initial_design: Some(&[0.3, 0.5, 0.7, 0.5]),
-        optimized_design: Some(&[0.5, 1.0, 0.5, 1.0 - 1e-6]),
+        initial_design: Some(&[1.0, 0.7, 1.0, 1.0]),
+        optimized_design: Some(&[1.0, 1.0, 1.0, 1.0 - 1e-6]),
         ..TrussStructureData::new(nodes.view(), &members)
     };
     let style = TrussStructureOptions {
@@ -491,18 +491,82 @@ fn overlap_label_of_the_highest_nodes_stays_inside_the_data_area() {
         &AxesOptions::default(),
     )
     .unwrap();
-    assert!(texts(&plot).contains(&"2 node markers overlap".to_string()));
-    let number = |text: &str, key: &str| -> f64 {
-        let start = text.find(key).expect(key) + key.len();
-        let end = start + text[start..].find('"').unwrap();
-        text[start..end].parse().unwrap()
+    // Walk the SVG: the figure size, the rectangle of each clip path, and the label with the
+    // clip path of its innermost clipped group.
+    let attribute = |element: &quick_xml::events::BytesStart<'_>, name: &str| -> Option<String> {
+        element
+            .attributes()
+            .flatten()
+            .find(|a| a.key.as_ref() == name.as_bytes())
+            .map(|a| String::from_utf8_lossy(&a.value).into_owned())
     };
-    let clip = &plot.svg[plot.svg.find("<clipPath id=\"data\">").unwrap()..];
-    let data_top = number(clip, " y=\"");
-    let label = &plot.svg[..plot.svg.find(">2 node markers overlap<").unwrap()];
-    let label = &label[label.rfind("<text").unwrap()..];
-    // The text center lies 0.35 font sizes above the baseline, and the glyphs reach half a font
-    // size above the center.
-    let size = number(label, "font-size=\"");
-    assert!(number(label, " y=\"") - 0.85 * size >= data_top);
+    let number = |text: Option<String>| -> f64 { text.unwrap().parse().unwrap() };
+    let mut reader = quick_xml::Reader::from_str(&plot.svg);
+    let (mut width, mut height) = (0.0, 0.0);
+    let mut clips: Vec<(String, [f64; 4])> = Vec::new();
+    let mut clip_id: Option<String> = None;
+    let mut groups: Vec<Option<String>> = Vec::new();
+    let mut text: Option<([f64; 3], Option<String>)> = None;
+    let mut label: Option<([f64; 3], Option<String>)> = None;
+    loop {
+        match reader.read_event().unwrap() {
+            quick_xml::events::Event::Start(element) => match element.name().as_ref() {
+                b"svg" => {
+                    width = number(attribute(&element, "width"));
+                    height = number(attribute(&element, "height"));
+                }
+                b"clipPath" => clip_id = attribute(&element, "id"),
+                b"g" => groups.push(
+                    attribute(&element, "clip-path")
+                        .map(|url| url.trim_start_matches("url(#").trim_end_matches(')').into()),
+                ),
+                b"text" => {
+                    let place =
+                        ["x", "y", "font-size"].map(|name| number(attribute(&element, name)));
+                    text = Some((place, groups.iter().rev().flatten().next().cloned()));
+                }
+                _ => {}
+            },
+            quick_xml::events::Event::Empty(element) if element.name().as_ref() == b"rect" => {
+                if let Some(id) = clip_id.take() {
+                    let [x, y, w, h] =
+                        ["x", "y", "width", "height"].map(|name| number(attribute(&element, name)));
+                    clips.push((id, [x, y, x + w, y + h]));
+                }
+            }
+            quick_xml::events::Event::Text(content)
+                if String::from_utf8_lossy(content.as_ref()) == "2 node markers overlap" =>
+            {
+                label = text.clone();
+            }
+            quick_xml::events::Event::End(element) if element.name().as_ref() == b"g" => {
+                groups.pop();
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    let ([x, y, size], clip) = label.expect("the overlap label is drawn");
+    // A text box that holds the label: half a font size above the baseline center (0.35 font
+    // sizes above the baseline), and at most 0.6 font sizes per character on each side of the
+    // centered text.
+    let half = 0.3 * size * "2 node markers overlap".len() as f64;
+    let text_box = [x - half, y - 0.85 * size, x + half, y + 0.15 * size];
+    let visible = match clip {
+        Some(id) => {
+            clips
+                .iter()
+                .find(|(name, _)| *name == id)
+                .expect("clip path")
+                .1
+        }
+        None => [0.0, 0.0, width, height],
+    };
+    assert!(
+        text_box[0] >= visible[0]
+            && text_box[1] >= visible[1]
+            && text_box[2] <= visible[2]
+            && text_box[3] <= visible[3],
+        "label box {text_box:?} outside the visible area {visible:?}"
+    );
 }
