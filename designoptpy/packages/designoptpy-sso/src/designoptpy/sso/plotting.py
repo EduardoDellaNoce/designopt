@@ -2643,7 +2643,9 @@ def plot_selective_projection(
     The function runs :func:`evaluate_selective_projection` and draws each projection with
     :func:`plot_projection` in a square panel. It creates the figure, or draws into a supplied
     figure or axes, which stay the caller's. Without supplied axes, the figure gets one legend
-    above the panels and the sampling notes below them. The legend names each category that a
+    above the panels and the sampling notes below them; one note counts, per panel, the samples
+    inside the box in the two shown coordinates and the bad (not valid) samples among them. The
+    legend names each category that a
     panel draws, and always the valid (or good) designs, also when no panel draws one. A figure
     that the function creates is closed again if an error occurs.
 
@@ -2954,6 +2956,40 @@ def plot_selective_projection(
             if design_space.dimension > 2:
                 sample_note += f"; other variables sampled inside the {box_label}"
             notes: list[str] = [sample_note]
+            # The share of good samples inside the box is the result of a box, and a mark on
+            # the outline does not show its side of a bound, so a note counts both per panel.
+            inside_counts: list[str] = []
+            failed_counts: list[str] = []
+            physical_required = False
+            for projection in projections:
+                x, y = projection.dimensions
+                columns = [0, 1] if projection.samples_are_projected else [x, y]
+                shown = projection.samples[:, columns]
+                bounds = projection.solution_box
+                inside = np.all(
+                    (shown >= bounds.lower[[x, y]]) & (shown <= bounds.upper[[x, y]]), axis=1
+                )
+                rejected = (
+                    np.zeros(len(shown), dtype=bool)
+                    if projection.model_rejected is None
+                    else projection.model_rejected
+                )
+                valid = projection.is_good & projection.is_feasible & ~rejected
+                inside_counts.append(str(int(np.count_nonzero(inside))))
+                failed_counts.append(str(int(np.count_nonzero(inside & ~valid))))
+                required = projection.physical_feasibility_required
+                if required is None:
+                    # The rule of the valid-design key: unknown evidence counts as required.
+                    required = (
+                        projection.physical_feasibility_deficit is None
+                        or projection.physical_feasibility_deficit.shape[1] > 0
+                    )
+                physical_required |= required
+            notes.append(
+                f"samples inside the {box_label}, by panel: {', '.join(inside_counts)}; "
+                f"{'not valid' if physical_required else 'bad'} among them: "
+                f"{', '.join(failed_counts)}"
+            )
             # A bad row can violate several requirements but shows one mark. With two or
             # more requirement classes drawn, the title says which requirement the mark names.
             if (
