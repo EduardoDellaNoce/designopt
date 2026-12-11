@@ -513,7 +513,10 @@ def run(
             # Interactive mode would display a figure when it is created; plt.ioff() turns it
             # off here and restores it on exit. figure_style() gives the library look.
             with plt.ioff(), plt.rc_context(figure_style()):
-                figure = plt.figure(figsize=figure_size("square"))
+                # The square shape, 0.35 inch taller for the three lines of the note, so the
+                # plot keeps about two thirds of the width (as in DesignOptRs).
+                width, height = figure_size("square")
+                figure = plt.figure(figsize=(width, height + 0.35))
                 figures.append(figure)
                 try:
                     axes = figure.subplots()

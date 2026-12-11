@@ -22,24 +22,42 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The surrogate regression example uses the full-column text sizes.
 - The steepest-descent example minimizes the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2`, so
   its objective history shows linear convergence over several iterations.
-- The batch sensitivity view counts a run as hidden ("+n") when its marker lies inside the
-  outline of the marker above it, as DesignOptPy does. A count states how many hidden runs have
-  the other fill, such as "+1 (1 filled)", and stands inside the panel.
+- The batch sensitivity view counts a run as hidden ("+n hidden") when its marker lies inside the
+  outline of the marker above it, as DesignOptPy does. A count stands below left of its marker
+  and states how many hidden runs have the other fill, such as "+1 hidden (1 filled)".
+- The batch cost views draw a white halo around each run marker, so two runs at almost one point
+  stay two marks.
 - Batch final-value labels start past the reference line instead of on it.
-- SSO figure notes wrap within 85 % of the figure width, break after a clause ("; ", then ", "),
-  and take the narrowest width with the same line count.
+- SSO figure notes stay on one line when they fit the figure width less 16 pixels. Longer notes
+  wrap within 85 % of the figure width, break after a clause ("; ", then ", "), never after a
+  short function word such as "at", and take the narrowest width with the same line count.
 - SSO frame axes take Matplotlib's `AutoLocator` tick density: one bin per two tick-label sizes
   of height and per three of width, at most nine.
 - Equal-scale diagnostic axes share the finer automatic tick step of the two axes, as the
   DesignOptPy geometry lessons do.
 - SSO callouts are placed twice, the second time against all other callouts, so two leaders do
-  not cross where a free place exists.
+  not cross where a free place exists. A leader does not leave its ring through a marker centered
+  outside the ring, and a callout avoids text on a horizontal grid line. A callout also tries four
+  shallow directions beside its point. A callout of a point that several iterations share names
+  them all, such as "last, k = 35 to 40".
+- The size-purity path grays run exactly from light to dark, and its key shows both grays, as in
+  DesignOptPy.
 - The iteration axis of the SSO metric views leaves room for the last-iteration ring and the
   returned-box diamond.
 - A dashed legend key with a marker shows three whole dashes, with a gap visible on each side of
   the marker.
 - ComponentMeasures: line-end names at the legend size; keys "before trimming (open markers)"
-  and "after trimming (filled markers)".
+  and "after trimming (filled markers)". Where the open markers of two items coincide, the
+  earlier one is drawn larger around the later one.
+- ComponentMeasures and IntervalSizeNormalized end the axis at the nice tick at or above the
+  largest value (was 1.1 times the largest value), or just above a largest value on a tick.
+- TotalTimeElapsed writes its long row names on two lines, names the unattributed rows "time not
+  attributed to a stage" and "n minor stages and time not attributed", and breaks its panel note
+  after the comma.
+- An equal-scale `diagnostic_svg` plot that is narrower than the figure stands under the
+  centered title, as far as the axis margins allow.
+- The two-ellipse box lesson figure is 35 pixels taller, so its plot keeps two thirds of the
+  width above the three-line note.
 - The timing views report time not attributed to a stage once it exceeds a millionth of the run
   time (was 0.1 %), so the stage shares add up to the run time.
 - New `SeriesStyle::Bar` of `diagnostic_svg`: a 4-point bar in the exact series color. The

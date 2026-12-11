@@ -158,6 +158,7 @@ from designoptpy.core.plotting.style import (
     LINE_WIDTH,
     MARKER_SIZE,
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     PHASE_COLOR,
     column_layout,
     darker_color,
@@ -3326,8 +3327,7 @@ def _add_notes(figure: Figure, notes: Sequence[str]) -> Legend:
     )
     for text in legend.get_texts():
         text.set_multialignment("center")
-        # The legend line spacing: the lines of a wrapped note do not touch.
-        text.set_linespacing(1.4)
+        text.set_linespacing(NOTE_LINE_SPACING)
     return legend
 
 
@@ -4287,19 +4287,20 @@ def _label_iterations(
         labels are placed. None estimates them with :func:`_axes_points`.
     ring_radius : float, default=3.0
         Radius in points of the ring around each callout point. A leader starts at the ring
-        edge, and markers under the ring do not count against it.
+        edge, and markers centered inside the ring do not count against it.
 
     Notes
     -----
     A number tries six positions around its point: the four diagonal ones and the two beside it,
-    slightly lower. A callout tries twelve directions at six leader lengths from 26 to 110
+    slightly lower. A callout tries sixteen directions at six leader lengths from 26 to 110
     points. Positions rank first by their weighted hard violations. Text on a path segment, on
     another label or leader, or on a marker weighs 3, because it hides words. A leader that
     crosses a segment not ending at its point, or another leader, weighs 2, because it can point
     to the wrong place. A leader through a marker weighs 3 per marker and a leader that only
     touches a marker weighs 1 per marker, without a cap, so a leader through a dense cluster
-    weighs more than a leader past one marker. Coincident markers count once. Text that only
-    touches a marker weighs 1. Among positions of equal weight, the label takes the one whose
+    weighs more than a leader past one marker. Markers centered inside the ring do not count,
+    and coincident markers count once. Text that only touches a marker, or that a horizontal
+    major gridline crosses, weighs 1. Among positions of equal weight, the label takes the one whose
     box lies farthest from the path and from the placed labels. A callout also prefers a short
     leader that is not on a major gridline. A position whose box leaves the axes is chosen only
     when no position fits inside. Distances are estimated in points from the axes size, so the
@@ -4330,7 +4331,7 @@ def _label_iterations(
         (8.0, -5.0, "left", "bottom"),
         (-8.0, -5.0, "right", "bottom"),
     )
-    # Callouts: twelve directions at six leader lengths. A steep or vertical leader can
+    # Callouts: sixteen directions at six leader lengths. A steep or vertical leader can
     # start at the middle or at either end of its text, so the text can stay inside the
     # axes near an edge.
     far = tuple(
@@ -4343,6 +4344,10 @@ def _label_iterations(
             (-1.0, -0.7, ("right",), "top"),
             (1.2, 0.0, ("left",), "center"),
             (-1.2, 0.0, ("right",), "center"),
+            (1.0, 0.35, ("left",), "center"),
+            (-1.0, 0.35, ("right",), "center"),
+            (1.0, -0.35, ("left",), "center"),
+            (-1.0, -0.35, ("right",), "center"),
             (0.35, 1.0, ("left", "center"), "bottom"),
             (-0.35, 1.0, ("right", "center"), "bottom"),
             (0.35, -1.0, ("left", "center"), "top"),
@@ -4368,10 +4373,11 @@ def _label_iterations(
         target = int(np.count_nonzero(finite[:index]))
         adjacent = [segment for segment in (target - 1, target) if 0 <= segment < points_x.size - 1]
         others = np.arange(points_x.size) != target
-        # A leader starts at the ring edge. Markers under the ring do not count against it.
-        # A marker whose disk (about 3.5 points in radius) overlaps the ring lies under it.
+        # A leader starts at the ring edge. Markers centered inside the ring do not count
+        # against it. A marker centered outside the ring counts even when its disk overlaps the
+        # ring: a leader that leaves the ring through it reads as a leader to that marker.
         outside_ring = others & (
-            np.hypot(points_x - float(anchor_x), points_y - float(anchor_y)) > ring_radius + 3.5
+            np.hypot(points_x - float(anchor_x), points_y - float(anchor_y)) > ring_radius
         )
         # Coincident markers draw as one, so they count once.
         for later in np.flatnonzero(outside_ring):
@@ -4424,6 +4430,9 @@ def _label_iterations(
             )
             # Two labels closer than 3 points read as one block of text.
             violations += 3 * any(gap < 3.0 for gap in box_gaps)
+            # A horizontal gridline inside the text box shows between the glyphs, past the
+            # halo, and reads as strokes of the text: a near miss.
+            violations += int(np.any(np.abs(grid_y - center_y) < half_height - 1.0))
             # A leader through another label hides its text, in both orders of placement: the
             # new box must not lie on a placed leader, and a new leader must not cross a
             # placed box.
@@ -5436,8 +5445,9 @@ def _metric_views(
             Legend text of the item with a given zero-based index.
         normalized : bool
             Whether the values are fractions of the design space. The axis top is the nice tick
-            at or above 1.1 times the largest value; a fraction whose tick passes 1 keeps the
-            whole design space, ``[0, 1.05]``.
+            at or above the largest value, or 1.05 times the largest value when that tick leaves
+            no room for a marker; a fraction whose tick passes 1 keeps the whole design space,
+            ``[0, 1.05]``.
         """
         before_columns = _per_item_columns(before_values, count)
         after_columns = _per_item_columns(after_values, count)
@@ -5461,6 +5471,8 @@ def _metric_views(
                 ratio = math.sqrt(2.0) if len(groups) > 3 else 1.0
             figure.set_size_inches(layout.width, layout.width * ratio)
         panel_entries: list[list[LegendHandle]] = [[] for _ in groups]
+        # Open markers before trimming of each item: panel, marker, size, and edge color.
+        open_markers: dict[int, tuple[int, str, float, str]] = {}
         for index in range(items):
             group_index = next(g for g, group in enumerate(groups) if index in group)
             axis = panels[group_index]
@@ -5539,6 +5551,7 @@ def _metric_views(
                         label=item_label(index),
                     ),
                 )
+                open_markers[index] = (group_index, marker, 1.4 * size, marker_edge)
                 if after_columns is None:
                     entries.append(line)
             if after_columns is not None and index < after_columns.shape[1]:
@@ -5591,17 +5604,55 @@ def _metric_views(
         largest = float(finite.max()) if finite.size else 0.0
         if largest > 0.0:
             # The axis fits the data, so narrow intervals do not lie in the lowest part of a
-            # fixed range (the DesignOptRs rule of nice_top).
-            fit_ticks = np.asarray(tick_locator(4).tick_values(0.0, 1.1 * largest))
-            top = float(fit_ticks[fit_ticks >= 1.1 * largest * (1.0 - 1e-12)][0])
-            if normalized and top > 1.0:
+            # fixed range (the DesignOptRs rule of nice_top). A largest value on a tick gets a
+            # little room above it for its marker; the axis then ends between ticks, so no
+            # empty tick interval compresses the lines. The relative tolerance keeps a sum
+            # such as 0.4000000000000001 on the tick step of 0.4.
+            reach = largest * (1.0 - 1e-9)
+            fit_ticks = np.asarray(tick_locator(4).tick_values(0.0, reach))
+            fitted = float(fit_ticks[fit_ticks >= reach][0])
+            top = max(fitted, 1.05 * largest)
+            if normalized and fitted > 1.0:
                 top = 1.05 * max(1.0, largest)
             for axis in panels:
                 axis.set_ylim(0.0, top)
-                if top in fit_ticks:
+                if fitted <= top:
                     # The fitted ticks up to the top, also on low stacked panels, as in
                     # DesignOptRs.
                     axis.set_yticks([float(tick) for tick in fit_ticks if 0.0 <= tick <= top])
+            if not dense and before_columns is not None:
+                # Coincident open markers: the marker of a later item hides the open marker of
+                # an earlier item at the same value, as at the first iteration, where every
+                # component starts at one measure. The earlier marker is drawn again, larger,
+                # around the later one (nested markers), so both items stay visible. Both
+                # centers stay at the recorded value.
+                points_per_unit = 72.0 * _PLOT_HEIGHT / top
+                for earlier, (group_index, marker, _, edge) in open_markers.items():
+                    values = before_columns[:, earlier]
+                    hidden = np.zeros(count, dtype=bool)
+                    later_sizes = [0.0]
+                    for later, (later_group, _, later_size, _) in open_markers.items():
+                        if later > earlier and later_group == group_index:
+                            gap = np.abs(before_columns[:, later] - values) * points_per_unit
+                            # Hidden: the earlier center lies within a fifth of the later
+                            # size, so little of the earlier marker shows.
+                            hidden |= np.isfinite(gap) & (gap < 0.2 * later_size)
+                            later_sizes.append(later_size)
+                    if np.any(hidden):
+                        # About the circle around a square of the later size, with a white
+                        # gap of about 1 point.
+                        panels[group_index].plot(
+                            steps[hidden],
+                            values[hidden],
+                            linestyle="none",
+                            marker=marker,
+                            markersize=(1.45 * max(later_sizes) + 2.0) * print_scale,
+                            markerfacecolor="white",
+                            markeredgecolor=edge,
+                            markeredgewidth=0.85 * print_scale,
+                            zorder=1.95,
+                            label="_nolegend_",
+                        )
         else:
             for axis in panels:
                 axis.set_ylim(bottom=0.0)
@@ -6843,6 +6894,19 @@ def _metric_views(
                 labeled: dict[int, str] = {}
                 for index, label in milestones:
                     labeled.setdefault(index, label)
+                # Iterations at exactly the point of a callout draw as one marker: the callout
+                # names them all, so a reader sees that the run stayed there ("last, k = 35 to
+                # 40"; "(n iterations here)" when they are not consecutive).
+                for index, label in labeled.items():
+                    same = np.flatnonzero(
+                        (purity == purity[index]) & (drawn_path == drawn_path[index])
+                    )
+                    if same.size > 1 and same[-1] - same[0] == same.size - 1:
+                        labeled[index] = label.replace(
+                            f"$k = {index + 1}$", f"$k = {same[0] + 1}$ to ${same[-1] + 1}$"
+                        )
+                    elif same.size > 1:
+                        labeled[index] = f"{label} ({same.size} iterations here)"
                 # A point below the axis has no ring and no callout: the caption names it.
                 rings = [
                     index for index in labeled if np.isfinite(purity[index] + drawn_path[index])
@@ -7324,7 +7388,7 @@ def _metric_views(
                 totals = [(label, float(np.sum(values))) for label, values in ranked]
                 if show_unattributed:
                     # Two lines keep the longest stage label inside the figure.
-                    totals.append(("not attributed\nto a stage", float(np.sum(unattributed_time))))
+                    totals.append((_UNATTRIBUTED_ROW, float(np.sum(unattributed_time))))
                 # Fill color and hatch of each row, as in the per-iteration view: item colors
                 # for the major stages, light grey for the minor ones, and a hatched white bar
                 # for the time not attributed to a stage.
@@ -7438,7 +7502,9 @@ def _metric_views(
                     # Room right of the longest bar for its value label.
                     largest = max(total for _, total, _, _ in rows)
                     panel.set_xlim(0.0, 1.35 * largest)
-                    panel.xaxis.set_major_locator(tick_locator(5))
+                    # The AutoLocator rule of the other views: the tick count follows the
+                    # axis length.
+                    panel.xaxis.set_major_locator(tick_locator())
                     # Each panel takes its unit from its own largest value.
                     panel_factor, panel_unit = _time_unit(largest)
                     panel.xaxis.set_major_formatter(
@@ -7481,6 +7547,10 @@ def _metric_views(
             raise
 
 
+_UNATTRIBUTED_ROW: str = "time not attributed\nto a stage"
+"""Row label of the time not attributed to a stage in ``TotalTimeElapsed``."""
+
+
 def _other_stages_label(others: int, unattributed: bool) -> str:
     """Return the name of the summed lower panel of ``TotalTimeElapsed``.
 
@@ -7495,14 +7565,15 @@ def _other_stages_label(others: int, unattributed: bool) -> str:
     -------
     str
         "8 minor stages" (or "1 minor stage") when the lower panel holds stages only. When
-        it also holds the time not attributed to a stage, which is not a stage, a second line
-        "and not attributed" follows. Every run thus names the sum the same way.
+        it also holds the time not attributed to a stage, which is not a stage, the label is
+        "8 minor stages and" with a second line "time not attributed". Every run thus names
+        the sum the same way.
     """
     stages = others - 1 if unattributed else others
     name = "" if stages == 0 else "1 minor stage" if stages == 1 else f"{stages} minor stages"
     if not unattributed:
         return name
-    return f"{name}\nand not attributed" if name else "not attributed to a stage"
+    return f"{name} and\ntime not attributed" if name else _UNATTRIBUTED_ROW
 
 
 def _emit_metric_views(
@@ -7746,8 +7817,10 @@ def plot_box_metrics(
       named with its value in a caption note.
     - ``NormalizedMeasureSample``: the size-purity path of the run, in iteration order, with
       callouts at the first and the last iteration, the largest measure, and the end of
-      exploration. The measure axis is logarithmic when the measure spans more than a factor of
-      100, with the range rule of ``TotalMeasure``: a point below the axis is marked on the
+      exploration. A callout of a point that several iterations share names them all
+      ("last, k = 35 to 40"). The measure axis is logarithmic when the measure spans more
+      than a factor of 100, with the range rule of ``TotalMeasure``: a point below the axis
+      is marked on the
       bottom edge at its purity, with a label of its iterations beside the mark, and named in
       a caption note, without a callout.
     - ``TimeElapsed``: the time of each algorithm stage per iteration.

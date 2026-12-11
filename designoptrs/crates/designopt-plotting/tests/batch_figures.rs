@@ -263,8 +263,14 @@ fn hidden_runs_state_their_count_and_their_other_fill() {
     )
     .unwrap();
     let svg = parsed(&plot.svg);
-    assert!(svg.contains("1 (1 open)</text>"), "evaluations count");
-    assert!(svg.contains("1: 0.999 (1 open)</text>"), "purity count");
+    assert!(
+        svg.contains("1 hidden (1 open)</text>"),
+        "evaluations count"
+    );
+    assert!(
+        svg.contains("1 hidden: 0.999 (1 open)</text>"),
+        "purity count"
+    );
     assert!(svg.contains("(k open): k of the hidden runs have a last sample purity below 1"));
 }
 
