@@ -492,7 +492,7 @@ pub(crate) fn iteration_ticks(low: f64, high: f64, width: f64) -> TickSpec {
 ///
 /// Rule (Matplotlib `MaxNLocator(nbins, steps=[1, 2, 2.5, 5, 10])`): the step is the smallest of
 /// 1, 2, 2.5, 5, or 10 times a power of ten that is at least `(high - low) / bins`; the ticks are
-/// its multiples inside the range, written with one number of decimals.
+/// its multiples inside the range, written as [`crate::batch::tick_texts`] writes them.
 pub(crate) fn nice_ticks(low: f64, high: f64, bins: usize) -> TickSpec {
     let raw = (high - low) / bins.max(1) as f64;
     if !(raw.is_finite() && raw > 0.0) {
@@ -1925,7 +1925,7 @@ impl<'a> Ctx<'a> {
         let detail_ticks = TickSpec::Fixed(vec![
             (0.90, "0.90".into()),
             (0.95, "0.95".into()),
-            (1.00, "1.00".into()),
+            (1.00, "1".into()),
         ]);
         let detail_height = 120.0 * self.height_scale;
         let mut detail_rows: Vec<(PanelRow, Vec<usize>)> = Vec::new();

@@ -4964,11 +4964,12 @@ def _tick_texts(values: np.ndarray) -> list[str]:
     Returns
     -------
     list of str
-        Texts such as ``0.05``, ``0.10``, ``0.30``: every tick of the axis has the same
-        number of decimals, at most twenty, and enough to write each value to a relative
-        error of 1e-9, so small distinct values such as ``1e-10`` and ``2e-10`` keep
-        distinct texts (``0.0000000001``, ``0.0000000002``); distinct values get more
-        decimals until their texts differ (``1`` and ``1.0000000001``).
+        Texts such as ``0.05``, ``0.10``, ``1``: every tick of the axis that is not a whole
+        number has the same number of decimals, at most twenty, and enough to write each
+        value to a relative error of 1e-9, so small distinct values such as ``1e-10`` and
+        ``2e-10`` keep distinct texts (``0.0000000001``, ``0.0000000002``); distinct values
+        get more decimals until their texts differ (``1`` and ``1.0000000001``). A whole
+        number has no decimals, as on the other axes (see ``use_exact_decimal_ticks``).
     """
     decimals = 0
     while decimals < 20 and any(
@@ -4980,7 +4981,15 @@ def _tick_texts(values: np.ndarray) -> list[str]:
     distinct = len({float(value) for value in values})
     while decimals < 20 and len({f"{float(value):.{decimals}f}" for value in values}) < distinct:
         decimals += 1
-    return [f"{float(value):.{decimals}f}" for value in values]
+    return [_whole_without_decimals(f"{float(value):.{decimals}f}") for value in values]
+
+
+def _whole_without_decimals(text: str) -> str:
+    """Return the fixed-point ``text`` without its decimals when they are all zero."""
+    whole, _, fraction = text.partition(".")
+    if fraction.strip("0"):
+        return text
+    return "0" if whole == "-0" else whole
 
 
 def _count_texts(counts: np.ndarray) -> list[str]:
@@ -6916,7 +6925,7 @@ def plot_sso_comparison_box_component_metrics(
                 if row == detail_rows - 1:
                     axis.set_xlabel("sample purity")
             details[0].set_xlim(detail_window[0], detail_window[1])
-            details[0].set_xticks((0.9, 0.95, 1.0), ("0.90", "0.95", "1.00"))
+            details[0].set_xticks((0.9, 0.95, 1.0), ("0.90", "0.95", "1"))
             details[0].set_ylim(detail_window[2], detail_window[3])
             details[0].yaxis.set_major_locator(tick_locator(4))
         # Arrowheads last: they measure the movements on the screen, with the final limits.

@@ -748,3 +748,13 @@ def test_box_component_views_count_a_missing_measure_but_no_consolidation_growth
         _caption_text(measure_view).split()
     )
     assert "shown:" not in _caption_text(growth_view)
+
+
+def test_fixed_tick_texts_write_whole_numbers_without_decimals() -> None:
+    """Tested-option and box-bound ticks write "0.05, 0.10, 1" and "0, 0.5, 1" (#36)."""
+    from designoptpy.sso.batch_plotting import _tick_texts
+    from designoptpy.sso.box_plotting import _distinct_tick_texts
+
+    assert _tick_texts(np.array([0.05, 0.1, 1.0])) == ["0.05", "0.10", "1"]
+    assert _tick_texts(np.array([-1.0, -0.5, -0.0])) == ["-1", "-0.5", "0"]
+    assert _distinct_tick_texts(np.array([0.0, 0.5, 1.0])) == ["0", "0.5", "1"]

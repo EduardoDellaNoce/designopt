@@ -77,8 +77,6 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   encloses the marker center of a dominated run.
 - The SSO purity view draws each callout on an opaque white box, so a gridline does not show
   between its glyphs.
-- The batch sensitivity view names the reference run in a count under its marker
-  ("+3 hidden under S001: 0.995 to 1.000").
 - The non-dominated note of the batch cost view reads "no other run has at least its measure at
   no more cost and is strictly better in one".
 - The callouts of the SSO purity view measure their text width, so a long callout finds a free
@@ -86,13 +84,14 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The infeasible region of the point contour views draws its faint red fill under the hatch, as
   its legend key shows. The fill was not drawn.
 - Design-variable histories draw a larger open marker of an earlier variable where a later
-  variable has the same value, so a shared start value keeps both markers visible. Two values are
-  the same when their positions on the value axis differ by at most 1e-9 of the panel span, so a
-  large offset or a log axis gives no false ring. A ring appears only where both histories draw
-  a marker, so a hidden history, marker "None", or a `markevery` selection without that
-  iteration gives none. The open marker takes the marker, size, resolved edge color, and opacity
-  of its history, caller path options included. The legend names it "same value as the marker
-  inside".
+  variable has the same value, so a shared start value keeps both markers visible. Two values
+  are the same when their positions on the value axis differ by at most 1e-9 of the panel span,
+  so a large offset or a log axis gives no false ring. A ring appears only where both histories
+  draw a marker, so a hidden history, marker "None", or a `markevery` selection without that
+  iteration gives none. A `markevery` selection selects the rows that Matplotlib marks, also
+  with negative indices or a negative step. The open marker takes the marker, size, resolved
+  edge color, and opacity of its history, caller path options included. The legend names it
+  "same value as the marker inside".
 - History panels of the result views widen their value range after the layout, so no marker,
   such as a feasibility ring or the open marker around an equal marker, touches an axis. The
   contour panel of the result dashboards widens both ranges the same way, so a start ring or a
@@ -120,10 +119,12 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   previous stage (dashed, "previous stage"), so the growth step is visible.
 - Figure notes use one line spacing (`NOTE_LINE_SPACING`, 1.4 lines), so wrapped note lines
   no longer touch. The omission note and the SSO and batch notes use it.
-- The batch sensitivity view counts a run as hidden ("+n hidden") when its marker lies inside the
-  outline of the marker above it, also under the larger reference diamond. A count stands below
-  left of its marker and states how many hidden runs have the other fill, such as
-  "+1 hidden (1 open)".
+- The batch sensitivity view counts the context runs hidden under each marker. A run is hidden
+  when its marker lies inside the outline of the marker above it, also under the larger
+  reference diamond; a partly visible marker is not counted. The count stands below left of its
+  marker. It names the reference run ("+3 hidden under S001"), gives the range of hidden values
+  that read differently from the covering value ("+4 hidden: 0.980 to 1.000"), and states how
+  many hidden runs have the other fill ("+1 hidden (1 open)").
 - The batch cost views draw a white halo around each run marker, so two runs at almost one point
   stay two marks.
 - Batch final-value labels start past the reference line instead of on it.
@@ -148,7 +149,6 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   time (was 0.1 %), so the stage shares add up to the run time.
 - The contour panel of `plot_point_optimization_results` puts its legend in two columns: path
   symbols, then constraint symbols.
-- The z tick labels of the 3D surface panel are level with their ticks, left of the axis.
 - The Bayesian optimization figure titles are centered over the axes, as their legends are.
 - The genetic-algorithm and differential-evolution stage figures put one legend above each
   stage panel. At the single width, the four stages form a 2 x 2 grid that takes its content
@@ -179,8 +179,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   key names the drawn direction.
 - A linear-program history without constraint records rings its feasible designs and crosses
   its infeasible ones, from one batch evaluation of the constraints.
-- The 3D surface panel has a smooth edge, 1, 2, 2.5, or 5 tick steps, and tick labels next to
-  their ticks.
+- The 3D surface panel has a smooth edge and 1, 2, 2.5, or 5 tick steps. Its z tick labels are
+  level with their ticks, left of the axis.
 - A legend line marker, its edge included, is at most one text size high, so the markers of two
   rows do not touch.
 - Stage figures: the marker inside a highlight square keeps the size of its class, and the
@@ -234,11 +234,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   and notes of the result views use the shared note color #444 instead of #555.
 - The constraint-progress example names its method "Sequential quadratic programming (SQP)".
 - The option sensitivity figures (`plot_batch_box_metrics`, `plot_batch_component_metrics`)
-  write the equal total of the joined runs as "joined runs: N", ending at the last joined
-  point. A "+n" count now stands beside every marker that hides context runs, not only the
-  reference marker, and gives the values of the hidden runs where they differ, such as
-  "+4: 0.980 to 1.000". It counts only fully covered markers, not partly visible ones. Open
-  context markers have a darker, wider edge.
+  write the equal total of the joined runs once, as "joined runs: N", ending at the last joined
+  point. The reference marker is drawn whole. Open context markers have a darker, wider edge.
 - The batch cost comparison names the non-dominated runs in its caption, and the final-value
   labels use a white halo instead of a white box, so grid lines stay visible. A caption note
   no longer ends with a line of one or two words.
@@ -373,11 +370,13 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   truss color keys use it. When more than 20 decimals would be needed, each label gets its own
   exact significant digits, so a nonzero tick never reads as zero. The offset, power of ten,
   math text, and locale stay those of `ScalarFormatter`.
-- New `use_exact_decimal_ticks` in `designoptpy.core.plotting` gives every plain scalar axis of a
-  figure an `ExactDecimalFormatter` with the same offset (also a forced numeric offset), math
-  text, `usetex`, and locale settings. The point, surrogate, SSO, and SSO batch figures use it, and
-  the X-ray projections and class-share profiles use the formatter, so the SSO purity axis reads
-  "0, 0.5, 1". A layout call outside the style context keeps the math-text minus sign.
+- New `use_exact_decimal_ticks` in `designoptpy.core.plotting` gives every plain scalar axis of
+  a figure an `ExactDecimalFormatter` with the same offset (also a forced numeric offset), math
+  text, `usetex`, and locale settings. The point, surrogate, SSO, and SSO batch figures use it,
+  and the X-ray projections and class-share profiles use the formatter, so the SSO purity axis
+  reads "0, 0.5, 1". The fixed ticks of the SSO batch and box-bound views follow the same rule:
+  "0.05, 0.10, 1" for tested option values and "0.90, 0.95, 1" on the purity detail panels. A
+  layout call outside the style context keeps the math-text minus sign.
 - Point-result coordinate ticks and colorbar labels write a whole number without decimals
   ("0, 0.25, 0.50, 0.75, 1"), also below a tick step of 0.001 ("1, 1.00025, 1.00050"); ticks below
   0.001 share one power of ten. The colorbar end labels are padded to the tick decimals, also
@@ -389,7 +388,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Truss colorbar ticks share one decimal count, and the end labels have at least that count.
   When the round ticks are below 0.001 or at least 100000, all labels are mantissas of one
   common factor, shown once at the colorbar end: "1.50, 1.55, ..., 1.80" with "×10⁻⁵".
-- The 3-D classifier views write their tick labels with one decimal count per axis.
+- The 3-D classifier views write their tick labels with `ExactDecimalFormatter`, as the 2-D
+  views do.
 - The end marker of a point design path is labeled "final design", not "final".
 - `ITEM_COLORS` has eight colors: blue, cyan, yellow, purple, periwinkle `#8888EE`, dark brown
   `#664400`, ultramarine `#1100EE`, and mauve `#BB88AA`. Simulated protanopia, deuteranopia, and
@@ -492,8 +492,6 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   last long movement of each path.
 - Final-value views write the last sample purity beside every dot and keep row ticks on the first
   panel.
-- Option sensitivity view: equal total evaluations of all joined runs are written once; the
-  reference marker is drawn whole.
 - Legends: a marker-only key stands next to its text.
 - Point progress views use one term per concept: 'design path', 'best-design path', 'final design',
   and 'accepted trial'. The accepted-trial entry names its recorded phase.

@@ -374,7 +374,9 @@ pub(crate) fn count_axis(
 }
 
 /// Return tick texts with one number of decimals, the fewest (at most 20) that write each value to
-/// a relative error of `1e-9`, plus more while two distinct values would read the same.
+/// a relative error of `1e-9`, plus more while two distinct values would read the same. A whole
+/// number has no decimals, as on the automatic axes ("0.05, 0.10, 1"; see the module
+/// documentation of `frame`).
 pub(crate) fn tick_texts(values: &[f64]) -> Vec<String> {
     let round = |value: f64, decimals: usize| -> f64 {
         format!("{value:.decimals$}").parse().unwrap_or(value)
@@ -399,7 +401,22 @@ pub(crate) fn tick_texts(values: &[f64]) -> Vec<String> {
     while decimals < 20 && texts(decimals) < distinct.len() {
         decimals += 1;
     }
-    values.iter().map(|v| format!("{v:.decimals$}")).collect()
+    values
+        .iter()
+        .map(|v| {
+            let text = format!("{v:.decimals$}");
+            match text.split_once('.') {
+                Some((whole, fraction)) if fraction.trim_end_matches('0').is_empty() => {
+                    if whole == "-0" {
+                        "0".into()
+                    } else {
+                        whole.to_string()
+                    }
+                }
+                _ => text,
+            }
+        })
+        .collect()
 }
 
 /// Return count texts in the unit of their axis: whole numbers when the largest finite count is
@@ -3579,3 +3596,7 @@ pub fn export_component(name: &str) -> String {
 #[cfg(test)]
 #[path = "../tests/private/batch_front.rs"]
 mod batch_front;
+
+#[cfg(test)]
+#[path = "../tests/private/batch_tick_texts.rs"]
+mod batch_tick_texts;
