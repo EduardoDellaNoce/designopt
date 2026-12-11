@@ -17,8 +17,7 @@ use crate::style::{
 use crate::{
     AxesOptions, Axis, Camera3d, CandidateSliceData, Canvas, Decor, FigureOptions, Label3d, Line3d,
     LineLayer, LinePattern, Point3d, PointRole, Result, Scene3d, SceneLegendEntry, SceneMarker,
-    SceneSymbol, SvgPlot, Triangle3d, TrussLineStyle, TrussTextStyle, escape, frame::Colorbar,
-    invalid,
+    SceneSymbol, SvgPlot, Triangle3d, TrussLineStyle, TrussTextStyle, escape, invalid,
 };
 use ndarray::{Array2, Array3, ArrayView2, ArrayView3, Axis as ArrayAxis};
 use std::fmt::Write;

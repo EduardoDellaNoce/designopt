@@ -1175,7 +1175,9 @@ impl Canvas {
             key_layouts
                 .iter()
                 .map(|c| key_columns(c))
-                .fold((0.0, 0.0), |(w, m), (cw, cm)| (f64::max(w, cw), f64::max(m, cm)))
+                .fold((0.0, 0.0), |(w, m), (cw, cm)| {
+                    (f64::max(w, cw), f64::max(m, cm))
+                })
         });
         let right = match &colorbar_columns {
             Some((width, marks)) => {

@@ -638,9 +638,12 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
             values.fold(f64::NEG_INFINITY, |m, &v| m.max(v)),
         )
     };
-    let strain_key = (extremes(&microstrain), "geometric strain (10^-6)".to_owned());
+    let strain_key = (
+        extremes(&microstrain),
+        "geometric strain (10^-6)".to_owned(),
+    );
     let stress_key = (extremes(&case.stress), "stress (MPa)".to_owned());
-    let room = |keys: &[&(( f64, f64), String)]| -> Vec<((f64, f64), String)> {
+    let room = |keys: &[&((f64, f64), String)]| -> Vec<((f64, f64), String)> {
         if spatial {
             keys.iter().map(|&key| key.clone()).collect()
         } else {
