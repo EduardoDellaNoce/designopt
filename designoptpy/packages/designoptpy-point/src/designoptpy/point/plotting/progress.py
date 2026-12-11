@@ -400,8 +400,10 @@ def plot_objective_value_progress_nd(
     # With populations, only the best designs carry the iteration color; the population points
     # are gray (earlier) or white (final).
     color_key = (
-        "point" if population_result is None else "best-design"
-    ) + " color: iteration (light early, dark late)"
+        "point color: iteration (light early, dark late)"
+        if population_result is None
+        else "best-design color: light early, dark late"
+    )
     arrow_color = darker_color(item_color(0), 0.6)
     arrow_options = _artist_options(
         {"color": arrow_color, "linewidth": 0.0, "zorder": 4.0}, styles.direction_arrow
