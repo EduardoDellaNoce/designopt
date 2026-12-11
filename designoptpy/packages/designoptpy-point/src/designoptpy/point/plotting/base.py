@@ -3227,7 +3227,8 @@ class _LevelFormatter(Formatter):
     ``-1.94, -2.8, -10.9``. The extra digits are those of the level value, so every label stays
     true. A key with a label in power form keeps :func:`_tick_number` for each label. If two
     different levels would get the same label, all labels take more digits until they differ, so
-    levels on a large offset, such as ``1000001`` and ``1000002``, keep distinct labels.
+    levels on a large offset, such as ``1000001`` and ``1000002``, keep distinct labels. Levels
+    that 16 decimals do not tell apart take the power form with up to 17 significant digits.
     """
 
     _levels: tuple[float, ...] = ()
@@ -3242,24 +3243,26 @@ class _LevelFormatter(Formatter):
         values = list(self._levels)
         rounded = [abs(float(f"{v:.2e}")) for v in values]
         distinct = len(set(values))
-        if not values or any(m != 0.0 and (m < 1e-3 or m >= 1e5) for m in rounded):
-            digits = 3
-            while digits < 17 and len({f"{v:.{digits - 1}e}" for v in values}) < distinct:
-                digits += 1
-            if digits == 3:
-                return _tick_number(x, pos)
-            mantissa, exponent = f"{x:.{digits - 1}e}".split("e")
-            mantissa = mantissa.rstrip("0").rstrip(".")
-            return f"${mantissa} \\times 10^{{{int(exponent)}}}$"
-        decimals = max(
-            (max(0, 2 - int(np.floor(np.log10(m)))) for m in rounded if m != 0.0), default=0
-        )
-        while decimals < 16 and len({f"{v:.{decimals}f}" for v in values}) < distinct:
-            decimals += 1
-        text = f"{x:.{decimals}f}"
-        if float(text) == 0.0:
-            text = text.lstrip("-")
-        return f"${text}$" if text.startswith("-") else text
+        if values and not any(m != 0.0 and (m < 1e-3 or m >= 1e5) for m in rounded):
+            decimals = max(
+                (max(0, 2 - int(np.floor(np.log10(m)))) for m in rounded if m != 0.0), default=0
+            )
+            while decimals < 16 and len({f"{v:.{decimals}f}" for v in values}) < distinct:
+                decimals += 1
+            if len({f"{v:.{decimals}f}" for v in values}) == distinct:
+                text = f"{x:.{decimals}f}"
+                if float(text) == 0.0:
+                    text = text.lstrip("-")
+                return f"${text}$" if text.startswith("-") else text
+        # Power form; 17 significant digits tell every two different finite floats apart.
+        digits = 3
+        while digits < 17 and len({f"{v:.{digits - 1}e}" for v in values}) < distinct:
+            digits += 1
+        if digits == 3:
+            return _tick_number(x, pos)
+        mantissa, exponent = f"{x:.{digits - 1}e}".split("e")
+        mantissa = mantissa.rstrip("0").rstrip(".")
+        return f"${mantissa} \\times 10^{{{int(exponent)}}}$"
 
 
 def _whole_number_tick(value: float, _position: int | None) -> str:
@@ -3315,7 +3318,7 @@ def _plot_variable_histories(
     """
     dense = values.shape[0] > DENSE_POINTS
     identities = list(range(values.shape[1])) if variables is None else list(variables)
-    styles: list[dict[str, Any]] = []
+    marker_lines: list[Line2D | None] = []
     for column, index in enumerate(identities):
         color = item_color(index)
         marker, size = _MARKERS[index % len(_MARKERS)]
@@ -3340,11 +3343,17 @@ def _plot_variable_histories(
             "markeredgewidth": 0.8,
             "label": names[column],
         }
-        style = _artist_options(defaults, options)
-        styles.append(style)
-        _plot_history(axis, iterations, values[:, column], line_type=line_type, options=style)
+        artists = _plot_history(
+            axis,
+            iterations,
+            values[:, column],
+            line_type=line_type,
+            options=_artist_options(defaults, options),
+        )
+        # The first line of a history carries its markers (the marker line of a stem series).
+        marker_lines.append(next((a for a in artists if isinstance(a, Line2D)), None))
     if not dense:
-        _nest_coincident_markers(axis, iterations, values, styles)
+        _nest_coincident_markers(axis, iterations, values, marker_lines)
 
 
 NESTED_MARKER_LABEL = "same value as the marker inside"
@@ -3368,7 +3377,10 @@ def _same_value_tolerance(axis: Axes, values: np.ndarray) -> float:
     """
     positions = _value_positions(axis, values)
     finite = positions[np.isfinite(positions)]
-    return 1e-9 * float(np.ptp(finite)) if finite.size else 0.0
+    if not finite.size:
+        return 0.0
+    # Scale before the subtraction, so the span of -1e308 and 1e308 does not overflow.
+    return float(1e-9 * np.max(finite) - 1e-9 * np.min(finite))
 
 
 def _value_positions(axis: Axes, values: np.ndarray) -> np.ndarray:
@@ -3408,7 +3420,9 @@ def _same_values(axis: Axes, first: np.ndarray, second: np.ndarray, tolerance: f
         Boolean array of the shape of the histories.
     """
     equal = (first == second) | (np.isnan(first) & np.isnan(second))
-    distance = np.abs(_value_positions(axis, first) - _value_positions(axis, second))
+    with np.errstate(over="ignore"):
+        # An overflow gives an infinite distance, which is not the same value.
+        distance = np.abs(_value_positions(axis, first) - _value_positions(axis, second))
     return np.asarray(equal | (np.nan_to_num(distance, nan=np.inf) <= tolerance), dtype=bool)
 
 
@@ -3416,7 +3430,7 @@ def _nest_coincident_markers(
     axis: Axes,
     iterations: np.ndarray,
     values: np.ndarray,
-    styles: Sequence[Mapping[str, Any]],
+    marker_lines: Sequence[Line2D | None],
 ) -> None:
     """Draw a larger open marker of an earlier history where a later one has the same value.
 
@@ -3426,6 +3440,8 @@ def _nest_coincident_markers(
     rings. Histories that coincide everywhere are left to the dashed-line rule of the views. The
     first open marker carries the legend label :data:`NESTED_MARKER_LABEL`, so it does not read
     as the open ring of a feasible design. Values are the same as :func:`_same_values` decides.
+    A ring needs a drawn marker of both histories at that iteration: a hidden line, a marker
+    "None", or a ``markevery`` selection without that row gives no ring.
 
     Parameters
     ----------
@@ -3435,40 +3451,78 @@ def _nest_coincident_markers(
         Iteration numbers, shape (n_points,).
     values : np.ndarray
         Histories, shape (n_points, n_variables).
-    styles : Sequence[Mapping[str, Any]]
-        Resolved Matplotlib line options of each column, caller options included. The open marker
-        takes the marker shape, marker size, and marker edge color of its history.
+    marker_lines : Sequence[Line2D | None]
+        Drawn line of each column that carries its markers, or None. The open marker takes the
+        marker shape, marker size, resolved marker edge color, and opacity of the earlier line.
     """
     label = NESTED_MARKER_LABEL
     tolerance = _same_value_tolerance(axis, values)
+    shown = [_drawn_marker_rows(line, values.shape[0]) for line in marker_lines]
     for later in range(1, values.shape[1]):
         for earlier in range(later):
             first, second = values[:, earlier], values[:, later]
             same = _same_values(axis, first, second, tolerance)
             if np.all(same):
                 continue
-            rows = same & np.isfinite(first)
-            if not np.any(rows):
+            rows = same & np.isfinite(first) & shown[earlier] & shown[later]
+            line = marker_lines[earlier]
+            if line is None or not np.any(rows):
                 continue
-            style = styles[earlier]
-            marker = style.get("marker", "o")
-            if marker in (None, "None", "none", "", " "):
-                continue
-            size = float(style.get("markersize", style.get("ms", 6.0)))
+            size = float(line.get_markersize())
             # A marker collection, not a line, so line k of the axes stays history k.
             axis.scatter(
                 iterations[rows],
                 first[rows],
                 s=(size * (1.0 + 0.5 * (later - earlier))) ** 2,
-                marker=marker,
+                marker=line.get_marker(),
                 facecolors="none",
-                edgecolors=style.get("markeredgecolor", style.get("color")),
-                alpha=style.get("alpha"),
+                edgecolors=[to_rgba(cast(Any, line.get_markeredgecolor()))],
+                alpha=line.get_alpha(),
                 linewidths=0.9,
                 label=label,
                 zorder=2.5,
             )
             label = "_nolegend_"
+
+
+def _drawn_marker_rows(line: Line2D | None, count: int) -> np.ndarray:
+    """Return which of ``count`` history rows show a marker of ``line``.
+
+    A hidden line, a line without markers, or an empty ``markevery`` selection shows none. An
+    integer, ``(start, step)``, slice, index list, or Boolean mask selects those rows. A float
+    ``markevery`` selects by distance on the screen; its rows are not known before drawing,
+    so such a line counts as showing no marker, and no ring claims a marker inside.
+    """
+    rows = np.zeros(count, dtype=bool)
+    if (
+        line is None
+        or not line.get_visible()
+        or line.get_marker() in ("None", "none", "", " ", None)
+    ):
+        return rows
+    every = line.get_markevery()
+    if every is None:
+        rows[:] = True
+    elif isinstance(every, (int, np.integer)) and not isinstance(every, bool):
+        rows[:: max(int(every), 1)] = True
+    elif (
+        isinstance(every, tuple)
+        and len(every) == 2
+        and all(isinstance(v, (int, np.integer)) for v in every)
+    ):
+        start, step = every
+        rows[int(start) :: max(int(step), 1)] = True
+    elif isinstance(every, slice):
+        rows[every] = True
+    elif not isinstance(every, float) and not (
+        isinstance(every, tuple) and any(isinstance(v, float) for v in every)
+    ):
+        selection = np.asarray(every)
+        if selection.dtype == bool and selection.shape == (count,):
+            rows = selection.copy()
+        elif selection.size and np.issubdtype(selection.dtype, np.integer):
+            rows[selection[(selection >= -count) & (selection < count)]] = True
+    return rows
 
 
 def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathCollection | None:
