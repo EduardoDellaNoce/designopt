@@ -292,7 +292,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Subscripts in labels use the TeX script size (70 %), drop and kern, so they no longer touch the
   letter. Superscripts also use 70 %.
 - Color-key end labels use the tick-label ink, and the labeled level edges of a color key share
-  one decimal count.
+  one decimal count. When two different levels would get the same label, the labels take more
+  digits until they differ, so levels on a large offset no longer all read "1×10⁶".
 - Every panel of the surrogate views, the Bayesian progress view, and the 3D scene has a full
   accessible name, such as "fold 2: predicted f against observed f".
 - `surrogate_validation_svg` draws the identity and residual panels of a regression under one
