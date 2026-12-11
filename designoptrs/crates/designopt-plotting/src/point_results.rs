@@ -1637,6 +1637,9 @@ struct HistoryPanel<'a> {
     tick_count: Option<usize>,
     /// Smallest number of automatic ticks on a linear value axis (see `Decor::min_y_ticks`).
     min_y_ticks: usize,
+    /// Color keys whose band the panel reserves right of its data area (see
+    /// `Decor::colorbar_room`), so the panels of a grid column keep one data width beside a key.
+    key_room: Vec<Colorbar>,
 }
 
 impl<'a> HistoryPanel<'a> {
@@ -1668,6 +1671,7 @@ impl<'a> HistoryPanel<'a> {
             top_band: None,
             tick_count: None,
             min_y_ticks: 2,
+            key_room: Vec::new(),
         }
     }
 
@@ -1843,6 +1847,7 @@ fn draw_history_panel_with_top(
         },
         x_tick_labels: panel.x_tick_labels,
         left_margin: panel.left_margin,
+        colorbar_room: panel.key_room.clone(),
         reserve_title: panel.reserve_title,
         top_band: panel.top_band,
         tick_count: panel.tick_count,
@@ -4396,7 +4401,7 @@ pub fn scalarized_objectives_svg(
     };
     // The panels are built first, so each grid column gets one left margin: the widest
     // vertical tick-label band of its panels. The axis lines of one column then align.
-    let raw: Vec<HistoryPanel<'_>> = (0..k)
+    let mut raw: Vec<HistoryPanel<'_>> = (0..k)
         .map(|i| HistoryPanel {
             y_limits: style.fit_objective_axis_limits.then(|| fitted[i]),
             tick_count: Some(SCALARIZED_TICKS),
@@ -4491,7 +4496,7 @@ pub fn scalarized_objectives_svg(
             left_margin: None,
         });
     }
-    let differences: Vec<HistoryPanel<'_>> = names
+    let mut differences: Vec<HistoryPanel<'_>> = names
         .iter()
         .enumerate()
         .map(|(i, name)| {
@@ -4547,6 +4552,37 @@ pub fn scalarized_objectives_svg(
             scales,
         )
     };
+    // The panels of the grid column of the scalar history reserve the band of its key, so the
+    // iteration axes of that column keep one data width and line up.
+    if scalar_history && let Some(key) = key {
+        let column = pairs.len() % grid_columns;
+        let room = Colorbar {
+            axis: key.axis,
+            label: figure.text().markup(&key.label(&key_label)),
+            map: ColorMap::Order,
+            integer: false,
+            data: None,
+            bands: None,
+        };
+        for (i, panel) in raw.iter_mut().chain(differences.iter_mut()).enumerate() {
+            if i % k % grid_columns == column {
+                panel.key_room = vec![room.clone()];
+            }
+        }
+        for (index, panel) in projections.iter_mut().enumerate() {
+            if index % grid_columns == column && !panel.scalar_history {
+                panel.reserve_key = true;
+            }
+        }
+        for (index, panel) in [&mut normalized, &mut normalized_differences]
+            .into_iter()
+            .enumerate()
+        {
+            if index == column {
+                panel.key_room = vec![room.clone()];
+            }
+        }
+    }
     // One left margin per grid column. A projection with one screen scale sets its own widths.
     let text = figure.text();
     let history_margin = |panel: &HistoryPanel<'_>| {
