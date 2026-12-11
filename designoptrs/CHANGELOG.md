@@ -111,8 +111,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The surrogate regression example uses the full-column text sizes.
 - The steepest-descent example minimizes the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2`, so
   its objective history shows linear convergence over several iterations.
-- New `TrussStructureOptions::show_node_movement`: a thin line in the optimized color joins each
-  moved node of the initial truss to its optimized position. The movable-node example draws it in
+- New `TrussStructureOptions::show_node_movement`: a line joins each moved node of the initial
+  truss to its optimized position. The movable-node example draws it in
   the comparison figures, keyed "node movement".
 - `truss_svg` fills its legend by rows of two, so each pair (undeformed and deformed, support and
   load, tension and compression) shares a row, as in the planar truss figures.
@@ -221,7 +221,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   edge at full opacity, so faded donor stars stay visible.
 - Full-width stage figures of two or more panel columns take the DesignOptPy width: 760 pixels
   (7.6 in) for the two by two genetic-algorithm and differential-evolution views. Their panels
-  grow until the columns fill that width, and the height follows the content.
+  grow until the columns fill that width.
 - The scalarized-objectives view reserves the color-key band in every panel of the key column,
   so the panels of one column share one plotting width and the iteration ticks line up.
 - The objective progress key of a 3D population view takes two aligned columns.
@@ -515,8 +515,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   in that height by the frame, together with its legend.
 - `population_stage_svg` takes `figure.width` as the width of the whole view: the grid columns share
   it. A view narrower than 300 pixels per column stacks its stages, so a single-column figure fits
-  its 340 pixels unless the options set the grid. `figure.height` only starts the layout; the view
-  height follows its content. Pass twice the former panel width to keep a two-column view.
+  its 340 pixels unless the options set the grid. `figure.height` only starts the layout; the
+  content sets the view height, within the portrait limit of the full-width stage views. Pass twice the former panel width to keep a two-column view.
 - `gradient_progress_svg` and `objective_progress_svg` take `figure.width` as the width of the whole
   view, not of one panel, so the default figure is 640 pixels wide, not 1280. Their panels stack in
   fewer columns when a column would be narrower than 300 pixels: a single-column pair stacks into a
