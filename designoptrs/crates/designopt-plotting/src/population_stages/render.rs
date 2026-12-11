@@ -5,8 +5,8 @@
 
 use super::{
     Fill, LayerStyle, LegendSymbol, ObjectiveGrid, PopulationStage, PopulationStageHistory,
-    PopulationStageOptions, RingRole, StageLegendEntry, StagePanel, StageView, build,
-    check_history, join_names, record_notes, record_title, resolve_pairs,
+    PopulationStageOptions, RingRole, StageLegendEntry, StageView, build, check_history,
+    join_names, record_notes, record_title, resolve_pairs,
 };
 use crate::field::FieldLimits;
 use crate::fonts::text_width;
@@ -82,7 +82,7 @@ const CONTOUR_NOTE: &str = "shaded bands: objective contours, lighter = lower ob
 
 /// Contour note when no level line crosses a panel, so every panel shows one uniform band.
 const ONE_BAND_NOTE: &str =
-    "shaded bands: objective contours; the zoomed views lie inside one band";
+    "no contour line in the zoomed views: each lies inside one objective band";
 /// Note of an animation frame with faded legend entries.
 const FADED_NOTE: &str = "faded legend entries: not drawn in this frame";
 /// Height in pixels by which a legend band overlaps the empty top margin of the panels below it,
@@ -92,10 +92,10 @@ const LEGEND_OVERLAP: f64 = 14.0;
 const RING_DASHED: &str = "4.3 2.6";
 /// Dash array of dotted rings (donor, child), in pixels.
 const RING_DOTTED: &str = "1.7 2.3";
-/// Stroke width in pixels of the leaders from names and counts to their marks, in the grey of the
-/// connectors: thinner than the 0.8-pixel connector lines, so a leader does not read as a data
-/// line.
-const LEADER_WIDTH: f64 = 0.55;
+/// Stroke width in pixels of the leaders from names and counts to their marks, in the dark grey of
+/// the notes: a light grey leader vanishes on the contour fill. Thinner than the 0.8-pixel grey
+/// connector lines, so a leader does not read as a data line.
+const LEADER_WIDTH: f64 = 0.7;
 /// Smallest grid cell height in pixels.
 const MIN_CELL_HEIGHT: f64 = 200.0;
 /// Smallest grid cell height in pixels at `FigureColumn::Single`, whose panels take compact
@@ -150,11 +150,10 @@ const MIN_COMPACT_COLUMN_WIDTH: u32 = 150;
 /// Drawing: the title lines on top; the legends (one column above each stage panel of the first
 /// pair, centered over its data area, or one legend above all particle-swarm panels, in up to
 /// two columns filled top to bottom, from the left edge of the first axes); the panel grid; then
-/// the footnotes (`shaded bands: objective contours, lighter = lower objective` with a contour,
-/// or `shaded bands: objective contours; the zoomed views lie inside one band` when no level
-/// line crosses a panel, the lines of
-/// [`PopulationStageData::notes`](super::PopulationStageData::notes), and the stack-count
-/// definition) and the count note. Each panel draws, from back to front: the objective background
+/// the footnotes (the lines of [`PopulationStageData::notes`](super::PopulationStageData::notes),
+/// then `shaded bands: objective contours, lighter = lower objective` with a contour, or `no
+/// contour line in the zoomed views: each lies inside one objective band` when no level line
+/// crosses a panel, and the stack-count definition) and the count note. Each panel draws, from back to front: the objective background
 /// of `contour` (grey bands at half opacity under thin level lines, as
 /// [`ObjectiveBackground`](crate::ObjectiveBackground) describes; six levels at the quantiles of
 /// the grid values, three significant digits; without two distinct inner levels, six evenly
@@ -169,7 +168,8 @@ const MIN_COMPACT_COLUMN_WIDTH: u32 = 150;
 /// glyph, and rings that overlap share one name. A stack note at a named ring is the last line of
 /// that name. A donor ring on its base member x_r1 hides the
 /// step, so its name gives the step in the two panel coordinates (`r1, donor: step (+0.05,
-/// −0.04)`). Trial vectors and candidates are upward triangles, and stars are as large
+/// −0.04)`). A static view omits the legend entry of a step or of dashed links shorter than a
+/// ring diameter, because the rings hide them. Trial vectors and candidates are upward triangles, and stars are as large
 /// as the Matplotlib stars of DesignOptPy. Green filled markers are kept designs and red open markers discarded
 /// designs. Unlike the red crosses of the other figures, the stage views keep the role shape
 /// (circle for a member, triangle for a candidate) as the second cue, because the shape tells
@@ -284,6 +284,14 @@ pub fn population_stage_svg(
         let mut d = d0;
         for _ in 0..4 {
             d = (d + (view_width - width_at(d)) / scaled as f64).max(lowest);
+        }
+        // A view of two or more grid columns at full width is at most as high as the portrait
+        // shape of height / width √2 (7.6 x 10.75 inches for the two by two stage panels), as in
+        // DesignOptPy: the data areas shrink, and the width they free goes to two equal outer
+        // margins.
+        if figure.column == FigureColumn::Full && grid[1] > 1 {
+            let highest = view_width * std::f64::consts::SQRT_2;
+            d = d.min(d0 + (highest - height) / rows).max(lowest);
         }
         d = d.floor();
         while width_at(d) > view_width && d > lowest {
@@ -503,6 +511,47 @@ fn stage_svg_at(
         skipped += body.skipped;
         drawn.push(body);
     }
+    // The legend texts of each panel, `None` for an entry that the view omits. A ring name that
+    // found no free position in its panel joins the entry of its ring role. A static view omits
+    // the entry of a step or of dashed links that the rings hide.
+    let texts: Vec<Vec<Option<String>>> = data
+        .panels
+        .iter()
+        .zip(&drawn)
+        .enumerate()
+        .map(|(index, (panel, body))| {
+            panel
+                .legend
+                .iter()
+                .enumerate()
+                .map(|(i, entry)| {
+                    let hidden = match view.legend_symbols[index][i] {
+                        LegendSymbol::Step => body.hidden_step,
+                        LegendSymbol::Links { dashed: true } => body.hidden_links,
+                        _ => false,
+                    };
+                    if hidden {
+                        return None;
+                    }
+                    let names: Vec<&str> = body
+                        .moved_names
+                        .iter()
+                        .filter(|(role, _)| {
+                            matches!(view.legend_symbols[index][i], LegendSymbol::Ring(r) if r == *role)
+                        })
+                        .map(|(_, name)| name.as_str())
+                        .collect();
+                    Some(
+                        if names.is_empty() {
+                            entry.text.clone()
+                        } else {
+                            named_entry(&entry.text, &join_names(&names))
+                        },
+                    )
+                })
+                .collect()
+        })
+        .collect();
     // A survivor count is measured with as many digits as the population size, so every frame
     // of an animation gets the same column widths.
     let digits = data.population_size.max(1).to_string().len();
@@ -517,18 +566,18 @@ fn stage_svg_at(
         )
     };
     // Widest legend text of a panel, measured with the survivor counts at their widest.
-    let entries_width = |panel: &StagePanel| {
-        panel
-            .legend
+    let entries_width = |index: usize| {
+        texts[index]
             .iter()
-            .flat_map(|e| entry_lines(&counted_width_text(&e.text, digits)))
+            .flatten()
+            .flat_map(|text| entry_lines(&counted_width_text(text, digits)))
             .map(|line| text_offset(sizes.entry) + text_width(&sizes.markup(&line), sizes.entry))
             .fold(0.0, f64::max)
     };
     // Width of the heading and stage legend of a panel.
-    let legend_width = |panel: &StagePanel| {
-        let heading = panel.heading.as_deref().unwrap_or_default();
-        entries_width(panel).max(text_width(&sizes.markup(heading), sizes.heading))
+    let legend_width = |index: usize| {
+        let heading = data.panels[index].heading.as_deref().unwrap_or_default();
+        entries_width(index).max(text_width(&sizes.markup(heading), sizes.heading))
     };
     // Height of a legend entry of `lines` lines: one legend row and a note line per extra line.
     let entry_height =
@@ -539,13 +588,13 @@ fn stage_svg_at(
     let mut legend_part = vec![0.0f64; columns];
     let mut scalable = vec![true; columns];
     let mut data_height = 0.0f64;
-    for (panel, body) in data.panels.iter().zip(&drawn) {
+    for (index, (panel, body)) in data.panels.iter().zip(&drawn).enumerate() {
         let c = panel.cell % columns;
         panel_part[c] = panel_part[c].max(body.width);
         scalable[c] &= body.fitted;
         data_height = data_height.max(body.data_height);
         if panel.heading.is_some() {
-            legend_part[c] = legend_part[c].max(legend_width(panel) + 24.0);
+            legend_part[c] = legend_part[c].max(legend_width(index) + 24.0);
         }
     }
     // The particle-swarm legend needs room for two columns when the cells give it, else for one.
@@ -681,21 +730,20 @@ fn stage_svg_at(
     }
     // Stage legends: one column above each stage panel of the first pair. The legends of one
     // panel row have one height, the height of the tallest.
-    let legend_height = |panel: &StagePanel| {
+    let legend_height = |index: usize| {
         sizes.legend_row
-            + panel
-                .legend
+            + texts[index]
                 .iter()
-                .map(|e| entry_height(entry_lines(&e.text).len()))
+                .flatten()
+                .map(|text| entry_height(entry_lines(text).len()))
                 .sum::<f64>()
     };
     let band = |r: usize| {
         if swarm {
             return 0.0;
         }
-        data.panels
-            .iter()
-            .filter(|p| p.heading.is_some() && p.cell / columns == r)
+        (0..data.panels.len())
+            .filter(|&k| data.panels[k].heading.is_some() && data.panels[k].cell / columns == r)
             .map(legend_height)
             .fold(None, |top: Option<f64>, h| {
                 Some(top.map_or(h, |t| t.max(h)))
@@ -729,7 +777,7 @@ fn stage_svg_at(
         );
         // The heading and the legend block are centered over the data area, as in DesignOptPy,
         // and move inward until they fit their column with 12 pixels to spare.
-        let entries = entries_width(panel);
+        let entries = entries_width(index);
         let (column_left, column_right) = (x, x + column_width[panel.cell % columns]);
         let fit = |center: f64, width: f64| {
             (center - width / 2.0)
@@ -752,8 +800,9 @@ fn stage_svg_at(
             )
             .unwrap();
             let mut entry_top = top + sizes.legend_row;
-            for (i, entry) in panel.legend.iter().enumerate() {
-                let lines = entry_lines(&entry.text);
+            for (i, (entry, text)) in panel.legend.iter().zip(&texts[index]).enumerate() {
+                let Some(text) = text else { continue };
+                let lines = entry_lines(text);
                 draw_entry(
                     &mut legends,
                     &view,
@@ -773,23 +822,10 @@ fn stage_svg_at(
             .panels
             .iter()
             .any(|p| p.legend.iter().any(|e| !e.present));
-    // Footnotes: the contour note, the notes of the record, the stack-count definition, and in
+    // Footnotes: the notes of the record, the contour note, the stack-count definition, and in
     // frames a reserved line for the faded-entry note, drawn only when this frame fades an entry.
     // Frames also reserve the lines of the longest notes of all records.
     let mut lines: Vec<(String, bool)> = Vec::new();
-    if let Some(backgrounds) = &backgrounds {
-        // Without a level line in any panel, the light-to-dark rule describes nothing visible.
-        let crossed = data.panels.iter().any(|panel| {
-            backgrounds[usize::from(panel.pair[0] != 0)]
-                .level_inside(panel.x_limits, panel.y_limits)
-        });
-        let note = if crossed { CONTOUR_NOTE } else { ONE_BAND_NOTE };
-        lines.extend(
-            wrap(note, text_room, sizes.note, sizes.interpreter)
-                .into_iter()
-                .map(|l| (l, true)),
-        );
-    }
     let record_lines = |notes: &[String]| -> Vec<String> {
         notes
             .iter()
@@ -811,6 +847,20 @@ fn stage_svg_at(
     };
     lines.extend(shown_notes.into_iter().map(|l| (l, true)));
     lines.extend((0..blank).map(|_| (String::new(), false)));
+    // The contour line explains the background, so it follows the notes about the marks.
+    if let Some(backgrounds) = &backgrounds {
+        // Without a level line in any panel, the light-to-dark rule describes nothing visible.
+        let crossed = data.panels.iter().any(|panel| {
+            backgrounds[usize::from(panel.pair[0] != 0)]
+                .level_inside(panel.x_limits, panel.y_limits)
+        });
+        let note = if crossed { CONTOUR_NOTE } else { ONE_BAND_NOTE };
+        lines.extend(
+            wrap(note, text_room, sizes.note, sizes.interpreter)
+                .into_iter()
+                .map(|l| (l, true)),
+        );
+    }
     if let Some(footnote) = &data.footnote {
         lines.extend(
             wrap(footnote, text_room, sizes.note, sizes.interpreter)
@@ -904,6 +954,14 @@ struct DrawnPanel {
     plotted: usize,
     /// Markers with a nonfinite coordinate.
     skipped: usize,
+    /// Ring names without a free position in a static view, with the ring role: the legend entry
+    /// of the role carries them instead of the panel.
+    moved_names: Vec<(RingRole, String)>,
+    /// True in a static view when the step arrow is shorter than a ring diameter, so the rings
+    /// hide it.
+    hidden_step: bool,
+    /// True in a static view when every dashed link is shorter than a ring diameter.
+    hidden_links: bool,
 }
 
 /// Break a line into lines of at most `width` pixels in a serif font of `size`. A line breaks
@@ -1446,11 +1504,13 @@ struct Label {
     widths: Vec<f64>,
 }
 
-/// The chosen position of a label: its text form and text box.
+/// The chosen position of a label: its text form and text box, and whether it is free (no
+/// conflict, see [`place_labels`]).
 #[derive(Clone, Copy)]
 struct Spot {
     form: usize,
     rect: Rect,
+    free: bool,
 }
 
 /// Split `text` at the space nearest its middle into two lines; a text without a space stays one line.
@@ -1719,6 +1779,7 @@ fn place_labels(
             Spot {
                 form: 0,
                 rect: [0.0; 4],
+                free: true,
             };
             labels.len()
         ];
@@ -1745,7 +1806,15 @@ fn place_labels(
                             area,
                             (&placed, &leaders),
                         );
-                        (conflicts, conflicts * 1.0e6 + score, Spot { form, rect })
+                        (
+                            conflicts,
+                            conflicts * 1.0e6 + score,
+                            Spot {
+                                form,
+                                rect,
+                                free: conflicts == 0.0,
+                            },
+                        )
                     })
                     .min_by(|a, b| a.1.total_cmp(&b.1))
             };
@@ -1982,6 +2051,19 @@ fn draw_panel(
     ];
     let ring_radius = view.base_radius * RING_AREA.sqrt();
     let finite = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite();
+    // A step or a dashed link shorter than a ring diameter lies under the rings at its ends.
+    let short = |a: &[f64; 2], b: &[f64; 2]| {
+        let (p, q) = (canvas.point(a[0], a[1]), canvas.point(b[0], b[1]));
+        (p.0 - q.0).hypot(p.1 - q.1) < 2.0 * ring_radius
+    };
+    let hidden_step = !view.animated && highlight.step.is_some_and(|[a, b]| short(&a, &b));
+    let hidden_links = !view.animated
+        && highlight.dashed_links
+        && !highlight.links.is_empty()
+        && highlight
+            .links
+            .iter()
+            .all(|line| line.windows(2).all(|w| short(&w[0], &w[1])));
     let mut drawn_rings: Vec<(RingRole, (f64, f64), f64)> = Vec::new();
     for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
         let at = canvas.point(ring.point[0], ring.point[1]);
@@ -2163,12 +2245,12 @@ fn draw_panel(
         let (a, b) = (at(p), at(q));
         (a.0 - b.0).hypot(a.1 - b.1) < 2.0 * ring_radius
     };
-    let mut named: Vec<([f64; 2], Vec<String>)> = Vec::new();
+    let mut named: Vec<([f64; 2], Vec<String>, RingRole)> = Vec::new();
     for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
         let Some(name) = &ring.name else { continue };
-        match named.iter_mut().find(|(p, _)| overlap(p, &ring.point)) {
-            Some((_, names)) => names.push(name.clone()),
-            None => named.push((ring.point, vec![name.clone()])),
+        match named.iter_mut().find(|(p, _, _)| overlap(p, &ring.point)) {
+            Some((_, names, _)) => names.push(name.clone()),
+            None => named.push((ring.point, vec![name.clone()], ring.role)),
         }
     }
     // The donor panel of differential evolution rings x_r1, x_r2, x_r3 (members, in this order)
@@ -2183,7 +2265,8 @@ fn draw_panel(
     // A stack count at a named ring is the last line of that name, so the two labels of one
     // point do not compete for space. A count breaks after its comma when it is wide.
     let stack_note = panel.stack_note.as_ref().filter(|note| finite(&note.at));
-    let joined = stack_note.and_then(|note| named.iter().position(|(p, _)| overlap(p, &note.at)));
+    let joined =
+        stack_note.and_then(|note| named.iter().position(|(p, _, _)| overlap(p, &note.at)));
     let count_forms: Vec<Vec<String>> = stack_note.map_or_else(Vec::new, |note| {
         let text = note.text.as_str();
         let mut forms = vec![vec![text.to_string()]];
@@ -2199,22 +2282,27 @@ fn draw_panel(
             .fold(0.0, f64::max)
     };
     let mut labels: Vec<Label> = Vec::new();
-    for (index, (point_data, names)) in named.iter().enumerate() {
+    // The ring name of each label, or `None` for a stack count.
+    let mut label_names: Vec<Option<(RingRole, String)>> = Vec::new();
+    for (index, (point_data, names, role)) in named.iter().enumerate() {
         let parts: Vec<&str> = names.iter().map(String::as_str).collect();
         let mut name = join_names(&parts);
+        let mut forms = text_forms(&name);
         if let (Some(base), Some(donor)) = (ring_of(RingRole::Member), ring_of(RingRole::Donor))
             && overlap(&base, &donor)
             && overlap(point_data, &donor)
         {
             // A donor ring on its base member x_r1 hides the step arrow, so the name gives the
-            // step from x_r1 to the donor vector in the two panel coordinates.
-            name = format!(
-                "r1, donor: step ({}, {})",
+            // step from x_r1 to the donor vector in the two panel coordinates. Its two-line form
+            // keeps the step whole.
+            let step = format!(
+                "step ({}, {})",
                 signed(donor[0] - base[0]),
                 signed(donor[1] - base[1])
             );
+            name = format!("r1, donor: {step}");
+            forms = vec![vec![name.clone()], vec!["r1, donor:".to_string(), step]];
         }
-        let mut forms = text_forms(&name);
         if joined == Some(index) {
             forms = forms
                 .iter()
@@ -2231,16 +2319,55 @@ fn draw_panel(
             forms,
             widths,
         });
+        // A name that carries a stack count stays in the panel, so the count stays too.
+        label_names.push((joined != Some(index)).then(|| (*role, name)));
     }
-    let stack_label = stack_note.filter(|_| joined.is_none()).map(|note| {
+    let mut stack_label = stack_note.filter(|_| joined.is_none()).map(|note| {
         labels.push(Label {
             point: at(&note.at),
             widths: count_forms.iter().map(|form| width_of(form)).collect(),
             forms: count_forms.clone(),
         });
+        label_names.push(None);
         labels.len() - 1
     });
-    let (spots, _) = place_labels(&labels, font, area, &obstacles);
+    let (mut spots, _) = place_labels(&labels, font, area, &obstacles);
+    // In a static view, a ring name without a free position would cover a mark or a link. The
+    // stage legend entry of its ring role carries it instead, and the other labels are placed
+    // again without it. The shared legend of particle swarm takes no names.
+    let mut moved_names = Vec::new();
+    if !view.animated && view.data.stage != PopulationStage::ParticleSwarm {
+        let has_entry = |role: RingRole| {
+            view.legend_symbols[index]
+                .iter()
+                .any(|symbol| matches!(symbol, LegendSymbol::Ring(r) if *r == role))
+        };
+        let moved: Vec<usize> = (0..labels.len())
+            .filter(|&k| {
+                !spots[k].free
+                    && label_names[k]
+                        .as_ref()
+                        .is_some_and(|(role, _)| has_entry(*role))
+            })
+            .collect();
+        if !moved.is_empty() {
+            let mut kept_labels = Vec::new();
+            let mut kept_stack = None;
+            for (k, label) in labels.into_iter().enumerate() {
+                if moved.contains(&k) {
+                    moved_names.extend(label_names[k].clone());
+                } else {
+                    if stack_label == Some(k) {
+                        kept_stack = Some(kept_labels.len());
+                    }
+                    kept_labels.push(label);
+                }
+            }
+            labels = kept_labels;
+            stack_label = kept_stack;
+            spots = place_labels(&labels, font, area, &obstacles).0;
+        }
+    }
     let mut stack_svg = String::new();
     svg.push_str("<g class=\"ring-name\">");
     for (index, (label, spot)) in labels.iter().zip(&spots).enumerate() {
@@ -2289,7 +2416,7 @@ fn draw_panel(
                 point.0,
                 point.1,
                 n = hex(NEUTRAL_COLOR),
-                l = hex(PHASE_COLOR),
+                l = hex(NEUTRAL_COLOR),
             )
             .unwrap();
             continue;
@@ -2307,7 +2434,7 @@ fn draw_panel(
                 point.1 + (end.1 - point.1) * radius / length,
                 end.0,
                 end.1,
-                hex(PHASE_COLOR),
+                hex(NEUTRAL_COLOR),
             )
             .unwrap();
         }
@@ -2352,6 +2479,9 @@ fn draw_panel(
         fitted: panel.equal_aspect || square,
         plotted,
         skipped,
+        moved_names,
+        hidden_step,
+        hidden_links,
     })
 }
 
@@ -2417,3 +2547,13 @@ pub(crate) fn edge_glyphs_svg(
 #[cfg(test)]
 #[path = "../../tests/private/stage_label_placement.rs"]
 mod stage_label_placement;
+
+/// Return the legend entry `entry` with the ring name `name` that the panel could not place: the
+/// numbers join an entry that ends with the first word of the name ("competing members" and
+/// "members 1, 2" give "competing members 1, 2"); otherwise the name follows in parentheses.
+fn named_entry(entry: &str, name: &str) -> String {
+    match name.split_once(' ') {
+        Some((word, numbers)) if entry.ends_with(word) => format!("{entry} {numbers}"),
+        _ => format!("{entry} ({name})"),
+    }
+}

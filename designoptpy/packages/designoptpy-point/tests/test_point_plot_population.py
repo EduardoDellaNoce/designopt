@@ -1024,7 +1024,7 @@ def test_stage_label_moves_off_markers_links_and_other_labels() -> None:
         failed = _place_labels(notes, obstacles, (6.0, 10.0, 15.0, 22.0))
         renderer = figure.canvas.get_renderer()
         boxes = [note.get_window_extent(renderer) for note in notes]
-        assert failed == 0
+        assert failed == []
         assert not boxes[0].overlaps(boxes[1])
         for box in boxes:
             for points in (centers, lines):

@@ -111,6 +111,7 @@ from .stages import (
     _STAGE_NAMES,
     _UNTITLED_HEIGHTS,
     HIGHLIGHT_GID,
+    ONE_BAND_NOTE,
     STACK_FOOTNOTE_GID,
     STACK_TOLERANCE,
     FrameUpdate,
@@ -120,6 +121,7 @@ from .stages import (
     _fit_stack_footnote,
     _marker_area,
     _member,
+    _move_crowded_names,
     _resolve_population_stage,
     _set_stage_title,
     _stage_panels,
@@ -672,6 +674,9 @@ def plot_population_progress(
             drawn = np.array([axis.get_position().bounds for axis in figure.axes])
             if drawn.shape == measured.shape and np.allclose(drawn, measured, atol=1e-4):
                 break
+        # A name without a free position would cover a mark or a link; its legend entry
+        # carries it instead.
+        _move_crowded_names(figure, column)
     return _finalize_plot(PlotResult(figure, axes), plot_options, default_filename)
 
 
@@ -1016,28 +1021,49 @@ def _zoom_to_designs(
                 unequal = unequal or lost
     else:
         outside, unequal = _apply_zoom(figure, axes, zoomed, equal_scale)
-    # Stages with the same further-zoomed variables and the same rule share one note.
-    by_names: dict[tuple[str, bool], list[str]] = {}
-    for number, (windows, partial) in enumerate(
-        zip(extra, without_candidates, strict=True), start=1
-    ):
-        if windows:
-            by_names.setdefault((_joined_names(windows), partial), []).append(str(number))
-    zoom_notes = [
-        f"axes zoomed to the designs in {_joined_names(zoomed)} (not the bounds)" if zoomed else "",
-        *(
-            f"{'stage' if len(numbers) == 1 else 'stages'} {', '.join(numbers)}: axes zoomed to "
-            f"the designs of {'this stage' if len(numbers) == 1 else 'these stages'} in {names}"
-            + (", without the candidates of other couples" if partial else "")
-            for (names, partial), numbers in by_names.items()
-        ),
-    ]
-    # One sentence per line; the count of designs outside the views stands on its own line.
+    # One statement per group of stages that zoom in the same variables: a panel of a stage
+    # with its own window shows the designs of that stage, and the others the designs of the
+    # figure.
+    if not stage_groups or not any(extra):
+        zoom_notes = [f"axes zoomed to the designs in {_joined_names(zoomed)} (not the bounds)"]
+    else:
+        groups: dict[str, list[int]] = {}
+        for number, windows in enumerate(extra, start=1):
+            merged = {**zoomed, **windows}
+            if merged:
+                groups.setdefault(_joined_names(merged), []).append(number)
+        zoom_notes = []
+        for names, numbers in groups.items():
+            own = all(extra[number - 1] for number in numbers)
+            lead = (
+                "each panel"
+                if len(groups) == 1
+                else f"{'stage' if len(numbers) == 1 else 'stages'} "
+                f"{', '.join(map(str, numbers))}: each panel"
+            )
+            zoom_notes.append(
+                f"{lead} zoomed in {names} to the designs of "
+                f"{'its stage' if own else 'the figure'} (not the bounds)"
+            )
+        without = [
+            str(number)
+            for number, (windows, partial) in enumerate(
+                zip(extra, without_candidates, strict=True), start=1
+            )
+            if windows and partial
+        ]
+        if without:
+            zoom_notes[-1] += (
+                f"; {'stage' if len(without) == 1 else 'stages'} {', '.join(without)} "
+                "without the candidates of other couples"
+            )
+    # One sentence per line. The count of markers outside the views comes first: it is the
+    # truthful signal of the note.
     notes = [
-        *zoom_notes,
         f"{outside} markers outside the views: triangles at the edges, in the marker color"
         if outside
         else "",
+        *zoom_notes,
         "some panels not to scale" if unequal else "",
     ]
     _add_footnote(figure, "\n".join(note for note in notes if note))
@@ -1090,10 +1116,10 @@ def _note_single_band(figure: Figure, axes: Sequence[Axes]) -> None:
             # A level boundary crosses the window, so two or more bands show.
             return
     notes, stack = _FOOTNOTE_LINES.get(figure, ("", ""))
-    lines = notes.split("\n")
-    if lines[0].startswith("shaded bands"):
-        lines[0] = "shaded bands: objective contours; the zoomed views lie inside one band"
-        _FOOTNOTE_LINES[figure] = ("\n".join(lines), stack)
+    lines = [
+        ONE_BAND_NOTE if line.startswith("shaded bands") else line for line in notes.split("\n")
+    ]
+    _FOOTNOTE_LINES[figure] = ("\n".join(lines), stack)
 
 
 def _progress_figure(

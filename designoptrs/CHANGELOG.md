@@ -4,6 +4,28 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- A full-width population stage view of two or more grid columns is at most as high as the
+  portrait shape of height / width √2, as in DesignOptPy: 7.6 x 10.75 inches for the two by two
+  stage panels, so the genetic-algorithm and differential-evolution views fit a letter page.
+- A static population stage view moves a ring name that has no free position into the legend
+  entry of its ring role, such as "competing members 1, 2", so no name covers a mark or a link.
+  It also omits the legend entry of a step or of dashed links shorter than a ring diameter,
+  because the rings hide them. The donor label "r1, donor: step (…)" breaks after "donor:", so
+  the step stays on one line.
+- The zoom note of a population stage view is one statement, such as "each panel zoomed in x1, x2
+  to the designs of its stage (not the bounds)". The count of the markers outside the views comes
+  first, the note "no contour line in the zoomed views: each lies inside one objective band"
+  comes last, and the name leaders are dark gray.
+- The objective progress view of three or more variables (the triangle) has one key below the
+  title, over all cells, in up to three aligned columns, as in DesignOptPy. The objective history
+  no longer shares its cell with the key.
+- The scalarized-objectives view gives every panel one data width; the grid column of the shared
+  key is wider by the key. The final-design stack note takes one line when it fits. The
+  normalized panel note reads "each objective scaled to [0, 1] over its recorded range".
+- The line-search progress view marks the selected trial with a small dot in the center of its
+  ring, and the legend key copies the plotted ring and dot.
+- The design panel of the constrained progress view sits at the top of its cell, and the two
+  history panels of two variables share one left edge.
 - Projection figures (X-Ray exports and solution-box projections) draw the solution-box key as a
   line in the box stroke, wrap legend texts at 28 characters, and deal each class over
   interleaved drawing layers (at most 16, about 100 marks or more each), as DesignOptPy does, so
