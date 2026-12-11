@@ -1110,8 +1110,8 @@ def plot_truss_supports_and_loads(
     ------
     ValueError
         If the coordinates, supports, loads, support sizes, or ``load_length`` are invalid, the
-        axes type does not match the coordinates, or all nodes coincide while a load exists and ``load_length``
-        is None. These checks run before anything is added to ``axes``.
+        axes type does not match the coordinates, or all nodes coincide while a load exists and
+        ``load_length`` is None. These checks run before anything is added to ``axes``.
     """
     positions = as_samples(node_positions, name="node_positions")
     if positions.shape[1] not in (2, 3):
