@@ -2275,8 +2275,12 @@ fn draw_box_axes(
         /// An end tick or zero, which the placement keeps.
         kept: bool,
     }
+    // Labels of two axes keep half a text line more apart, so a corner label never reads as one
+    // more label of the column above or below it.
     let touches = |a: &TickLabel, b: &TickLabel| {
-        (a.center - b.center).abs() < a.half + b.half + 6.0 && (a.y - b.y).abs() < sizes.axes + 2.0
+        let lines = if a.axis == b.axis { 1.0 } else { 1.5 };
+        (a.center - b.center).abs() < a.half + b.half + 6.0
+            && (a.y - b.y).abs() < lines * sizes.axes + 2.0
     };
     let labels_of = |chosen: &Chosen, ticks: &Ticks| -> Vec<TickLabel> {
         let i = chosen.axis;

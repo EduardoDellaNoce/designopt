@@ -4,6 +4,14 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Projection figures (X-Ray exports and solution-box projections) draw the solution-box key as a
+  line in the box stroke, wrap legend texts at 28 characters, and deal each class over
+  interleaved drawing layers (at most 16, about 100 marks or more each), as DesignOptPy does, so
+  in a crowded region each class shows about in proportion to its count.
+- The node-movement lines of the truss structure figure are dark gray with a white casing in 2D,
+  and a label such as "3 nodes" marks optimized nodes that lie at one point.
+- In 3D scenes, tick labels of two different axes keep half a text line more apart, so a corner
+  label no longer stands directly under the label column of another axis.
 - Objective histories leave room for a feasibility ring at the lowest and highest value, so no
   ring is cut or touches an axis. Design-variable histories show at least three value ticks.
 - Design-variable histories draw a larger open marker of an earlier variable where a later

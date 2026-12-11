@@ -160,7 +160,7 @@ pub struct ProjectionStyle {
     pub outside_label: String,
     /// Place the legend in a left-aligned column at the right of a square data area, so equal
     /// axis spans get equal lengths and the legend does not take height from the plot. A legend
-    /// text that is longer than 40 % of the figure width breaks into lines, never inside a value
+    /// text breaks into lines of at most 28 characters, as in DesignOptPy, never inside a value
     /// range such as `0 to 320 m/s^2` or before a count. Default: `false`,
     /// which draws the legend in a centered grid above a data area of the full width.
     pub legend_beside: bool,
@@ -316,6 +316,33 @@ const OUTLINE_MARGIN: f64 = 0.03;
 /// lies below the marks.
 const BOX_CENTERLINE: f64 = 0.6;
 
+/// Characters per line of a legend text beside the plot: the DesignOptPy `_LEGEND_CHARACTERS`.
+const LEGEND_CHARACTERS: usize = 28;
+
+/// Largest number of drawing layers of a projection, and the smallest average number of marks per
+/// layer: the DesignOptPy `_DRAW_LAYERS` and `_LAYER_SAMPLES`.
+const DRAW_LAYERS: usize = 16;
+const LAYER_SAMPLES: usize = 100;
+
+/// Break `text` at spaces into lines of at most `limit` drawn characters, as the DesignOptPy
+/// `wrap_text_to_limit` does. A word longer than `limit` stands alone on its line. Math markup
+/// (`$`, `_`, `^`, braces) does not count. A no-break space (U+00A0) joins two words. Input: one
+/// legend text. Output: the lines joined by `\n`.
+fn wrap_characters(text: &str, limit: usize) -> String {
+    let drawn = |word: &str| word.chars().filter(|c| !"$_^{}".contains(*c)).count();
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split(' ') {
+        match lines.last_mut() {
+            Some(line) if drawn(line) + 1 + drawn(word) <= limit => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines.join("\n")
+}
+
 /// Return `text` with no-break spaces that keep a value range together: after a number (before its
 /// unit or `to`) and after a `to` that precedes a number. A wrapped legend line then breaks before
 /// a range such as `0 to 320 m/s^2`, not inside it. Input: one legend text. Output: the same text
@@ -370,9 +397,12 @@ pub(crate) fn matplotlib_area_factor(shape: MarkerShape) -> f64 {
 ///
 /// The rows form independent layers: physically infeasible rows (open rings), one layer per
 /// violated performance requirement (a cross, then an open triangle, square, diamond, and downward
-/// triangle, repeated), model-rejected rows (plus signs), and valid rows (green dots). The rings
-/// are drawn first, then the valid dots, then the requirement and rejection marks, so a bad
-/// sample is never hidden under a good one, for example inside the solution box. Dashed guides
+/// triangle, repeated), model-rejected rows (plus signs), and valid rows (green dots). Inside one
+/// drawing layer, the rings are drawn first, then the valid dots, then the requirement and
+/// rejection marks. With 200 or more drawn marks, each class is dealt over interleaved drawing
+/// layers (row `i` of a class to layer `i mod n`, at most 16 layers with about 100 marks or more
+/// each), as in DesignOptPy, so in a crowded region each class shows about in proportion to its
+/// count and no class covers all others. Dashed guides
 /// extend the solution-box bounds across the plot below the marks. The solution box is a full
 /// stroke below the marks, so a mark on the outline keeps its shape, and a 0.6-point centerline
 /// above them, so the outline stays continuous over dense marks. When no failure lies inside the
@@ -475,14 +505,13 @@ pub fn projection_svg(
         .fold(0.0, f64::max);
     drawn.panel.right_room = (widest / 2.0 + 2.0 - 14.0).max(0.0);
     if style.legend_beside {
-        // A text longer than 40 % of the figure width breaks into lines, so the legend column
-        // leaves the plot most of the width.
-        let limit = 0.4 * f64::from(figure.width) - 36.0;
+        // An entry text longer than LEGEND_CHARACTERS breaks into lines, as in DesignOptPy, so
+        // the legend column leaves the plot most of the width. A block header stays on one line,
+        // as the legend title of DesignOptPy.
         for key in &mut legend {
             if let Key::Line { text: entry, .. }
             | Key::Glyph { text: entry, .. }
-            | Key::Patch { text: entry, .. }
-            | Key::Header { text: entry } = key
+            | Key::Patch { text: entry, .. } = key
             {
                 // The count, such as "(566)", or the share, such as ": 17 %", stays on the line
                 // of the word before it, so a value never stands alone on a line, and a value
@@ -498,9 +527,7 @@ pub fn projection_svg(
                     None => entry.clone(),
                 };
                 let joined = unbroken_values(&joined);
-                *entry = wrap(&joined, limit, text.legend)
-                    .join("\n")
-                    .replace('\u{a0}', " ");
+                *entry = wrap_characters(&joined, LEGEND_CHARACTERS).replace('\u{a0}', " ");
             }
         }
     }
@@ -1342,10 +1369,47 @@ fn projection_panel(
             paint,
         });
     }
-    // Drawing order: the rings, then the valid dots, then the requirement and rejection marks,
-    // so a bad sample is never hidden under a good one.
+    // Drawing order inside one layer: the rings, then the valid dots, then the requirement and
+    // rejection marks.
     let valid = marks.pop().expect("the valid layer exists");
     marks.insert(1, valid);
+    // Marks drawn later cover marks drawn earlier. If each class were drawn in one piece, the
+    // class drawn last would cover a crowded region and look more frequent than it is. Row i of a
+    // class therefore goes to layer i mod `count`, as in DesignOptPy, so each class shows about in
+    // proportion to its count. Each layer holds at least LAYER_SAMPLES marks on average.
+    let total: usize = marks
+        .iter()
+        .map(|mark| match mark {
+            Mark::Glyphs { points, .. } => points.len(),
+            _ => 0,
+        })
+        .sum();
+    let count = (total / LAYER_SAMPLES).clamp(1, DRAW_LAYERS);
+    if count > 1 {
+        let classes = std::mem::take(&mut marks);
+        for layer in 0..count {
+            for mark in &classes {
+                if let Mark::Glyphs {
+                    points,
+                    shape,
+                    radius,
+                    paint,
+                } = mark
+                {
+                    let part: Vec<[f64; 2]> =
+                        points.iter().copied().skip(layer).step_by(count).collect();
+                    if !part.is_empty() {
+                        marks.push(Mark::Glyphs {
+                            points: part,
+                            shape: *shape,
+                            radius: *radius,
+                            paint: *paint,
+                        });
+                    }
+                }
+            }
+        }
+    }
     let mut guides = Vec::new();
     // The interval key comes last, after the box and the band.
     let mut guide_key = None;
@@ -1429,10 +1493,12 @@ fn projection_panel(
         panel.marks.extend(outline_marks);
         // The legend rule of the layers: an empty label names nothing, so it gets no key.
         if !style.box_label.is_empty() {
-            // A rectangle key, as the box is drawn.
-            guides.push(Key::Patch {
+            // A line key in the stroke of the outline, as DesignOptPy draws it.
+            guides.push(Key::Line {
+                casing: None,
                 text: style.box_label.clone(),
-                fill: outline,
+                stroke: outline.edge.clone().expect("the outline has an edge"),
+                glyph: None,
             });
         }
     } else {
