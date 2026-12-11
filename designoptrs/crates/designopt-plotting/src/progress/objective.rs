@@ -551,13 +551,14 @@ pub fn objective_progress_svg(
         }
         title
     };
-    // Only the recorded designs carry the iteration color; population points are gray or white.
+    // With populations, only the best designs carry the iteration color; the population points
+    // are gray (earlier) or white (final).
     let color_key = format!(
         "{} color: iteration (light early, dark late)",
         if data.populations.is_some() {
             "best-design"
         } else {
-            "recorded-design"
+            "point"
         }
     );
     let background = if !data.contours.is_empty() {

@@ -397,9 +397,10 @@ def plot_objective_value_progress_nd(
     # A population result records the best design of each generation.
     recorded = "recorded design" if population_result is None else "best design of an iteration"
     marker_label = f"{recorded}, 1 of every {stride}" if stride > 1 else recorded
-    # Only the recorded designs carry the iteration color; population points are gray or white.
+    # With populations, only the best designs carry the iteration color; the population points
+    # are gray (earlier) or white (final).
     color_key = (
-        "recorded-design" if population_result is None else "best-design"
+        "point" if population_result is None else "best-design"
     ) + " color: iteration (light early, dark late)"
     arrow_color = darker_color(item_color(0), 0.6)
     arrow_options = _artist_options(
