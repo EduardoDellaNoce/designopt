@@ -1144,3 +1144,20 @@ fn scalarized_color_key_follows_the_interpreter() {
             .any(|item| item.text == "recorded f^2")
     );
 }
+
+/// A figure description names the result in `<desc>`, replaces the name, and keeps the drawing.
+#[test]
+fn figure_description_adds_a_referenced_desc_and_a_new_name() {
+    let plot = curves(sized("Curves"));
+    let described = plot
+        .with_description("Two curves & a gap", "alpha peaks at 2 < 3")
+        .unwrap();
+    assert!(described.svg.contains(
+        "aria-describedby=\"figure-description\"><title>Two curves &amp; a gap</title><desc id=\"figure-description\">alpha peaks at 2 &lt; 3</desc>"
+    ));
+    // The drawing after the name stays the same.
+    let drawing = |svg: &str| svg.split_once("</title>").unwrap().1.to_string();
+    assert!(drawing(&described.svg).ends_with(&drawing(&plot.svg)));
+    assert!(described.with_description("", "again").is_err());
+    assert!(plot.with_description("", "two\nlines").is_err());
+}
