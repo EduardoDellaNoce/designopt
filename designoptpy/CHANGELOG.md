@@ -4,6 +4,14 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- A combined Box X-Ray export with a dense projection adds a table of the class shares inside the
+  box, one row per projection, in the tile after the last projection, and its note says so. A
+  projection is dense above 1,500 marks on the plot of a single image (about 270 marks per
+  square inch), so the smaller plots of a combined export are dense with fewer marks.
+- The key of a dense X-Ray single-projection image starts the "Inside the solution box" block at
+  the key column, half a line below the entries above it.
+- The candidate-region trim, grow, and trim-again figure names the region of its triangles "the
+  candidate region", not "the drawn region".
 - The infeasible region of the point contour views draws its faint red fill under the hatch, as
   its legend key shows. The fill was not drawn.
 - Design-variable histories draw a larger open marker of an earlier variable where a later
