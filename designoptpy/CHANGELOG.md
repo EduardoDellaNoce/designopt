@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Cross-validation figures with metrics define RMSE once, in a note line under the panels.
+- The classifier key of the predicted accepted region has a thin gray edge, so it stays visible
+  in a gray print.
 - A combined Box X-Ray export with a dense projection adds a table of the class shares inside the
   box, one row per projection, in the tile after the last projection, and its note says so. A
   projection is dense above 1,500 marks on the plot of a single image (about 270 marks per
@@ -38,8 +41,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Design-variable histories draw a larger open marker of an earlier variable where a later
   variable has the same value, so a shared start value keeps both markers visible. The legend
   names it "same value as the marker inside".
-- Objective histories of the result views widen their value range after the layout, so no marker,
-  such as the feasibility ring of the final design, touches an axis.
+- History panels of the result views widen their value range after the layout, so no marker,
+  such as a feasibility ring or the open marker around an equal marker, touches an axis.
 - Logarithmic axes of the point histories, the SSO measure views, and the batch views label
   decades at exponents that are multiples of 1, 2, or 5 times a power of ten (`DecadeLocator`),
   such as 10^0, 10^-5, 10^-10.
