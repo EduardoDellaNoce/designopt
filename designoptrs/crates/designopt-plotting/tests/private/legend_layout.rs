@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{LegendGrid, handle_center};
+use super::{Handle, LegendEntry, LegendGrid, handle_center, legend_grid_or_rows};
 use crate::svg_elements;
 
 /// A legend grid aligns the entries of each column, as a Matplotlib legend does.
@@ -141,4 +141,26 @@ fn headed_comparison_legend_fits_a_single_column() {
     assert_texts_inside(&view.plot.svg, 340.0, |markup| {
         markup.ends_with("runs:") || markup == "iteration growth rate = 0.125"
     });
+}
+
+/// A grid of fixed columns that is too wide keeps the entry order, or the order of its column
+/// groups when its columns are groups.
+#[test]
+fn too_wide_column_grid_keeps_the_entry_order() {
+    let entries: Vec<LegendEntry> = (0..6)
+        .map(|k| LegendEntry {
+            text: format!("entry number {k}"),
+            handle: Handle::Marker {
+                color: [0, 0, 0],
+                shape: super::Shape::Circle,
+            },
+        })
+        .collect();
+    let order = |groups| -> Vec<usize> {
+        legend_grid_or_rows(&entries, 3, groups, 250.0, 12.0)
+            .rows
+            .concat()
+    };
+    assert_eq!(order(false), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(order(true), [0, 3, 1, 4, 2, 5]);
 }

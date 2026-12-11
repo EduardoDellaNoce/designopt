@@ -185,7 +185,7 @@ pub(crate) enum Handle {
         dash: Option<&'static str>,
     },
     /// A support triangle with its apex up, as [`support_svg`] draws it at a supported node:
-    /// filled for a pinned support, white inside for a roller support.
+    /// light gray inside for a pinned support, white inside for a roller support.
     Support { filled: bool },
     /// A filled patch with an optional outline of a given width and dash array, for overlay
     /// polygons ([`crate::overlay_svg`]): `fill_opacity` zero draws no fill, `outline` `None` no outline.
@@ -560,10 +560,14 @@ pub(crate) struct Decor {
     /// Draw the vertical tick labels. False for inner columns of a matrix that share the vertical
     /// axis of the first column; the tick marks stay.
     pub(crate) y_tick_labels: bool,
-    /// Legend columns of a regular grid ([`LegendGrid`]) whose columns are groups, such as region
-    /// keys and mark keys; a grid wider than the figure lists its groups one after the other (see
-    /// [`legend_groups`]). `None` takes the most columns that fit the figure width.
+    /// Legend columns of a regular grid ([`LegendGrid`]), filled row by row; a grid wider than
+    /// the figure takes the automatic layout (see [`legend_grid_or_rows`]). `None` takes the most
+    /// columns that fit the figure width.
     pub(crate) legend_columns: Option<usize>,
+    /// The columns of the `legend_columns` grid are groups, such as region keys and mark keys:
+    /// the automatic layout then lists the groups one after the other (see [`column_groups`]),
+    /// not the entries row by row.
+    pub(crate) legend_column_groups: bool,
     /// Radius and opacity of the plotted scatter markers. Legend markers copy them exactly, one
     /// marker per key (see [`handle_center`]). `None` draws opaque legend markers of the table
     /// radius of the legend size.
@@ -687,6 +691,7 @@ impl Default for Decor {
             x_tick_labels: true,
             y_tick_labels: true,
             legend_columns: None,
+            legend_column_groups: false,
             legend_marker: None,
             tick_count: None,
             x_tick_count: None,
@@ -1132,7 +1137,13 @@ impl Canvas {
             }
         }
         let rows = match decor.legend_columns {
-            Some(count) => legend_groups(&decor.legend, count, figure_width - 40.0, text.legend),
+            Some(count) => legend_grid_or_rows(
+                &decor.legend,
+                count,
+                decor.legend_column_groups,
+                figure_width - 40.0,
+                text.legend,
+            ),
             None => legend_rows(&decor.legend, figure_width - 40.0, text.legend),
         };
         let legend_top = top + 6.0;
@@ -2518,19 +2529,32 @@ pub(crate) fn legend_columns(entries: &[LegendEntry], count: usize, size: f64) -
     )
 }
 
-/// Arrange legend entries in a [`LegendGrid`] of `count` columns whose columns are groups, for
-/// entry text of `size` pixels. When that grid is wider than `available` pixels, the groups
-/// follow one another in the grid of [`legend_rows`], without the entries of empty text that
-/// only hold a place (see [`column_groups`]).
-fn legend_groups(entries: &[LegendEntry], count: usize, available: f64, size: f64) -> LegendGrid {
+/// Arrange legend entries in a [`LegendGrid`] of `count` columns, filled row by row, for entry
+/// text of `size` pixels. When that grid is wider than `available` pixels, the entries take the
+/// grid of [`legend_rows`] without the entries of empty text that only hold a place: in their
+/// given order, or column after column when the columns are `groups` (see [`column_groups`]).
+fn legend_grid_or_rows(
+    entries: &[LegendEntry],
+    count: usize,
+    groups: bool,
+    available: f64,
+    size: f64,
+) -> LegendGrid {
     let grid = legend_columns(entries, count, size);
     if grid.width <= available {
         return grid;
     }
-    let items = column_groups(&legend_items(entries, size), count, |index| {
-        entries[index].text.is_empty()
-    });
-    LegendGrid::new(&items.concat(), available, LEGEND_COLUMN_GAP * size)
+    let filler = |index: usize| entries[index].text.is_empty();
+    let items = legend_items(entries, size);
+    let items: Vec<(usize, f64)> = if groups {
+        column_groups(&items, count, filler).concat()
+    } else {
+        items
+            .into_iter()
+            .filter(|&(index, _)| !filler(index))
+            .collect()
+    };
+    LegendGrid::new(&items, available, LEGEND_COLUMN_GAP * size)
 }
 
 /// Return the columns of a grid of `count` columns, filled row by row, as groups: the items of
@@ -3029,15 +3053,16 @@ pub(crate) const SUPPORT_WIDTH: f64 = 9.2;
 /// [`SUPPORT_HEIGHT`] pixels below, [`SUPPORT_WIDTH`] pixels wide, with a 1.4-pixel
 /// `NEUTRAL_COLOR` outline.
 ///
-/// A pinned support (every coordinate of the node prescribed) is `filled` with `NEUTRAL_COLOR`; a
-/// roller support (only some coordinates prescribed) is white inside. The fill tells the two
-/// kinds apart also in grayscale. The triangle hangs below the node, so the node and its bars
+/// A pinned support (every coordinate of the node prescribed) is `filled` with the light gray
+/// `PHASE_COLOR`; a roller support (only some coordinates prescribed) is white inside. The fill
+/// tells the two kinds apart also in grayscale. A light fill keeps a pinned support apart from a
+/// dark gray deformed truss. The triangle hangs below the node, so the node and its bars
 /// stay visible. The marker is 5.5 points high and 6.6 points wide (an 11-point marker whose path
 /// is normalized to half its size), times 1.4 pixels per point.
 pub(crate) fn support_svg(svg: &mut String, x: f64, y: f64, filled: bool) {
     let edge = hex(crate::style::NEUTRAL_COLOR);
     let fill = if filled {
-        edge.clone()
+        hex(crate::style::PHASE_COLOR)
     } else {
         BACKGROUND.into()
     };
@@ -3285,24 +3310,66 @@ fn draw_colorbar(
 /// decimal count of them, so a key reads "−1.94, −2.80, −10.90" and not "−1.94, −2.8, −10.9".
 /// The extra digits are those of the level value, so every label stays true. A key with a value
 /// that [`number`] writes in power form, or a nonfinite value, keeps [`number`] for each label.
+/// If two different levels would get the same label, all labels take more digits until they
+/// differ, so levels on a large offset, such as 1000001 and 1000002, keep distinct labels.
 fn level_labels(values: &[f64]) -> Vec<String> {
     let magnitudes: Vec<f64> = values
         .iter()
         .map(|v| format!("{v:.2e}").parse::<f64>().map_or(f64::NAN, f64::abs))
         .collect();
-    if magnitudes
-        .iter()
-        .any(|&m| !m.is_finite() || (m != 0.0 && !(1e-3..1e5).contains(&m)))
-    {
+    if magnitudes.iter().any(|&m| !m.is_finite()) {
         return values.iter().map(|&v| number(v)).collect();
     }
-    let decimals = magnitudes
+    let distinct = |labels: &[String]| {
+        labels
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted.dedup();
+    let levels = sorted.len();
+    if magnitudes
+        .iter()
+        .any(|&m| m != 0.0 && !(1e-3..1e5).contains(&m))
+    {
+        let power = |precision: usize| -> Vec<String> {
+            values
+                .iter()
+                .map(|&v| {
+                    if v == 0.0 {
+                        return "0".into();
+                    }
+                    let text = format!("{v:.precision$e}");
+                    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+                    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+                    let exponent = exponent.parse::<f64>().unwrap_or(0.0);
+                    power_markup(&mantissa.replace('-', "−"), &signed(exponent, 0))
+                })
+                .collect()
+        };
+        let mut precision = 2;
+        while precision < 16 && distinct(&power(precision)) < levels {
+            precision += 1;
+        }
+        if precision == 2 {
+            return values.iter().map(|&v| number(v)).collect();
+        }
+        return power(precision);
+    }
+    let fixed =
+        |decimals: usize| -> Vec<String> { values.iter().map(|&v| signed(v, decimals)).collect() };
+    let mut decimals = magnitudes
         .iter()
         .filter(|&&m| m != 0.0)
         .map(|&m| (2 - m.log10().floor() as i32).max(0) as usize)
         .max()
         .unwrap_or(0);
-    values.iter().map(|&v| signed(v, decimals)).collect()
+    while decimals < 16 && distinct(&fixed(decimals)) < levels {
+        decimals += 1;
+    }
+    fixed(decimals)
 }
 
 /// Draw the blocks, inner edge lines, and edge labels of a banded key (see [`Colorbar::bands`]).

@@ -307,7 +307,8 @@ _SAMPLE_BOX_WIDTH = 1.9
 # Over the samples, the box of the shown samples is two lines: the full stroke below every sample
 # class and a centerline of this width, in points, above them. A mark on the outline then keeps
 # its shape, and the outline stays continuous among the marks. A dense scatter (see
-# _dense_scatter) draws the full stroke above the marks instead.
+# _dense_scatter), and every projection of a combined export with the share table, draws the full
+# stroke above the marks instead.
 _BOX_CENTER_WIDTH = 0.6
 _BOX_UNDER_ZORDER = 0.9
 _CURRENT_BOX_WIDTH = 1.6
@@ -2289,8 +2290,9 @@ class XRayController:
         box, the export draws the solid box alone and its texts name it the solution box. When a
         projection is dense at the plot size of the export (see :meth:`_dense_scatter`), a table
         of the class shares inside the box takes one more tile after the projections; see
-        :meth:`_draw_share_table`. At the end, the method restores the window layout and redraws
-        the canvas, so the kept pixels match the window again.
+        :meth:`_draw_share_table`. Every projection of such an export then draws the full box
+        stroke above its marks, as a dense single image does. At the end, the method restores the
+        window layout and redraws the canvas, so the kept pixels match the window again.
         """
         figure, legend_axes = self.figure, self.legend_axes
         if legend_axes is None:
@@ -2382,6 +2384,16 @@ class XRayController:
         legend_axes.set_visible(True)
         for outline in hidden:
             outline.set_visible(False)
+        # The note of an export with the share table says that the marks overlap, so the full box
+        # stroke lies above the marks of every projection, as in a dense scatter.
+        lifted = [
+            line
+            for axes in self.axes.values()
+            for line in axes.lines
+            if table and line.get_zorder() == _BOX_UNDER_ZORDER
+        ]
+        for line in lifted:
+            line.set_zorder(Line2D.zorder)
         try:
             self._place_axes(legend_tile=True)
             # The export tiles can differ in size from the window tiles, so the Auto marker size
@@ -2458,6 +2470,8 @@ class XRayController:
             self._short_titles.update(titles[1])
             for outline in hidden:
                 outline.set_visible(True)
+            for line in lifted:
+                line.set_zorder(_BOX_UNDER_ZORDER)
             legend_axes.set_visible(False)
             self._grid_shape = grid
             figure.set_size_inches(width, height, forward=False)
@@ -2771,8 +2785,9 @@ class XRayController:
         matrix tile lists only what it draws: a scatter tile its class markers, and a share tile
         of the upper triangle its class hatches and the shade levels, without counts. The note
         below the image states the box bounds; see :meth:`_sampling_note`. Above
-        ``_DENSE_SAMPLES`` marks, the marks overlap, so a scatter key ends with the share of each
-        drawn class among the marks inside the box, as the key of a DesignOptRs export does.
+        ``_DENSE_SAMPLES`` marks, the marks overlap, so a scatter key ends with the samples inside
+        the box and the share of each drawn class among them, as the key of a DesignOptRs export
+        does; see :meth:`_inside_counts`.
         """
         axes = self.axes[pair]
         handles, labels = self._export_legend_entries()
@@ -2825,8 +2840,7 @@ class XRayController:
             kept_handles.append(handle)
             kept_labels.append(label)
         if self._dense_scatter(pair):
-            inside = self._inside_counts(pair)
-            total = sum(inside.values())
+            inside, total = self._inside_counts(pair)
             noun = "point" if self._stored_source else "sample"
             name = "solution box" if self._single_box else "solid box"
             kept_handles.append(Line2D([], [], linestyle="none", marker="none"))
@@ -2905,8 +2919,8 @@ class XRayController:
         side = min(tile - _MARGIN_LEFT - _MARGIN_RIGHT, tile - _MARGIN_BOTTOM - _MARGIN_TOP)
         return any(self._dense_scatter(pair, max(side, 0.1)) for pair in self.axes)
 
-    def _inside_counts(self, pair: tuple[int, int]) -> dict[str, int]:
-        """Count the drawn marks of each class inside the solution box of one projection.
+    def _inside_counts(self, pair: tuple[int, int]) -> tuple[dict[str, int], int]:
+        """Count the drawn marks of each class, and the samples, inside the box of one projection.
 
         Parameters
         ----------
@@ -2915,13 +2929,17 @@ class XRayController:
 
         Returns
         -------
-        dict[str, int]
-            Marks inside or on the box, keyed by :func:`_class_key`, over every layer of a class.
+        tuple of (dict[str, int], int)
+            Marks inside or on the box, keyed by :func:`_class_key`, over every layer of a class,
+            and the number of samples inside or on the box (:func:`_box_counts`, as in the title).
             Each class with a labeled layer in the projection has an entry, also with 0 marks.
 
         Notes
         -----
-        The counts come from the drawn marks, so a share always describes what the plot shows.
+        The class counts come from the drawn marks, so a share always describes what the plot
+        shows. A physically infeasible sample that also violates a requirement, or is model
+        rejected, has two marks. It counts once in the sample count and once in each of its
+        classes, so the shares of one box can add up to more than 100 %.
         """
         axes = self.axes[pair]
         drawn = {
@@ -2947,7 +2965,7 @@ class XRayController:
                 & (points[:, 1] <= box.upper[y])
             )
             inside[_class_key(collection)] += int(np.count_nonzero(within))
-        return inside
+        return inside, _box_counts(self._panel(pair))[0]
 
     def _draw_share_table(self, axes: Axes) -> None:
         """Draw the share of each class inside the box of each projection as a table.
@@ -2960,11 +2978,11 @@ class XRayController:
         Notes
         -----
         A dense projection hides the mix of its classes under overlapping marks. The table counts
-        the same drawn marks as the projections (:meth:`_inside_counts`). It has one row per
-        projection: its two variables, the marks inside the box, and the share of each class among
-        them, in percent. Each class column is headed by the legend mark of the class. The text
-        takes the legend font size and shrinks, to ``MINIMUM_TEXT_SIZE`` at least, until the
-        table fits its tile.
+        as the projection keys do (:meth:`_inside_counts`). It has one row per projection: its two
+        variables, the samples inside the box, and the share of each class among them, in
+        percent. Each class column is headed by the legend mark of the class. The text takes the
+        legend font size and shrinks, to ``MINIMUM_TEXT_SIZE`` at least, until the table fits its
+        tile.
         """
         axes.clear()
         axes.set_axis_off()
@@ -2972,7 +2990,7 @@ class XRayController:
         axes.set_ylim(0.0, 1.0)
         handles, _ = self._export_legend_entries()
         counts = {pair: self._inside_counts(pair) for pair in self.axes}
-        drawn = {key for inside in counts.values() for key in inside}
+        drawn = {key for inside, _ in counts.values() for key in inside}
         classes = [
             handle
             for handle in handles
@@ -2985,8 +3003,7 @@ class XRayController:
 
         rows: list[list[str]] = []
         for pair, projection in self.axes.items():
-            inside = counts[pair]
-            total = sum(inside.values())
+            inside, total = counts[pair]
             # The heading names the unit, so a cell holds the number alone.
             shares = [
                 _share_text(inside.get(_class_key(handle), 0), total).removesuffix(" %")

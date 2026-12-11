@@ -142,9 +142,9 @@ _MARKER_RADIUS: Final[float] = 0.5 * DEFAULT_MARKER_SIZE + 0.5
 _COINCIDENT_FRACTION: Final[float] = 1e-3
 """Distance, as a fraction of the largest coordinate span, below which optimized nodes count as
 one point: their markers cover each other, so a label states their number."""
-_LEADER_WIDTH: Final[float] = 0.5
-"""Width, in points, of the leader from a coincident-node label to its marker: thinner than a
-movement line, so it does not read as one."""
+_LEADER_DOTS: Final[tuple[float, tuple[float, float]]] = (0.0, (1.0, 2.0))
+"""Line style of the leader from a node-overlap label to its marker: dots of one line width with
+gaps of two, so the leader does not read as a solid movement line of the same width."""
 _BOX_LABEL: Final[str] = "box solution space"
 _PLANAR_LABEL: Final[str] = "planar-trimming component solution spaces"
 _CORNER_LABEL: Final[str] = "corner-removal component solution spaces"
@@ -697,8 +697,8 @@ def _draw_node_movement(
     The lines are dark gray, a color that no truss uses, so a line never reads as a slender bar.
     In 2-D, a white casing keeps each line apart from the bars, and each line stops at the node
     markers at its ends, so the casing cuts no marker: the whole markers give the line its
-    direction. A label above the drawing states how many optimized nodes coincide at one marker,
-    and a thin leader joins it to that marker.
+    direction. A label above the drawing, such as "3 node markers overlap", states how many
+    optimized node markers cover each other, and a dotted leader joins it to that marker.
 
     Parameters
     ----------
@@ -789,7 +789,7 @@ def _draw_node_movement(
     for point, count in groups:
         if count > 1:
             axes.annotate(
-                f"{count} nodes coincide",
+                f"{count} node markers overlap",
                 (float(point[0]), float(point[1])),
                 xytext=(float(point[0]), top),
                 textcoords=above,
@@ -800,7 +800,8 @@ def _draw_node_movement(
                 arrowprops={
                     "arrowstyle": "-",
                     "color": NEUTRAL_COLOR,
-                    "linewidth": _LEADER_WIDTH,
+                    "linewidth": _MOVEMENT_WIDTH,
+                    "linestyle": _LEADER_DOTS,
                     "shrinkA": 0.0,
                     "shrinkB": _MARKER_RADIUS + 0.7,
                 },

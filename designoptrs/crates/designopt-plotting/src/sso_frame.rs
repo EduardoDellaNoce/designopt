@@ -1779,6 +1779,13 @@ fn panel_need(row: &PanelRow) -> f64 {
 
 /// Return the height in pixels that [`render`] gives a figure with its row heights.
 pub(crate) fn total_height(figure: &FigureSpec) -> f64 {
+    stacked_height(figure, true)
+}
+
+/// Return the height in pixels of a figure with its row heights; with `beside_legend` false, a
+/// legend column of [`FrameOptions::legend_beside`] does not count, so only the stacked parts
+/// (title, rows, and notes) set the height.
+fn stacked_height(figure: &FigureSpec, beside_legend: bool) -> f64 {
     let text = FrameText::of(figure.text);
     let mut top = 8.0;
     if !figure.title.is_empty() {
@@ -1808,7 +1815,7 @@ pub(crate) fn total_height(figure: &FigureSpec) -> f64 {
                 .map(|panel| bottom_band(panel, text))
                 .fold(0.0, f64::max);
     }
-    if beside {
+    if beside && beside_legend {
         top = top.max(legend_bottom);
     }
     let notes: f64 = figure
@@ -1933,8 +1940,9 @@ pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
             .map(|row| square_room(figure, row, text))
             .collect();
         // The text bands do not depend on the data heights, so one proportional step reaches
-        // the fixed height unless a row stops at its minimum or keeps its squares.
-        let natural = total_height(&adjusted);
+        // the fixed height unless a row stops at its minimum or keeps its squares. A side legend
+        // taller than the rows does not count: the rows then still fill the fixed height.
+        let natural = stacked_height(&adjusted, false);
         let data = adjusted
             .rows
             .iter()
