@@ -1616,8 +1616,9 @@ fn curve_marks(
 ///   for a moved name; a degree sign follows a name whose last purity is below 1.
 /// - Cost view: the last measure against the total evaluations (`0` to `1.1 max(1, largest finite
 ///   total)`, box run included). Runs are blue circles, reference runs dark diamonds, the box run a
-///   grey square. Grey rings mark the non-dominated runs; with two or more distinct points, a wide
-///   light grey step line joins them. A dark dash-dot step line on top shows the front of the runs
+///   grey square. Grey rings mark the non-dominated runs; a ring that encloses the marker center of
+///   a dominated run puts `(non-dominated)` after the name of its run. With two or more distinct
+///   points, a wide light grey step line joins them. A dark dash-dot step line on top shows the front of the runs
 ///   with purity 1 when it has two or more points. Labels name the runs (references first, then the
 ///   front, then the others by crowding) and keep off markers, lines, and other labels; a far label
 ///   gets a thin leader. Overlapping markers share one capital letter, and the caption lists the
@@ -2340,11 +2341,29 @@ fn cost_view(
         .collect();
     // Up to MANY_RUNS runs, overlapping points get a stacked label, as in DesignOptPy; more runs
     // get cluster letters and a key.
+    // A ring that encloses the marker center of a dominated run does not show which of the two
+    // runs it marks: the label of the ringed run says so, as in DesignOptPy.
+    let enclosing = |i: usize| -> bool {
+        let Some((x0, y0)) = place(i) else {
+            return false;
+        };
+        front.contains(&i)
+            && (0..runs.len())
+                .filter(|j| finite[*j] && !front.contains(j))
+                .filter_map(place)
+                .any(|(x1, y1)| (x1 - x0).hypot(y1 - y0) < FRONT_RING)
+    };
     let placed = label_points(
         &panel,
         &priority
             .iter()
-            .map(|&i| ([evaluations[i], measure[i]], runs[i].name.clone()))
+            .map(|&i| {
+                let suffix = if enclosing(i) { " (non-dominated)" } else { "" };
+                (
+                    [evaluations[i], measure[i]],
+                    format!("{}{suffix}", runs[i].name),
+                )
+            })
             .collect::<Vec<_>>(),
         &priority.iter().map(|&i| runs[i].open()).collect::<Vec<_>>(),
         runs.len() > MANY_RUNS,
