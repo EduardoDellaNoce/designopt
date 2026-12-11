@@ -135,6 +135,41 @@ def test_dense_projection_key_lists_the_class_shares_inside_the_box() -> None:
         controller.close()
 
 
+def test_dense_combined_export_tables_the_class_shares_of_each_projection() -> None:
+    """A combined export of dense projections tables the class shares inside each box."""
+
+    class LeftHalf:
+        """Accept designs whose first coordinate lies at or below one half."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return the deficit ``x - 0.5`` and no physical feasibility columns."""
+            return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
+
+    variables = tuple(DesignVariable(name, 0, 1, 0.25, 0.75) for name in ("x", "y", "z"))
+    domain = XRayDomain(
+        LeftHalf(), variables, (QuantityOfInterest("q", upper=0.0),), number_samples_per_plot=1000
+    )
+    controller = create_xray_gui(domain, show=False, rng=3)
+    try:
+        samples = controller._panel((0, 1)).samples
+        inside = np.all((samples[:, :2] >= 0.25) & (samples[:, :2] <= 0.75), axis=1)
+        good = np.count_nonzero(inside & (samples[:, 0] <= 0.5))
+        total = np.count_nonzero(inside)
+        with controller._export_layout():
+            table = controller._share_table_axes
+            assert table is not None
+            texts = [text.get_text() for text in table.texts]
+            row = texts.index("x, y")
+            assert texts[row + 1 : row + 3] == [
+                f"{total:,}",
+                gui._share_text(good, total).removesuffix(" %"),
+            ]
+            assert "the table lists the share of each class" in controller._sampling_note()
+        assert controller._share_table_axes is None
+    finally:
+        controller.close()
+
+
 def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path: Path) -> None:
     """After failed refresh or save, the figure and the archive keep the same rows."""
     model = _SwitchableDeficits()
