@@ -5526,8 +5526,12 @@ def _metric_views(
         panel_entries: list[list[LegendHandle]] = [[] for _ in groups]
         # Markers of each item before (open) and after (filled) trimming: panel, marker, size,
         # face color, edge color, and line.
-        open_markers: dict[int, tuple[int, str, float, str, str, Line2D]] = {}
-        filled_markers: dict[int, tuple[int, str, float, str, str, Line2D]] = {}
+        open_markers: dict[
+            int, tuple[int, str, float, str, tuple[float, float, float] | str, Line2D]
+        ] = {}
+        filled_markers: dict[
+            int, tuple[int, str, float, str, tuple[float, float, float] | str, Line2D]
+        ] = {}
         nested_any = False
         for index in range(items):
             group_index = next(g for g, group in enumerate(groups) if index in group)
@@ -5683,7 +5687,7 @@ def _metric_views(
                 # starts at one measure. The earlier marker is then drawn larger, around the
                 # later one (nested markers), in place of its normal marker, so both items stay
                 # visible. Both centers stay at the recorded value.
-                points_per_unit = 72.0 * _PLOT_HEIGHT / top
+                points_per_unit: float = 72.0 * _PLOT_HEIGHT / top
                 for columns, markers, zorder in (
                     (before_columns, open_markers, 1.95),
                     (after_columns, filled_markers, 2.45),
@@ -5696,8 +5700,8 @@ def _metric_views(
                         later_sizes = [0.0]
                         for later, (later_group, _, later_size, *_) in markers.items():
                             if later > earlier and later_group == group_index:
-                                gap = np.abs(columns[:, later] - values) * points_per_unit
-                                nested |= _hidden_marker_runs(gap, later_size)
+                                distance = np.abs(columns[:, later] - values) * points_per_unit
+                                nested |= _hidden_marker_runs(distance, later_size)
                                 later_sizes.append(later_size)
                         if not np.any(nested):
                             continue
@@ -7016,6 +7020,22 @@ def _metric_views(
                         label=_off_scale_note(
                             steps[below_path], path[below_path], path_label, below=True
                         ),
+                    )
+                )
+            # Consolidation iterations often repeat a point, whose markers draw as one: the
+            # caption counts them, so a reader sees how long the run stayed.
+            settled = ~exploring & ~below_path & np.isfinite(purity) & np.isfinite(drawn_path)
+            distinct = len(
+                set(zip(purity[settled].tolist(), drawn_path[settled].tolist(), strict=True))
+            )
+            if distinct < int(np.count_nonzero(settled)):
+                entries.append(
+                    Line2D(
+                        [],
+                        [],
+                        linestyle="none",
+                        label=f"consolidation: {int(np.count_nonzero(settled))} iterations at "
+                        f"{distinct} distinct points",
                     )
                 )
             missing = _missing_note([(path_label, path), ("sample purity", purity)])

@@ -2852,6 +2852,26 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         let below: Vec<(usize, f64)> = off.iter().map(|&k| (k + 1, values[k])).collect();
         figure.notes.push(off_scale_note(&below, "", true, label));
     }
+    // Consolidation iterations often repeat a point, whose markers draw as one: the caption counts
+    // them, so a reader sees how long the run stayed, as in DesignOptPy.
+    let settled: Vec<[f64; 2]> = (0..run.n)
+        .filter(|&k| run.history.phase.get(k) == Some(&SsoPhase::Consolidation) && !off.contains(&k))
+        .map(|k| [run.purity[k], values[k]])
+        .filter(|p| p.iter().all(|v| v.is_finite()))
+        .collect();
+    let mut distinct: Vec<[f64; 2]> = Vec::new();
+    for point in &settled {
+        if !distinct.contains(point) {
+            distinct.push(*point);
+        }
+    }
+    if distinct.len() < settled.len() {
+        figure.notes.push(format!(
+            "consolidation: {} iterations at {} distinct points",
+            settled.len(),
+            distinct.len()
+        ));
+    }
     figure.notes.extend(missing_note(&[
         (label, &values),
         ("sample purity", &run.purity),

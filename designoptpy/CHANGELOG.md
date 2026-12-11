@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The SSO purity view adds a caption note when consolidation iterations share points, such as
+  "consolidation: 20 iterations at 14 distinct points", because the markers of a shared point
+  draw as one.
 - The SSO item views (component measures, interval widths) draw an earlier item larger, around
   a later item at about the same value, in place of its normal marker, for open and filled
   markers. A run of close neighbors keeps the enlarged form, and a note explains it
