@@ -1512,6 +1512,7 @@ pub fn classifier_training_svg(
     let decor = Decor {
         legend,
         legend_columns,
+        legend_column_groups: true,
         // The keys copy the plotted class radius; they stay opaque, so the key of a faint dense
         // class stays legible.
         legend_marker: Some((radius, 1.0)),

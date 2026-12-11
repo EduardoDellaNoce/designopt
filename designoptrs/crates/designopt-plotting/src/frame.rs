@@ -560,10 +560,14 @@ pub(crate) struct Decor {
     /// Draw the vertical tick labels. False for inner columns of a matrix that share the vertical
     /// axis of the first column; the tick marks stay.
     pub(crate) y_tick_labels: bool,
-    /// Legend columns of a regular grid ([`LegendGrid`]) whose columns are groups, such as region
-    /// keys and mark keys; a grid wider than the figure lists its groups one after the other (see
-    /// [`legend_groups`]). `None` takes the most columns that fit the figure width.
+    /// Legend columns of a regular grid ([`LegendGrid`]), filled row by row; a grid wider than
+    /// the figure takes the automatic layout (see [`legend_grid_or_rows`]). `None` takes the most
+    /// columns that fit the figure width.
     pub(crate) legend_columns: Option<usize>,
+    /// The columns of the `legend_columns` grid are groups, such as region keys and mark keys:
+    /// the automatic layout then lists the groups one after the other (see [`column_groups`]),
+    /// not the entries row by row.
+    pub(crate) legend_column_groups: bool,
     /// Radius and opacity of the plotted scatter markers. Legend markers copy them exactly, one
     /// marker per key (see [`handle_center`]). `None` draws opaque legend markers of the table
     /// radius of the legend size.
@@ -687,6 +691,7 @@ impl Default for Decor {
             x_tick_labels: true,
             y_tick_labels: true,
             legend_columns: None,
+            legend_column_groups: false,
             legend_marker: None,
             tick_count: None,
             x_tick_count: None,
@@ -1132,7 +1137,13 @@ impl Canvas {
             }
         }
         let rows = match decor.legend_columns {
-            Some(count) => legend_groups(&decor.legend, count, figure_width - 40.0, text.legend),
+            Some(count) => legend_grid_or_rows(
+                &decor.legend,
+                count,
+                decor.legend_column_groups,
+                figure_width - 40.0,
+                text.legend,
+            ),
             None => legend_rows(&decor.legend, figure_width - 40.0, text.legend),
         };
         let legend_top = top + 6.0;
@@ -2518,19 +2529,29 @@ pub(crate) fn legend_columns(entries: &[LegendEntry], count: usize, size: f64) -
     )
 }
 
-/// Arrange legend entries in a [`LegendGrid`] of `count` columns whose columns are groups, for
-/// entry text of `size` pixels. When that grid is wider than `available` pixels, the groups
-/// follow one another in the grid of [`legend_rows`], without the entries of empty text that
-/// only hold a place (see [`column_groups`]).
-fn legend_groups(entries: &[LegendEntry], count: usize, available: f64, size: f64) -> LegendGrid {
+/// Arrange legend entries in a [`LegendGrid`] of `count` columns, filled row by row, for entry
+/// text of `size` pixels. When that grid is wider than `available` pixels, the entries take the
+/// grid of [`legend_rows`] without the entries of empty text that only hold a place: in their
+/// given order, or column after column when the columns are `groups` (see [`column_groups`]).
+fn legend_grid_or_rows(
+    entries: &[LegendEntry],
+    count: usize,
+    groups: bool,
+    available: f64,
+    size: f64,
+) -> LegendGrid {
     let grid = legend_columns(entries, count, size);
     if grid.width <= available {
         return grid;
     }
-    let items = column_groups(&legend_items(entries, size), count, |index| {
-        entries[index].text.is_empty()
-    });
-    LegendGrid::new(&items.concat(), available, LEGEND_COLUMN_GAP * size)
+    let filler = |index: usize| entries[index].text.is_empty();
+    let items = legend_items(entries, size);
+    let items: Vec<(usize, f64)> = if groups {
+        column_groups(&items, count, filler).concat()
+    } else {
+        items.into_iter().filter(|&(index, _)| !filler(index)).collect()
+    };
+    LegendGrid::new(&items, available, LEGEND_COLUMN_GAP * size)
 }
 
 /// Return the columns of a grid of `count` columns, filled row by row, as groups: the items of

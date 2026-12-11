@@ -437,8 +437,8 @@ pub struct AxesOptions {
     pub equal_aspect: Option<bool>,
     /// Number of legend columns, at least 1, filled row by row. `Some(1)` gives each entry its
     /// own row. [`diagnostic_svg`] honors it; the other views choose the legend layout of their
-    /// content. A grid wider than the figure falls back to the automatic layout. Default: `None`
-    /// (the most columns that fit the figure width).
+    /// content. A grid wider than the figure falls back to the automatic layout, in entry order.
+    /// Default: `None` (the most columns that fit the figure width).
     pub legend_columns: Option<usize>,
 }
 
