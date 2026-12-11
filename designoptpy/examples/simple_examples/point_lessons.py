@@ -756,9 +756,9 @@ def plot_point_lesson(
             )
             legend.get_title().set_color(NEUTRAL_COLOR)
             # The method keys share the base marker size; only the plotted markers nest.
-            for symbol in legend.legend_handles[-len(summaries) - 1 : -1]:
-                if isinstance(symbol, Line2D):
-                    symbol.set_markersize(5.0)
+            for key in legend.legend_handles[-len(summaries) - 1 : -1]:
+                if isinstance(key, Line2D):
+                    key.set_markersize(5.0)
             path_figure.set_label(f"{lesson.name} search paths")
 
             error_figure = plt.figure()

@@ -696,8 +696,8 @@ def _center_suptitle(figure: Figure, axis: Axes) -> None:
         Panel over whose data area the title is centered.
     """
     # The Text of Figure.suptitle; Matplotlib has no public accessor for it.
-    title: Text | None = figure._suptitle
-    if title is not None:
+    title = getattr(figure, "_suptitle", None)
+    if isinstance(title, Text):
         box = axis.get_position()
         title.set_x(0.5 * (box.x0 + box.x1))
 

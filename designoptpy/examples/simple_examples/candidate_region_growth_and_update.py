@@ -678,9 +678,7 @@ def _shape_text(region: PlanarRegion | ConvexHullRegion) -> str:
     return f"convex hull with {count} vertices"
 
 
-def _inside(
-    region: PlanarRegion | ConvexHullRegion | CornerRemovalRegion, rows: FloatArray
-) -> BoolArray:
+def _inside(region: CandidateRegion, rows: FloatArray) -> BoolArray:
     """Return the membership labels of shape ``(n,)`` of rows in the coordinates of a region."""
     return np.asarray(region.classify(rows).is_inside, dtype=bool)
 
