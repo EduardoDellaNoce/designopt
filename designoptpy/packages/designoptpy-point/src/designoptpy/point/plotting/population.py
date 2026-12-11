@@ -59,6 +59,7 @@ from designoptpy.core.plotting.figures import (
 )
 from designoptpy.core.plotting.style import (
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     FigureColumn,
     figure_size,
     item_color,
@@ -1394,6 +1395,7 @@ def _current_next_panels(
         contour_note,
         fontsize=text_size("note"),
         color=NEUTRAL_COLOR,
+        linespacing=NOTE_LINE_SPACING,
         gid=STACK_FOOTNOTE_GID,
         visible=bool(contour_note),
         in_layout=bool(contour_note),

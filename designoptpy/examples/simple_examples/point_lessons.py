@@ -713,19 +713,21 @@ def plot_point_lesson(
                     symbol.set_label(boundary.get_label())
                     handles.append(symbol)
             for index, summary in enumerate(summaries):
-                handles.append(
-                    _plot_run(
-                        axes,
-                        summary.run.path[:, 0],
-                        summary.run.path[:, 1],
-                        index,
-                        summary.run.method,
-                        f"search-path-{index}",
-                        # Larger markers for earlier runs: runs that end at one design stay
-                        # visible as nested shapes.
-                        markersize=5.0 * (1.0 + 0.5 * (len(summaries) - 1 - index)),
-                    )
+                path = _plot_run(
+                    axes,
+                    summary.run.path[:, 0],
+                    summary.run.path[:, 1],
+                    index,
+                    summary.run.method,
+                    f"search-path-{index}",
+                    # Larger markers for earlier runs: runs that end at one design stay
+                    # visible as nested shapes.
+                    markersize=5.0 * (1.0 + 0.5 * (len(summaries) - 1 - index)),
                 )
+                # The designs lie within the bounds, which are the axis limits. A design on a
+                # bound keeps its whole marker, as in DesignOptRs.
+                path.set_clip_on(False)
+                handles.append(path)
             (minima,) = axes.plot(
                 lesson.reference_points[:, 0],
                 lesson.reference_points[:, 1],

@@ -524,6 +524,8 @@ pub(crate) struct Decor {
     pub(crate) tick_count: Option<usize>,
     /// Bin count of the horizontal axis only, in place of `tick_count` there.
     pub(crate) x_tick_count: Option<usize>,
+    /// Bin count of the vertical axis only, in place of `tick_count` there.
+    pub(crate) y_tick_count: Option<usize>,
     /// Escaped method note below the title. Empty means no note. A note wider than the figure
     /// wraps at its "; " separators, and a "\n" always starts a new line.
     pub(crate) note: String,
@@ -633,6 +635,7 @@ impl Default for Decor {
             legend_marker: None,
             tick_count: None,
             x_tick_count: None,
+            y_tick_count: None,
             note: String::new(),
             note_wrap_text: None,
             note_heading: false,
@@ -1264,7 +1267,8 @@ impl Canvas {
                 ((height / 15.0).floor() as usize).clamp(2, 40)
             } else {
                 decor
-                    .tick_count
+                    .y_tick_count
+                    .or(decor.tick_count)
                     .unwrap_or_else(|| auto_bins(height, 2.0 * text.axes))
             };
             y_ticks = match &decor.y_ticks {

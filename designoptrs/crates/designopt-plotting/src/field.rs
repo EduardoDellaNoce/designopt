@@ -361,6 +361,7 @@ pub fn contour_svg(
         left_margin: None,
         max_data_height: None,
         integer_x: false,
+        tick_count: None,
         x_tick_labels: true,
         // Contours draw linear axes only; a scale that is not linear is an input error.
         axis_scales: false,
@@ -652,7 +653,7 @@ fn validate_grid(
 }
 
 /// Intersect an edge with a finite scalar level using scaled scalar differences.
-fn interpolate<const N: usize>(
+pub(crate) fn interpolate<const N: usize>(
     a: [f64; N],
     b: [f64; N],
     va: f64,

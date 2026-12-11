@@ -1434,6 +1434,10 @@ fn violation_panel(
         count_note: crate::frame::CountNote::InFigure,
         axis_scales: true,
         y_ticks: axis.ticks.map(Vec::from),
+        // Every decade of a symmetric logarithmic axis up to 15 ticks, as Matplotlib's
+        // `SymmetricalLogLocator` places them in DesignOptPy: two neighboring ticks then bracket
+        // each violation.
+        y_tick_count: matches!(axis.scale, AxisScale::SymmetricLog { .. }).then_some(15),
         ..Decor::default()
     };
     let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;

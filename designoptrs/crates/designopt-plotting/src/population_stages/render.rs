@@ -1145,6 +1145,14 @@ fn draw_mark(svg: &mut String, style: &LayerStyle, x: f64, y: f64, radius: f64) 
         return;
     }
     match style.fill {
+        // A faded marker keeps its edge at full opacity, so it stays visible on a dark band.
+        Fill::Filled {
+            color,
+            edge: Some(edge),
+        } if style.opacity < 1.0 => {
+            marker_with_edge(svg, style.shape, x, y, radius, color, style.opacity, None);
+            open_marker_svg(svg, style.shape, x, y, radius, edge, 0.8, None, 1.0);
+        }
         Fill::Filled { color, edge } => {
             marker_with_edge(svg, style.shape, x, y, radius, color, style.opacity, edge);
         }
@@ -1429,14 +1437,17 @@ fn nearest_on(rect: Rect, point: (f64, f64)) -> (f64, f64) {
 /// text box), except the marks within `skip` pixels of `point` (its own ring or stack), and two
 /// footprints per 4 pixels of leader inside a box of `placed` that does not hold `point` (a leader
 /// through another name or ring); a hundred times one square text height per crossing with one
-/// of `leaders` (segments placed before), so two leaders do not form an X that swaps their names;
+/// of `leaders` (segments placed before) and per such box that the leader enters, so two leaders
+/// do not form an X that swaps their names and a leader does not cut through a name;
 /// four footprints times
 /// the squared excess, in text heights, of a leader longer than three text heights, so a long
 /// leader does not read as a data line; and half the squared distance, so a near position wins
 /// when the other costs are equal. `placed` and `leaders` come as one pair. A note that still
 /// passes an edge of the panel document, such as a name wider than its panel, moves inside it:
 /// the panel is a nested document, so text past its edge would leave the figure or cover the
-/// next panel.
+/// next panel. `narrow`, for the small panels of a single-column figure, adds the corners and the
+/// top and bottom edge centers of `area` as candidates (2 pixels inside), with the squared leader
+/// length as their distance term.
 #[allow(clippy::too_many_arguments)]
 fn place_note(
     point: (f64, f64),
@@ -1448,13 +1459,16 @@ fn place_note(
     (placed, leaders): (&[Rect], &[Leader]),
     marks: &[(f64, f64, f64)],
     (reach, skip): (f64, f64),
+    narrow: bool,
 ) -> NoteSpot {
     let (ascent, descent) = (0.8 * size, 0.25 * size);
     // The lines after the first add their height below the first baseline.
     let extra = lines.saturating_sub(1) as f64 * NOTE_LINE_STEP * size;
     let gap = 0.6 * size;
     let footprint = 5.0 * size * size;
-    let mut best: Option<(f64, NoteSpot)> = None;
+    // Candidates: anchor x, `text-anchor`, left edge, baseline, and the squared distance that
+    // breaks ties toward a near position.
+    let mut candidates: Vec<(f64, &'static str, f64, f64, f64)> = Vec::new();
     for &distance in distances {
         for up in [inward.1, !inward.1] {
             // Screen y grows downward: a note above the point ends `distance` above it.
@@ -1477,96 +1491,134 @@ fn place_note(
                 } else {
                     (point.0 - dx, "end", point.0 - dx - width)
                 };
-                let rect = [
-                    left,
-                    baseline - ascent,
-                    left + width,
-                    baseline + descent + extra,
-                ];
-                let outside = (area[0] - rect[0]).max(0.0)
-                    + (rect[2] - area[2]).max(0.0)
-                    + (area[1] - rect[1]).max(0.0)
-                    + (rect[3] - area[3]).max(0.0)
-                    + (-rect[0]).max(0.0)
-                    + (rect[2] - cell).max(0.0);
-                let shared: f64 = placed
-                    .iter()
-                    .map(|other| {
-                        let w = (rect[2] + gap).min(other[2]) - (rect[0] - gap).max(other[0]);
-                        let h = (rect[3] + gap).min(other[3]) - (rect[1] - gap).max(other[1]);
-                        w.max(0.0) * h.max(0.0)
-                    })
-                    .sum();
-                // Text on text (without the widening) costs ten times more again.
-                let collided: f64 = placed
-                    .iter()
-                    .map(|other| {
-                        let w = rect[2].min(other[2]) - rect[0].max(other[0]);
-                        let h = rect[3].min(other[3]) - rect[1].max(other[1]);
-                        w.max(0.0) * h.max(0.0)
-                    })
-                    .sum();
-                let covered: f64 = marks
-                    .iter()
-                    .filter(|(mx, my, _)| {
-                        *mx >= rect[0] - reach
-                            && *mx <= rect[2] + reach
-                            && *my >= rect[1] - reach
-                            && *my <= rect[3] + reach
-                    })
-                    .map(|(_, _, weight)| weight)
-                    .sum();
-                let end = nearest_on(rect, point);
-                let (lx, ly) = (end.0 - point.0, end.1 - point.1);
-                let length2 = lx * lx + ly * ly;
-                let crossed: f64 = if length2 > skip * skip {
-                    let near: f64 = marks
-                        .iter()
-                        .filter(|(mx, my, _)| {
-                            let (px, py) = (mx - point.0, my - point.1);
-                            let t = ((px * lx + py * ly) / length2).clamp(0.0, 1.0);
-                            px.hypot(py) > skip && (px - t * lx).hypot(py - t * ly) <= reach
-                        })
-                        .map(|(_, _, weight)| weight)
-                        .sum();
-                    let inside = |r: &Rect, (x, y): (f64, f64)| {
-                        x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]
-                    };
-                    let length = length2.sqrt();
-                    let steps = (length / 4.0).ceil() as usize;
-                    let through = (1..steps)
-                        .map(|k| k as f64 / steps as f64)
-                        .filter(|t| t * length > skip)
-                        .filter(|t| {
-                            let at = (point.0 + t * lx, point.1 + t * ly);
-                            placed.iter().any(|r| !inside(r, point) && inside(r, at))
-                        })
-                        .count();
-                    0.5 * near + 2.0 * through as f64
-                } else {
-                    0.0
-                };
-                let crossings = leaders
-                    .iter()
-                    .filter(|[a, b]| segments_cross(point, end, *a, *b))
-                    .count() as f64;
-                let excess = ((length2.sqrt() - 3.0 * size) / size).max(0.0);
-                let cost = 1.0e6 * outside
-                    + 100.0 * (shared + 10.0 * collided + size * size * crossings)
-                    + footprint * (covered + crossed + 4.0 * excess * excess)
-                    + 0.5 * (dx * dx + distance * distance);
-                if best.as_ref().is_none_or(|(c, _)| cost < *c) {
-                    best = Some((
-                        cost,
-                        NoteSpot {
-                            x,
-                            baseline,
-                            anchor,
-                            rect,
-                        },
-                    ));
-                }
+                candidates.push((x, anchor, left, baseline, dx * dx + distance * distance));
             }
+        }
+    }
+    if narrow {
+        // The corners and the top and bottom edge centers of `area`, 2 pixels inside: in a small
+        // crowded panel, often the only free room.
+        for (x, anchor, left) in [
+            (area[0] + 2.0, "start", area[0] + 2.0),
+            (
+                0.5 * (area[0] + area[2]),
+                "middle",
+                0.5 * (area[0] + area[2] - width),
+            ),
+            (area[2] - 2.0, "end", area[2] - 2.0 - width),
+        ] {
+            for baseline in [area[1] + 2.0 + ascent, area[3] - 2.0 - descent - extra] {
+                let end = nearest_on(
+                    [
+                        left,
+                        baseline - ascent,
+                        left + width,
+                        baseline + descent + extra,
+                    ],
+                    point,
+                );
+                let length2 = (end.0 - point.0).powi(2) + (end.1 - point.1).powi(2);
+                candidates.push((x, anchor, left, baseline, length2));
+            }
+        }
+    }
+    let mut best: Option<(f64, NoteSpot)> = None;
+    for (x, anchor, left, baseline, tie) in candidates {
+        let rect = [
+            left,
+            baseline - ascent,
+            left + width,
+            baseline + descent + extra,
+        ];
+        let outside = (area[0] - rect[0]).max(0.0)
+            + (rect[2] - area[2]).max(0.0)
+            + (area[1] - rect[1]).max(0.0)
+            + (rect[3] - area[3]).max(0.0)
+            + (-rect[0]).max(0.0)
+            + (rect[2] - cell).max(0.0);
+        let shared: f64 = placed
+            .iter()
+            .map(|other| {
+                let w = (rect[2] + gap).min(other[2]) - (rect[0] - gap).max(other[0]);
+                let h = (rect[3] + gap).min(other[3]) - (rect[1] - gap).max(other[1]);
+                w.max(0.0) * h.max(0.0)
+            })
+            .sum();
+        // Text on text (without the widening) costs ten times more again.
+        let collided: f64 = placed
+            .iter()
+            .map(|other| {
+                let w = rect[2].min(other[2]) - rect[0].max(other[0]);
+                let h = rect[3].min(other[3]) - rect[1].max(other[1]);
+                w.max(0.0) * h.max(0.0)
+            })
+            .sum();
+        let covered: f64 = marks
+            .iter()
+            .filter(|(mx, my, _)| {
+                *mx >= rect[0] - reach
+                    && *mx <= rect[2] + reach
+                    && *my >= rect[1] - reach
+                    && *my <= rect[3] + reach
+            })
+            .map(|(_, _, weight)| weight)
+            .sum();
+        let end = nearest_on(rect, point);
+        let (lx, ly) = (end.0 - point.0, end.1 - point.1);
+        let length2 = lx * lx + ly * ly;
+        let mut entered = 0;
+        let crossed: f64 = if length2 > skip * skip {
+            let near: f64 = marks
+                .iter()
+                .filter(|(mx, my, _)| {
+                    let (px, py) = (mx - point.0, my - point.1);
+                    let t = ((px * lx + py * ly) / length2).clamp(0.0, 1.0);
+                    px.hypot(py) > skip && (px - t * lx).hypot(py - t * ly) <= reach
+                })
+                .map(|(_, _, weight)| weight)
+                .sum();
+            let inside =
+                |r: &Rect, (x, y): (f64, f64)| x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3];
+            let length = length2.sqrt();
+            let steps = (length / 4.0).ceil() as usize;
+            let samples: Vec<(f64, f64)> = (1..steps)
+                .map(|k| k as f64 / steps as f64)
+                .filter(|t| t * length > skip)
+                .map(|t| (point.0 + t * lx, point.1 + t * ly))
+                .collect();
+            let through = samples
+                .iter()
+                .filter(|&&at| placed.iter().any(|r| !inside(r, point) && inside(r, at)))
+                .count();
+            // A leader through a name or ring costs as much as a leader crossing.
+            entered = placed
+                .iter()
+                .filter(|r| !inside(r, point) && samples.iter().any(|&at| inside(r, at)))
+                .count();
+            0.5 * near + 2.0 * through as f64
+        } else {
+            0.0
+        };
+        let crossings = (entered
+            + leaders
+                .iter()
+                .filter(|[a, b]| segments_cross(point, end, *a, *b))
+                .count()) as f64;
+        let excess = ((length2.sqrt() - 3.0 * size) / size).max(0.0);
+        let cost = 1.0e6 * outside
+            + 100.0 * (shared + 10.0 * collided + size * size * crossings)
+            + footprint * (covered + crossed + 4.0 * excess * excess)
+            + 0.5 * tie;
+        if best.as_ref().is_none_or(|(c, _)| cost < *c) {
+            best = Some((
+                cost,
+                NoteSpot {
+                    x,
+                    baseline,
+                    anchor,
+                    rect,
+                },
+            ));
         }
     }
     let mut spot = best
@@ -1923,6 +1975,7 @@ fn draw_panel(
         canvas.left + canvas.width,
         canvas.top + canvas.height,
     ];
+    let narrow = figure.column == FigureColumn::Single;
     // Obstacles of the names: every marker (weight 1), and points every 4 pixels along the
     // highlighted links and the step (weight 1) and along the grey connectors (weight 0.2), so a
     // name does not sit on a line that it would hide.
@@ -2040,7 +2093,17 @@ fn draw_panel(
             vec![name.as_str()]
         };
         if let Some(note) = stack_note.filter(|_| joined == Some(index)) {
-            lines.push(note.text.as_str());
+            // A count wider than the plot area, such as "3 kept, 1 discarded here" in a small
+            // panel, breaks after its comma (or at its middle space), so it stays inside the axes.
+            let text = note.text.as_str();
+            if text_width(&sizes.markup(text), font) > area[2] - area[0] {
+                match text.find(", ") {
+                    Some(at) => lines.extend([&text[..=at], &text[at + 2..]]),
+                    None => lines.extend(two_lines(text)),
+                }
+            } else {
+                lines.push(text);
+            }
         }
         let width = lines
             .iter()
@@ -2056,6 +2119,7 @@ fn draw_panel(
             (&placed, &leaders),
             &marks,
             (reach, ring_radius + 2.0),
+            narrow,
         );
         placed.push(spot.rect);
         leaders.push([point, nearest_on(spot.rect, point)]);
@@ -2131,6 +2195,7 @@ fn draw_panel(
             (&placed, &leaders),
             &marks,
             (reach, 2.0 * reach),
+            narrow,
         );
         let end = nearest_on(spot.rect, point);
         write!(

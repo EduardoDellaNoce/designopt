@@ -86,6 +86,23 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The gradient-progress local-view label has an opaque chip, and the local panel draws its axis
   lines above the contour bands. The scalarized stack-count note has an opaque chip inside the
   data area.
+- `contour_overlay_svg` has at most five tick intervals per axis, as the DesignOptPy contour
+  view, so the lesson search paths label every second integer on [-4, 4].
+- Objective backgrounds fill the bands of the piecewise-linear interpolant of the grid values, so
+  band edges are smooth lines, not cell steps.
+- `scalarized_objectives_svg` draws the scalar-objective history, with the shared color key, in
+  the free cell of the projection rows. All panels of a grid column share one left margin, so
+  their axis lines align. The final stack note sits near its design, off the grid lines, with a
+  muted leader.
+- The line-search view on a linear step axis leaves 8 % of the objective range below the curve and
+  5 % above it, so the accepted-trial ring clears the axis.
+- A symmetric-logarithmic violation axis labels every decade, as in DesignOptPy.
+- The objective progress key of a population method reads "best-design color: light early, dark
+  late": the population points are gray, not colored by iteration.
+- Stage notes: a stack count wider than the plot area breaks after its comma, a leader does not
+  pass through a placed name, and single-width panels also try the corners and edge centers of
+  the plot area. A faded filled marker keeps its edge at full opacity, so faded donor stars stay
+  visible.
 - The X-Ray bundle export draws each projection at the full-width ISO landscape size (640 × 453
   pixels, was 900 × 636), with the panel title at the axes-title size, so its text has the size
   of the DesignOptPy export.

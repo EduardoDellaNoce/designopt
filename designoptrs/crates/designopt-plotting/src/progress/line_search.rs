@@ -405,6 +405,13 @@ pub fn line_search_progress_svg(
             10f64.powf(low.floor().min(low - margin)),
             10f64.powf(high + margin),
         ));
+    } else if let Some((low, high)) = y_values.iter().fold(None, |range: Option<(f64, f64)>, &v| {
+        Some(range.map_or((v, v), |(a, b)| (a.min(v), b.max(v))))
+    }) {
+        // The accepted-trial ring usually sits at the lowest objective. An 8 % margin below
+        // (5 % above) keeps the whole ring off the axis line, as in DesignOptPy.
+        let (low, high) = finite_limits(low, high);
+        panel_axes.y_limits = Some((low - 0.08 * (high - low), high + 0.05 * (high - low)));
     }
     // Scaled position of a finite objective on the objective axis: a logarithmic axis is chosen
     // only when every finite value is positive.
@@ -516,7 +523,14 @@ pub fn line_search_progress_svg(
         x_tick_count: (scale == AxisScale::Linear).then_some(5),
         ..Decor::default()
     };
-    let y = Axis::from_values(y_values.iter().map(|&value| y_at(value)), None);
+    // The canvas takes its vertical range from `y`; the limits above only mark it as explicit.
+    let y = match panel_axes.y_limits {
+        Some((low, high)) => Axis {
+            low: y_at(low),
+            high: y_at(high),
+        },
+        None => Axis::from_values(y_values.iter().map(|&value| y_at(value)), None),
+    };
     let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
     if let AxisScale::SymmetricLog { linear_threshold } = scale {
         // A long tick below the step axis marks where it turns from linear to logarithmic.

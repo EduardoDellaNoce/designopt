@@ -54,6 +54,13 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   minima are plus signs above the paths, and an earlier run has larger markers, so runs that end
   at one design stay visible as nested shapes.
 - A column legend that would pass the right figure edge ends at that edge.
+- The search-path lesson figure draws a marker of a design on a bound whole, not clipped.
+- The line-search view on a linear step axis leaves 8 % of the objective range below the curve and
+  5 % above it, so the accepted-trial ring clears the axis.
+- The objective progress key of a population method reads "best-design color: light early, dark
+  late": the population points are gray, not colored by iteration.
+- Differential-evolution recombination draws the donor stars with a faded fill and a full edge.
+- Stage-note placement counts each placed name that a leader passes through as one crossing.
 - The gradient arrow of `plot_point_optimization_results` starts at the start design. It shows
   the gradient when at least half of it fits in the domain, otherwise the negative gradient. The
   key names the drawn direction.
