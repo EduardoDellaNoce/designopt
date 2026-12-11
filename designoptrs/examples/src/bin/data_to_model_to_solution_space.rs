@@ -1032,7 +1032,17 @@ fn main() -> LessonResult<()> {
                     ..FigureOptions::default()
                 },
             )?;
-            out.write_svg("solution_box_projections.svg", &plot)?;
+            // The figure has no visible title, so its accessible name would list only the axis
+            // pairs; this name states what the panels compare.
+            let name = format!(
+                "Solution box and samples classified by the fitted surrogate model in {} coordinate projection{}",
+                panels.len(),
+                if panels.len() == 1 { "" } else { "s" }
+            );
+            out.write_svg(
+                "solution_box_projections.svg",
+                &plot.with_description(&name, "")?,
+            )?;
         }
     }
     say!(

@@ -294,7 +294,40 @@ fn main() -> Result<()> {
                 ..AxesOptions::default()
             },
         )?;
-        out.write_svg("svm_classifier_2d.svg", &decision_2d)?;
+        // The accessible description states the result: the training classes, the side that the
+        // model accepts (probed at the center and the corners of the square), and the fit.
+        let accepted = labels_2d.iter().filter(|&&label| label).count();
+        let probes = ndarray::array![
+            [0.0, 0.0],
+            [-1.0, -1.0],
+            [-1.0, 1.0],
+            [1.0, -1.0],
+            [1.0, 1.0]
+        ];
+        let probed = model_2d.classify(probes.view())?.labels;
+        let region = if probed[0] && !probed.iter().skip(1).any(|&label| label) {
+            "the model accepts a closed region around the center (0, 0) and rejects the corners"
+        } else {
+            "the boundary (score 0) separates the accepted side (score above 0) from the rejected side"
+        };
+        let correct = model_2d
+            .classify(designs_2d.view())?
+            .labels
+            .iter()
+            .zip(&labels_2d)
+            .filter(|(predicted, label)| predicted == label)
+            .count();
+        let description = format!(
+            "{} training designs, {accepted} accepted (inside the circle) and {} rejected; {region}; \
+             {correct} of {} training designs are classified correctly.",
+            labels_2d.len(),
+            labels_2d.len() - accepted,
+            labels_2d.len()
+        );
+        out.write_svg(
+            "svm_classifier_2d.svg",
+            &decision_2d.with_description("", &description)?,
+        )?;
 
         // 3-D: the accepted region on a 41-per-axis grid (step 0.025), with the training designs and the support
         // vectors added to the same scene. The title goes into the figure options; the scene title stays empty.
