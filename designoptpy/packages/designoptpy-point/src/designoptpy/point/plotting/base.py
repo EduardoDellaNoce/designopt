@@ -2457,6 +2457,7 @@ def _set_log_scale(axis: Axes, which: Literal["x", "y"] = "y") -> None:
     which : {"x", "y"}
         Axis to change.
     """
+    target: Axis
     if which == "y":
         axis.set_yscale("log")
         target = axis.yaxis
@@ -3521,16 +3522,18 @@ def _keep_markers_inside(axis: Axes) -> None:
             radius = 0.5 * float(line.get_markersize()) + 0.5 * float(line.get_markeredgewidth())
             marks.append((np.asarray(line.get_ydata(), dtype=np.float64), radius))
     for collection in axis.collections:
-        if (
+        if not (
             isinstance(collection, PathCollection)
             and collection.get_visible()
             and collection.get_offset_transform() == axis.transData
-            and len(collection.get_offsets())
         ):
+            continue
+        offsets = np.asarray(collection.get_offsets(), dtype=np.float64)
+        if offsets.size:
             radius = 0.5 * float(np.sqrt(np.max(collection.get_sizes()))) + 0.5 * float(
-                np.max(collection.get_linewidths(), initial=0.0)
+                np.max(collection.get_linewidth(), initial=0.0)
             )
-            marks.append((np.asarray(collection.get_offsets(), dtype=np.float64)[:, 1], radius))
+            marks.append((offsets[:, 1], radius))
     if axis.get_yscale() not in {"linear", "log"}:
         return
     log = axis.get_yscale() == "log"
