@@ -864,11 +864,54 @@ fn recorded_entry(context: &Context<'_, '_>) -> LegendEntry {
         } else {
             name.into()
         },
-        Handle::OutlinedMarker {
-            color: ColorMap::Order.color(0.6),
-            shape: Shape::Circle,
-        },
+        Handle::Mark(mark(|svg| {
+            recorded_mark(svg, 0.0, 0.0, ColorMap::Order.color(0.6))
+        })),
     )
+}
+
+/// Return the SVG of a mark that `draw` draws around (0, 0), for a [`Handle::Mark`] key.
+fn mark(draw: impl FnOnce(&mut String)) -> String {
+    let mut svg = String::new();
+    draw(&mut svg);
+    svg
+}
+
+/// Draw a recorded design at `(x, y)` in `color`, with the dark edge of the order scale.
+fn recorded_mark(svg: &mut String, x: f64, y: f64, color: [u8; 3]) {
+    marker_with_edge(svg, Shape::Circle, x, y, 3.6, color, 1.0, Some(ORDER_EDGE));
+}
+
+/// Draw the start ring at `(x, y)`: a heavy open circle, so it stays apart from the thin circles
+/// of the final population.
+fn start_mark(svg: &mut String, x: f64, y: f64) {
+    open_shape_svg(svg, OpenShape::Circle, x, y, 5.5, NEUTRAL_COLOR, 1.5);
+}
+
+/// Draw the open diamond of the final design at `(x, y)`.
+fn final_mark(svg: &mut String, x: f64, y: f64) {
+    open_shape_svg(svg, OpenShape::Diamond, x, y, 6.5, NEUTRAL_COLOR, 1.6);
+}
+
+/// Draw one member of the final population at `(x, y)`: a thin open circle, whose transparent
+/// interior keeps the path visible.
+fn population_mark(svg: &mut String, x: f64, y: f64) {
+    write!(
+        svg,
+        "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"3.00\" fill=\"none\" stroke=\"{}\" stroke-width=\"0.90\"/>",
+        hex(NEUTRAL_COLOR)
+    )
+    .unwrap();
+}
+
+/// Draw one member of an earlier population at `(x, y)`: a small light grey dot.
+fn earlier_mark(svg: &mut String, x: f64, y: f64) {
+    write!(
+        svg,
+        "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"1.60\" fill=\"{}\"/>",
+        hex(PHASE_COLOR)
+    )
+    .unwrap();
 }
 
 /// Return the legend entries of the pair panels: path, recorded design, start, final, and the final
@@ -891,46 +934,27 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
             },
         ),
         recorded_entry(context),
-        // A heavy outline for the start and a thin one for the final population, as the panels
-        // draw them, so the key tells the two open circles apart.
-        entry(
-            "start",
-            Handle::OpenMarker {
-                color: NEUTRAL_COLOR,
-                shape: Shape::Circle,
-                width: 2.0,
-            },
-        ),
+        // Each key is the mark as the panels draw it.
+        entry("start", Handle::Mark(mark(|svg| start_mark(svg, 0.0, 0.0)))),
         entry(
             &if context.animated {
                 at_end("final design")
             } else {
                 "final design".into()
             },
-            Handle::OpenShapeMarker {
-                edge: NEUTRAL_COLOR,
-                shape: OpenShape::Diamond,
-                dash: None,
-            },
+            Handle::Mark(mark(|svg| final_mark(svg, 0.0, 0.0))),
         ),
     ];
     if population {
         entries.push(entry(
             "final population",
-            Handle::OpenMarker {
-                color: NEUTRAL_COLOR,
-                shape: Shape::Circle,
-                width: 0.8,
-            },
+            Handle::Mark(mark(|svg| population_mark(svg, 0.0, 0.0))),
         ));
     }
     if !context.earlier_populations().is_empty() {
         entries.push(entry(
             "earlier populations",
-            Handle::Marker {
-                color: PHASE_COLOR,
-                shape: Shape::Circle,
-            },
+            Handle::Mark(mark(|svg| earlier_mark(svg, 0.0, 0.0))),
         ));
     }
     if context.bounds_outline {
@@ -938,6 +962,7 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
             "design bounds",
             Handle::Outline {
                 color: BOUNDS_OUTLINE_COLOR,
+                width: 0.8,
                 dashed: false,
             },
         ));
@@ -1149,12 +1174,7 @@ fn pair_panel(
             let (u, v) = (member[a], member[b]);
             if u.is_finite() && v.is_finite() {
                 let (px, py) = canvas.point(u, v);
-                write!(
-                    marks,
-                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"1.60\" fill=\"{}\"/>",
-                    hex(PHASE_COLOR)
-                )
-                .unwrap();
+                earlier_mark(&mut marks, px, py);
                 plotted += 1;
             } else {
                 skipped += 1;
@@ -1201,13 +1221,7 @@ fn pair_panel(
             let (u, v) = (member[a], member[b]);
             if u.is_finite() && v.is_finite() {
                 let (px, py) = canvas.point(u, v);
-                // A transparent interior keeps the path visible through the circle.
-                write!(
-                    marks,
-                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"3.00\" fill=\"none\" stroke=\"{}\" stroke-width=\"0.90\"/>",
-                    hex(NEUTRAL_COLOR)
-                )
-                .unwrap();
+                population_mark(&mut marks, px, py);
                 plotted += 1;
             } else {
                 skipped += 1;
@@ -1217,42 +1231,17 @@ fn pair_panel(
     }
     // The start lies below the recorded designs, so the first (lightest) one shows inside it.
     let mut marks = String::new();
-    open_shape_svg(
-        &mut marks,
-        OpenShape::Circle,
-        points[0].0,
-        points[0].1,
-        5.5,
-        NEUTRAL_COLOR,
-        1.5,
-    );
+    start_mark(&mut marks, points[0].0, points[0].1);
     group(&mut canvas.svg, "start", &marks);
     let mut marks = String::new();
     for &row in context.marked.iter().filter(|&&row| row <= k) {
         let (px, py) = points[row];
-        marker_with_edge(
-            &mut marks,
-            Shape::Circle,
-            px,
-            py,
-            3.6,
-            order_color(row, rows),
-            1.0,
-            Some(ORDER_EDGE),
-        );
+        recorded_mark(&mut marks, px, py, order_color(row, rows));
     }
     group(&mut canvas.svg, "recorded-design", &marks);
     if k + 1 == rows {
         let mut marks = String::new();
-        open_shape_svg(
-            &mut marks,
-            OpenShape::Diamond,
-            points[k].0,
-            points[k].1,
-            6.5,
-            NEUTRAL_COLOR,
-            1.6,
-        );
+        final_mark(&mut marks, points[k].0, points[k].1);
         group(&mut canvas.svg, "final-design", &marks);
     }
     if context.options.include_arrow && k >= 1 {
@@ -1514,16 +1503,7 @@ fn objective_panel(
     let mut marks = String::new();
     for &row in context.marked.iter().filter(|&&row| row <= k) {
         if let RowPlace::Drawn(px, py) = places[row] {
-            marker_with_edge(
-                &mut marks,
-                Shape::Circle,
-                px,
-                py,
-                3.6,
-                order_color(row, rows),
-                1.0,
-                Some(ORDER_EDGE),
-            );
+            recorded_mark(&mut marks, px, py, order_color(row, rows));
         }
     }
     group(&mut canvas.svg, "recorded-design", &marks);

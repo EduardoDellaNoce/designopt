@@ -134,6 +134,7 @@ from designoptpy.core.plotting.style import (
     BAD_COLOR,
     MARKER_SIZE,
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     PHASE_COLOR,
     SHAPE_RATIOS,
     darker_color,
@@ -573,6 +574,7 @@ def _fit_height_to_content(figure: Figure, *, lower_shape: bool = True) -> None:
             va="bottom",
             fontsize=footer.get_fontsize(),
             color=footer.get_color(),
+            linespacing=footer.get_linespacing(),
         )
     left, _, rect_width, _ = engine.get()["rect"]
     engine.set(rect=(left, bottom / pixels, rect_width, (top - bottom) / pixels))
@@ -583,14 +585,14 @@ def _figure_legend(
     *groups: Sequence[Artist | _OverlayKey],
     rows: int = 0,
     title: str = "",
+    opaque_scatter_keys: bool = True,
 ) -> None:
     """Add the legend above the axes, in the most compact layout that fits the figure width.
 
     With several groups, the legend first tries one column per group, padded to equal length,
     so an entry keeps its column from one figure to the next. Otherwise, or when that legend is
     too wide, it tries all entries in one row and then one column fewer each time. The renderer
-    measures the drawn text, so the layout fits also with mathematical text. Scatter keys are
-    drawn opaque and at a readable size, also for dense data.
+    measures the drawn text, so the layout fits also with mathematical text.
 
     Parameters
     ----------
@@ -610,6 +612,10 @@ def _figure_legend(
         DesignOptRs.
         A Matplotlib figure title (``suptitle``) and a legend outside the layout would both
         sit at the top edge. Empty draws no title.
+    opaque_scatter_keys : bool, default=True
+        Draw scatter keys opaque and at least 24 square points in area, so the classes of dense
+        data stay readable in the key. False keeps each scatter key as the plotted marker (size
+        and opacity), for a view whose key names one kind of point.
     """
     used = [list(group) for group in groups if group]
     flat = [handle for group in used for handle in group]
@@ -675,7 +681,8 @@ def _figure_legend(
         _LEGEND_RESERVE[figure] = max(0.24 * rows + 0.12, drawn + 0.06)
         _keep_off_edges(figure)
     if legend is not None:
-        _opaque_scatter_keys(legend)
+        if opaque_scatter_keys:
+            _opaque_scatter_keys(legend)
         # Each line of a two-line title is centered, as the title itself.
         legend.get_title().set_multialignment("center")
 
@@ -1218,7 +1225,7 @@ def plot_cross_validation_predictions(
                 if left:
                     residual_axis.set_ylabel(f"error in {name}")
             if handles:
-                _figure_legend(figure, handles)
+                _figure_legend(figure, handles, opaque_scatter_keys=False)
             footer = []
             if per_fold and show_metrics:
                 # The pooled metrics of every measure, under the panels: the reference for
@@ -1496,8 +1503,9 @@ def plot_surrogate_sections(
                     + thin,
                     fontsize=text_size("note"),
                     color=NEUTRAL_COLOR,
+                    linespacing=NOTE_LINE_SPACING,
                 )
-            _figure_legend(figure, handles)
+            _figure_legend(figure, handles, opaque_scatter_keys=False)
             figure.align_ylabels()
             _keep_off_edges(figure)
             return figure
@@ -2895,6 +2903,7 @@ def _observation_figure(
             "no model snapshot: no predicted boundary",
             fontsize=text_size("note"),
             color=NEUTRAL_COLOR,
+            linespacing=NOTE_LINE_SPACING,
         )
     points, _, chosen = _draw_designs(
         axis, observed, np.zeros(observed.shape[0], dtype=bool), selected, *design_styles
@@ -3037,7 +3046,9 @@ def _slice_figure(
     )
     grid = figure.add_gridspec(rows, columns)
     # The projection caveat lies under the panels, in its own layout row.
-    figure.supxlabel(footer, fontsize=text_size("note"), color=NEUTRAL_COLOR)
+    figure.supxlabel(
+        footer, fontsize=text_size("note"), color=NEUTRAL_COLOR, linespacing=NOTE_LINE_SPACING
+    )
     # Wider gaps keep the end tick labels of neighbouring panels apart.
     engine = figure.get_layout_engine()
     if isinstance(engine, ConstrainedLayoutEngine):
@@ -3328,7 +3339,9 @@ def _draw_volume_view(
         artist.set_clip_on(False)
         artist.set_in_layout(False)
     # The legend shows the dimmed marks (a key, see _depth_key); the note explains the cuts.
-    figure.supxlabel(note, fontsize=text_size("note"), color=NEUTRAL_COLOR)
+    figure.supxlabel(
+        note, fontsize=text_size("note"), color=NEUTRAL_COLOR, linespacing=NOTE_LINE_SPACING
+    )
     return legend_artists, unreached
 
 

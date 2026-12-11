@@ -70,6 +70,7 @@ from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     figure_style,
     text_size,
 )
@@ -1384,6 +1385,7 @@ def plot_classifier_slices(
                 f"slab, labeled at their own {names[2]}",
                 fontsize=text_size("note"),
                 color=NEUTRAL_COLOR,
+                linespacing=NOTE_LINE_SPACING,
             )
             engine = figure.get_layout_engine()
             if isinstance(engine, ConstrainedLayoutEngine):

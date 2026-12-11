@@ -27,7 +27,7 @@
 
 use designopt_core::Result;
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{FigureColumn, FigureShape};
+use designopt_plotting::style::{FigureColumn, FigureShape, figure_size};
 use designopt_plotting::{AxesOptions, FigureOptions, surrogate_validation_svg};
 use designopt_surrogate::{
     GaussianProcessOptions, GaussianProcessSurrogate, PolynomialOptions, PolynomialSurrogate,
@@ -121,11 +121,15 @@ fn main() -> Result<()> {
             .standard_deviation
             .as_ref()
             .map(|values| values.column(0).to_vec());
-        // Two single-column panels side by side, with the statistics once below them: the
-        // predictions span ±100 N, so their intervals show on the residual view only.
+        // Two square panels of single-column width side by side, with the statistics once below
+        // them: the predictions span ±100 N, so their intervals show on the residual view only.
+        // The composed figure has the full-column width, so it takes the full-column text sizes.
+        let [width, height] = figure_size(FigureShape::Square, FigureColumn::Single);
         let panel = |title: &str| FigureOptions {
             title: title.into(),
-            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Single)
+            width,
+            height,
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         };
         out.write_svg(
             "surrogate_validation.svg",

@@ -947,8 +947,7 @@ fn bayesian_history_text_follows_the_size_options() {
     }
 }
 
-/// The scale note of the progress views follows the general text size and the zoom caption the
-/// legend size.
+/// The scale note and the zoom caption of the progress views are notes at the legend size.
 #[test]
 fn progress_notes_follow_their_text_sizes() {
     use designopt_plotting::{
@@ -994,11 +993,9 @@ fn progress_notes_follow_their_text_sizes() {
         method: "Population",
         contour: None,
     };
-    // The scale note is 11/12 of the general text size; the zoom caption is a note at the legend
-    // size.
-    for ([text_font_size, legend_font_size], [scale_size, caption_size]) in
-        [([12.0, 14.0], [11.0, 14.0]), ([24.0, 20.0], [22.0, 20.0])]
-    {
+    // The scale note and the zoom caption are notes at the legend size.
+    for [text_font_size, legend_font_size] in [[12.0, 14.0], [24.0, 20.0]] {
+        let (scale_size, caption_size) = (legend_font_size, legend_font_size);
         let plot = FigureOptions {
             text_font_size,
             legend_font_size,

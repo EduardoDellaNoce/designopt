@@ -170,11 +170,14 @@ pub fn scatter_svg_colored_with_boxes(
             },
         })
         .collect();
+    // Dense samples are small and translucent, so a wide outline stays visible between them.
+    let outline_width = if finite.len() > 200 { 2.6 } else { 2.2 };
     for overlay in boxes.iter().filter(|b| !b.label.is_empty()) {
         legend.push(LegendEntry {
             text: figure.text().markup(&overlay.label),
             handle: Handle::Outline {
                 color: overlay.color,
+                width: outline_width,
                 dashed: overlay.dashed,
             },
         });
@@ -207,9 +210,7 @@ pub fn scatter_svg_colored_with_boxes(
             opacity,
         );
     }
-    // The rectangles lie under the samples, so no sample is hidden by an outline. Dense samples
-    // are small and translucent, so a wide outline stays visible between them.
-    let outline_width = if finite.len() > 200 { 2.6 } else { 2.2 };
+    // The rectangles lie under the samples, so no sample is hidden by an outline.
     for bounds in boxes {
         let (left, bottom) = canvas.point(bounds.lower[0], bounds.lower[1]);
         let (right, top) = canvas.point(bounds.upper[0], bounds.upper[1]);

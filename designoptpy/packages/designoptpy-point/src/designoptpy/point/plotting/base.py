@@ -2577,8 +2577,10 @@ def _infeasible_region(
     -----
     Red marks infeasible designs, and the hatching keeps the region visible in grayscale. The hatch
     is fine (``"////"``, about 12 lines per inch), so it reads as a texture and not as contour
-    lines when color is lost. Equality constraints hold only on their boundary curves, so the
-    shading omits them.
+    lines when color is lost. A faint red fill under the hatch keeps the region apart from a white
+    contour band. The fill is a contour color: a contour set maps its colors again when it is
+    drawn, so a face color set afterwards does not show. Equality constraints hold only on their
+    boundary curves, so the shading omits them.
     """
     if inequality.size == 0:
         return None
@@ -2590,11 +2592,10 @@ def _infeasible_region(
         y_grid,
         largest,
         levels=[0.0, max(float(np.max(largest)), 1e-300) * 2.0],
-        colors="none",
+        colors=[to_rgba(BAD_COLOR, 0.08)],
         hatches=["////"],
         zorder=0.3,
     )
-    region.set_facecolor(to_rgba(BAD_COLOR, 0.06))
     region.set_edgecolor(to_rgba(BAD_COLOR, 0.45))
     if hasattr(region, "set_hatchcolor"):
         region.set_hatchcolor(to_rgba(BAD_COLOR, 0.45))
@@ -3292,6 +3293,55 @@ def _plot_variable_histories(
             line_type=line_type,
             options=_artist_options(defaults, options),
         )
+    if not dense:
+        _nest_coincident_markers(axis, iterations, values, identities)
+
+
+def _nest_coincident_markers(
+    axis: Axes, iterations: np.ndarray, values: np.ndarray, identities: Sequence[int]
+) -> None:
+    """Draw a larger open marker of an earlier history where a later one has an equal value.
+
+    The marker of the later history would hide the earlier one at a shared value, such as two
+    variables with one start value. The open marker on top nests around it, so both stay
+    visible. It grows with the distance of the two columns, so three equal values give two
+    rings. Histories that coincide everywhere are left to the dashed-line rule of the views.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes of the histories.
+    iterations : np.ndarray
+        Iteration numbers, shape (n_points,).
+    values : np.ndarray
+        Histories, shape (n_points, n_variables).
+    identities : Sequence[int]
+        Zero-based variable index of each column, which selects its color and marker.
+    """
+    for later in range(1, values.shape[1]):
+        for earlier in range(later):
+            first, second = values[:, earlier], values[:, later]
+            same = np.isclose(first, second, rtol=1e-9, atol=1e-12, equal_nan=True)
+            if np.all(same):
+                continue
+            rows = same & np.isfinite(first)
+            if not np.any(rows):
+                continue
+            index = identities[earlier]
+            color = item_color(index)
+            marker, size = _MARKERS[index % len(_MARKERS)]
+            # A marker collection, not a line, so line k of the axes stays history k.
+            axis.scatter(
+                iterations[rows],
+                first[rows],
+                s=(size * (1.0 + 0.5 * (later - earlier))) ** 2,
+                marker=marker,
+                facecolors="none",
+                edgecolors=darker_color(color, 0.6) if is_light_color(color) else color,
+                linewidths=0.9,
+                label="_nolegend_",
+                zorder=2.5,
+            )
 
 
 def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathCollection | None:

@@ -328,11 +328,11 @@ fn scaled_panel(mut axes: AxesOptions, scale: AxisScale, y: Axis) -> AxesOptions
 
 /// Draw the scale note of a symmetric logarithmic violation axis at the top right of the data
 /// area: "scale: linear up to {t}," and "logarithmic above" on two lines, with a white halo. The
-/// axis limit leaves 1.5 decades of room above the largest violation for it. The note is 11/12 of
-/// the general text size of the canvas (11 pixels by default), and its lines are 2 pixels more
-/// than that size apart.
+/// axis limit leaves 1.5 decades of room above the largest violation for it. The note has the
+/// note size (the legend size of the canvas), and its lines are 2 pixels more than that size
+/// apart.
 fn symmetric_scale_note(canvas: &mut Canvas, threshold: f64) {
-    let size = canvas.text.text * 11.0 / 12.0;
+    let size = canvas.text.legend;
     let x = canvas.left + canvas.width - 6.0;
     let y = canvas.top + size + 3.0;
     let line = size + 2.0;
@@ -1121,16 +1121,18 @@ fn design_panel(
         1.5,
     );
     group(&mut canvas.svg, "start", &marks);
+    // The start ring holds a smaller marker of the start (below), so a full-size marker does not
+    // fill the ring and hide the shape that tells feasible from infeasible.
     for (class, wanted) in [("feasible-design", true), ("infeasible-design", false)] {
         let mut marks = String::new();
-        for row in 0..=k {
+        for row in 1..=k {
             if flags[row] == Some(wanted) {
                 feasibility_marker(&mut marks, wanted, points[row].0, points[row].1, 4.2);
             }
         }
         group(&mut canvas.svg, class, &marks);
     }
-    if let Some(feasible) = flags[k] {
+    if let Some(feasible) = flags[k].filter(|_| k > 0) {
         let mut marks = String::new();
         feasibility_marker(&mut marks, feasible, points[k].0, points[k].1, 4.2);
         group(&mut canvas.svg, "latest-design", &marks);

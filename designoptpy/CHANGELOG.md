@@ -4,6 +4,14 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The infeasible region of the point contour views draws its faint red fill under the hatch, as
+  its legend key shows. The fill was not drawn.
+- Design-variable histories draw a larger open marker of an earlier variable where a later
+  variable has the same value, so a shared start value keeps both markers visible.
+- The cross-validation and model-section views draw each point key as the plotted point, with
+  its size and opacity.
+- The steepest-descent example minimizes the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2`, so
+  its objective history shows linear convergence over several iterations.
 - The 3D panel of the result dashboards draws its vertical axis above the wire box: a black line
   that ends at the box corners, with outward stubs of the 2D tick length. The gray box no longer
   covers the axis, and no black cap shows after the top label.

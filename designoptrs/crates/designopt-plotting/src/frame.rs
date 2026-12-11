@@ -30,8 +30,8 @@ use crate::fonts::text_width;
 use crate::panels::{COUNT_LINE_GAP, count_lines, write_count_lines};
 use crate::style::{
     AXIS, BACKGROUND, FONT_FAMILY, GRID, GRID_PIXELS, LEGEND_COLUMN_GAP, LEGEND_HANDLE_GAP,
-    LEGEND_HANDLE_LENGTH, LEGEND_ROW_GAP, MUTED_TEXT, MarkerShape, SPINE_PIXELS, TEXT, hex,
-    is_light_color,
+    LEGEND_HANDLE_LENGTH, LEGEND_LINE_STEP, LEGEND_ROW_GAP, MUTED_TEXT, MarkerShape, SPINE_PIXELS,
+    TEXT, hex, is_light_color,
 };
 use crate::{AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, invalid};
 use std::fmt::Write;
@@ -92,6 +92,9 @@ pub(crate) enum Handle {
     },
     /// A marker alone.
     Marker { color: [u8; 3], shape: Shape },
+    /// The SVG of one plotted mark drawn around the point (0, 0), placed at the handle center,
+    /// so the key is the mark as the plot draws it: size, fill, and edge.
+    Mark(String),
     /// A marker with a darker outline of its own color, whatever its lightness.
     OutlinedMarker { color: [u8; 3], shape: Shape },
     /// A translucent marker: a face of `color` at `opacity` with a 1-pixel `edge`, for a marker
@@ -129,8 +132,13 @@ pub(crate) enum Handle {
     },
     /// A near-black ring around an empty center, for samples marked by a ring.
     Ring,
-    /// An unfilled rectangle outline, for box overlays, solid or dashed as drawn.
-    Outline { color: [u8; 3], dashed: bool },
+    /// An unfilled rectangle outline, for box overlays, solid or dashed as drawn, with the
+    /// stroke `width` in pixels of the plotted outline.
+    Outline {
+        color: [u8; 3],
+        width: f64,
+        dashed: bool,
+    },
     /// A filled patch, for bands, regions, and boxes.
     Patch {
         fill: String,
@@ -497,6 +505,10 @@ pub(crate) struct Decor {
     pub(crate) equal_aspect: bool,
     /// Add 4 % of the span on each side of automatic axes, so edge markers stay whole.
     pub(crate) pad: bool,
+    /// Smallest room in pixels between an end value of a padded automatic vertical axis and the
+    /// data-area edge, for marks larger than the 4 % pad, such as the feasibility rings of a
+    /// history. Zero keeps the 4 % pad.
+    pub(crate) y_pad_pixels: f64,
     /// Draw ticks, tick labels, grid, axis lines, and axis labels. False for 3D scenes.
     pub(crate) axes: bool,
     /// Draw the vertical axis. False when the vertical coordinate carries no meaning.
@@ -525,6 +537,10 @@ pub(crate) struct Decor {
     pub(crate) tick_count: Option<usize>,
     /// Bin count of the horizontal axis only, in place of `tick_count` there.
     pub(crate) x_tick_count: Option<usize>,
+    /// Smallest number of automatic ticks on a linear vertical axis, as the `min_n_ticks` of
+    /// Matplotlib's `MaxNLocator`: while fewer ticks fit, the axis takes one bin more, up to 9
+    /// bins. A flat history needs three, so the reader can read its start and final values.
+    pub(crate) min_y_ticks: usize,
     /// Bin count of the vertical axis only, in place of `tick_count` there.
     pub(crate) y_tick_count: Option<usize>,
     /// Escaped method note below the title. Empty means no note. A note wider than the figure
@@ -626,6 +642,7 @@ impl Default for Decor {
             colorbar_room: Vec::new(),
             equal_aspect: false,
             pad: true,
+            y_pad_pixels: 0.0,
             axes: true,
             vertical_axis: true,
             integer_y: false,
@@ -636,6 +653,7 @@ impl Default for Decor {
             legend_marker: None,
             tick_count: None,
             x_tick_count: None,
+            min_y_ticks: 2,
             y_tick_count: None,
             note: String::new(),
             note_wrap_text: None,
@@ -1225,15 +1243,23 @@ impl Canvas {
                 "figure is too small for its title, legend, and axes: increase the height or use a figure grid",
             ));
         }
-        let pad = |axis: Axis, explicit: bool| {
+        let pad = |axis: Axis, explicit: bool, pixels: f64| {
             if decor.pad && !explicit {
-                axis.padded(0.04)
+                // A pad of `f` times the span on each side leaves f / (1 + 2 f) of the data
+                // height, so `pixels` needs f = pixels / (height - 2 pixels).
+                let room = height - 2.0 * pixels;
+                let fraction = if pixels > 0.0 && room > 0.0 {
+                    (pixels / room).max(0.04)
+                } else {
+                    0.04
+                };
+                axis.padded(fraction)
             } else {
                 axis
             }
         };
-        let base_x = pad(x, axes.x_limits.is_some());
-        let base_y = pad(y, axes.y_limits.is_some());
+        let base_x = pad(x, axes.x_limits.is_some(), 0.0);
+        let base_y = pad(y, axes.y_limits.is_some(), decor.y_pad_pixels);
         let (mut x, mut y) = (base_x, base_y);
         // A first guess of the left margin; the passes below measure it. Compact margins start
         // lower, so a narrow panel is not rejected before its margin is measured.
@@ -1294,7 +1320,18 @@ impl Canvas {
                         .fold(f64::INFINITY, f64::min);
                     Ticks::labeled(y, values.clone(), step, decor.integer_y)
                 }
-                _ => Ticks::for_scale(y_scale, y, count, decor.integer_y),
+                _ => {
+                    let mut ticks = Ticks::for_scale(y_scale, y, count, decor.integer_y);
+                    if y_scale == AxisScale::Linear {
+                        for more in count + 1..=9 {
+                            if ticks.values.len() >= decor.min_y_ticks {
+                                break;
+                            }
+                            ticks = Ticks::new(y, more, decor.integer_y);
+                        }
+                    }
+                    ticks
+                }
             };
             left = if let Some(margin) = decor.left_margin {
                 margin
@@ -2559,26 +2596,32 @@ fn entry_width(entry: &LegendEntry, size: f64) -> f64 {
     handle_width(size) + LEGEND_HANDLE_GAP * size + text
 }
 
-/// Return the height of legend rows for entry text of `size` pixels: each row takes one row
-/// height (`1 + LEGEND_ROW_GAP` times `size`) per line of its entry with the most lines, so a row
-/// of one-line entries is one row height high.
+/// Return the height of legend rows for entry text of `size` pixels: a row of one-line entries is
+/// one row height (`1 + LEGEND_ROW_GAP` times `size`) high, and each further line of its entry
+/// with the most lines adds [`LEGEND_LINE_STEP`] times `size`.
 pub(crate) fn legend_height(entries: &[LegendEntry], rows: &[Vec<usize>], size: f64) -> f64 {
     rows.iter()
         .map(|row| {
-            row.iter()
+            let lines = row
+                .iter()
                 .map(|&i| entry_lines(&entries[i]).len())
                 .max()
-                .unwrap_or(1) as f64
-                * (1.0 + LEGEND_ROW_GAP)
-                * size
+                .unwrap_or(1);
+            entry_height(lines, size)
         })
         .sum()
 }
 
+/// Return the height in pixels of a legend entry of `lines` text lines of `size` pixels (see
+/// [`legend_height`]).
+fn entry_height(lines: usize, size: f64) -> f64 {
+    (1.0 + LEGEND_ROW_GAP) * size + lines.saturating_sub(1) as f64 * LEGEND_LINE_STEP * size
+}
+
 /// Draw a legend grid centered in `figure_width` pixels from `top`, with entry text of `size`
-/// pixels (the legend size of [`FigureOptions`]), written as an explicit `font-size`. An entry
-/// with a line break in its text writes one line per row height (`1 + LEGEND_ROW_GAP` times
-/// `size`), with its handle at the middle of its lines.
+/// pixels (the legend size of [`FigureOptions`]), written as an explicit `font-size`. The lines
+/// of an entry with a line break in its text are [`LEGEND_LINE_STEP`] times `size` apart, with
+/// its handle at the middle of its lines.
 pub(crate) fn draw_legend(
     svg: &mut String,
     entries: &[LegendEntry],
@@ -2596,14 +2639,17 @@ pub(crate) fn draw_legend(
             let x = left + entry_left;
             let entry = &entries[index];
             let lines = entry_lines(entry);
-            let middle = row_top + lines.len() as f64 * row_height / 2.0;
+            let middle = row_top + entry_height(lines.len(), size) / 2.0;
             draw_handle(svg, &entry.handle, x, middle, marker, size);
             for (line_index, line) in lines.iter().enumerate() {
                 write!(
                     svg,
                     "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{line}</text>",
                     x + handle_width(size) + LEGEND_HANDLE_GAP * size,
-                    row_top + (line_index as f64 + 0.5) * row_height + size * 0.35,
+                    row_top
+                        + 0.5 * row_height
+                        + line_index as f64 * LEGEND_LINE_STEP * size
+                        + size * 0.35,
                 )
                 .unwrap();
             }
@@ -2656,12 +2702,19 @@ fn draw_handle(
                 None => {}
             }
         }
-        Handle::Outline { color, dashed } => {
+        Handle::Outline {
+            color,
+            width,
+            dashed,
+        } => {
+            // A rectangle of the Matplotlib patch handle height (0.7 legend sizes), with the
+            // stroke of the plotted outline.
+            let height = 0.7 * size;
             write!(
                 svg,
-                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"12\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\"{}/>",
+                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{height:.2}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{width}\"{}/>",
                 x + 1.0,
-                middle - 6.0,
+                middle - height / 2.0,
                 length - 2.0,
                 hex(*color),
                 if *dashed {
@@ -2691,6 +2744,13 @@ fn draw_handle(
         }
         Handle::Marker { color, shape } => {
             marker_svg(svg, *shape, center, middle, radius, *color, alpha);
+        }
+        Handle::Mark(markup) => {
+            write!(
+                svg,
+                "<g transform=\"translate({center:.2},{middle:.2})\">{markup}</g>"
+            )
+            .unwrap();
         }
         Handle::Ring => {
             write!(

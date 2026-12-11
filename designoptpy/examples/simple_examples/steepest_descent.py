@@ -1,16 +1,17 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Minimize a paraboloid with steepest descent and inspect its search history.
+"""Minimize an elongated paraboloid with steepest descent and inspect its search history.
 
-The objective is the squared distance from ``[1, -2]``. Its known minimum ``[1, -2]``, with
+The objective is ``(x1 - 1) ** 2 + 2 * (x2 + 2) ** 2``. Its known minimum ``[1, -2]``, with
 objective zero, is the analytic reference. Steepest descent moves along the negative gradient:
 the vector of objective derivatives with respect to the coordinates. The solver estimates the
 gradient with finite-difference probes, which evaluate nearby designs. A line search then
-chooses the step length along that direction. For this objective the gradient
-``2 * (x - [1, -2])`` points directly away from the minimum, so the first exact line search can
-reach it in one step. An objective with unequal curvature along its axes makes steepest descent
-zigzag instead.
+chooses the step length along that direction. The curvature along ``x2`` is twice the curvature
+along ``x1``, so the gradient does not point at the minimum. Each line search ends where the
+path touches a contour, so consecutive steps are near perpendicular and the path zigzags. The
+objective falls by a near-constant factor per iteration (linear convergence), which the
+logarithmic objective history shows as a near-straight descent.
 
 A call of :func:`run`, and also direct execution, starts at ``[4, 3]`` within ``[-5, 5] ** 2``.
 It prints the status and the returned point beside the analytic minimum, the distance to the
@@ -47,10 +48,12 @@ if TYPE_CHECKING:
 
 #: Analytic minimum of the lesson objective.
 TARGET = (1.0, -2.0)
+#: Curvature weight of each coordinate: the objective is sum(WEIGHTS * (x - TARGET) ** 2).
+WEIGHTS = (1.0, 2.0)
 
 
 def objective(points: FloatArray) -> FloatArray:
-    """Return the squared distance from the known minimum for each design row.
+    """Return the weighted squared distance from the known minimum for each design row.
 
     Parameters
     ----------
@@ -62,7 +65,7 @@ def objective(points: FloatArray) -> FloatArray:
     ndarray of shape (n_samples,)
         Nonnegative objective values with a unique zero at ``[1, -2]``.
     """
-    return np.sum((points - np.array(TARGET)) ** 2, axis=1)
+    return np.sum(np.array(WEIGHTS) * (points - np.array(TARGET)) ** 2, axis=1)
 
 
 def run(
@@ -72,7 +75,7 @@ def run(
     show_figures: bool = True,
     keep_figures: bool = False,
 ) -> OptimizationResult:
-    """Minimize the squared distance from ``[1, -2]`` and return the retained search trace.
+    """Minimize the weighted squared distance from ``[1, -2]`` and return the search trace.
 
     The function prints the checks and draws the figures that the module docstring describes.
     With ``results_folder=None`` and both figure options false, it draws no figure. Figures
@@ -82,7 +85,7 @@ def run(
     ----------
     options : LocalOptions or None, default=None
         Steepest-descent limits, convergence checks, and retained diagnostics.
-        None selects ``LocalOptions(max_iterations=40)``.
+        None selects ``LocalOptions(max_iterations=40, objective_tolerance=1e-10)``.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/steepest_descent/<timestamp>`` run folder. A
         relative path starts at the current folder. The run folder holds
@@ -119,11 +122,17 @@ def run(
             initial_design=np.array([[4.0, 3.0]]),
             name="Paraboloid",
         )
+        # The default objective tolerance 1e-6 stops the zigzag at an objective near 1e-8, where
+        # the gradient is still above its tolerance (status STALLED). A smaller objective
+        # tolerance lets the gradient test decide convergence.
         result = steepest_descent(
-            problem, options=LocalOptions(max_iterations=40) if options is None else options
+            problem,
+            options=LocalOptions(max_iterations=40, objective_tolerance=1e-10)
+            if options is None
+            else options,
         )
-        # Independent checks: the gradient 2 * (x - target) vanishes at the minimum.
-        gradient = 2.0 * (result.point - np.array(TARGET))
+        # Independent checks: the gradient 2 * weights * (x - target) vanishes at the minimum.
+        gradient = 2.0 * np.array(WEIGHTS) * (result.point - np.array(TARGET))
         print(result.status.value, result.point, result.objective_value)
         print(f"Analytic minimum {list(TARGET)} with objective 0")
         print(f"Distance to the minimum {np.linalg.norm(result.point - np.array(TARGET)):.2e}")

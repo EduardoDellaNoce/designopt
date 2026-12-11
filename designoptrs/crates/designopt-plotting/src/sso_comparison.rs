@@ -1034,6 +1034,7 @@ impl<'a> Ctx<'a> {
     /// one variant per row. A key glyph has the radius of the curve markers.
     fn legend(&self, line_only: bool) -> Vec<Key> {
         let key = |s: &Series<'_>, text: String| Key::Line {
+            casing: None,
             text,
             stroke: s.stroke(),
             glyph: (!line_only).then_some((s.marker, s.paint(false), CURVE_MARKER)),

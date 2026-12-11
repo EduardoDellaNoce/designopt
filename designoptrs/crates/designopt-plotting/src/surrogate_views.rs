@@ -136,6 +136,9 @@ const TOP_BAND: u32 = 26;
 const BOTTOM_BAND: u32 = 72;
 /// Pixels below the data area of an upper-row panel: the tick marks (8) and the count-note line (18).
 const INNER_BAND: u32 = 26;
+/// Distance in pixels from the baseline of the last line of a panel title of the
+/// cross-validation view to the top of its data area.
+const TITLE_GAP: f64 = 8.0;
 /// Height of the count-note line at the bottom of every panel. The grid crops it.
 const NOTE_LINE: f64 = 18.0;
 /// Left margin of a panel that is not in the first column: the tick marks only.
@@ -482,6 +485,16 @@ fn section_grid(
     let grid_width =
         f64::from(options.panel_width) + (sections.len() - 1) as f64 * f64::from(inner_width);
 
+    // Training points take the size and opacity of the held-out predictions, as in DesignOptPy.
+    // Projected points are context, not data on the section, so they stay quieter than the line;
+    // without other variables they are the data themselves and stay opaque.
+    let (radius, opacity) = held_out_marker(rows, text);
+    let (radius, opacity) = if projected {
+        (radius, opacity * 0.7)
+    } else {
+        (radius.max(text.marker_radius()), 0.9)
+    };
+
     // Legend above the grid, in the order line, band, training data.
     let line_text = if projected {
         "prediction, other variables at the training mean"
@@ -515,10 +528,20 @@ fn section_grid(
             "training data"
         }
         .into(),
-        handle: Handle::Marker {
-            color: NEUTRAL_COLOR,
-            shape: Shape::Circle,
-        },
+        // The key is a training point as the panels draw it: size, color, and opacity.
+        handle: Handle::Mark({
+            let mut mark = String::new();
+            marker_svg(
+                &mut mark,
+                Shape::Circle,
+                0.0,
+                0.0,
+                radius,
+                NEUTRAL_COLOR,
+                opacity,
+            );
+            mark
+        }),
     });
     // The training data are finite, so nothing is omitted and the figure has no count note. The
     // figure is wide enough for the longest legend entry, also with one narrow panel.
@@ -600,16 +623,6 @@ fn section_grid(
         (f64::from(data_height) + (shaped - natural) / row_count).floor() as u32
     } else {
         data_height
-    };
-
-    // Training points take the size and opacity of the held-out predictions, as in DesignOptPy.
-    // Projected points are context, not data on the section, so they stay quieter than the line;
-    // without other variables they are the data themselves and stay opaque.
-    let (radius, opacity) = held_out_marker(rows, text);
-    let (radius, opacity) = if projected {
-        (radius, opacity * 0.7)
-    } else {
-        (radius.max(text.marker_radius()), 0.9)
     };
 
     // Draw each panel as a document of its own, then place it in the grid.
@@ -2043,14 +2056,15 @@ pub fn cross_validation_svg(
     // row of five folds keeps the panel width of a smaller grid.
     let grid_columns = cells.iter().map(|cell| cell.column + 1).max().unwrap_or(1);
     let two_line = options.show_metrics && grid_columns >= 4;
-    // The fit title is a panel caption, at the axis-label size, as in DesignOptPy.
+    // The fit title is a panel caption, at the axis-label size, as in DesignOptPy. Its last line
+    // stands `TITLE_GAP` pixels above the data area, so the title groups with its own plot and not
+    // with the axis label of the plot above it.
     let title_lines = if two_line { 2.0 } else { 1.0 };
-    let top_band = f64::from(TOP_BAND)
-        + if titled {
-            title_lines * (text.label + 4.0)
-        } else {
-            0.0
-        };
+    let top_band = if titled {
+        TITLE_GAP + title_lines * (text.label + 4.0) + 4.0
+    } else {
+        f64::from(TOP_BAND)
+    };
     let bottom_band = f64::from(if residuals { INNER_BAND } else { BOTTOM_BAND });
     let side = (f64::from(options.panel_width) - gutter - RIGHT_MARGIN)
         .min(f64::from(options.panel_height) - top_band - bottom_band)
@@ -2149,13 +2163,14 @@ pub fn cross_validation_svg(
         };
         let mut canvas = Canvas::new(&panel, &panel_axes, axis, axis, &decor)?;
         let mut title = String::new();
-        let title_lines = note.split('\n').filter(|_| !note.is_empty());
-        for (line, text_line) in title_lines.enumerate() {
+        let title_lines: Vec<&str> = note.split('\n').filter(|_| !note.is_empty()).collect();
+        let lines = title_lines.len();
+        for (line, text_line) in title_lines.into_iter().enumerate() {
             write!(
                 title,
                 "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
                 canvas.left + canvas.width / 2.0,
-                8.0 + (line as f64 + 1.0) * (canvas.text.label + 4.0),
+                canvas.top - TITLE_GAP - (lines - 1 - line) as f64 * (canvas.text.label + 4.0),
                 canvas.text.label,
                 text.markup(text_line)
             )

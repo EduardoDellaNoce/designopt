@@ -4,6 +4,24 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Objective histories leave room for a feasibility ring at the lowest and highest value, so no
+  ring is cut or touches an axis. Design-variable histories show at least three value ticks.
+- Design-variable histories draw a larger open marker of an earlier variable where a later
+  variable has the same value, so a shared start value keeps both markers visible.
+- Legend keys show the plotted mark: the training points of the model sections, the marks of the
+  population progress pair panels, box and bounds outlines (their stroke width), the casing of a
+  light line, and the filled square of the trim-grow-trim view.
+- The lines of a wrapped legend entry are one legend size apart; entries are 1.3 apart. A group
+  header in a legend has half a line more space above it.
+- The root `<title>` of a figure is one line, keeps underscores of option names, and names every
+  panel title of an untitled multipanel figure.
+- In-plot scale notes of the gradient and constraint progress views use the note size.
+- The constraint progress view marks the start with a smaller feasibility marker inside the start
+  ring, so the cross of an infeasible start stays apart from the ring.
+- The cross-validation fold titles stand 8 pixels above their plot.
+- The surrogate regression example uses the full-column text sizes.
+- The steepest-descent example minimizes the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2`, so
+  its objective history shows linear convergence over several iterations.
 - New `TrussStructureOptions::show_node_movement`: a thin line in the optimized color joins each
   moved node of the initial truss to its optimized position. The movable-node example draws it in
   the comparison figures, keyed "node movement".

@@ -1595,6 +1595,7 @@ fn region_legend_entries(layers: &[TrussRegionLayer], spatial: bool) -> Vec<Lege
             handle: if layer.slices.is_empty() {
                 Handle::Outline {
                     color: layer.color,
+                    width: 2.0,
                     dashed: false,
                 }
             } else if spatial {
