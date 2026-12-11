@@ -12,6 +12,12 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   the key column, half a line below the entries above it.
 - The candidate-region trim, grow, and trim-again figure names the region of its triangles "the
   candidate region", not "the drawn region".
+- The movable-node truss comparison draws the node movements in dark gray with a white casing,
+  so a movement line no longer reads as a slender optimized bar, and a label such as "3 nodes"
+  marks optimized nodes that lie at one point.
+- The legend of the spatial truss cases is centered in the fourth cell of the figure.
+- The 3D panel of the result dashboards draws the stubs of its floor axes toward their labels,
+  with the length of the vertical stubs, and leaves out the gray box edges beside the floor axes.
 - The infeasible region of the point contour views draws its faint red fill under the hatch, as
   its legend key shows. The fill was not drawn.
 - Design-variable histories draw a larger open marker of an earlier variable where a later

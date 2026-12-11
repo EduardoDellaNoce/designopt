@@ -307,6 +307,7 @@ def run(
             # Matplotlib loads only when a figure is drawn.
             import matplotlib.pyplot as plt
             from matplotlib.layout_engine import ConstrainedLayoutEngine
+            from matplotlib.transforms import blended_transform_factory
 
             from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import figure_style
@@ -348,12 +349,21 @@ def run(
                         # compression) reads as one row, as in DesignOptRs. Matplotlib fills a
                         # legend column by column, so the row order is transposed.
                         order = [*range(0, len(handles), 2), *range(1, len(handles), 2)]
-                        key.legend(
+                        # The legend holds the keys of all three panels, so it is centered in
+                        # the fourth cell of the figure (x = 0.75 of the width), as in
+                        # DesignOptRs. The key axes align with the panel above them, which a
+                        # color key narrows, so their center lies left of the cell center.
+                        legend = key.legend(
                             [handles[index] for index in order],
                             [labels[index] for index in order],
                             loc="center",
                             ncols=2,
+                            bbox_to_anchor=(0.75, 0.5),
+                            bbox_transform=blended_transform_factory(
+                                figure.transFigure, key.transAxes
+                            ),
                         )
+                        legend.set_in_layout(False)
                         figure.suptitle(case.title)
                         if archive is not None:
                             assert archive.path is not None
