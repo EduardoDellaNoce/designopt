@@ -2000,6 +2000,7 @@ fn volume_figure(
         elevation,
         normalize_axes: true,
         axis_labels: std::array::from_fn(|axis| spec.names[axis].clone()),
+        ..Camera3d::default()
     };
     // The primitive limit covers every primitive, so a valid input never fails after the
     // predictions; the design limit was checked before them.

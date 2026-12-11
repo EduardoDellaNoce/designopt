@@ -26,6 +26,11 @@ pub struct Camera3d {
     pub normalize_axes: bool,
     /// Names of the three original coordinate axes. Default: `"x"`, `"y"`, and `"z"`.
     pub axis_labels: [String; 3],
+    /// Put the ticks and the name of the vertical z axis on the left vertical edge of the box
+    /// outline (`true`), as Matplotlib's `zaxis.set_ticks_position("lower")` does, so a color key
+    /// at the right of the scene stays clear of them; `false` takes the edge of the Matplotlib
+    /// default, which lies on either side, depending on the azimuth. Default: `false`.
+    pub z_axis_left: bool,
 }
 
 impl Default for Camera3d {
@@ -36,6 +41,7 @@ impl Default for Camera3d {
             elevation: 25.0,
             normalize_axes: false,
             axis_labels: ["x".into(), "y".into(), "z".into()],
+            z_axis_left: false,
         }
     }
 }
@@ -493,7 +499,7 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// name from `camera.axis_labels` on one box edge, chosen as Matplotlib chooses it: the x axis on
 /// the edge at the near y side and the far z side, the y axis at the near x and far z sides, and
 /// the z axis at the near x and far y sides. So the vertical axis can be on either side, depending on
-/// the azimuth. An axis name moves outward until it clears the tick labels and the other names.
+/// the azimuth, unless [`Camera3d::z_axis_left`] puts it on the left. An axis name moves outward until it clears the tick labels and the other names.
 /// The room for this text comes from the data area that the title, notes, legend, and color key
 /// leave. When the box text does not fit in the figure, the view is laid out again, up to three
 /// times: names break on two lines, a vertical axis name turns to read upward, and the box
@@ -948,6 +954,9 @@ pub(crate) struct SceneRenderExtras {
     /// after projection, with butt caps, so its dashes and gaps keep their screen length. A line
     /// without an entry, or with `None`, keeps its pattern. Default: empty.
     pub(crate) line_dashes: Vec<Option<&'static str>>,
+    /// Upper bound of the color-key height in pixels, finite and positive; a key never exceeds
+    /// the data area. Default: 320.
+    pub(crate) key_max_height: f64,
 }
 
 /// Text style of one scene label, for [`SceneRenderExtras::label_styles`].
@@ -990,6 +999,7 @@ impl Default for SceneRenderExtras {
             wire_box: false,
             label_styles: Vec::new(),
             line_dashes: Vec::new(),
+            key_max_height: 320.0,
         }
     }
 }
@@ -1023,6 +1033,7 @@ pub(crate) fn render_scene(
         wire_box,
         label_styles,
         line_dashes,
+        key_max_height,
     } = extras;
     // The scene title is the plot title. A figure has one title line, so only one of the two
     // titles may be set.
@@ -1388,7 +1399,7 @@ pub(crate) fn render_scene(
         note,
         pad: false,
         title_center,
-        colorbar_max_height: Some(320.0),
+        colorbar_max_height: Some(key_max_height),
         left_margin: Some(SCENE_MARGIN),
         // The overlap of labels is known only after the layout, so a scene with a label keeps
         // the lines of the left-out label note. At most every finite label is left out.
@@ -2084,7 +2095,8 @@ enum NameForm {
 ///
 /// Inputs: the text sizes and interpreter `sizes` (tick numbers take `sizes.axes`, the root group
 /// size, and axis names `sizes.label`); the box `axes`; the `camera` (view angles, axis names, and
-/// `normalize_axes`); `names`, the form of the axis names (see [`NameForm`]); and `screen`, the
+/// `normalize_axes`, and `z_axis_left`); `names`, the form of the axis names (see [`NameForm`]);
+/// `wire`, the wire box switch; and `screen`, the
 /// map from a point of the original coordinates to its screen position in pixels. The layout
 /// uses only distances between screen positions, so any map with one scale in both directions
 /// and the screen y axis pointing down gives the same placement, shifted.
@@ -2216,11 +2228,20 @@ fn draw_box_axes(
             continue;
         }
         // The edge of Matplotlib with z vertical: x at (near y, far z), y at (near x, far z), and
-        // z at (near x, far y).
+        // z at (near x, far y). With `camera.z_axis_left`, z takes the other vertical outline
+        // edge, (far x, near y), when it lies further left on the screen.
         let start = match i {
             0 => [axis.low, near[1], far[2]],
             1 => [near[0], axis.low, far[2]],
-            _ => [near[0], far[1], axis.low],
+            _ => {
+                let rule = [near[0], far[1], axis.low];
+                let other = [far[0], near[1], axis.low];
+                if camera.z_axis_left && screen(other).0 < screen(rule).0 {
+                    other
+                } else {
+                    rule
+                }
+            }
         };
         let mut end = start;
         end[i] = axis.high;

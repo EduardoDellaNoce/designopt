@@ -8,8 +8,20 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   line in the box stroke, wrap legend texts at 28 characters, and deal each class over
   interleaved drawing layers (at most 16, about 100 marks or more each), as DesignOptPy does, so
   in a crowded region each class shows about in proportion to its count.
-- The node-movement lines of the truss structure figure are dark gray with a white casing in 2D,
-  and a label such as "3 nodes" marks optimized nodes that lie at one point.
+- The node-movement lines of the truss structure figure are dark gray with a white casing in 2D
+  and stop at the node markers at their ends, so no marker is cut. A label such as "3 nodes
+  coincide" above the drawing, with a thin leader, marks optimized nodes that lie at one point.
+- A deformed truss is dark gray (`NEUTRAL_COLOR`) by default in the truss structure figure and
+  the truss diagram, because blue means compression in the signed response panels. A truss
+  without displacements stays blue.
+- New `Camera3d::z_axis_left` puts the z-axis ticks and name on the left edge of the 3D box. The
+  spatial truss cases use it, as DesignOptPy does. The color key of a 3D truss diagram is at most
+  0.6 of the figure height, so it stays about as long as the drawn truss.
+- A projection with box shares (a dense X-Ray projection) draws the solution-box outline above
+  the marks, as DesignOptPy does, and a projection with its legend beside a taller legend keeps
+  the full plot size, so the legend no longer shrinks the plot.
+- The solution-box projections of the data-to-model example count, per panel, the samples inside
+  the box and the bad samples among them in a note.
 - In 3D scenes, tick labels of two different axes keep half a text line more apart, so a corner
   label no longer stands directly under the label column of another axis.
 - The SSO purity view adds a caption note when consolidation iterations share points, such as
