@@ -30,6 +30,7 @@ from matplotlib.figure import Figure
 from matplotlib.image import imread
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
+from matplotlib.markers import MarkerStyle
 from matplotlib.patches import Patch, Rectangle
 from matplotlib.text import Text
 from matplotlib.transforms import Bbox
@@ -1411,16 +1412,73 @@ def test_enlarged_component_markers_follow_caller_marker_options() -> None:
     ]
     assert any(line.get_label() == "_nolegend_" for line in lines)
     assert {(line.get_marker(), line.get_alpha()) for line in lines} == {("D", 0.5)}
-    # A caller that turns the markers off gets no marker, also none enlarged.
-    hidden = plot_component_metrics(_component_metrics(), line_options={"marker": "None"})
-    assert not [
-        line
-        for figure in hidden
-        for axis in figure.axes
-        if any(line.get_label() == "component 1" for line in axis.lines)
-        for line in axis.lines
-        if line.get_marker() not in ("None", "")
-    ]
+    # A caller that turns the markers off, selects none, or hides the lines gets no visible
+    # marker, also none enlarged.
+    for options in ({"marker": "None"}, {"markevery": []}, {"visible": False}):
+        hidden = plot_component_metrics(_component_metrics(), line_options=options)
+        assert not [
+            line
+            for figure in hidden
+            for axis in figure.axes
+            if any(line.get_label() == "component 1" for line in axis.lines)
+            for line in axis.lines
+            if line.get_visible()
+            and line.get_marker() not in ("None", "")
+            and line.get_markevery() != []
+        ], options
+        for figure in hidden:
+            plt.close(figure)
+
+
+def test_enlarged_component_markers_keep_clear_of_neighbor_markers() -> None:
+    """Enlarged markers do not overlap the markers of the previous or next iteration."""
+    # Two equal components over 30 iterations: every marker of component 1 is hidden by
+    # component 2, at the same values in each iteration.
+    count = 30
+    base = {
+        key: np.resize(value, count) if isinstance(value, np.ndarray) else value
+        for key, value in _base_fields().items()
+    }
+    base["phase"] = (OptimizationPhase.EXPLORATION,) * count
+    metrics = ComponentRunMetrics(
+        **base,  # type: ignore[arg-type]
+        generated_padding=np.full(count, 2),
+        used_padding=np.full(count, 1),
+        padding_ratio=np.full(count, 0.2),
+        shape_samples=np.full(count, 1),
+        component_measure_before_trim=np.ones((count, 2)),
+        component_measure_after_trim=np.full((count, 2), 0.5),
+    )
+    figures = plot_component_metrics(metrics)
+    checked = 0
+    for figure in figures:
+        figure.canvas.draw()
+        scale = figure.dpi / 72.0
+        for axis in figure.axes:
+            if not any(line.get_label() == "component 1" for line in axis.lines):
+                continue
+            # Each drawn marker: iteration, center in pixels, and the radius in pixels of the
+            # circle around its outline and edge.
+            markers = []
+            for line in axis.lines:
+                if line.get_marker() in ("None", "") or not line.get_visible():
+                    continue
+                points = line.get_xydata()
+                every = line.get_markevery()
+                rows = range(len(points)) if every is None else every
+                style = MarkerStyle(line.get_marker())
+                outline = style.get_path().transformed(style.get_transform()).vertices
+                reach = float(np.hypot(*outline.T).max()) * line.get_markersize()
+                radius = (reach + 0.5 * line.get_markeredgewidth()) * scale
+                for row in rows:
+                    center = axis.transData.transform(points[row])
+                    markers.append((points[row][0], center, radius))
+            for step, center, radius in markers:
+                for other_step, other_center, other_radius in markers:
+                    if other_step == step + 1:
+                        checked += 1
+                        assert np.hypot(*(other_center - center)) >= radius + other_radius
+    assert checked
 
 
 def test_component_metric_series_are_rendered() -> None:

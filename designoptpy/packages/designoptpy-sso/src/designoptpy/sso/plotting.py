@@ -4322,7 +4322,7 @@ def _add_direction_arrows(
 
 
 def _draws_marker(line: Line2D) -> bool:
-    """Return whether a line draws a marker at its points.
+    """Return whether a line draws visible markers.
 
     Parameters
     ----------
@@ -4332,10 +4332,78 @@ def _draws_marker(line: Line2D) -> bool:
     Returns
     -------
     bool
-        False for an empty marker (``""``, ``" "``, ``"None"``, ``"none"``, or None) or a
-        marker size of zero.
+        False for a hidden line, an opacity of 0, an empty marker (``""``, ``" "``,
+        ``"None"``, ``"none"``, or None), or a marker size of zero.
     """
-    return line.get_marker() not in ("", " ", "None", "none", None) and line.get_markersize() > 0
+    return (
+        line.get_visible()
+        and line.get_alpha() != 0.0
+        and line.get_marker() not in ("", " ", "None", "none", None)
+        and line.get_markersize() > 0
+    )
+
+
+def _marker_selection(line: Line2D, count: int) -> BoolArray | None:
+    """Return which of the first ``count`` points of a line draw a marker.
+
+    Parameters
+    ----------
+    line : Line2D
+        Line with ``count`` points and its final ``markevery`` setting.
+    count : int
+        Number of points, at least 0.
+
+    Returns
+    -------
+    BoolArray | None
+        Shape ``(count,)``. None for a selection by distance (a float or a pair of floats),
+        which depends on the drawn layout.
+    """
+    every = line.get_markevery()
+    rows = np.arange(count)
+    if every is None:
+        return np.ones(count, dtype=bool)
+    if isinstance(every, (int, np.integer)) and not isinstance(every, bool):
+        every_step: BoolArray = rows % int(every) == 0
+        return every_step
+    if (
+        isinstance(every, tuple)
+        and len(every) == 2
+        and all(isinstance(part, (int, np.integer)) for part in every)
+    ):
+        start, step = int(every[0]), int(every[1])
+        from_start: BoolArray = (rows >= start) & ((rows - start) % step == 0)
+        return from_start
+    selection = np.zeros(count, dtype=bool)
+    if isinstance(every, slice):
+        selection[every] = True
+        return selection
+    if isinstance(every, (list, np.ndarray)):
+        chosen = np.asarray(every)
+        if chosen.dtype == bool and chosen.shape == (count,):
+            return chosen.copy()
+        if chosen.size == 0 or np.issubdtype(chosen.dtype, np.integer):
+            selection[chosen.astype(int)] = True
+            return selection
+    return None
+
+
+def _marker_outer(line: Line2D, size: float) -> float:
+    """Return the outer radius in points of the marker of a line at a given size.
+
+    Parameters
+    ----------
+    line : Line2D
+        Line whose marker shape and edge width apply.
+    size : float
+        Marker size in points, at least 0.
+
+    Returns
+    -------
+    float
+        Distance from the marker center to the farthest outline point, plus half the edge width.
+    """
+    return _marker_reach(line.get_marker(), size, 0.0) + 0.5 * line.get_markeredgewidth()
 
 
 def _marker_outline(marker: MarkerType) -> FloatArray:
@@ -5807,14 +5875,39 @@ def _metric_views(
                 # Each state: columns, its lines, the other state, and the z-orders of the
                 # enlarged marker (under the later line) and of the marker on top (above the
                 # later lines, below the filled markers for the open state).
-                for columns, markers, other_columns, zorder, top_zorder, limit in (
-                    (before_columns, open_markers, after_columns, 1.95, 2.05, 0.2),
-                    (after_columns, filled_markers, before_columns, 2.45, 2.6, 0.3),
-                ):
-                    if columns is None:
-                        continue
+                states = [
+                    (columns, markers, other_columns, zorder, top_zorder, limit)
+                    for columns, markers, other_columns, zorder, top_zorder, limit in (
+                        (before_columns, open_markers, after_columns, 1.95, 2.05, 0.2),
+                        (after_columns, filled_markers, before_columns, 2.45, 2.6, 0.3),
+                    )
+                    if columns is not None
+                ]
+                # The markers that each line draws (its marker selection, `markevery`), and
+                # the outer radius in points of every drawn marker, per iteration and item.
+                # An enlarged marker updates its radius, so later checks see it.
+                shown: dict[int, BoolArray | None] = {}
+                extents: list[tuple[FloatArray, FloatArray]] = []
+                for columns, markers, *_ in states:
+                    table = np.zeros(columns.shape)
+                    for index, (_, line) in markers.items():
+                        selection = _marker_selection(line, count) if _draws_marker(line) else None
+                        shown[id(line)] = selection
+                        drawn_rows = np.isfinite(columns[:, index]) & (
+                            np.ones(count, dtype=bool) if selection is None else selection
+                        )
+                        if _draws_marker(line):
+                            table[drawn_rows, index] = _marker_outer(line, line.get_markersize())
+                    extents.append((columns, table))
+                for (columns, markers, other_columns, zorder, top_zorder, limit), (
+                    _,
+                    table,
+                ) in zip(states, extents, strict=True):
                     for earlier, (group_index, line) in markers.items():
-                        if not _draws_marker(line):
+                        selection = shown[id(line)]
+                        # A line without visible markers, or with a marker selection that is
+                        # not a set of points (a distance as a float), keeps its markers.
+                        if selection is None:
                             continue
                         values = columns[:, earlier]
                         later = [
@@ -5829,13 +5922,21 @@ def _metric_views(
                         # A later marker hides this one where its center lies within `limit`
                         # of its sizes: 0.2 for open markers, whose larger ring shows its arcs
                         # early, and 0.3 for filled markers, whose visible cap does not read as
-                        # their shape.
+                        # their shape. Only drawn markers count.
                         hidden = np.zeros(count, dtype=bool)
                         for later_values, later_line in later:
+                            later_shown = shown[id(later_line)]
                             later_gap = np.abs(later_values - values) * points_per_unit
-                            hidden |= np.isfinite(later_gap) & (
-                                later_gap < limit * later_line.get_markersize()
+                            hidden |= (
+                                np.isfinite(later_gap)
+                                & (later_gap < limit * later_line.get_markersize())
+                                & (
+                                    np.ones(count, dtype=bool)
+                                    if later_shown is None
+                                    else later_shown
+                                )
                             )
+                        hidden &= selection
                         # The enlarged marker contains each later marker up to that gap, with a
                         # clear gap of 1 point inside its edge.
                         reach = max(
@@ -5850,6 +5951,7 @@ def _metric_views(
                         enlarged = (
                             reach + 0.5 * line.get_markeredgewidth() + print_scale
                         ) / _marker_inradius(line.get_marker())
+                        enlarged_outer = _marker_outer(line, enlarged)
                         stack = np.zeros(count, dtype=bool)
                         if other_columns is not None and earlier < other_columns.shape[1]:
                             # A point where the open and the filled marker of this item lie
@@ -5859,27 +5961,42 @@ def _metric_views(
                             own_gap = np.abs(other_columns[:, earlier] - values) * points_per_unit
                             stack = own_gap < 0.3 * line.get_markersize()
                         hidden &= ~stack
-                        nested = hidden.copy()
-                        # An enlarged marker must not touch a marker of the previous or next
-                        # iteration (1 point of space, also to an enlarged neighbor), so runs of
-                        # close values form no chain of rings.
-                        centers = np.column_stack([values, *(other for other, _ in later)])
-                        for point in np.flatnonzero(nested).tolist():
+                        # An enlarged marker keeps 1 point of space to every drawn marker of the
+                        # previous and next iteration in its panel, at that marker's full extent
+                        # (enlarged or not), so runs of close values form no chain of rings.
+                        group_items = [
+                            member for member in groups[group_index] if member < columns.shape[1]
+                        ]
+                        nested = np.zeros(count, dtype=bool)
+                        for point in np.flatnonzero(hidden).tolist():
+                            fits = True
                             for neighbor in (point - 1, point + 1):
                                 if not 0 <= neighbor < count:
                                     continue
-                                rise = (centers[neighbor] - values[point]) * points_per_unit
-                                rise = rise[np.isfinite(rise)]
-                                if rise.size and enlarged + print_scale > float(
-                                    np.hypot(pitch, rise).min()
-                                ):
-                                    nested[point] = False
+                                for state_columns, state_table in extents:
+                                    for member in group_items:
+                                        if member >= state_columns.shape[1]:
+                                            continue
+                                        extent = state_table[neighbor, member]
+                                        rise = (
+                                            state_columns[neighbor, member] - values[point]
+                                        ) * points_per_unit
+                                        if extent > 0.0 and enlarged_outer + extent + (
+                                            print_scale
+                                        ) > math.hypot(pitch, rise):
+                                            fits = False
+                            if fits:
+                                nested[point] = True
+                                table[point, earlier] = enlarged_outer
                         on_top = hidden & ~nested
                         if not np.any(hidden):
                             continue
                         nested_any |= bool(np.any(nested))
-                        if "markevery" not in options:
-                            line.set_markevery([int(row) for row in np.flatnonzero(~hidden)])
+                        # The line keeps the caller's marker selection, without the points
+                        # that the added markers replace.
+                        line.set_markevery(
+                            [int(row) for row in np.flatnonzero(selection & ~hidden)]
+                        )
                         for drawn, size, order in (
                             (nested, enlarged, zorder),
                             (on_top, line.get_markersize(), top_zorder),
