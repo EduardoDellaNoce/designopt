@@ -1385,11 +1385,12 @@ class _VerticalAxisOverlay(Artist):
     corners. Matplotlib also points a vertical-axis stub along a horizontal data axis, so at the
     surface view it is short and points into the box. This artist draws after the box: the axis
     line again, a horizontal stub of the 2D tick length on the label side (left, the side of the
-    vertical axis at the surface view), and each label right-aligned ``gap`` points left of its
-    stub. It reads the line and the tick positions after the axis has drawn them, so it follows
-    the layout. The axis keeps its own stubs and labels in a transparent color, so the layout
-    reserves their room. The stubs of the two floor axes point from the axis line toward their
-    labels, with the same length; Matplotlib points some of them into the floor.
+    vertical axis at the surface view), each label right-aligned ``gap`` points left of its
+    stub, and the offset or factor of the labels above the upper end of the line. It reads the
+    line and the tick positions after the axis has drawn them, so it follows the layout. The axis
+    keeps its own stubs and labels in a transparent color, so the layout reserves their room. The
+    stubs of the two floor axes point from the axis line toward their labels, with the same
+    length; Matplotlib points some of them into the floor.
 
     Parameters
     ----------
@@ -1452,6 +1453,26 @@ class _VerticalAxisOverlay(Artist):
             )
             label.set_figure(figure)
             label.draw(renderer)
+        # The offset or factor of the tick labels ("+10^6", "1e-3") is part of every value, so it
+        # stands above the upper end of the axis line, right-aligned with the labels.
+        offset = zaxis.get_offset_text().get_text()
+        line_x, line_y = zaxis.line.get_data()
+        ends = zaxis.line.get_transform().transform(
+            np.column_stack([np.asarray(line_x, dtype=float), np.asarray(line_y, dtype=float)])
+        )
+        if offset and len(ends):
+            top = ends[int(np.argmax(ends[:, 1]))]
+            text = Text(
+                top[0] - stub - gap,
+                top[1] + gap,
+                offset,
+                horizontalalignment="right",
+                verticalalignment="bottom",
+                fontproperties=zaxis.get_offset_text().get_fontproperties(),
+                color=self._color,
+            )
+            text.set_figure(figure)
+            text.draw(renderer)
         for floor_axis in (self._axis.xaxis, self._axis.yaxis):
             for tick in floor_axis.get_major_ticks():
                 if not tick.label1.get_text() or not tick.label1.get_visible():

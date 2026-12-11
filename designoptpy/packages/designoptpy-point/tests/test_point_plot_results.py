@@ -1468,3 +1468,33 @@ def test_values_that_differ_on_the_panel_get_no_equal_value_ring(
         assert not [c for c in axis.collections if c.get_label() == NESTED_MARKER_LABEL]
     finally:
         plt.close(figure)
+
+
+def test_surface_vertical_axis_shows_the_offset_of_its_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The 3D vertical axis draws the offset of its tick labels in a visible color."""
+    from matplotlib.text import Text
+
+    drawn: list[str] = []
+    original = Text.draw
+
+    def record(self: Text, renderer: object) -> None:
+        """Record the text of each drawn label with a visible color."""
+        if to_rgba(self.get_color())[3] > 0.0:
+            drawn.append(self.get_text())
+        original(self, renderer)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Text, "draw", record)
+    problem = OptimizationProblem.from_bounds(
+        lambda points: 1e6 + np.sum(points**2, axis=1), [0.8, -0.6], [-1.0, -1.0], [1.0, 1.0]
+    )
+    plot = plot_point_optimization_results(two_step_result(problem), contour_resolution=5)
+    try:
+        plot.figure.canvas.draw()
+        (surface,) = [axis for axis in plot.figure.axes if isinstance(axis, Axes3D)]
+        offset = surface.zaxis.get_offset_text().get_text()
+        assert offset
+        assert offset in drawn
+    finally:
+        plt.close(plot.figure)
