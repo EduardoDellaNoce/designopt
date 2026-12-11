@@ -17,6 +17,9 @@ use std::fmt::Write;
 /// Radius, in pixels, of the open circle that [`TrussPlotOptions::mark_zero`] draws.
 const ZERO_MARKER_RADIUS: f64 = 3.5;
 
+/// Share of the figure height that the color key of a 3D truss scene takes at most.
+const KEY_SHARE_3D: f64 = 0.6;
+
 /// Return the count note of a truss diagram, or an empty note when every member has a response.
 /// Members without a finite response are drawn as dotted lines, so the note counts them as
 /// "response unavailable", not as omitted.
@@ -263,7 +266,8 @@ impl Default for TrussPlotOptions {
 ///
 /// Without displacements, the undeformed layer is the displayed truss. With displacements, the
 /// deformed layer is the displayed truss, and the undeformed layer is the reference. The layer
-/// defaults are `BLUE`, area-scaled widths, and solid lines for the displayed truss, and
+/// defaults are area-scaled widths and solid lines for the displayed truss, in `BLUE` without
+/// displacements and in `NEUTRAL_COLOR` with them (blue would read as a negative response), and
 /// `PHASE_COLOR`, 0.75 times the widest displayed member, and dotted lines for the reference;
 /// dotted, because dashes mark negative responses (compression). [`TrussLineStyle`] fields
 /// replace these defaults. With responses, a member with a finite response keeps its response
@@ -455,10 +459,10 @@ pub fn truss_diagnostic_svg(
     // undeformed layer is the reference; without one, the undeformed layer is displayed.
     let undeformed_style = style.undeformed_options.over_shared(&style.truss_options);
     let deformed_style = style.deformed_options.over_shared(&style.truss_options);
-    let displayed = if data.node_displacements.is_some() {
-        &deformed_style
+    let (displayed, displayed_color) = if data.node_displacements.is_some() {
+        (&deformed_style, NEUTRAL_COLOR)
     } else {
-        &undeformed_style
+        (&undeformed_style, BLUE)
     };
     // The undeformed reference, drawn only with a displacement.
     let reference_color = undeformed_style.color.unwrap_or(PHASE_COLOR);
@@ -497,7 +501,7 @@ pub fn truss_diagnostic_svg(
         if data.element_response.is_some() {
             crate::frame::key_color(map, responses, response_of(i))
         } else {
-            displayed.color.unwrap_or(BLUE)
+            displayed.color.unwrap_or(displayed_color)
         }
     };
     let mut legend = Vec::new();
@@ -524,7 +528,7 @@ pub fn truss_diagnostic_svg(
                 Handle::Ramp { map, width, dash }
             } else {
                 Handle::PatternLine {
-                    color: displayed.color.unwrap_or(BLUE),
+                    color: displayed.color.unwrap_or(displayed_color),
                     width,
                     dash,
                 }
@@ -844,6 +848,10 @@ pub fn truss_diagnostic_svg(
             label_font_size: Some(number_size),
             label_color: number_color,
             label_chip: style.bar_number_options.bbox,
+            // The scene box is much taller than a flat truss, so the key keeps to 0.6 of the
+            // figure height and stays about as long as the drawn truss, as the DesignOptPy key
+            // (`shrink=0.6`) does.
+            key_max_height: KEY_SHARE_3D * f64::from(figure.height),
             ..SceneRenderExtras::default()
         },
     )?;

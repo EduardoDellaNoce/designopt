@@ -70,11 +70,13 @@ functions keep the aspect ratio of the axes. Call ``axes.set_aspect("equal")`` t
 proportions, also on three-dimensional axes.
 
 Colors and drawing order. The functions keep the font and sizes of the caller's axes and use
-the color roles of :mod:`designoptpy.core.plotting.style`. Tol blue marks the main geometry,
-light grey a reference geometry, and dark grey the inputs of the analysis (supports and
-loads). A light geometry line color (relative luminance above :data:`LIGHT_LINE_LUMINANCE`) is
-drawn with its red, green, and blue channels scaled by :data:`LIGHT_LINE_FACTOR`, so thin grey
-and yellow lines stay visible on white. DesignOptRs draws light truss lines with the same rule.
+the color roles of :mod:`designoptpy.core.plotting.style`. Tol blue marks a truss without
+displacements, dark grey a deformed truss and the inputs of the analysis (supports and loads),
+and light grey a reference geometry. A deformed truss is not blue, because blue means a
+negative response (compression) in the signed response panels beside it. A light geometry
+line color (relative luminance above :data:`LIGHT_LINE_LUMINANCE`) is drawn with its red,
+green, and blue channels scaled by :data:`LIGHT_LINE_FACTOR`, so thin grey and yellow lines
+stay visible on white. DesignOptRs draws light truss lines with the same rule.
 The colormaps have no green or red, because green and red mean good and bad
 designs in every DesignOptPy figure. From back to front, the layers are the 2-D wall
 (:data:`WALL_ZORDER`), the undeformed reference (:data:`REFERENCE_ZORDER`), supports and
@@ -425,7 +427,8 @@ def plot_truss_deformation(
     """Plot a truss and, optionally, its magnified deformed geometry.
 
     Without displacements, the elements are solid Tol blue lines. With displacements, the
-    deformed geometry is the solid Tol blue result. The undeformed geometry then becomes a light
+    deformed geometry is the solid dark grey (``NEUTRAL_COLOR``) result, so it does not read as
+    compression in a signed response panel. The undeformed geometry then becomes a light
     grey (``PHASE_COLOR``) reference: :data:`REFERENCE_WIDTH_FACTOR` times the area-scaled widths,
     joints of :data:`REFERENCE_MARKER_FACTOR` times the marker size, and dotted lines. The
     reference is dotted, not dashed, because dashes mark negative responses (compression) in
@@ -492,7 +495,10 @@ def plot_truss_deformation(
         minimum_linewidth=minimum_linewidth,
         maximum_linewidth=maximum_linewidth,
     )
-    main_style: dict[str, object] = {"colors": TOL_BRIGHT["blue"], "linestyles": "-"}
+    main_style: dict[str, object] = {
+        "colors": TOL_BRIGHT["blue"] if node_displacements is None else NEUTRAL_COLOR,
+        "linestyles": "-",
+    }
     reference_style: dict[str, object] = {
         "colors": PHASE_COLOR,
         "linestyles": "-" if len(indices) > DENSE_ELEMENT_COUNT else ":",

@@ -482,7 +482,7 @@ const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [480, 380];
 ///
 /// Inputs: one solved case and the display magnification of the deformation panel.
 /// Output: one SVG grid of four cells in two rows of two. Panel (a), `truss_structure_svg`, draws the undeformed
-/// truss as the dotted grey reference and the magnified deformed truss as the solid blue result, with the support
+/// truss as the dotted grey reference and the magnified deformed truss as the solid dark grey result, with the support
 /// triangles (filled: pinned, white: roller) and the load arrows. The reference is dotted, not dashed, because
 /// dashes mean compression in the response panels. Panels (b) and (c), `truss_diagnostic_svg`, draw the undeformed
 /// truss colored by the geometric strain and by the stress; a signed response uses the diverging map, and
@@ -492,7 +492,7 @@ const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [480, 380];
 /// the shared key (`legend_only`), in rows of two. Every bar has the same area, so no area widths are given. Spatial
 /// cases use an orthographic camera at azimuth -75 degrees and elevation 30 degrees, as the DesignOptPy example (at
 /// the default azimuth -60, two compressed bars of the twelve-bar truss share one projected path), with the axis
-/// names `x (mm)`, `y (mm)`, and `z (mm)`. The three spatial panels draw thinner bars (2.8 pixels), so the small scenes keep the dotted reference apart from the deformed truss and the zero-force
+/// names `x (mm)`, `y (mm)`, and `z (mm)`, and the z axis at the left. The three spatial panels draw thinner bars (2.8 pixels), so the small scenes keep the dotted reference apart from the deformed truss and the zero-force
 /// circles clear of the bars.
 /// Errors: the input errors of the three figure functions and of `svg_grid_with_title`.
 fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
@@ -508,6 +508,9 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         azimuth: -75.0,
         elevation: 30.0,
         axis_labels: ["x (mm)".into(), "y (mm)".into(), "z (mm)".into()],
+        // The z axis at the left, as in the DesignOptPy example, keeps the right side free for
+        // the color key.
+        z_axis_left: true,
         ..Camera3d::default()
     });
     // The three panels and the key fill a 2 x 2 grid below the case title; one row of three would be about 3.7:1.
@@ -613,7 +616,7 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         initial_displacements: Some(case.result.displacements.view()),
         ..TrussStructureData::new(data.node_positions.view(), &connectivity)
     };
-    // The deformed truss is the blue result at the width of the response bars; the reference is dotted.
+    // The deformed truss is the dark grey result at the width of the response bars; the reference is dotted.
     let structure_style = TrussStructureOptions {
         initial_options: TrussDeformationOptions {
             deformation_scale,

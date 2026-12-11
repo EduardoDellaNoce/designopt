@@ -60,12 +60,12 @@ import numpy as np
 from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import RendererAgg
-from matplotlib.collections import LineCollection
 from matplotlib.figure import Figure
 from matplotlib.legend import Legend
-from matplotlib.patches import Patch
+from matplotlib.lines import Line2D
+from matplotlib.patches import FancyArrowPatch, Patch
 from matplotlib.patheffects import Normal, Stroke
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import Bbox, offset_copy
 from mpl_toolkits.mplot3d import Axes3D
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 from numpy.typing import ArrayLike, NDArray
@@ -96,6 +96,7 @@ from designoptpy.truss import (
     movable_node_positions,
 )
 from designoptpy.truss.plotting import (
+    DEFAULT_MARKER_SIZE,
     TrussDeformationOptions,
     TrussLayers,
     TrussStructureArtists,
@@ -131,14 +132,19 @@ _PLANAR_COLOR: Final[str] = TOL_BRIGHT["purple"]
 _CORNER_COLOR: Final[str] = TOL_BRIGHT["cyan"]
 _SAMPLE_COLOR: Final[str] = TOL_BRIGHT["yellow"]
 _MOVEMENT_WIDTH: Final[float] = 0.75
-#: Width, in points, of the white casing on each side of a 2-D node-movement line, so the line
-#: stays apart from a bar that it runs beside or crosses.
-_MOVEMENT_CASING: Final[float] = 0.72
-#: Distance, as a fraction of the largest coordinate span, below which optimized nodes count as
-#: one point: their markers cover each other, so a label states their number.
-_COINCIDENT_FRACTION: Final[float] = 1e-3
 """Width in points of a node-movement line: a quarter of the member width, so it never reads as
 a member."""
+_MOVEMENT_CASING: Final[float] = 0.72
+"""Width, in points, of the white casing on each side of a 2-D node-movement line, so the line
+stays apart from a bar that it runs beside or crosses."""
+_MARKER_RADIUS: Final[float] = 0.5 * DEFAULT_MARKER_SIZE + 0.5
+"""Radius, in points, of a truss node marker with its edge: a 2-D movement line stops there."""
+_COINCIDENT_FRACTION: Final[float] = 1e-3
+"""Distance, as a fraction of the largest coordinate span, below which optimized nodes count as
+one point: their markers cover each other, so a label states their number."""
+_LEADER_WIDTH: Final[float] = 0.5
+"""Width, in points, of the leader from a coincident-node label to its marker: thinner than a
+movement line, so it does not read as one."""
 _BOX_LABEL: Final[str] = "box solution space"
 _PLANAR_LABEL: Final[str] = "planar-trimming component solution spaces"
 _CORNER_LABEL: Final[str] = "corner-removal component solution spaces"
@@ -689,8 +695,10 @@ def _draw_node_movement(
     """Join each moved node of the initial truss to its optimized position by a thin line.
 
     The lines are dark gray, a color that no truss uses, so a line never reads as a slender bar.
-    In 2-D, a white casing keeps each line apart from the bars, and a label above a marker states
-    how many optimized nodes lie at that point.
+    In 2-D, a white casing keeps each line apart from the bars, and each line stops at the node
+    markers at its ends, so the casing cuts no marker: the whole markers give the line its
+    direction. A label above the drawing states how many optimized nodes coincide at one marker,
+    and a thin leader joins it to that marker.
 
     Parameters
     ----------
@@ -707,7 +715,7 @@ def _draw_node_movement(
     Returns
     -------
     Artist or None
-        The line collection, or None when no node moves by more than 1e-9 of the largest
+        The legend key of the lines, or None when no node moves by more than 1e-9 of the largest
         coordinate span.
     """
     positions = np.asarray(study.definition.node_positions, dtype=np.float64)
@@ -723,27 +731,37 @@ def _draw_node_movement(
     for layer in optimized:
         if layer is not None:
             layer.set_zorder(layer.get_zorder() + 0.02)
-    segments = list(np.stack([initial[moved], final[moved]], axis=1))
     zorder = optimized[0].get_zorder() - 0.01
-    lines: Artist
     if isinstance(axes, Axes3D):
-        lines = Line3DCollection(
-            segments, colors=NEUTRAL_COLOR, linewidths=_MOVEMENT_WIDTH, zorder=zorder
+        lines: Artist = Line3DCollection(
+            list(np.stack([initial[moved], final[moved]], axis=1)),
+            colors=NEUTRAL_COLOR,
+            linewidths=_MOVEMENT_WIDTH,
+            zorder=zorder,
         )
         axes.add_collection3d(lines)
         return lines
-    lines = LineCollection(
-        segments,
-        colors=NEUTRAL_COLOR,
-        linewidths=_MOVEMENT_WIDTH,
-        zorder=zorder,
-        path_effects=[
-            Stroke(linewidth=_MOVEMENT_WIDTH + 2.0 * _MOVEMENT_CASING, foreground="white"),
-            Normal(),
-        ],
-    )
-    axes.add_collection(lines)
-    # Optimized movable nodes at one point draw one marker; a label above it states their number.
+    # One patch per line: a patch can stop at a given distance, in points, from both ends.
+    gap = _MARKER_RADIUS + _MOVEMENT_CASING
+    for start, end in zip(initial[moved], final[moved], strict=True):
+        axes.add_patch(
+            FancyArrowPatch(
+                (float(start[0]), float(start[1])),
+                (float(end[0]), float(end[1])),
+                arrowstyle="-",
+                shrinkA=gap,
+                shrinkB=gap,
+                color=NEUTRAL_COLOR,
+                linewidth=_MOVEMENT_WIDTH,
+                zorder=zorder,
+                path_effects=[
+                    Stroke(linewidth=_MOVEMENT_WIDTH + 2.0 * _MOVEMENT_CASING, foreground="white"),
+                    Normal(),
+                ],
+            )
+        )
+    # Optimized movable nodes at one point draw one marker. The label stands above the drawing,
+    # clear of every bar and movement line, and a leader joins it to the marker it names.
     tolerance = _COINCIDENT_FRACTION * float(np.max(np.ptp(final, axis=0)))
     groups: list[tuple[NDArray[np.float64], int]] = []
     for point in final[np.any(movable, axis=1)]:
@@ -760,26 +778,35 @@ def _draw_node_movement(
         else:
             groups[group] = (groups[group][0], groups[group][1] + 1)
     size = float(plt.rcParams["legend.fontsize"])
+    top = float(max(np.max(initial[:, 1]), np.max(final[:, 1])))
+    # The text bottom stands 3 points above the highest node plus half of the widest bar.
+    above = offset_copy(
+        axes.transData,
+        fig=cast(Figure, axes.get_figure(root=True)),
+        y=0.5 * float(np.max(np.atleast_1d(optimized[0].get_linewidth()))) + 3.0,
+        units="points",
+    )
     for point, count in groups:
         if count > 1:
             axes.annotate(
-                f"{count} nodes",
+                f"{count} nodes coincide",
                 (float(point[0]), float(point[1])),
-                xytext=(0.0, 0.9 * size + 2.88),
-                textcoords="offset points",
+                xytext=(float(point[0]), top),
+                textcoords=above,
                 ha="center",
-                va="center",
+                va="bottom",
                 fontsize=size,
                 color=NEUTRAL_COLOR,
-                bbox={
-                    "boxstyle": "round,pad=0.15",
-                    "facecolor": "white",
-                    "edgecolor": "none",
-                    "alpha": 0.92,
+                arrowprops={
+                    "arrowstyle": "-",
+                    "color": NEUTRAL_COLOR,
+                    "linewidth": _LEADER_WIDTH,
+                    "shrinkA": 0.0,
+                    "shrinkB": _MARKER_RADIUS + 0.7,
                 },
                 zorder=optimized[0].get_zorder() + 0.1,
             )
-    return lines
+    return Line2D([], [], color=NEUTRAL_COLOR, linewidth=_MOVEMENT_WIDTH)
 
 
 def movable_node_figure_size(study: MovableNodeTrussStudy) -> tuple[float, float]:

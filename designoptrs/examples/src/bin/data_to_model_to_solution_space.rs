@@ -1005,6 +1005,37 @@ fn main() -> LessonResult<()> {
                 "{} samples per panel, labeled by the fitted surrogate model; other variables sampled inside the solution box",
                 config.samples_per_pair
             ));
+            // The share of good samples inside the box is the result of a solution box, and a mark on
+            // the outline does not show its side of a bound, so the note counts both per panel.
+            let physical = !config.physical_quantities.is_empty();
+            let (inside, failed): (Vec<String>, Vec<String>) = panels
+                .iter()
+                .map(|panel| {
+                    let rows: Vec<usize> = (0..panel.points.nrows())
+                        .filter(|&r| {
+                            (0..2).all(|c| {
+                                let value = panel.points[[r, c]];
+                                value >= panel.box_lower[c] && value <= panel.box_upper[c]
+                            })
+                        })
+                        .collect();
+                    let failed = rows
+                        .iter()
+                        .filter(|&&r| {
+                            !(panel.is_good[r]
+                                && panel.is_physically_feasible[r]
+                                && !panel.model_rejected[r])
+                        })
+                        .count();
+                    (rows.len().to_string(), failed.to_string())
+                })
+                .unzip();
+            style.notes.push(format!(
+                "samples inside the solution box, by panel: {}; {} among them: {}",
+                inside.join(", "),
+                if physical { "not valid" } else { "bad" },
+                failed.join(", ")
+            ));
             // One mark per bad sample: name the rule that picks its requirement.
             match config.marker_criterion {
                 _ if config.quantities.len() < 2 => {}
