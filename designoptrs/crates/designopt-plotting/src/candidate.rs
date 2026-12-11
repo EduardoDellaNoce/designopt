@@ -1367,6 +1367,7 @@ impl CandidateSliceData {
                             stroke: stroke.clone(),
                         });
                         Key::Line {
+                            casing: None,
                             text: layer.label.clone(),
                             stroke,
                             glyph: None,

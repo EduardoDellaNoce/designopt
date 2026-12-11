@@ -136,8 +136,18 @@ impl EvolutionSampleClass {
     }
 
     /// Return the paint of the class in a color: filled circles and squares (the square with a
-    /// darker edge), crosses, and an open triangle. Red marks get a thin white outline.
+    /// darker edge), crosses, and an open triangle. A filled red mark gets a thin white outline
+    /// instead. The panels and the legend keys take this one paint, so a key is the plotted mark.
     fn paint(self, color: [u8; 3]) -> GlyphPaint {
+        let mut paint = self.class_paint(color);
+        if color == crate::style::BAD_COLOR && paint.fill.is_some() {
+            paint.edge = Some(([0xFF; 3], 0.5));
+        }
+        paint
+    }
+
+    /// Return the paint of the class in a color before the outline rule of [`Self::paint`].
+    fn class_paint(self, color: [u8; 3]) -> GlyphPaint {
         match self {
             Self::Acceptable => GlyphPaint {
                 fill: Some(color),
@@ -1018,10 +1028,7 @@ fn sample_marks(
         {
             let (shape, factor) = class.marker();
             let color = panel.sample_colors[row];
-            let mut paint = class.paint(color);
-            if color == crate::style::BAD_COLOR && paint.fill.is_some() {
-                paint.edge = Some(([0xFF; 3], 0.5));
-            }
+            let paint = class.paint(color);
             let radius = radius_of(
                 panel.point_size * factor * crate::projection::matplotlib_area_factor(shape),
             );

@@ -90,6 +90,9 @@ pub const LEGEND_HANDLE_GAP: f64 = 0.5;
 pub const LEGEND_COLUMN_GAP: f64 = 1.2;
 /// Gap between two legend rows, in em: a row is 1.3 legend sizes high.
 pub const LEGEND_ROW_GAP: f64 = 0.3;
+/// Distance between the lines of one wrapped legend entry, in em. It is smaller than a row
+/// (1 + [`LEGEND_ROW_GAP`]), so a wrapped line stays closer to its own entry than to the next one.
+pub const LEGEND_LINE_STEP: f64 = 1.0;
 
 /// Paul Tol "bright" blue.
 pub const BLUE: [u8; 3] = [0x44, 0x77, 0xAA];

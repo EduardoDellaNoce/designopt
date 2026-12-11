@@ -1245,11 +1245,13 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
     }
     panel.top = run.cost_axis();
     figure.legend.push(Key::Line {
+        casing: None,
         text: "before trimming".into(),
         stroke: before_stroke,
         glyph: (!run.dense).then_some((MarkerShape::Circle, open(BLUE), run.marker_radius(MARKER))),
     });
     figure.legend.push(Key::Line {
+        casing: None,
         text: "after trimming".into(),
         stroke: Stroke::solid(BLUE, run.line_width(1.8)),
         glyph: (!run.dense).then_some((
@@ -1268,6 +1270,7 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
     });
     if let Some(r) = reference {
         figure.legend.push(Key::Line {
+            casing: None,
             text: format!("{reference_label}, $V = {}$", math_number(r)),
             stroke: Stroke::solid(NEUTRAL_COLOR, 1.3).dashed(&DOTTED),
             glyph: None,
@@ -1523,6 +1526,9 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 Stroke::solid(edge, run.line_width(1.4)).dashed(&DASHED)
             };
             keys.push(Key::Line {
+                // A light line after trimming lies on a darker casing; its key shows the casing too.
+                casing: (light && after.is_some())
+                    .then(|| Stroke::solid(edge, run.line_width(1.8) + run.line_width(0.5))),
                 text: (series.item_name)(j),
                 stroke: key_stroke,
                 glyph: Some((
@@ -1556,6 +1562,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     // series.
     if series.before.is_some() {
         figure.legend.push(Key::Line {
+            casing: None,
             text: if run.dense {
                 "before trimming"
             } else {
@@ -1573,6 +1580,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     }
     if series.after.is_some() {
         figure.legend.push(Key::Line {
+            casing: None,
             text: if run.dense {
                 "after trimming"
             } else {
@@ -1826,6 +1834,7 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
             .collect(),
     });
     figure.legend.push(Key::Line {
+        casing: None,
         text: "bounds before trimming".into(),
         stroke: Stroke::solid(NEUTRAL_COLOR, run.line_width(0.8)).dashed(&DASHED),
         glyph: None,
@@ -1958,6 +1967,7 @@ fn growth_rate(run: &Run<'_>, target: Option<f64>) -> FigureSpec {
         reference_keys.insert(
             0,
             Key::Line {
+                casing: None,
                 text: format!("target purity {}", general(t)),
                 stroke: Stroke::solid(NEUTRAL_COLOR, 1.5).dashed(&DOTTED),
                 glyph: None,
@@ -2222,6 +2232,7 @@ fn sample_counts(run: &Run<'_>) -> FigureSpec {
                     });
                 }
                 keys.push(Key::Line {
+                    casing: None,
                     text: label.into(),
                     stroke: Stroke::solid(color, run.line_width(1.8)),
                     glyph: (!run.dense).then_some((shape, paint, radius)),
@@ -2375,6 +2386,7 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
             });
         }
         figure.legend.push(Key::Line {
+            casing: None,
             text: label.into(),
             stroke,
             glyph: (!run.dense).then_some((shape, filled(color), radius)),
@@ -2386,6 +2398,7 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
         &run.steps, &off_scale, &drawn, top, BLUE, width,
     ));
     figure.legend.push(Key::Line {
+        casing: None,
         text: "references: change 0; kept fraction and purity 1".into(),
         stroke: Stroke::solid(NEUTRAL_COLOR, 1.2).dashed(&DOTTED),
         glyph: None,
@@ -3157,6 +3170,7 @@ fn time_elapsed(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
                     });
                 }
                 figure.legend.push(Key::Line {
+                    casing: None,
                     text: (*label).into(),
                     stroke,
                     glyph: (!run.dense).then_some((
@@ -3349,6 +3363,7 @@ fn cumulative_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
         });
     }
     figure.legend.push(Key::Line {
+        casing: None,
         text: format!("total run time{total_text}"),
         stroke: Stroke::solid(NEUTRAL_COLOR, run.line_width(1.8)),
         glyph: Some((

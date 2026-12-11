@@ -660,6 +660,7 @@ pub fn scatter_matrix_svg(
             text: "box (projection on each pair)".into(),
             handle: crate::frame::Handle::Outline {
                 color: crate::style::BLUE,
+                width: 2.0,
                 dashed: false,
             },
         });

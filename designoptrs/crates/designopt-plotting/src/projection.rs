@@ -1373,6 +1373,7 @@ fn projection_panel(
         // The legend rule of the layers: an empty label names nothing, so it gets no key.
         if !style.interval_label.is_empty() {
             guide_key = Some(Key::Line {
+                casing: None,
                 text: style.interval_label.clone(),
                 stroke,
                 glyph: None,

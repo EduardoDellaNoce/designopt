@@ -1005,71 +1005,112 @@ fn escape(text: &str) -> String {
 /// Return the accessible name of a figure root `<title>` as escaped plain text: `title` without
 /// its mathematics markup, or `fallback` when the title is empty.
 ///
-/// A root with `role="img"` needs a name, or a screen reader announces an unnamed image.
+/// A root with `role="img"` needs a name, or a screen reader announces an unnamed image. The name
+/// is one line: the line breaks of wrapped labels become spaces.
 pub(crate) fn figure_name(title: &str, fallback: impl FnOnce() -> String) -> String {
-    let plain = |text: &str| {
-        plain_scripts(
-            &text
-                .replace("\\mathrm", "")
-                .replace("\\,", " ")
-                .replace("\\ ", " "),
-        )
-        .chars()
-        .filter(|c| !matches!(c, '$' | '{' | '}'))
-        .collect::<String>()
-    };
-    let name = plain(title);
-    let name = if name.trim().is_empty() {
-        plain(&fallback())
+    let name = plain_text(title);
+    let name = if name.is_empty() {
+        plain_text(&fallback())
     } else {
         name
     };
-    escape(name.trim())
+    escape(&name)
+}
+
+/// Return caller text of the TeX interpreter (see [`TextInterpreter::Tex`]) as plain one-line
+/// text, unescaped. A mathematics span loses its markup and writes its scripts as Unicode
+/// characters; outside the spans, only powers become superscripts, so "growth_rate" keeps its
+/// underscore. White space, line breaks included, becomes one space.
+fn plain_text(text: &str) -> String {
+    // Positions of the dollar signs that open or close a span; an unpaired last one stays.
+    let chars: Vec<char> = text.chars().collect();
+    let mut signs: Vec<usize> = (0..chars.len())
+        .filter(|&i| chars[i] == '$' && (i == 0 || chars[i - 1] != '\\'))
+        .collect();
+    if signs.len() % 2 == 1 {
+        signs.pop();
+    }
+    let mut out = String::new();
+    let mut start = 0;
+    for pair in signs.chunks(2) {
+        let outside: String = chars[start..pair[0]].iter().collect();
+        out.push_str(&plain_scripts(&outside.replace("\\$", "$"), false));
+        let math: String = chars[pair[0] + 1..pair[1]].iter().collect();
+        let math = math
+            .replace("\\mathrm", "")
+            .replace("\\,", " ")
+            .replace("\\ ", " ");
+        out.extend(
+            plain_scripts(&math, true)
+                .chars()
+                .filter(|c| !matches!(c, '{' | '}')),
+        );
+        start = pair[1] + 1;
+    }
+    let rest: String = chars[start..].iter().collect();
+    out.push_str(&plain_scripts(&rest.replace("\\$", "$"), false));
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Return `text` with each script of TeX notation (`_1`, `_{12}`, `^{-2}`) written in Unicode
-/// subscript or superscript characters, so a plain name reads "x₁" and not "x1". A script with a
-/// character that has no such form, such as `_{box}`, stays as its plain characters.
-fn plain_scripts(text: &str) -> String {
+/// subscript or superscript characters, so a plain name reads "x₁" and not "x1". In a
+/// mathematics span (`math`), a script with a character that has no such form, such as `_{box}`,
+/// stays as its plain characters. Outside a span, only a power of digits (`^3`, `^-2`) is a
+/// script; every other `_` and `^` stays.
+fn plain_scripts(text: &str, math: bool) -> String {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::new();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
-        if (c == '_' || c == '^') && i + 1 < chars.len() {
-            let (argument, next): (String, usize) = if chars[i + 1] == '{' {
+        // End of a power of digits that starts at `k` (an optional minus sign, then digits).
+        let power = |k: usize| {
+            let sign = usize::from(matches!(chars.get(k), Some('-' | '\u{2212}')));
+            let digits = chars[(k + sign).min(chars.len())..]
+                .iter()
+                .take_while(|d| d.is_ascii_digit())
+                .count();
+            (digits > 0).then_some(k + sign + digits)
+        };
+        let script = if math && (c == '_' || c == '^') && i + 1 < chars.len() {
+            Some(if chars[i + 1] == '{' {
                 let close = chars[i + 1..]
                     .iter()
                     .position(|&d| d == '}')
                     .map_or(chars.len(), |k| i + 1 + k);
                 (
-                    chars[i + 2..close].iter().collect(),
+                    chars[i + 2..close].iter().collect::<String>(),
                     (close + 1).min(chars.len()),
                 )
             } else {
                 (chars[i + 1].to_string(), i + 2)
-            };
-            let script: Option<String> = argument
-                .chars()
-                .map(|d| match (d, c == '_') {
-                    ('0'..='9', true) => char::from_u32(0x2080 + (d as u32 - '0' as u32)),
-                    ('0'..='9', false) => Some(
-                        ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹']
-                            [d as usize - '0' as usize],
-                    ),
-                    ('+', true) => Some('₊'),
-                    ('-' | '\u{2212}', true) => Some('₋'),
-                    ('+', false) => Some('⁺'),
-                    ('-' | '\u{2212}', false) => Some('⁻'),
-                    _ => None,
-                })
-                .collect();
-            out.push_str(&script.unwrap_or(argument));
-            i = next;
+            })
+        } else if !math && c == '^' {
+            power(i + 1).map(|end| (chars[i + 1..end].iter().collect(), end))
+        } else {
+            None
+        };
+        let Some((argument, next)) = script else {
+            out.push(c);
+            i += 1;
             continue;
-        }
-        out.push(c);
-        i += 1;
+        };
+        let converted: Option<String> = argument
+            .chars()
+            .map(|d| match (d, c == '_') {
+                ('0'..='9', true) => char::from_u32(0x2080 + (d as u32 - '0' as u32)),
+                ('0'..='9', false) => Some(
+                    ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'][d as usize - '0' as usize],
+                ),
+                ('+', true) => Some('₊'),
+                ('-' | '\u{2212}', true) => Some('₋'),
+                ('+', false) => Some('⁺'),
+                ('-' | '\u{2212}', false) => Some('⁻'),
+                _ => None,
+            })
+            .collect();
+        out.push_str(&converted.unwrap_or(argument));
+        i = next;
     }
     out
 }

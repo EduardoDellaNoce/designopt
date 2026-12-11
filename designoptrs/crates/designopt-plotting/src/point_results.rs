@@ -532,6 +532,9 @@ pub fn point_optimization_results_svg(
             ResultPanel::DesignHistory => draw_history_panel(
                 &HistoryPanel {
                     legend: true,
+                    // A flat history gets about two automatic ticks; three let the reader read
+                    // the start and final values, as in DesignOptPy.
+                    min_y_ticks: 3,
                     ..history_panel(
                         (0..n)
                             .map(|c| curve(c, &plan.names[c], history.designs.column(c).to_vec()))
@@ -1479,15 +1482,59 @@ struct Curve {
 /// within `1e-9` relative and `1e-12` absolute tolerance, or both values are NaN.
 fn reveal_coincident(curves: &mut [Curve]) {
     let same = |a: &[f64], b: &[f64]| {
-        a.len() == b.len()
-            && a.iter().zip(b).all(|(&u, &v)| {
-                (u.is_nan() && v.is_nan()) || u == v || (u - v).abs() <= 1e-12 + 1e-9 * v.abs()
-            })
+        a.len() == b.len() && a.iter().zip(b).all(|(&u, &v)| same_value(u, v))
     };
     for later in 1..curves.len() {
         if (0..later).any(|earlier| same(&curves[later].values, &curves[earlier].values)) {
             curves[later].dash = Some("4 3");
             curves[later].open = true;
+        }
+    }
+}
+
+/// Return true when two history values are equal within `1e-9` relative and `1e-12` absolute
+/// tolerance, or both are NaN.
+fn same_value(u: f64, v: f64) -> bool {
+    (u.is_nan() && v.is_nan()) || u == v || (u - v).abs() <= 1e-12 + 1e-9 * v.abs()
+}
+
+/// Draw a larger open marker of an earlier curve where a later curve has an equal finite value,
+/// such as two variables with one start value. The later marker would hide the earlier one; the
+/// open marker on top nests around it, so both stay visible. The open marker grows with the
+/// distance of the two curves in the panel order, so three equal values give two rings. Curves
+/// that coincide everywhere are left to [`reveal_coincident`].
+fn nest_coincident_markers(canvas: &mut Canvas, panel: &HistoryPanel<'_>) {
+    let curves = &panel.curves;
+    for later in 1..curves.len() {
+        for earlier in 0..later {
+            let (a, b) = (&curves[earlier], &curves[later]);
+            let everywhere = a.values.len() == b.values.len()
+                && a.values
+                    .iter()
+                    .zip(&b.values)
+                    .all(|(&u, &v)| same_value(u, v));
+            if everywhere {
+                continue;
+            }
+            let radius = HISTORY_MARKER * (1.0 + 0.5 * (later - earlier) as f64);
+            for (row, (&u, &v)) in a.values.iter().zip(&b.values).enumerate() {
+                if !(u.is_finite() && same_value(u, v)) {
+                    continue;
+                }
+                if let Some((px, py)) = canvas.try_point(panel.iterations[row], u) {
+                    open_marker_svg(
+                        &mut canvas.svg,
+                        a.shape,
+                        px,
+                        py,
+                        radius,
+                        a.color,
+                        1.2,
+                        None,
+                        1.0,
+                    );
+                }
+            }
         }
     }
 }
@@ -1588,6 +1635,8 @@ struct HistoryPanel<'a> {
     /// About how many ticks both axes take (see `Decor::tick_count`), so a narrow panel keeps
     /// enough ticks; `None` keeps the automatic count.
     tick_count: Option<usize>,
+    /// Smallest number of automatic ticks on a linear value axis (see `Decor::min_y_ticks`).
+    min_y_ticks: usize,
 }
 
 impl<'a> HistoryPanel<'a> {
@@ -1618,6 +1667,7 @@ impl<'a> HistoryPanel<'a> {
             message: None,
             top_band: None,
             tick_count: None,
+            min_y_ticks: 2,
         }
     }
 
@@ -1784,11 +1834,19 @@ fn draw_history_panel_with_top(
     let decor = Decor {
         legend,
         integer_x: true,
+        // A feasibility ring (radius 6.3 and a 1.6 stroke) at the lowest or highest value keeps
+        // 3 pixels from the data-area edge, so it is not cut and does not touch an axis.
+        y_pad_pixels: if drawn_verdicts.is_empty() {
+            0.0
+        } else {
+            FEASIBLE_RING + 0.8 + 3.0
+        },
         x_tick_labels: panel.x_tick_labels,
         left_margin: panel.left_margin,
         reserve_title: panel.reserve_title,
         top_band: panel.top_band,
         tick_count: panel.tick_count,
+        min_y_ticks: panel.min_y_ticks,
         // One curve has one value per record; several curves count their values.
         items: if panel.curves.len() > 1 {
             "values"
@@ -1878,7 +1936,7 @@ fn draw_history_panel_with_top(
             .unwrap();
             if dense { isolated } else { drawn }
         };
-        let radius = if dense { 2.4 } else { 3.2 };
+        let radius = if dense { 2.4 } else { HISTORY_MARKER };
         for (px, py) in marked {
             if curve.open {
                 open_marker_svg(
@@ -1905,6 +1963,9 @@ fn draw_history_panel_with_top(
             }
         }
     }
+    if !dense {
+        nest_coincident_markers(&mut canvas, panel);
+    }
     if let Some(curve) = first {
         for &(row, feasible) in &drawn_verdicts {
             let (px, py) = canvas
@@ -1915,7 +1976,7 @@ fn draw_history_panel_with_top(
                 // it from the marker of an unclassified record.
                 write!(
                     canvas.svg,
-                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"6.3\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.6\"/>",
+                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{FEASIBLE_RING}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.6\"/>",
                     hex(GOOD_COLOR)
                 )
                 .unwrap();
@@ -1976,6 +2037,10 @@ fn draw_history_panel_with_top(
 /// Half length of one arm of the infeasible-design cross, in pixels. With the feasible circle of
 /// radius 4, the cross spans about 1.3 circle diameters, as in DesignOptPy.
 const INFEASIBLE_ARM: f64 = 5.3;
+/// Radius in pixels of the markers of a sparse history.
+const HISTORY_MARKER: f64 = 3.2;
+/// Radius in pixels of the green ring around a feasible design of a history.
+const FEASIBLE_RING: f64 = 6.3;
 
 /// Return the SVG path data of a line through screen points; `None` breaks the line. `step` joins
 /// two points by a horizontal segment and a vertical jump at the later point. Also return the

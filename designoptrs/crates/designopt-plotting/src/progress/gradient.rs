@@ -1059,7 +1059,7 @@ fn whole_panel(
         hex(NEUTRAL_COLOR)
     )
     .unwrap();
-    let size = canvas.text.text * 11.0 / 12.0;
+    let size = canvas.text.legend;
     // The local panel stands left of this panel, or above it in one column.
     let label = if fitted_columns(figure.width, 2) == 2 {
         "local view (left panel)"

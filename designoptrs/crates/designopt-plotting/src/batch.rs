@@ -2037,6 +2037,7 @@ fn evaluations_view(
         .push(PanelRow::single(120.0 * height_scale, purity));
     // Legend: the box run, the reference runs, the other named runs, the context count.
     let key = |style: &CurveStyle| Key::Line {
+        casing: None,
         text: style.label.clone().unwrap_or_default(),
         stroke: style.stroke(),
         glyph: Some((style.marker, style.paint, style.radius)),
@@ -2063,6 +2064,7 @@ fn evaluations_view(
             .filter(|(i, run)| !run.reference && !highlighted.contains(i))
             .count();
         figure.legend.push(Key::Line {
+            casing: None,
             text: format!("other runs ({others})"),
             stroke: Stroke::exact(CONTEXT_COLOR, curve_line(sizes, 0.8)),
             glyph: Some((MarkerShape::Circle, CONTEXT_PAINT, curve_marker(sizes, 1.8))),
@@ -2360,6 +2362,7 @@ fn cost_view(
     };
     figure.legend.push(if front_points > 1 {
         Key::Line {
+            casing: None,
             text: "non-dominated (purity ignored)".into(),
             stroke: Stroke::exact(FRONT_COLOR, FRONT_WIDTH),
             glyph: Some((MarkerShape::Circle, ring, FRONT_RING)),
@@ -2374,6 +2377,7 @@ fn cost_view(
     });
     if pure_line {
         figure.legend.push(Key::Line {
+            casing: None,
             text: "front of the runs with purity 1".into(),
             stroke: Stroke::exact(PURE_FRONT_COLOR, 1.2).dashed(&pure_dash()),
             glyph: None,
@@ -2744,6 +2748,7 @@ fn final_view(
     }
     for (_, dash, label) in guides {
         figure.legend.push(Key::Line {
+            casing: None,
             text: label,
             stroke: Stroke::solid(NEUTRAL_COLOR, 1.1)
                 .dashed(&dash.iter().map(|d| d * 1.1).collect::<Vec<f64>>()),
@@ -3397,6 +3402,7 @@ fn sensitivity_figure(
     let individual_text = format!("only {option} changed");
     figure.legend.push(if unclipped >= 2 {
         Key::Line {
+            casing: None,
             text: individual_text,
             stroke: Stroke::solid(blue, 1.4),
             glyph: Some((

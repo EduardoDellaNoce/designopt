@@ -10,8 +10,8 @@ use crate::frame::{
 };
 use crate::style::{
     AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GOLDEN_RATIO, GRID, GRID_PIXELS,
-    LEGEND_COLUMN_GAP, LEGEND_HANDLE_GAP, LEGEND_HANDLE_LENGTH, MUTED_TEXT, MarkerShape,
-    SPINE_PIXELS, TEXT, hex, nearest_shape_height,
+    LEGEND_COLUMN_GAP, LEGEND_HANDLE_GAP, LEGEND_HANDLE_LENGTH, LEGEND_LINE_STEP, MUTED_TEXT,
+    MarkerShape, SPINE_PIXELS, TEXT, hex, nearest_shape_height,
 };
 use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, invalid, label_markup};
 use std::fmt::Write;
@@ -737,10 +737,12 @@ impl PanelRow {
 /// so the key and the data look alike; a key draws one glyph (see [`handle_center`]).
 #[derive(Clone, Debug)]
 pub(crate) enum Key {
-    /// A short line with an optional glyph at its middle: shape, paint, and radius in pixels.
+    /// A short line with an optional glyph at its middle: shape, paint, and radius in pixels. A
+    /// `casing` is a wider line under it, for a light line that the plot draws on a darker one.
     Line {
         text: String,
         stroke: Stroke,
+        casing: Option<Stroke>,
         glyph: Option<(MarkerShape, GlyphPaint, f64)>,
     },
     /// A glyph alone, of `radius` pixels.
@@ -1259,23 +1261,32 @@ fn key_lines(key: &Key, text: FrameText) -> usize {
     key.markup(text).map_or(1, |m| m.split('\n').count())
 }
 
-/// Return the height of legend grids: each row takes one legend row height (1.3 legend sizes)
-/// per line of its entry with the most lines, so an entry of two lines takes two rows of height.
+/// Return the height of legend grids: the sum of their [`row_heights`].
 fn legend_height(keys: &[Key], grids: &[LegendGrid], text: FrameText) -> f64 {
+    row_heights(keys, grids, text).iter().sum()
+}
+
+/// Return the height in pixels of each legend row of `grids`, top to bottom. A row of one-line
+/// entries is one legend row high (1.3 legend sizes); each further line of its entry with the most
+/// lines adds [`LEGEND_LINE_STEP`] legend sizes. A row of a group header after other rows has half
+/// a legend size more above it, so the header starts a visible block.
+fn row_heights(keys: &[Key], grids: &[LegendGrid], text: FrameText) -> Vec<f64> {
     grids
         .iter()
         .flat_map(|grid| &grid.rows)
-        .map(|row| row_height(keys, row, text))
-        .sum()
-}
-
-/// Return the height of one legend row in pixels (see [`legend_height`]).
-fn row_height(keys: &[Key], row: &[usize], text: FrameText) -> f64 {
-    row.iter()
-        .map(|&i| key_lines(&keys[i], text))
-        .max()
-        .unwrap_or(1) as f64
-        * text.legend_row
+        .enumerate()
+        .map(|(index, row)| {
+            let lines = row
+                .iter()
+                .map(|&i| key_lines(&keys[i], text))
+                .max()
+                .unwrap_or(1);
+            let header = index > 0 && row.iter().any(|&i| matches!(keys[i], Key::Header { .. }));
+            text.legend_row
+                + (lines - 1) as f64 * LEGEND_LINE_STEP * text.legend
+                + if header { 0.5 * text.legend } else { 0.0 }
+        })
+        .collect()
 }
 
 /// Return the height in pixels of the legend of a figure `width` pixels wide with the entries
@@ -1333,7 +1344,12 @@ fn legend_grids(
 fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
     let length = LEGEND_HANDLE_LENGTH * text.legend;
     match key {
-        Key::Line { stroke, glyph, .. } => {
+        Key::Line {
+            stroke,
+            casing,
+            glyph,
+            ..
+        } => {
             // A dashed key ends on a whole dash and shows at least two dashes (see
             // `dashed_key_span`), so it reads as the line style that it keys. With a marker, the
             // pattern scales to three whole dashes over the handle, as in DesignOptPy: the middle
@@ -1353,13 +1369,19 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
                 stroke.dash = pattern.split(' ').filter_map(|v| v.parse().ok()).collect();
                 (offset, drawn)
             };
-            write!(
-                svg,
-                "<path d=\"M{:.2},{middle:.2}h{drawn:.2}\" fill=\"none\"{}/>",
-                x + offset,
-                stroke.attributes()
-            )
-            .unwrap();
+            for line in casing.iter().chain([&stroke]) {
+                let line = Stroke {
+                    dash: stroke.dash.clone(),
+                    ..line.clone()
+                };
+                write!(
+                    svg,
+                    "<path d=\"M{:.2},{middle:.2}h{drawn:.2}\" fill=\"none\"{}/>",
+                    x + offset,
+                    line.attributes()
+                )
+                .unwrap();
+            }
             if let Some((shape, paint, radius)) = glyph {
                 glyph_svg(
                     svg,
@@ -1736,23 +1758,16 @@ fn note_line_height(line: &str, text: FrameText) -> f64 {
     text.note + 4.0 + if raised { 4.0 } else { 0.0 }
 }
 
-/// Return the accessible name of a figure without a title: the first panel title, or a name
-/// from the axis labels of all panels.
+/// Return the accessible name of a figure without a title: the titles of all panels, or, without
+/// panel titles, a name from the axis labels of all panels.
 ///
 /// Panels that share one horizontal-axis label give "a, b, and c against x"; panels that share
 /// one vertical-axis label give "a, b, and c against y", with the horizontal labels listed; other
-/// panels list the name of each ([`crate::axes_name`]). So the name of a figure with stacked
+/// panels list the name of each ([`crate::axes_name`]). So the name of a figure with several
 /// panels states every panel, not only the first.
 fn figure_description(figure: &FigureSpec) -> String {
     let panels: Vec<&Panel> = figure.rows.iter().flat_map(|row| &row.panels).collect();
-    if let Some(title) = panels
-        .iter()
-        .map(|panel| panel.title_left.trim())
-        .find(|title| !title.is_empty())
-    {
-        return title.to_string();
-    }
-    // The distinct labels of one axis, in panel order.
+    // The distinct texts of one panel field, in panel order.
     let distinct = |label: fn(&Panel) -> &str| {
         let mut labels: Vec<&str> = Vec::new();
         for panel in &panels {
@@ -1787,7 +1802,10 @@ fn figure_description(figure: &FigureSpec) -> String {
             list(names.iter().map(String::as_str).collect())
         }
     };
-    if panels.is_empty() || name.is_empty() {
+    let titles = list(distinct(|p| p.title_left.as_str()));
+    if !titles.is_empty() {
+        titles
+    } else if panels.is_empty() || name.is_empty() {
         "Figure".into()
     } else {
         name
@@ -2155,35 +2173,39 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
         ((width - block) / 2.0).max(4.0)
     };
     let mut row_top = legend_top;
-    for grid in &rows {
-        for (row, lefts) in grid.rows.iter().zip(&grid.lefts) {
-            for (&index, entry_left) in row.iter().zip(lefts) {
-                let key = &figure.legend[index];
-                let x = block_left + entry_left;
-                // The handle sits at the middle of the entry's lines; each line takes one row.
-                let lines = key_lines(key, text) as f64;
-                draw_key(
-                    &mut svg,
-                    key,
-                    x,
-                    row_top + lines * text.legend_row / 2.0,
-                    text,
-                );
-                let text_x = key.text_left(x, text);
-                for (line_index, line) in
-                    key.markup(text).unwrap_or_default().split('\n').enumerate()
-                {
-                    write!(
-                        svg,
-                        "<text x=\"{text_x:.2}\" y=\"{:.2}\" font-size=\"{}\">{line}</text>",
-                        row_top + (line_index as f64 + 0.5) * text.legend_row + text.legend * 0.35,
-                        size_text(text.legend),
-                    )
-                    .unwrap();
-                }
+    let heights = row_heights(&figure.legend, &rows, text);
+    let all_rows = rows
+        .iter()
+        .flat_map(|grid| grid.rows.iter().zip(&grid.lefts));
+    for ((row, lefts), height) in all_rows.zip(heights) {
+        // The extra space of a header row stands above its entries.
+        let lines_height = |key: &Key| {
+            text.legend_row + (key_lines(key, text) - 1) as f64 * LEGEND_LINE_STEP * text.legend
+        };
+        let top = row_top + height
+            - row
+                .iter()
+                .map(|&i| lines_height(&figure.legend[i]))
+                .fold(0.0, f64::max);
+        for (&index, entry_left) in row.iter().zip(lefts) {
+            let key = &figure.legend[index];
+            let x = block_left + entry_left;
+            // The handle sits at the middle of the entry's lines.
+            draw_key(&mut svg, key, x, top + lines_height(key) / 2.0, text);
+            let text_x = key.text_left(x, text);
+            for (line_index, line) in key.markup(text).unwrap_or_default().split('\n').enumerate() {
+                write!(
+                    svg,
+                    "<text x=\"{text_x:.2}\" y=\"{:.2}\" font-size=\"{}\">{line}</text>",
+                    top + 0.5 * text.legend_row
+                        + line_index as f64 * LEGEND_LINE_STEP * text.legend
+                        + text.legend * 0.35,
+                    size_text(text.legend),
+                )
+                .unwrap();
             }
-            row_top += row_height(&figure.legend, row, text);
         }
+        row_top += height;
     }
     for (baseline, heading) in headings {
         write!(
