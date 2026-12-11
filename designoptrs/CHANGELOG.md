@@ -11,8 +11,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   load, tension and compression) shares a row.
 - The spatial truss cases use the camera azimuth -75 degrees (was -60), so the two compressed
   bars of the twelve-bar truss no longer share one projected path.
-- `EvolutionLegend::region_label` becomes `region_labels`: one key per region layer. The
-  trim, grow, and trim-again figure of the candidate-region example outlines the region of the
+- The trim, grow, and trim-again figure of the candidate-region example outlines the region of the
   previous stage (dashed, "previous stage"), so the growth step is visible.
 - An X-Ray projection whose title reaches over the legend column starts its legend one row
   lower, so the title does not read as the legend heading.
@@ -499,7 +498,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   high; stage colors follow the stage identity; TotalTimeElapsed uses the full width.
 - sso_metric_views: value axes keep at least three ticks; legends
   are a centered block of left-aligned rows.
-- New ProjectionData::grid_svg, EvolutionPanel::grid_svg, EvolutionLegend::region_label,
+- New ProjectionData::grid_svg, EvolutionPanel::grid_svg, EvolutionLegend::region_labels,
   CandidateSliceData::layered_svg, and CandidateSliceData::layered_row_svg: several square panels
   below one legend.
 - Figures of square panels place the legend directly above the panels, give every row equal gaps,
