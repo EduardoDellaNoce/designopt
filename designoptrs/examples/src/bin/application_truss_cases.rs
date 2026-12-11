@@ -629,21 +629,28 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         scene_limits,
         ..Default::default()
     };
-    // A 3D deformation panel keeps the room of the strain key, so its scene takes the offset of
-    // the response scenes and the two scenes of a grid column line up.
+    // Each 3D panel keeps the room of the widest response key, so the three scenes take one
+    // offset in their cells and the scenes of a grid column line up.
     let microstrain = &case.geometric_strain * 1e6;
+    let extremes = |values: &Array1<f64>| {
+        (
+            values.fold(f64::INFINITY, |m, &v| m.min(v)),
+            values.fold(f64::NEG_INFINITY, |m, &v| m.max(v)),
+        )
+    };
+    let strain_key = (extremes(&microstrain), "geometric strain (10^-6)".to_owned());
+    let stress_key = (extremes(&case.stress), "stress (MPa)".to_owned());
+    let room = |keys: &[&(( f64, f64), String)]| -> Vec<((f64, f64), String)> {
+        if spatial {
+            keys.iter().map(|&key| key.clone()).collect()
+        } else {
+            Vec::new()
+        }
+    };
     let deformation = truss_structure_svg(
         &structure,
         &TrussStructureOptions {
-            key_room: spatial.then(|| {
-                (
-                    (
-                        microstrain.fold(f64::INFINITY, |m, &v| m.min(v)),
-                        microstrain.fold(f64::NEG_INFINITY, |m, &v| m.max(v)),
-                    ),
-                    "geometric strain (10^-6)".to_owned(),
-                )
-            }),
+            key_room: room(&[&strain_key, &stress_key]),
             ..structure_style.clone()
         },
         &panel_figure("Deformation"),
@@ -680,7 +687,11 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         &panel_axes,
     )?;
     // The shared key names the line styles, so the panels draw no sign keys of their own.
-    let response = |values: &Array1<f64>, label: &str, title: &str, mark_zero: bool| {
+    let response = |values: &Array1<f64>,
+                    label: &str,
+                    title: &str,
+                    mark_zero: bool,
+                    key_room: Vec<((f64, f64), String)>| {
         truss_diagnostic_svg(
             &TrussData {
                 node_positions: data.node_positions.view(),
@@ -701,6 +712,7 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
                 scene_limits,
                 mark_zero,
                 sign_key: false,
+                key_room,
                 ..Default::default()
             },
             &panel_figure(title),
@@ -712,9 +724,16 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         "geometric strain (10^-6)",
         "Geometric strain",
         false,
+        room(&[&stress_key]),
     )?;
     // Open circles mark the zero-force bars: a small stress is also grey on the diverging map.
-    let stress = response(&case.stress, "stress (MPa)", "Stress", true)?;
+    let stress = response(
+        &case.stress,
+        "stress (MPa)",
+        "Stress",
+        true,
+        room(&[&strain_key]),
+    )?;
     svg_grid_with_title(
         &[deformation, strain, stress, key],
         2,

@@ -319,12 +319,13 @@ pub struct TrussStructureOptions {
     /// Use it for a figure that stands alone; a panel of a figure grid keeps its size. Not used
     /// in 3D. Default: `false`.
     pub fit_height: bool,
-    /// Response range `(low, high)` and label of a color key whose room a 3D scene keeps right of
-    /// the truss without drawing the key: the key of a
-    /// [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) panel with these response extremes.
-    /// A figure grid sets it on its structure panel, so the scenes of the grid take one offset in
-    /// their cells. Not used on 2D axes. Default: `None`.
-    pub key_room: Option<((f64, f64), String)>,
+    /// Response ranges `(low, high)` and labels of color keys whose room a 3D scene keeps right of
+    /// the truss without drawing them: the keys of
+    /// [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) panels with these response extremes.
+    /// The room is that of the widest key. A figure grid sets the keys of its response panels on
+    /// its structure panel, so the scenes of the grid take one offset in their cells. Not used on
+    /// 2D axes. Default: empty.
+    pub key_room: Vec<((f64, f64), String)>,
 }
 
 impl Default for TrussStructureOptions {
@@ -353,7 +354,7 @@ impl Default for TrussStructureOptions {
             camera: None,
             scene_limits: None,
             fit_height: false,
-            key_room: None,
+            key_room: Vec::new(),
         }
     }
 }
@@ -2115,17 +2116,7 @@ fn draw_spatial(
         axes,
         SceneRenderExtras {
             legend,
-            colorbar_room: style.key_room.as_ref().map(|((low, high), label)| {
-                let (axis, map) = crate::frame::scalar_key([*low, *high].into_iter(), None);
-                Colorbar {
-                    axis,
-                    label: figure.text().markup(label),
-                    map,
-                    integer: false,
-                    data: None,
-                    bands: None,
-                }
-            }),
+            colorbar_room: crate::truss_diagnostic::room_keys(&style.key_room, figure),
             // A structure figure omits nothing, so it writes no count note.
             count_note: Some(String::new()),
             supports,

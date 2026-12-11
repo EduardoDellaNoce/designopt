@@ -650,7 +650,8 @@ pub fn surrogate_validation_svg(
 /// `node_forces` draw the nonzero projected loads as dark grey arrows at the undeformed nodes,
 /// with the arrow rules of [`truss_structure_svg`](crate::truss_structure_svg): the largest load
 /// gets 0.08 times the largest coordinate span, and an arrow along a bar pulls instead of pushing.
-/// Up to 40 nodes get node markers; denser trusses show members only. Both screen axes use one
+/// The legend fills two columns by rows, so each pair (undeformed and deformed, support and load,
+/// the two signs) shares a row. Up to 40 nodes get node markers; denser trusses show members only. Both screen axes use one
 /// scale, so the drawn geometry keeps its shape; the figure keeps its requested size, and a wide
 /// structure gets a lower data area centered in the figure. The figure draws supplied geometry; it
 /// does no structural analysis.
@@ -793,10 +794,13 @@ pub fn truss_svg(
     let dashed = |value: f64| member_values.is_some() && value < -zero_limit;
     // The undeformed reference uses the width rule of the other truss figures.
     let reference_width = crate::truss_structure::REFERENCE_WIDTH_FACTOR * MEMBER_WIDTH;
+    // Two legend columns, filled by rows, keep the pairs of the legend (undeformed and deformed,
+    // support and load, tension and compression) on one row each, as in the other truss figures.
     let mut decor = Decor {
         equal_aspect: true,
         center_under_title: true,
         items: "bars",
+        legend_columns: Some(2),
         ..Decor::default()
     };
     if deformed {

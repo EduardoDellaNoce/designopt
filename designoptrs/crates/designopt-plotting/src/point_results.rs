@@ -2852,9 +2852,9 @@ fn draw_projection_panel(
         bands: None,
     });
     let (colorbar, colorbar_room) = if panel.show_key {
-        (key, None)
+        (key, Vec::new())
     } else {
-        (None, key)
+        (None, key.into_iter().collect())
     };
     // The panel pads an automatic range itself (below), so the canvas adds no second margin.
     let decor = Decor {
