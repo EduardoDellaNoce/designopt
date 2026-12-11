@@ -1055,8 +1055,8 @@ def plot_truss_supports_and_loads(
     coordinates prescribed (a roller support) gets a white triangle with the same outline. The fill
     tells the two kinds apart, also in grayscale. A light fill keeps a pinned support apart from a
     dark grey deformed truss. The apex of each triangle touches its node and the triangle hangs
-    below it, so the node and its bars stay visible. The labels ``"pinned support"`` and ``"roller support"`` let
-    ``axes.legend()`` list them.
+    below it, so the node and its bars stay visible. The labels ``"pinned support"`` and
+    ``"roller support"`` let ``axes.legend()`` list them.
 
     Each arrow ends at its node and points in the load direction: the arrow pushes on the node.
     With ``connectivity``, an arrow whose shaft would lie within :data:`LOAD_BAR_ANGLE` of a bar

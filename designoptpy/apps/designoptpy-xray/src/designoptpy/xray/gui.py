@@ -2979,9 +2979,10 @@ class XRayController:
         -----
         A dense projection hides the mix of its classes under overlapping marks. The table counts
         as the projection keys do (:meth:`_inside_counts`). It has one row per projection: its two
-        variables, the samples inside the box, and the share of each class among them, in percent. Each class column is headed by the legend mark of the class. The text
-        takes the legend font size and shrinks, to ``MINIMUM_TEXT_SIZE`` at least, until the
-        table fits its tile.
+        variables, the samples inside the box, and the share of each class among them, in
+        percent. Each class column is headed by the legend mark of the class. The text takes the
+        legend font size and shrinks, to ``MINIMUM_TEXT_SIZE`` at least, until the table fits its
+        tile.
         """
         axes.clear()
         axes.set_axis_off()
