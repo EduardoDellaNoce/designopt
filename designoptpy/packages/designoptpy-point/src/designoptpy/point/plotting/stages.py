@@ -60,6 +60,7 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.backend_bases import RendererBase
 from matplotlib.collections import LineCollection, PathCollection
+from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure, SubFigure
 from matplotlib.font_manager import FontProperties
 from matplotlib.lines import Line2D
@@ -1192,7 +1193,8 @@ def _place_note(
     - a marker footprint for each point of ``avoid`` with weight 1 or more within a marker
       radius of these leader parts, so a leader does not run through a marker or along a link;
     - the overlap weight times one square text height for each crossing with one of
-      ``leaders``, so two leaders do not form an X that swaps their names;
+      ``leaders`` and for each box of ``placed`` that the leader parts above enter, so two
+      leaders do not form an X that swaps their names, and a leader does not cut through a name;
     - four marker footprints times the squared excess, in text heights, of a leader longer than
       three text heights, so a long leader does not read as a data line;
     - half the squared leader length, so a near position wins when the costs above are equal,
@@ -1314,7 +1316,7 @@ def _place_note(
             end - point
         )
         samples = samples[np.hypot(*(samples - point).T) > 12.0]
-        crossed = sum(
+        through = [
             int(
                 np.count_nonzero(
                     (samples[:, 0] >= other.x0)
@@ -1324,7 +1326,10 @@ def _place_note(
                 )
             )
             for other in placed
-        )
+        ]
+        crossed = sum(through)
+        # A leader through a name or ring costs as much as a leader crossing.
+        crossings = sum(count > 0 for count in through)
         # The marks within a marker radius of the leader beyond its first 12 pixels, each
         # counted once: the distance of each mark to that part of the leader.
         near_leader = 0
@@ -1334,7 +1339,7 @@ def _place_note(
             fraction = np.clip((solid - start) @ along / float(along @ along), 0.0, 1.0)
             nearest = start + fraction[:, None] * along
             near_leader = int(np.count_nonzero(np.hypot(*(solid - nearest).T) <= reach))
-        crossings = sum(
+        crossings += sum(
             _segments_cross(point, end, other[0], other[1]) for other in (leaders or [])
         )
         excess = max(0.0, length - 3.0 * pixels) / pixels
@@ -2830,9 +2835,13 @@ def _differential_evolution_stage_update(
         styles, _filled("^", 1.2 * size, item_color(0), line_scale=lines_scale), styles.trial_vector
     )
     target_options = _stage_derived_options(current_options, {}, styles.target_vector)
+    # The faded donor keeps its edge at full opacity, so it stays visible on a dark band.
     recombination_donor_options = _stage_derived_options(
         donor_options,
-        {"alpha": 0.45},
+        {
+            "color": to_rgba(item_color(2), 0.45),
+            "edgecolors": darker_color(item_color(2), 0.6),
+        },
         styles.recombination_donor,
     )
     population_not_maintained_options = _stage_marker_options(
