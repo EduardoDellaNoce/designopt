@@ -3312,6 +3312,7 @@ fn draw_colorbar(
 /// that [`number`] writes in power form, or a nonfinite value, keeps [`number`] for each label.
 /// If two different levels would get the same label, all labels take more digits until they
 /// differ, so levels on a large offset, such as 1000001 and 1000002, keep distinct labels.
+/// Levels that 16 decimals do not tell apart take the power form with up to 17 significant digits.
 fn level_labels(values: &[f64]) -> Vec<String> {
     let magnitudes: Vec<f64> = values
         .iter()
@@ -3330,46 +3331,51 @@ fn level_labels(values: &[f64]) -> Vec<String> {
     sorted.sort_by(f64::total_cmp);
     sorted.dedup();
     let levels = sorted.len();
-    if magnitudes
+    let power_form = magnitudes
         .iter()
-        .any(|&m| m != 0.0 && !(1e-3..1e5).contains(&m))
-    {
-        let power = |precision: usize| -> Vec<String> {
-            values
-                .iter()
-                .map(|&v| {
-                    if v == 0.0 {
-                        return "0".into();
-                    }
-                    let text = format!("{v:.precision$e}");
-                    let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
-                    let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
-                    let exponent = exponent.parse::<f64>().unwrap_or(0.0);
-                    power_markup(&mantissa.replace('-', "−"), &signed(exponent, 0))
-                })
-                .collect()
+        .any(|&m| m != 0.0 && !(1e-3..1e5).contains(&m));
+    if !power_form {
+        let fixed = |decimals: usize| -> Vec<String> {
+            values.iter().map(|&v| signed(v, decimals)).collect()
         };
-        let mut precision = 2;
-        while precision < 16 && distinct(&power(precision)) < levels {
-            precision += 1;
+        let mut decimals = magnitudes
+            .iter()
+            .filter(|&&m| m != 0.0)
+            .map(|&m| (2 - m.log10().floor() as i32).max(0) as usize)
+            .max()
+            .unwrap_or(0);
+        while decimals < 16 && distinct(&fixed(decimals)) < levels {
+            decimals += 1;
         }
-        if precision == 2 {
-            return values.iter().map(|&v| number(v)).collect();
+        let labels = fixed(decimals);
+        if distinct(&labels) == levels {
+            return labels;
         }
-        return power(precision);
     }
-    let fixed =
-        |decimals: usize| -> Vec<String> { values.iter().map(|&v| signed(v, decimals)).collect() };
-    let mut decimals = magnitudes
-        .iter()
-        .filter(|&&m| m != 0.0)
-        .map(|&m| (2 - m.log10().floor() as i32).max(0) as usize)
-        .max()
-        .unwrap_or(0);
-    while decimals < 16 && distinct(&fixed(decimals)) < levels {
-        decimals += 1;
+    // Power form; 17 significant digits tell every two different finite floats apart.
+    let power = |precision: usize| -> Vec<String> {
+        values
+            .iter()
+            .map(|&v| {
+                if v == 0.0 {
+                    return "0".into();
+                }
+                let text = format!("{v:.precision$e}");
+                let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+                let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+                let exponent = exponent.parse::<f64>().unwrap_or(0.0);
+                power_markup(&mantissa.replace('-', "−"), &signed(exponent, 0))
+            })
+            .collect()
+    };
+    let mut precision = 2;
+    while precision < 16 && distinct(&power(precision)) < levels {
+        precision += 1;
     }
-    fixed(decimals)
+    if precision == 2 {
+        return values.iter().map(|&v| number(v)).collect();
+    }
+    power(precision)
 }
 
 /// Draw the blocks, inner edge lines, and edge labels of a banded key (see [`Colorbar::bands`]).
