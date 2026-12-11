@@ -492,11 +492,17 @@ pub fn objective_progress_svg(
         }
     }
     let names = variable_names(n, options.variable_names.as_deref(), "variable_names")?;
-    let population_size = data
-        .populations
-        .map_or(0, |p| p.iter().map(|m| m.nrows()).max().unwrap_or(0));
+    // The static view draws every population in each pair panel; a frame draws one population.
+    let population_records = data.populations.map_or(0, |p| {
+        let sizes = p.iter().map(|m| m.nrows());
+        if frame.is_none() {
+            sizes.sum()
+        } else {
+            sizes.max().unwrap_or(0)
+        }
+    });
     check_records(
-        pairs.len() * (rows + population_size + 1) + rows,
+        pairs.len() * (rows + population_records + 1) + rows,
         figure.max_points,
     )?;
     let k = shown_frame(frame, data.frame_count())?;
