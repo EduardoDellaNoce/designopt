@@ -77,6 +77,7 @@ from .base import (
     LANDMARK_COUNT,
     ORDER_COLORMAP,
     LandscapeGrid,
+    LegendHandle,
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
@@ -1698,8 +1699,8 @@ def plot_point_line_search_progress(
         # selected step at its center. Its key shares the entry of the ring.
         center_dot = (
             axis.scatter(
-                accepted_artist.get_offsets()[:, 0],
-                accepted_artist.get_offsets()[:, 1],
+                np.asarray(accepted_artist.get_offsets())[:, 0],
+                np.asarray(accepted_artist.get_offsets())[:, 1],
                 marker="o",
                 s=14.0,
                 color=GOOD_COLOR,
@@ -1777,7 +1778,8 @@ def plot_point_line_search_progress(
         # The reference line and the selected trial follow the curve, so the three longest
         # entries share the first column and the legend keeps two columns also with the
         # "(end result)" and "(at end)" marks.
-        handles, labels = axis.get_legend_handles_labels()
+        found, labels = axis.get_legend_handles_labels()
+        handles: list[LegendHandle] = list(found)
         moved: tuple[Artist, ...] = (accepted_line, accepted_artist)
         for target, moved_artist in enumerate(moved, start=1):
             position = handles.index(moved_artist)

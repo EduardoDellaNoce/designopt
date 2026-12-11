@@ -1839,9 +1839,13 @@ class _OverlaidHandles(tuple[Artist, ...]):
     """Legend symbols that one entry draws on top of each other, such as a ring and its dot."""
 
 
+type LegendHandle = Artist | _OverlaidHandles
+"""A plotted artist that a legend entry lists, or artists that one entry overlays."""
+
+
 def _legend_above(
     axis: Axes,
-    handles: Sequence[Artist] | None = None,
+    handles: Sequence[LegendHandle] | None = None,
     labels: Sequence[str] | None = None,
     *,
     title: str | None = None,
@@ -1855,7 +1859,7 @@ def _legend_above(
     ----------
     axis : Axes
         Axes whose legend is placed.
-    handles : Sequence[Artist] | None
+    handles : Sequence[LegendHandle] | None
         Legend symbols; None collects the labeled artists of the axes.
     labels : Sequence[str] | None
         Entry texts; None uses the labels of ``handles``.
@@ -1888,7 +1892,10 @@ def _legend_above(
         found_handles, found_labels = axis.get_legend_handles_labels()
         handles, labels = found_handles, found_labels
     elif labels is None:
-        labels = [str(handle.get_label()) for handle in handles]
+        labels = [
+            str((handle[0] if isinstance(handle, _OverlaidHandles) else handle).get_label())
+            for handle in handles
+        ]
     if not handles:
         return None
     assert labels is not None
@@ -1919,7 +1926,9 @@ def _legend_above(
     return _build_legend(axis, handles, labels, chosen, title, heading)
 
 
-_LEGEND_SOURCES: WeakKeyDictionary[Legend, tuple[list[Artist], int, bool]] = WeakKeyDictionary()
+_LEGEND_SOURCES: WeakKeyDictionary[Legend, tuple[list[LegendHandle], int, bool]] = (
+    WeakKeyDictionary()
+)
 """Plotted artists, column count, and title style of each legend built by this module."""
 
 _LEGEND_COLUMN_STARTS: WeakKeyDictionary[Axes, float] = WeakKeyDictionary()
@@ -1968,7 +1977,7 @@ def _reserve_legend_height(axis: Axes, legend: Legend) -> None:
 
 def _build_legend(
     axis: Axes,
-    handles: Sequence[Artist],
+    handles: Sequence[LegendHandle],
     labels: Sequence[str],
     columns: int,
     title: str | None,
@@ -1987,7 +1996,7 @@ def _build_legend(
     ----------
     axis : Axes
         Axes whose legend is built.
-    handles : Sequence[Artist]
+    handles : Sequence[LegendHandle]
         Plotted artists that the legend lists.
     labels : Sequence[str]
         Entry texts.
@@ -2128,13 +2137,13 @@ def _mark_counted(artist: Artist) -> None:
     _COUNTED_ENTRIES.add(artist)
 
 
-def _artist_has_data(artist: Artist) -> bool:
+def _artist_has_data(artist: LegendHandle) -> bool:
     """Tell whether a plotted artist shows anything in the current frame.
 
     Parameters
     ----------
-    artist : Artist
-        Artist that a legend entry lists.
+    artist : LegendHandle
+        Artist that a legend entry lists; overlaid artists show what their first artist shows.
 
     Returns
     -------
@@ -2144,6 +2153,8 @@ def _artist_has_data(artist: Artist) -> bool:
         finite point). True otherwise, also for a proxy symbol outside any axes and for an entry
         that states a count (:func:`_mark_counted`).
     """
+    if isinstance(artist, _OverlaidHandles):
+        return _artist_has_data(artist[0])
     if artist.get_gid() == LEGEND_PADDING_GID:
         return False
     if artist.axes is None or artist in _COUNTED_ENTRIES:
@@ -2250,7 +2261,7 @@ def _sync_legend_entries(figure: Figure, *, keep_slots: bool) -> int:
             ordered, rebuilt.get_texts(), rebuilt.legend_handles, strict=False
         ):
             if not shown:
-                padding = artist.get_gid() == LEGEND_PADDING_GID
+                padding = isinstance(artist, Artist) and artist.get_gid() == LEGEND_PADDING_GID
                 fade = keep_slots and not padding
                 faded += fade
                 text.set_alpha(ABSENT_ENTRY_TEXT_ALPHA if fade else 0.0)
