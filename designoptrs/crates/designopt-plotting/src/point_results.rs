@@ -2926,8 +2926,10 @@ fn draw_projection_panel(
     let (colorbar, colorbar_room) = if panel.show_key {
         (key, Vec::new())
     } else {
-        (None, key.filter(|_| panel.reserve_key).into_iter().collect())
-
+        (
+            None,
+            key.filter(|_| panel.reserve_key).into_iter().collect(),
+        )
     };
     let log_y = panel.scalar_history
         && panel
