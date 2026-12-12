@@ -11,8 +11,8 @@ use crate::frame::{
 };
 use crate::panels::{COUNT_LINE_GAP, count_lines, nest, write_count_lines};
 use crate::style::{
-    AXIS, BACKGROUND, BLUE, FONT_FAMILY, FigureShape, MUTED_TEXT, NEUTRAL_COLOR, SPINE_PIXELS,
-    TEXT, nearest_shape_height,
+    AXIS, BACKGROUND, BLUE, FONT_FAMILY, FigureShape, GOLDEN_RATIO, MUTED_TEXT, NEUTRAL_COLOR,
+    SPINE_PIXELS, TEXT, nearest_shape_height,
 };
 use crate::{
     AxesOptions, Axis, Canvas, Decor, DesignOptError, FigureOptions, FigureText, Result, SvgPlot,
@@ -67,7 +67,7 @@ pub struct SectionPlotOptions {
     pub panel_width: u32,
     /// Natural height in pixels of a bottom-row panel, which holds the horizontal tick labels and
     /// the axis label; at least 200. Panels of the other rows leave out that band, so every data
-    /// area has the same height. The figure then takes the nearest figure shape
+    /// area has the same height. The figure then takes the standard height of its content
     /// ([`crate::style::nearest_shape_height`]): every data area grows or shrinks by the same
     /// amount, but a bottom-row panel stays at least 200 pixels high. Default: `300`.
     pub panel_height: u32,
@@ -602,10 +602,10 @@ fn section_grid(
         + if single { note_height } else { 0.0 };
     // A small bottom margin: the figure has no count note.
     let footer = if single { 0.0 } else { note_height } + 8.0;
-    // The figure takes the allowed shape nearest to its natural height (see
-    // `nearest_shape_height`): every data area grows or shrinks by the same amount. A data area
-    // keeps the height of the smallest panel (200 pixels); if the nearest shape is too low for
-    // that, the figure takes the lowest shape that is high enough.
+    // The figure takes the standard height of its natural height (see `nearest_shape_height`):
+    // every data area grows or shrinks by the same amount. A data area keeps the height of the
+    // smallest panel (200 pixels); if that height is too low for it, the figure takes the lowest
+    // shape up to the golden portrait shape that is high enough, else its natural height.
     let row_count = measures.len() as f64;
     let bands = (row_count - 1.0) * f64::from(TOP_BAND + INNER_BAND)
         + f64::from(TOP_BAND + BOTTOM_BAND)
@@ -618,6 +618,7 @@ fn section_grid(
     } else {
         FigureShape::ALL
             .into_iter()
+            .filter(|shape| shape.ratio() >= 1.0 / GOLDEN_RATIO - 1e-12)
             .map(|shape| (width / shape.ratio()).round())
             .filter(|&height| height >= natural)
             .fold(f64::INFINITY, f64::min)

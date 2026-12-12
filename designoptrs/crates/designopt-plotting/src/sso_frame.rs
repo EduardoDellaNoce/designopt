@@ -1723,14 +1723,14 @@ const MIN_FIXED_ROW_HEIGHT: f64 = 60.0;
 /// Input: a figure description built at its natural row heights, the width class of its view,
 /// and `content_height`: true when the row heights follow the content (one bar per stage, for
 /// example) rather than a standard history panel. Output: `Some((height, factor))`. `height` is
-/// the height of a [`FigureShape`] at the figure width: [`FigureShape::GoldenLandscape`] for one
-/// or two rows of one panel each without `content_height` (the history views), and otherwise
-/// the shape nearest to the natural height ([`nearest_shape_height`]). At the [`FigureColumn::Single`] width the 2:1 shape is not used.
-/// `factor` scales every row height so that the rows fill what the title, legend, row bands, and
-/// notes leave of `height`. The factor keeps every row at 60 pixels or more and at least the
-/// [`Panel::min_height`] of its panels (the height of a stack of line-end names); when the shape
-/// leaves less room, the next taller shape is used, and above the 1:2 shape the height grows to
-/// the scaled rows.
+/// a standard height at the figure width: [`FigureShape::GoldenLandscape`] for one or two rows of
+/// one panel each without `content_height` (the history views), and otherwise the height of
+/// [`nearest_shape_height`] for the natural height. At the [`FigureColumn::Single`] width the 2:1
+/// landscape shape is not used. `factor` scales every row height so that the rows fill what the
+/// title, legend, row bands, and notes leave of `height`. The factor keeps every row at 60 pixels
+/// or more and at least the [`Panel::min_height`] of its panels (the height of a stack of
+/// line-end names); when the shape leaves less room, the next taller shape is used, up to the
+/// golden portrait shape, and above it the height grows to the scaled rows.
 ///
 /// A view builds its figure again with the row heights times `factor` and sets
 /// [`FigureSpec::fixed_height`] to `height`. Rebuilding, instead of only scaling the rows, keeps
@@ -1770,10 +1770,10 @@ pub(crate) fn shape_frame(
     let height = FigureShape::ALL
         .into_iter()
         .map(FigureShape::ratio)
-        .filter(|&ratio| ratio <= lowest)
+        .filter(|&ratio| ratio <= lowest && ratio >= 1.0 / GOLDEN_RATIO - 1e-12)
         .map(|ratio| (f64::from(width) / ratio).round())
         .find(|&candidate| candidate >= preferred.round() - 0.5 && candidate >= required)
-        .unwrap_or_else(|| required.round());
+        .unwrap_or_else(|| preferred.max(required).round());
     Some((height, (height - bands) / data))
 }
 

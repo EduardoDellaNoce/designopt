@@ -71,8 +71,13 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   The marks keep their color.
 - In the purity panel of the batch sensitivity figure, a stack count ("+n hidden under ...")
   keeps 4 pixels from a value label beside it. Before, the two texts could overlap.
-- `nearest_shape_height` returns at most √2 times the width; a taller content height makes the
-  rows smaller. Before, it could return the golden and 2:1 portrait heights.
+- `nearest_shape_height` gives the standard height of a content-driven figure, as the
+  `FigureShape` docs state: the nearest shape up to √2 times the width, and φ times the width for
+  a higher content height. The rows then grow or shrink to fill it; a view keeps a higher figure
+  only where its rows reach their smallest height. The SSO frame figures and the section plots
+  follow the same rule. Before, these heights stopped at √2 times the width (rows smaller than
+  their content) or took the 2:1 portrait height. The evolution grid `Component0/Iterations` of
+  `tutorial_09_component_solution_space` is 640 x 1036 pixels (was 640 x 905).
 - A figure of the SSO frame with a fixed height, such as an evolution grid, reaches that height
   also when its panel titles wrap in the smaller panels. Before, it could be up to one title line
   per row higher.
