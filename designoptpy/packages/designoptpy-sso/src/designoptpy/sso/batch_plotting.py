@@ -82,12 +82,12 @@ interactive display.
 
 from __future__ import annotations
 
-import math
 import re
 import textwrap
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from decimal import Decimal
 from hashlib import sha256
 from itertools import pairwise
 from pathlib import Path
@@ -110,7 +110,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 from matplotlib.path import Path as MplPath
 from matplotlib.text import Text
-from matplotlib.ticker import FuncFormatter, MaxNLocator, NullFormatter
+from matplotlib.ticker import MaxNLocator, NullFormatter
 from matplotlib.transforms import (
     Bbox,
     BboxBase,
@@ -1201,7 +1201,8 @@ def _minimum_span(axis: Axes, values: Sequence[float], which: str = "y") -> None
     if scale_name != "linear":
         return
     low, high = axis.get_xlim() if which == "x" else axis.get_ylim()
-    center = 0.5 * (float(finite.min()) + float(finite.max()))
+    # Halving each end first keeps the sum of two measures near 1e308 finite.
+    center = 0.5 * float(finite.min()) + 0.5 * float(finite.max())
     span = 0.10 * max(abs(center), float(np.abs(finite).max()))
     if span <= 0.0 or high - low >= span:
         return
@@ -5760,7 +5761,21 @@ def _comparison_final_figure(
         ],
         dtype=float,
     )
-    for axis, values in zip(axes, (last_measure, purity, evaluations), strict=True):
+    # A linear measure axis below 10^-2 or above 10^3 is drawn in units of 10^exponent, and its
+    # name carries that power of ten on its own line. Matplotlib would write it as an offset
+    # text at the axis end, on top of the two-line axis name, and it widens any range below
+    # about 1e-287 to +-0.001. The decimal exponent of the shortest repr names 1e-320 as
+    # 10^-320, and a decimal shift of the exact value is representable for every float.
+    finite_measure = last_measure[np.isfinite(last_measure)]
+    largest_measure = float(np.max(np.abs(finite_measure), initial=0.0))
+    exponent = Decimal(repr(largest_measure)).adjusted() if largest_measure > 0.0 else 0
+    if (exponent < -2 or exponent > 3) and not _is_wide([finite_measure]):
+        drawn_measure = np.asarray(
+            [float(Decimal(float(value)).scaleb(-exponent)) for value in last_measure]
+        )
+    else:
+        exponent, drawn_measure = 0, last_measure
+    for axis, values in zip(axes, (drawn_measure, purity, evaluations), strict=True):
         for row, (_, _, style) in enumerate(rows):
             if not np.isfinite(values[row]):
                 axis.annotate(
@@ -5804,23 +5819,13 @@ def _comparison_final_figure(
     # Two short lines: one line "last normalized measure" is wider than the panel and runs
     # into the label of the purity panel.
     axes[0].set_xlabel(_panel_label("last normalized\nmeasure " + normalized_label))
-    finite_measure = last_measure[np.isfinite(last_measure)]
+    finite_measure = drawn_measure[np.isfinite(drawn_measure)]
     if finite_measure.size:
         _log_if_wide(axes[0], [finite_measure], "x")
         axes[0].margins(x=0.12)
         _minimum_span(axes[0], list(finite_measure), "x")
         if axes[0].get_xscale() == "linear":
-            largest_measure = float(np.max(np.abs(finite_measure)))
-            exponent = math.floor(math.log10(largest_measure)) if largest_measure > 0.0 else 0
-            if exponent < -2 or exponent > 3:
-                # The axis name carries the power of ten on its own line. Matplotlib would write
-                # it as an offset text at the axis end, on top of the two-line axis name.
-                # Dividing by 10**exponent keeps a subnormal measure such as 1e-309 finite;
-                # its reciprocal power 10**309 would overflow.
-                power = 10.0**exponent
-                axes[0].xaxis.set_major_formatter(
-                    FuncFormatter(lambda value, _position: f"{value / power:g}")
-                )
+            if exponent:
                 axes[0].set_xlabel(
                     _panel_label(
                         f"last normalized\nmeasure {normalized_label}\n"

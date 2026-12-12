@@ -419,14 +419,22 @@ def test_infinite_total_evaluations_keep_the_comparison_views_drawable() -> None
     np.testing.assert_allclose(alone[-1].axes[2].get_xlim(), (0.0, 1.0))
 
 
-def test_subnormal_final_measure_keeps_the_comparison_views_drawable() -> None:
-    """A finite normalized measure of 1e-309 draws its power of ten without an overflow."""
+@pytest.mark.parametrize(
+    ("measure", "power"), [(1e-309, -309), (1e-320, -320), (5e-324, -324), (1e308, 308)]
+)
+def test_extreme_final_measure_keeps_the_comparison_views_drawable(
+    measure: float, power: int
+) -> None:
+    """A subnormal or huge final measure is drawn in units of its power of ten, inside the axis."""
     _, box, _component = _metric_fixture()
-    tiny = replace(box, normalized_measure=np.full(np.shape(box.normalized_measure), 1e-309))
-    figures = plot_sso_comparison_box_component_metrics((tiny,), ())
-    final = figures[-1]
+    extreme = replace(box, normalized_measure=np.full(np.shape(box.normalized_measure), measure))
+    final = plot_sso_comparison_box_component_metrics((extreme,), ())[-1]
     final.canvas.draw()
-    assert "10^{-309}" in final.axes[0].get_xlabel()
+    axis = final.axes[0]
+    assert f"10^{{{power}}}" in axis.get_xlabel()
+    low, high = axis.get_xlim()
+    assert all(low < point < high for line in axis.lines for point in line.get_xdata())
+    assert 0.01 < high - low < 100.0 and np.all(np.isfinite(axis.get_xticks()))
 
 
 def test_comparison_of_runs_without_iterations_has_no_figures() -> None:
