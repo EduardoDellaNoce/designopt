@@ -682,6 +682,44 @@ fn pooled_footer_wraps_markup_with_inner_separators() -> Result<()> {
     Ok(())
 }
 
+/// A metric in power form reads as a power in the panel titles and the footer, not as escaped
+/// markup.
+#[test]
+fn power_form_metrics_read_as_powers_in_the_captions() -> Result<()> {
+    let truth = array![[0.0], [1.0], [2.0]];
+    let predictions = array![[0.0], [1.0], [2.00003]];
+    let fold_index = [0, 0, 0];
+    let (r_squared, rmse) = (array![0.5], array![1.5e-5]);
+    let metrics = RegressionMetricsView {
+        r_squared: r_squared.view(),
+        rmse: rmse.view(),
+    };
+    let data = CrossValidationData {
+        true_measures: truth.view(),
+        predictions: predictions.view(),
+        fold_index: &fold_index,
+        metrics,
+        fold_metrics: &[Some(metrics)],
+    };
+    for panels in [
+        CrossValidationPanels::Pooled,
+        CrossValidationPanels::PerFold,
+    ] {
+        let options = CrossValidationPlotOptions {
+            panels,
+            ..Default::default()
+        };
+        let plot = cross_validation_svg(&data, &options)?;
+        parse(&plot.svg);
+        assert!(
+            !plot.svg.contains("&lt;tspan"),
+            "escaped markup: {panels:?}"
+        );
+        assert!(plain(&plot.svg).contains("RMSE = 1.50×10−5"), "{panels:?}");
+    }
+    Ok(())
+}
+
 /// Metric titles need one metric record per fold.
 #[test]
 fn fold_metric_count_must_match_folds() -> Result<()> {

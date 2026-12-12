@@ -31,6 +31,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The legend of `truss_structure_scene` writes a deformation scale in power form as a power and
   an `extra_legend` text with one escape. Before, it showed the escaped superscript markup and
   "&amp;" as text. A region layer with an opacity below 0.001 no longer writes malformed SVG.
+- The metric captions of the cross-validation view (`cross_validation_svg`) write a metric in
+  power form as a power with three significant digits ("RMSE = 1.50×10⁻⁵"), as DesignOptPy does.
+  Before, they showed the escaped superscript markup as text.
 - The scalarized-objectives view gives every panel one data width; the grid column of the shared
   key is wider by the key. The final-design stack note takes one line when it fits. The
   normalized panel note reads "each objective scaled to [0, 1] over its recorded range".
