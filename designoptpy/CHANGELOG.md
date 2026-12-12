@@ -4,6 +4,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `plot_truss_element_response` draws compression bars hollow by default: an outline in the bar
+  color around a white core. The option `compression_style` ("hollow", "dashed", or "solid")
+  replaces `negative_linestyle`. The sign key reads "tension" and "compression", and the new
+  `member_line_key` draws these line styles in a shared legend. The joint markers lie above the
+  lines.
 - `ProgressStyleOptions.donor_vector` accepts a color as `c`. The faded donor of the
   differential-evolution recombination panel keeps the hue of a caller donor color.
 - The largest-violation panel of the constrained progress view keeps its zero level 4 % of the
