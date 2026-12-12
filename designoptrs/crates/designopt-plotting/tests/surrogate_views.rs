@@ -645,7 +645,9 @@ fn per_fold_panels_match_the_reference_vector() -> Result<()> {
         },
         &options,
     )?;
-    assert!(plain(&plot.svg).contains("fold 2: R2 = unavailable, RMSE = unavailable"));
+    // The title is wider than its panel, so it breaks after R2.
+    assert!(plain(&plot.svg).contains("fold 2: R2 = unavailable"));
+    assert!(plot.svg.contains(">RMSE = unavailable<"));
     Ok(())
 }
 

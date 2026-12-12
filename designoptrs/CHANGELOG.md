@@ -36,6 +36,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   per row higher.
 - A scatter-matrix data area can be 120 pixels wide (was 204), so three matrix columns fit the
   640-pixel full column width.
+- A metrics title of `cross_validation_svg` that is wider than its panel breaks after R². Before,
+  only rows of four or more panels broke it, and a narrow panel cut the title.
 - A static population stage view moves the ring names of a role into the legend entry of that
   role when one of them has no free position, such as "competing members 1, 2" or "candidates
   1, 2 of the highlighted couple", so no name covers a mark or a link.

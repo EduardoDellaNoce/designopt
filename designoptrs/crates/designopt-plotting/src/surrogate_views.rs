@@ -2059,23 +2059,58 @@ pub fn cross_validation_svg(
         + 10.0)
         .ceil();
     let titled = per_fold || options.show_metrics;
-    // Rows of four or more panels break each metrics title after R², as in the Python view, so a
-    // row of five folds keeps the panel width of a smaller grid.
-    let grid_columns = cells.iter().map(|cell| cell.column + 1).max().unwrap_or(1);
-    let two_line = options.show_metrics && grid_columns >= 4;
     // The fit title is a panel caption, at the axis-label size, as in DesignOptPy. Its last line
     // stands `TITLE_GAP` pixels above the data area, so the title groups with its own plot and not
     // with the axis label of the plot above it.
-    let title_lines = if two_line { 2.0 } else { 1.0 };
-    let top_band = if titled {
-        TITLE_GAP + title_lines * (text.label + 4.0) + 4.0
-    } else {
-        f64::from(TOP_BAND)
+    let top_band = |title_lines: f64| {
+        if titled {
+            TITLE_GAP + title_lines * (text.label + 4.0) + 4.0
+        } else {
+            f64::from(TOP_BAND)
+        }
     };
     let bottom_band = f64::from(if residuals { INNER_BAND } else { BOTTOM_BAND });
-    let side = (f64::from(options.panel_width) - gutter - RIGHT_MARGIN)
-        .min(f64::from(options.panel_height) - top_band - bottom_band)
-        .floor();
+    let data_side = |top_band: f64| {
+        (f64::from(options.panel_width) - gutter - RIGHT_MARGIN)
+            .min(f64::from(options.panel_height) - top_band - bottom_band)
+            .floor()
+    };
+    // Rows of four or more panels break each metrics title after R², as in the Python view, so a
+    // row of five folds keeps the panel width of a smaller grid. A title wider than its data area
+    // and the two right margins also breaks there, because the title is centered on the data area.
+    let grid_columns = cells.iter().map(|cell| cell.column + 1).max().unwrap_or(1);
+    let widest_title = || {
+        cells
+            .iter()
+            .map(|cell| {
+                let measure = cell.measure;
+                let title = match cell.fold {
+                    None => format!(
+                        "{}: {}",
+                        names[measure],
+                        fit_text(Some((
+                            data.metrics.r_squared[measure],
+                            data.metrics.rmse[measure]
+                        )))
+                    ),
+                    Some(fold) => format!(
+                        "fold {}: {}",
+                        fold + 1,
+                        fit_text(
+                            data.fold_metrics[fold]
+                                .as_ref()
+                                .map(|m| (m.r_squared[measure], m.rmse[measure]))
+                        )
+                    ),
+                };
+                text_width(&text.markup(&title), text.label)
+            })
+            .fold(0.0, f64::max)
+    };
+    let two_line = options.show_metrics
+        && (grid_columns >= 4 || widest_title() > data_side(top_band(1.0)) + 2.0 * RIGHT_MARGIN);
+    let top_band = top_band(if two_line { 2.0 } else { 1.0 });
+    let side = data_side(top_band);
     let residual_height = (side / 2.0).max(60.0).floor();
     let cell_width = (gutter + side + RIGHT_MARGIN).max(0.0) as u32;
     let (radius, opacity) = held_out_marker(rows, text);
