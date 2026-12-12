@@ -13,6 +13,20 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The truss-case figures of `truss_analysis_cases.py` have the full print width (6.4 inches
   square) and a one-column legend, so their text has the size of the style table. The 3-D
   panels take the tick step of their longest side, and every axis writes the fewest decimals.
+  A 3-D colorbar starts at the panel top, so the y-axis name stays clear of it.
+- The movable-node truss figures and the candidate-region figures of
+  `candidate_region_growth_and_update.py` have the full print width (6.4 inches).
+- `set_omission_note` wraps a footer line wider than the figure, as it wraps the note.
+- The surrogate views have the full print width: `plot_cross_validation_predictions`,
+  `plot_data_scatter_full`, `plot_surrogate_sections`, the measure-variable scatter matrix,
+  `plot_classifier_slices`, and `plot_top_down_learning_history`. More panels make a figure
+  taller, up to sqrt(2) times its width. The default `max_columns` of
+  `plot_cross_validation_predictions` is 3 instead of 5, and a panel under 2.5 inches breaks its
+  title after the fold metrics.
+- A Box X-Ray combined export has at most the full print width (6.4 inches): its tiles are 2.0
+  to 2.4 inches, and more tiles take more rows. The share table reaches below the last row when
+  one tile is too short for it. A matrix export of more than three variables stays wider, with
+  2.0-inch tiles. The export chooses the tick values again for its tile size.
 - The point-optimization dashboard and the population stage views have the full print width
   (6.4 inches) instead of 7.6 to 9.2 inches, so their text has the size of the style table.
   More panels make a figure taller, up to sqrt(2) times its width. A one-column staged view

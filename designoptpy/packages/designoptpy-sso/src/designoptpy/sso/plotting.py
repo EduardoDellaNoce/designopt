@@ -2848,7 +2848,7 @@ def plot_selective_projection(
             # intervals suit a panel of 2.5 inches or more; a smaller one, such as one of three
             # in a row, has room for the labels of four.
             subplot.set_box_aspect(1.0)
-            panel_inches = subplot.get_figure(root=True).get_figwidth() / grid_columns
+            panel_inches = cast(Figure, subplot.get_figure(root=True)).get_figwidth() / grid_columns
             for coordinate_axis in (subplot.xaxis, subplot.yaxis):
                 coordinate_axis.set_major_locator(tick_locator(6 if panel_inches >= 2.5 else 4))
             subplot.grid(visible=True, which="both", alpha=0.25)

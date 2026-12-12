@@ -2626,12 +2626,11 @@ def plot_point_multiobjective_optimization_results(
             objective_axis,
             symbols,
             title=(
-                "objective space; archive: non-dominated set found,\nnot a certified Pareto front"
+                "objective space;\narchive: non-dominated set found,\nnot a certified Pareto front"
             ),
+            # Two columns when they fit the panel column; the legend leaves the layout (see
+            # _center_legends below), so a legend wider than the panel does not narrow it.
             max_columns=2,
-            # Two columns fit; the legend leaves the layout (see _center_legends below), so a
-            # legend wider than the panel does not narrow it.
-            width_factor=2.0,
         )
         _secondary_heading(objective_axis.get_legend().get_title())
         if value_colors:
