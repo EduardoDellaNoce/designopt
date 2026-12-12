@@ -626,16 +626,28 @@ fn narrow_swarm_views_render_without_a_reachable_shape() {
     }
 }
 
-/// A 4-D particle-swarm view in the ISO portrait shape renders under the height cap.
+/// Stage views keep the axes width of their panels: a 4-D particle-swarm view under the height
+/// cap and 2-D genetic-algorithm and differential-evolution views in low single-column shapes.
 #[test]
-fn portrait_swarm_view_keeps_the_axes_width_under_the_height_cap() {
-    let (lower, upper, swarm) = six_member_history(PopulationStage::ParticleSwarm, 4);
-    let history = history_of(&lower, &upper, vec![swarm[0].view()]);
-    for column in [FigureColumn::Full, FigureColumn::Single] {
-        let plot = FigureOptions::with_shape(FigureShape::IsoPortrait, column);
+fn stage_views_keep_the_axes_width_of_their_panels() {
+    use FigureColumn::{Full, Single};
+    use FigureShape::{GoldenLandscape, IsoLandscape, IsoPortrait};
+    use PopulationStage::{DifferentialEvolution, GeneticAlgorithm, ParticleSwarm};
+    let cases = [
+        (ParticleSwarm, 4, IsoPortrait, Full),
+        (ParticleSwarm, 4, IsoPortrait, Single),
+        (GeneticAlgorithm, 2, GoldenLandscape, Single),
+        (GeneticAlgorithm, 2, IsoLandscape, Single),
+        (DifferentialEvolution, 2, GoldenLandscape, Single),
+        (DifferentialEvolution, 2, IsoLandscape, Single),
+    ];
+    for (stage, d, shape, column) in cases {
+        let (lower, upper, record) = six_member_history(stage, d);
+        let history = history_of(&lower, &upper, vec![record[0].view()]);
+        let plot = FigureOptions::with_shape(shape, column);
         for frame in [None, Some(0)] {
-            population_stage_svg(&history, frame, None, &named(4), &plot)
-                .unwrap_or_else(|e| panic!("{column:?}, frame {frame:?}: {e}"));
+            population_stage_svg(&history, frame, None, &named(d), &plot)
+                .unwrap_or_else(|e| panic!("{stage:?} {shape:?} {column:?}, frame {frame:?}: {e}"));
         }
     }
 }

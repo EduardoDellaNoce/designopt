@@ -1933,12 +1933,17 @@ fn draw_panel(
         } else {
             crate::frame::RIGHT_MARGIN
         };
-        let needed = if square {
-            (canvas.left + canvas.height + right).ceil()
+        let (left, data) = if square {
+            (canvas.left, canvas.height)
         } else {
-            (2.0 * canvas.left + 2.0 * canvas.width + 2.0 * right - f64::from(panel_options.width))
-                .ceil()
+            (
+                2.0 * canvas.left + canvas.width + right - f64::from(panel_options.width),
+                canvas.width,
+            )
         };
+        // A low cell gives a narrow data area; the panel keeps at least the smallest data width
+        // of a canvas, and the data area then keeps its shape inside it.
+        let needed = (left + data.max(crate::frame::MIN_DATA_WIDTH) + right).ceil();
         if needed + 1.0 < f64::from(panel_options.width) {
             panel_options.width = needed as u32;
             canvas = Canvas::new(&panel_options, &panel_axes, x_axis, y_axis, &decor)?;

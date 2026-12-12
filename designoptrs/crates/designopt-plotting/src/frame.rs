@@ -1325,8 +1325,10 @@ impl Canvas {
         let base_y = pad(y, axes.y_limits.is_some(), decor.y_pad_pixels);
         let (mut x, mut y) = (base_x, base_y);
         // A first guess of the left margin; the passes below measure it. Compact margins start
-        // lower, so a narrow panel is not rejected before its margin is measured.
-        let mut left = if decor.compact { 50.0 } else { 70.0 };
+        // lower, and no guess leaves less than the smallest data width, so a narrow panel is not
+        // rejected before its margin is measured.
+        let guess: f64 = if decor.compact { 50.0 } else { 70.0 };
+        let mut left = guess.min(figure_width - right - MIN_DATA_WIDTH).max(0.0);
         let mut y_ticks = Ticks::for_scale(y_scale, y, 6, decor.integer_y);
         for pass in 0..5 {
             let width = figure_width - left - right;

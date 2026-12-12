@@ -32,6 +32,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   into a footnote line, `stack at (x1, x2) = (a, b): counts`. A count that shares its label
   with a ring name leaves that label when the label has no free position. Before, the count
   could cover marks or be lost (issue 156).
+- A population stage panel in a low cell keeps the smallest data width of a canvas (80 pixels).
+  A figure is rejected as too narrow only after its left margin is measured. Before, two-variable
+  genetic-algorithm and differential-evolution views in the `GoldenLandscape` and
+  `IsoLandscape` single-column shapes failed with "figure is too narrow".
 - PNG and GIF copies have no size cap. `FigureExporter::write_png` takes `scale: Option<f64>`
   and returns the raster size; `GifOptions::scale` (and `scale` of `write_gif` and
   `RotationGifOptions` in Python) is `None` by default. The default keeps 2 (PNG) or 1 (GIF)
