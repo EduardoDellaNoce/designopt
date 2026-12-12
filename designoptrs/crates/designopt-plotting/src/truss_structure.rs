@@ -607,7 +607,14 @@ pub fn truss_structure_with_regions_svg(
         } else {
             wall_patch(style.camera.as_ref())
         };
-        let mut legend = legend_entries(&plan, data, style, wall, figure.column.scale());
+        let mut legend = legend_entries(
+            &plan,
+            data,
+            style,
+            wall,
+            figure.column.scale(),
+            LegendText::Markup,
+        );
         legend.extend(region_legend_entries(layers, plan.dimension == 3));
         return Ok(legend_panel(&legend, figure));
     }
@@ -666,11 +673,17 @@ pub fn truss_structure_scene(
     validate_layers(layers, data.node_positions)?;
     let (mut scene, _) = spatial_scene(&plan, data, style, layers, &FigureOptions::default());
     if style.show_legend {
-        let mut legend: Vec<SceneLegendEntry> =
-            legend_entries(&plan, data, style, wall_patch(style.camera.as_ref()), 1.0)
-                .into_iter()
-                .filter_map(|entry| scene_legend_entry(&entry))
-                .collect();
+        let mut legend: Vec<SceneLegendEntry> = legend_entries(
+            &plan,
+            data,
+            style,
+            wall_patch(style.camera.as_ref()),
+            1.0,
+            LegendText::Plain,
+        )
+        .into_iter()
+        .filter_map(|entry| scene_legend_entry(&entry))
+        .collect();
         legend.append(&mut scene.legend);
         scene.legend = legend;
     } else {
@@ -818,8 +831,8 @@ fn wall_patch(camera: Option<&Camera3d>) -> Handle {
     }
 }
 
-/// Map one legend entry of the structure figure to a scene legend entry, for
-/// [`truss_structure_scene`]: a line key keeps its color and becomes a solid, dashed, or dotted
+/// Map one plain-text legend entry of the structure figure ([`LegendText::Plain`]) to a scene
+/// legend entry, for [`truss_structure_scene`]: a line key keeps its color and becomes a solid, dashed, or dotted
 /// line by its dash; the wall patch becomes a surface in `PHASE_COLOR`; the load arrow and a box
 /// outline become a line. A support key has no scene symbol and gives `None` (the scene holds no supports).
 fn scene_legend_entry(entry: &LegendEntry) -> Option<SceneLegendEntry> {
@@ -1414,17 +1427,29 @@ fn truss_layers<'g>(
     }
 }
 
+/// The text form of the legend entries of [`legend_entries`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LegendText {
+    /// Escaped SVG markup, for the legend of a figure.
+    Markup,
+    /// Plain text, for a scene legend, which escapes the text and applies the markup of
+    /// `FigureOptions::interpreter` when drawn.
+    Plain,
+}
+
 /// Return the legend entries of the drawn groups, in the documented order.
 ///
-/// Inputs: the plan, the figure inputs, the key of the wall (a line in 2D, a patch in 3D), and
-/// the width-class factor of the line widths. Output: the entries of the initial, the optimized, and the first sampled truss, then the wall,
-/// the support kinds, and the loads, each only when drawn, then the `extra_legend` keys.
+/// Inputs: the plan, the figure inputs, the key of the wall (a line in 2D, a patch in 3D), the
+/// width-class factor of the line widths, and the text form of the entries. Output: the entries
+/// of the initial, the optimized, and the first sampled truss, then the wall, the support kinds,
+/// and the loads, each only when drawn, then the `extra_legend` keys.
 fn legend_entries(
     plan: &StructurePlan<'_>,
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
     wall_handle: Handle,
     scale: f64,
+    form: LegendText,
 ) -> Vec<LegendEntry> {
     let members = data.connectivity.len();
     let samples = plan
@@ -1466,7 +1491,12 @@ fn legend_entries(
                 legend.push(LegendEntry {
                     text: format!(
                         "{name}deformed, displacement × {}",
-                        number(truss.options.deformation_scale)
+                        match form {
+                            LegendText::Markup => number(truss.options.deformation_scale),
+                            LegendText::Plain => {
+                                crate::field::number_text(truss.options.deformation_scale)
+                            }
+                        }
                     ),
                     handle: key(&displayed),
                 });
@@ -1510,7 +1540,10 @@ fn legend_entries(
             .extra_legend
             .iter()
             .map(|(text, color, pattern)| LegendEntry {
-                text: escape(text),
+                text: match form {
+                    LegendText::Markup => escape(text),
+                    LegendText::Plain => text.clone(),
+                },
                 handle: match pattern {
                     Some(pattern) => Handle::PatternLine {
                         color: *color,
@@ -1769,6 +1802,7 @@ fn draw_plane(
                 open: false,
             },
             figure.column.scale(),
+            LegendText::Markup,
         );
         legend.extend(region_legend_entries(regions, false));
         legend
@@ -1868,7 +1902,7 @@ fn draw_plane(
             write!(
                 canvas.svg,
                 "<g opacity=\"{}\"><path d=\"{path}\" fill=\"{color}\" fill-rule=\"nonzero\" stroke=\"{color}\" stroke-width=\"{REGION_SEAM_WIDTH}\" stroke-linejoin=\"round\"/></g>",
-                number(region.opacity)
+                region.opacity
             )
             .unwrap();
         }
@@ -2338,6 +2372,7 @@ fn draw_spatial(
             style,
             wall_patch(style.camera.as_ref()),
             figure.column.scale(),
+            LegendText::Markup,
         );
         legend.extend(region_legend_entries(regions, true));
         legend

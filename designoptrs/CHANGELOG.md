@@ -28,6 +28,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   no longer shares its cell with the key.
 - The local-view note of the gradient progress view writes a norm or step length in power form
   as a power ("4.6×10⁻⁵"). Before, it showed the escaped superscript markup as text.
+- The legend of `truss_structure_scene` writes a deformation scale in power form as a power and
+  an `extra_legend` text with one escape. Before, it showed the escaped superscript markup and
+  "&amp;" as text. A region layer with an opacity below 0.001 no longer writes malformed SVG.
 - The scalarized-objectives view gives every panel one data width; the grid column of the shared
   key is wider by the key. The final-design stack note takes one line when it fits. The
   normalized panel note reads "each objective scaled to [0, 1] over its recorded range".
