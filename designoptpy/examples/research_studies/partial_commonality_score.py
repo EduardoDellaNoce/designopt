@@ -363,7 +363,7 @@ def _draw_variant_regions(axes: Axes) -> None:
     """Draw the three variant circles on empty axes, with a legend at the right."""
     _draw_circles(axes, len(VARIANT_CENTERS), linewidth=2.0)
     _set_unit_view(axes)
-    axes.figure.legend(loc="outside right center", fontsize="small")
+    axes.figure.legend(loc="outside right center")
 
 
 def _draw_scores(axes: Axes, result: PartialCommonalityScores, n_variants: int) -> None:
@@ -411,7 +411,7 @@ def _draw_scores(axes: Axes, result: PartialCommonalityScores, n_variants: int) 
     handles.append(Line2D([], [], color=SIGNED_COLORMAP(0.5), linewidth=1.0))
     labels.append("partial commonality score")
     # The legend sits below the axes, because the contours fill the whole view.
-    axes.figure.legend(handles, labels, loc="outside lower center", ncols=2, fontsize="small")
+    axes.figure.legend(handles, labels, loc="outside lower center", ncols=2)
 
 
 if __name__ == "__main__":

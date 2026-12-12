@@ -421,8 +421,11 @@ def run(
                 try:
                     for stem, planar_view in (("planar_slack", True), ("corner_slack", False)):
                         # A wide figure leaves room for the square axes and the legend at
-                        # their right.
-                        figure = plt.figure(figsize=figure_size("golden_landscape"))
+                        # their right. The compressed layout places fixed-aspect axes; the
+                        # constrained layout pushed the y-axis name past the left edge.
+                        figure = plt.figure(
+                            figsize=figure_size("golden_landscape"), layout="compressed"
+                        )
                         figures.append(figure)
                         _draw_slack(figure.subplots(), geometry, planar=planar_view)
                         if archive is not None:
@@ -666,7 +669,7 @@ def _draw_slack(axes: Axes, geometry: TrimmingSlackGeometry, *, planar: bool) ->
     axes.set_aspect("equal")
     axes.set_xlabel("$x_{1}$")
     axes.set_ylabel("$x_{2}$")
-    axes.figure.legend(handles, labels, loc="outside right center", fontsize="small")
+    axes.figure.legend(handles, labels, loc="outside right center")
 
 
 if __name__ == "__main__":

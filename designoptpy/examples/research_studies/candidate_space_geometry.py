@@ -873,6 +873,7 @@ def _draw_figures(
     """
     import matplotlib.pyplot as plt
 
+    from designoptpy.core.plotting.figures import use_exact_decimal_ticks
     from designoptpy.core.plotting.style import figure_size
 
     hull_vertices = geometry.hull.vertices
@@ -918,6 +919,9 @@ def _draw_figures(
         figure = plt.figure(figsize=figure_size("golden_landscape"))
         drawn.append(("trimming_order", figure))
         _draw_trimming_order(figure, geometry, step_size)
+        # The labels of an axis share the fewest decimals: 0, 0.5, 1.
+        for _, created in drawn:
+            use_exact_decimal_ticks(created)
     except BaseException:
         for _, created in drawn:
             plt.close(created)
@@ -946,7 +950,7 @@ def _draw_hull_membership(
         axes, designs[~geometry.hull_inside], good=False, label="designs outside the hull"
     )
     _set_view(axes, designs, 0.05)
-    axes.figure.legend(loc="outside lower center", ncols=2, fontsize="small")
+    axes.figure.legend(loc="outside lower center", ncols=2)
 
 
 def _draw_hull_growth(axes: Axes, geometry: CandidateSpaceGeometry) -> None:
@@ -1005,7 +1009,7 @@ def _draw_hull_growth(axes: Axes, geometry: CandidateSpaceGeometry) -> None:
     handles.insert(3, _arrow_handle(vector_color))
     labels.insert(3, "expansion vectors")
     _set_view(axes, expanded_vertices, 0.05)
-    axes.figure.legend(handles, labels, loc="outside lower center", ncols=2, fontsize="small")
+    axes.figure.legend(handles, labels, loc="outside lower center", ncols=2)
 
 
 def _draw_score(axes: Axes, grid: tuple[FloatArray, ...], *, boundary: FloatArray | None) -> None:
@@ -1059,7 +1063,6 @@ def _draw_score(axes: Axes, grid: tuple[FloatArray, ...], *, boundary: FloatArra
         ["candidate region boundary", "score contours"],
         loc="outside lower center",
         ncols=2,
-        fontsize="small",
     )
     _set_view(axes, np.array([[-1.0, -1.0], [2.0, 2.0]]), 0.0)
 
@@ -1120,7 +1123,7 @@ def _draw_corner_removal(
     handles.insert(0, Patch(facecolor=ITEM_COLORS[1], alpha=0.15, edgecolor=outline, linewidth=1.5))
     labels.insert(0, "trimmed corner-removal region")
     _set_view(axes, np.array([[0.0, 0.0], [1.0, 1.0]]), 0.05)
-    axes.figure.legend(handles, labels, loc="outside lower center", ncols=1, fontsize="small")
+    axes.figure.legend(handles, labels, loc="outside lower center", ncols=1)
 
 
 def _draw_corner_growth(
@@ -1232,7 +1235,7 @@ def _draw_corner_growth(
     ]
     view = np.vstack((anchors, grown_anchors, trimmed_evidence, grown_evidence, *envelopes))
     _set_view(axes, view, 0.05)
-    axes.figure.legend(handles, labels, loc="outside lower center", ncols=2, fontsize="small")
+    axes.figure.legend(handles, labels, loc="outside lower center", ncols=2)
 
 
 def _draw_trimming_order(
@@ -1275,24 +1278,27 @@ def _draw_trimming_order(
         _plot_designs(axes, designs[good], good=True, label="good designs", clip=False)
         _plot_designs(axes, designs[~good], good=False, label="rejected designs", clip=False)
         for position, row in enumerate(order):
+            # A number sits above and left of its design; near the left edge it sits right of
+            # it, so it stays clear of the tick labels.
+            left_edge = designs[row, 0] < 0.1
             axes.text(
-                designs[row, 0] - 0.01,
+                designs[row, 0] + (0.01 if left_edge else -0.01),
                 designs[row, 1] + 0.01,
                 str(position + 1),
-                fontsize=9,
-                horizontalalignment="right",
+                horizontalalignment="left" if left_edge else "right",
                 verticalalignment="bottom",
                 path_effects=halo,
             )
-        # Two title lines fit the width of one of two panels.
+        # Two title lines fit the width of one of two panels. The pad keeps them above the
+        # numbers of designs near the top edge.
         axes.set_title(
-            f"{name} order:\n{kept} of {good_count} good designs kept", fontsize="medium"
+            f"{name} order:\n{kept} of {good_count} good designs kept", fontsize="medium", pad=12.0
         )
         _set_view(axes, np.array([[0.0, 0.0], [1.0, 1.0]]), 0.0)
     handles, labels = panels[0].get_legend_handles_labels()
     handles.insert(0, Patch(facecolor=ITEM_COLORS[1], alpha=0.3))
     labels.insert(0, "trimmed convex-hull region")
-    figure.legend(handles, labels, loc="outside lower center", ncols=3, fontsize="small")
+    figure.legend(handles, labels, loc="outside lower center", ncols=3)
 
 
 if __name__ == "__main__":

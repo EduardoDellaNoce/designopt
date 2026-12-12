@@ -445,7 +445,7 @@ def _draw_factors(axes: Axes, curves: GrowthFactorCurves, *, include_conservativ
     axes.set_ylim(0.0, 2.0)
     axes.set_xlabel("purity $p$")
     axes.set_ylabel("growth-rate factor $g_{i}/g_{i-1}$")
-    axes.legend(loc="upper left", fontsize="small")
+    axes.legend(loc="upper left")
     axes.minorticks_on()
     axes.grid(True, which="both", alpha=0.3)
 

@@ -69,6 +69,9 @@ UPPER_LIMIT: Final = (3.0, 3.0)
 CONTOUR_LEVELS: Final = (-0.4, -0.3, -0.2, -0.1, 0.0, 0.25, 0.5, 0.75, 1.0, 1.25)
 """Score levels of the contour figure; the zero level is included."""
 
+LABELED_LEVELS: Final = (-0.4, -0.2, 0.0, 0.5, 1.0)
+"""Levels of :data:`CONTOUR_LEVELS` that carry a value on their line; the colorbar names all."""
+
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ScoreGrid(ImmutableArrayRecord):
@@ -286,7 +289,8 @@ def _draw_contours(axes: Axes, coordinates: FloatArray, grid: ScoreGrid) -> None
     have equal lightness. Negative levels are dashed, and the thicker zero level traces the
     boundary of the satisfying square for the default policy.
     """
-    from designoptpy.core.plotting.style import SIGNED_COLORMAP
+    from designoptpy.core.plotting.figures import use_exact_decimal_ticks
+    from designoptpy.core.plotting.style import SIGNED_COLORMAP, text_color
 
     size = grid.grid_shape[0]
     values = grid.scores.reshape(size, size).T
@@ -301,13 +305,26 @@ def _draw_contours(axes: Axes, coordinates: FloatArray, grid: ScoreGrid) -> None
         linestyles=["--" if level < 0.0 else "-" for level in CONTOUR_LEVELS],
         linewidths=[2.4 if level == 0.0 else 1.2 for level in CONTOUR_LEVELS],
     )
-    axes.clabel(contours, fontsize=8)
+    # Every second level carries its value at the base text size, so the labels do not crowd
+    # where the lines run close together. Each label takes a shade of its line with a 4.5:1
+    # contrast on white. Math text draws the minus sign as the axes do.
+    axes.clabel(
+        contours,
+        levels=list(LABELED_LEVELS),
+        fmt=lambda level: f"${level:g}$",
+        colors=[
+            text_color((float(red), float(green), float(blue)))
+            for red, green, blue, _ in contours.to_rgba(np.array(LABELED_LEVELS))
+        ],
+    )
     # Proportional spacing places each level line at its score on the colorbar.
     axes.figure.colorbar(contours, ax=axes, label="score", spacing="proportional")
     axes.set_aspect("equal")
     axes.set_xlabel("first measure")
     axes.set_ylabel("second measure")
     axes.set_title("Requirement score;\nthe good/bad label uses both deficits")
+    # The labels of an axis share the fewest decimals: 1, 1.5, 2.
+    use_exact_decimal_ticks(axes.figure)
 
 
 if __name__ == "__main__":
