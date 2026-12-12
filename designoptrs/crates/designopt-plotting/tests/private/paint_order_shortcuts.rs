@@ -76,6 +76,8 @@ fn shortcuts_agree_with_the_overlap_test() {
         (100.0, 0.05),
         (1.0, 2f64.powi(-51)),
         (1e6, 1e-6),
+        // Side tests in the subnormal range.
+        (0.0, 2f64.powi(-520)),
     ] {
         let min_area = MIN_OVERLAP * unit * unit;
         for _ in 0..20_000 {
@@ -182,4 +184,32 @@ fn shortcuts_keep_the_paint_order_of_generated_scenes() {
         };
         assert!(render(false) == render(true), "frame half width {half}");
     }
+}
+
+/// A narrow part whose side tests underflow is no needle (review case of #175: the clip then
+/// keeps every corner of the other part).
+#[test]
+fn part_with_underflowing_side_tests_is_no_needle() {
+    let square = |side: f64, low: f64| {
+        Part::new(
+            Cover::Polygon(vec![
+                [low, low],
+                [low + side, low],
+                [low + side, low + side],
+                [low, low + side],
+            ]),
+            Depth {
+                at: [0.0; 3],
+                slope: [0.0, 0.0],
+            },
+        )
+    };
+    let (thin, other) = (square(1e-250, 0.0), square(2e-75, -1e-75));
+    let mut buffers = ClipBuffers::default();
+    assert!(overlap(&other, &thin, 1e-160, &mut buffers).is_some());
+    assert!(!too_thin(
+        &thin,
+        &join_box(&thin.bounds, &other.bounds),
+        1e-160
+    ));
 }

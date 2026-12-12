@@ -3553,8 +3553,16 @@ fn needle_pair(a: &Part, b: &Part) -> bool {
 /// interpolations of [`clip`]. It also lies in `region`, widened as [`clip_corner_box`] shows.
 /// A closed polygon of `n` corners inside a convex set has a shoelace area of at most `n` times
 /// the area of the set. The rounding of the shoelace sum adds at most `n (n + 4) u d²`, for the
-/// diameter `d` of the widened region and the unit roundoff `u`. The bound has a margin of two
-/// on each rounding term and of one percent on the whole.
+/// diameter `d` of the widened region and the unit roundoff `u`.
+///
+/// The rounding model is the IEEE one with gradual underflow: a rounded product or quotient errs
+/// by at most `u` times its value plus [`UNDERFLOW`], and a rounded sum or difference by at most
+/// `u` times its value. The absolute part matters when a side test falls below the normal range:
+/// it can then round to zero and keep a corner outside the strip. The bound adds that part as a
+/// multiple of [`UNDERFLOW`] in side-test units, which widens the strip by that multiple divided
+/// by the edge length. A part whose side tests can underflow therefore gets a wide strip and is
+/// not a needle. The bound has a margin of two on each rounding term and of one percent on the
+/// whole.
 fn too_thin(thin: &Part, region: &[f64; 4], min_area: f64) -> bool {
     #[cfg(test)]
     if PLAIN_ORDER.get() {
@@ -3574,8 +3582,10 @@ fn too_thin(thin: &Part, region: &[f64; 4], min_area: f64) -> bool {
     let m = b.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
     // A clip of two polygons of at most four corners has at most 4 × 2⁴ corners.
     let n = 64.0;
-    // How far the clip can move a corner across the line of an edge, divided by the edge length.
-    let drift = 32.0 * f64::EPSILON * (d + m);
+    // How far the clip can move a corner across the line of an edge, divided by the edge length:
+    // the relative rounding of the side tests and interpolations, and the absolute rounding of
+    // the interpolated coordinates.
+    let drift = 32.0 * f64::EPSILON * (d + m) + 4.0 * UNDERFLOW;
     let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
     let sub = |u: [f64; 2], v: [f64; 2]| [u[0] - v[0], u[1] - v[1]];
     (0..2).any(|j| {
@@ -3589,22 +3599,37 @@ fn too_thin(thin: &Part, region: &[f64; 4], min_area: f64) -> bool {
         let right = c.iter().map(|&p| cross(e, sub(p, a))).fold(0.0, f64::min);
         let right2 = c.iter().map(|&p| cross(e2, sub(p, a2))).fold(0.0, f64::min);
         // The edges run almost opposite; `turn` bounds the length of `e + e2`.
-        let turn = (e[0] + e2[0]).hypot(e[1] + e2[1]) + 8.0 * f64::EPSILON * (length + length2);
-        let width =
-            (cross(e, sub(a2, a)).abs() - right - right2 + (length + length2) * drift + turn * d)
-                / length;
-        1.01 * (n * width * d + n * (n + 4.0) * f64::EPSILON * d * d) <= min_area
+        let turn = (e[0] + e2[0]).hypot(e[1] + e2[1])
+            + 8.0 * f64::EPSILON * (length + length2)
+            + UNDERFLOW;
+        // `32 UNDERFLOW` holds the absolute rounding of the side tests of `clip` on both edges,
+        // and of `right`, `right2`, and the cross product here.
+        let width = (cross(e, sub(a2, a)).abs() - right - right2
+            + (length + length2) * drift
+            + turn * d
+            + 32.0 * UNDERFLOW)
+            / length;
+        // `n UNDERFLOW` holds the absolute rounding of the shoelace products.
+        let bound = n * width * d + n * (n + 4.0) * f64::EPSILON * d * d + n * UNDERFLOW;
+        1.01 * bound <= min_area
     })
 }
+
+/// The smallest positive subnormal number, 2⁻¹⁰⁷⁴. It bounds the absolute error of a rounded
+/// product or quotient whose value lies below the normal range (gradual underflow).
+const UNDERFLOW: f64 = f64::from_bits(1);
 
 /// Return a box `[left, right, low, high]` that holds every corner that [`clip`] can compute for
 /// a subject inside the box `bounds` and a window of at most `steps` edges, or None for
 /// coordinates beyond 1e100, where the side tests of [`clip`] could overflow.
 ///
-/// Notes: a clip step computes a new corner as `p + t (q - p)` with `t` in [0, 1]. Rounded, it
-/// lies at most `u |q - p|` outside the range of `p` and `q`, for the unit roundoff `u`. Each
-/// step therefore widens the box by `2 EPSILON` (four times `u`) times its width, and then by one
-/// representable number outward.
+/// Notes: a clip step computes a new corner as `p + t (q - p)`. The rounded `t` lies in [0, 1],
+/// and rounding is monotone, also in the subnormal range. So the rounded `t (q - p)` lies between
+/// zero and the rounded `q - p`, which errs by at most `u |q - p|` (a difference has no absolute
+/// underflow error). The new corner therefore lies at most `u |q - p|` outside the range of `p`
+/// and `q`, for the unit roundoff `u`. Each step widens the box by `2 EPSILON` (four times `u`)
+/// times its width, and then by one representable number outward, which also covers a margin
+/// that underflows to zero.
 fn clip_corner_box(bounds: &[f64; 4], steps: usize) -> Option<[f64; 4]> {
     let mut b = *bounds;
     for _ in 0..steps {
@@ -3633,7 +3658,8 @@ fn clip_depths(subject: &Part) -> Option<([f64; 4], [f64; 2])> {
 /// value is not finite.
 ///
 /// Notes: [`Depth::at`] chains rounded steps that are each monotone in x and in y, so its rounded
-/// value over a box lies between its values at the box corners.
+/// value over a box lies between its values at the box corners. Rounding is monotone also in the
+/// subnormal range, so underflow keeps this true.
 fn depth_range(depth: &Depth, b: &[f64; 4]) -> Option<[f64; 2]> {
     let values = [[b[0], b[2]], [b[0], b[3]], [b[1], b[2]], [b[1], b[3]]].map(|p| depth.at(p));
     values.iter().all(|v| v.is_finite()).then(|| {
@@ -3651,7 +3677,10 @@ fn depth_range(depth: &Depth, b: &[f64; 4]) -> Option<[f64; 2]> {
 /// The answer holds for the floating-point results. False means unknown.
 ///
 /// Notes: the depth gap is the rounded difference of two depths, which is monotone in each
-/// depth, so its bounds follow from the depth ranges over the box of the clip corners.
+/// depth, so its bounds follow from the depth ranges over the box of the clip corners. The
+/// argument uses only the monotony of rounding (see [`clip_corner_box`] and [`depth_range`]),
+/// so underflow cannot break it. Window coordinates beyond 1e100 give unknown, so that no side
+/// test of [`clip`] overflows.
 fn gaps_within((b, behind): ([f64; 4], [f64; 2]), window: &Part, reach: f64) -> bool {
     #[cfg(test)]
     if PLAIN_ORDER.get() {
@@ -3660,6 +3689,9 @@ fn gaps_within((b, behind): ([f64; 4], [f64; 2]), window: &Part, reach: f64) -> 
     let Cover::Polygon(_) = window.cover else {
         return false;
     };
+    if window.bounds.iter().any(|v| v.abs() > 1e100) {
+        return false;
+    }
     depth_range(&window.depth, &b)
         .is_some_and(|front| front[0] - behind[1] >= -reach && front[1] - behind[0] <= reach)
 }
