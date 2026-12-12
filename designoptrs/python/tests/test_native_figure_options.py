@@ -81,10 +81,11 @@ class NativeFigureOptionBehavior(unittest.TestCase):
         self.assertIn('font-size="21"', styled.svg)
         # Compression is hollow by default (a white core) and dashed on request.
         signed = [-1.0, 1.0]
-        self.assertIn('stroke="#ffffff"', truss_diagnostic_svg(nodes, members, element_response=signed).svg)
+        core = r'<path d="[^"]*" stroke="#ffffff"'
+        self.assertRegex(truss_diagnostic_svg(nodes, members, element_response=signed).svg, core)
         dashed = truss_diagnostic_svg(nodes, members, element_response=signed,
             style={"compression_style": "dashed"})
-        self.assertNotIn('stroke="#ffffff"', dashed.svg)
+        self.assertNotRegex(dashed.svg, core)
         self.assertIn("stroke-dasharray", dashed.svg)
         with self.assertRaisesRegex(ValueError, "compression_style must be hollow, dashed, or solid"):
             truss_diagnostic_svg(nodes, members, style={"compression_style": "--"})  # type: ignore[typeddict-item]
