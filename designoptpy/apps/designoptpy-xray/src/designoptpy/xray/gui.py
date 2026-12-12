@@ -142,6 +142,7 @@ from designoptpy.core.plotting.style import (
     TEXT_SIZE_FACTORS,
     darker_color,
     figure_style,
+    nearest_shape_size,
 )
 from designoptpy.sso.models import ProjectionPanel, StoredProjectionEvaluation
 from designoptpy.sso.plotting import plot_projection
@@ -2299,8 +2300,10 @@ class XRayController:
         below the grid, so row ``i`` still holds variable ``i``; a matrix of more than three
         variables has no readable tile at that width and grows wider, with tiles of
         ``_EXPORT_TILE_MIN``. A legend that does not fit one tile also takes the
-        slot below it when the last row has a free slot. The figure has the size of its content,
-        so it has no blank band. When the dashed current box lies on the solid
+        slot below it when the last row has a free slot. The figure has the size of its content;
+        a portrait export takes the next tall-figure shape (see
+        :func:`~designoptpy.core.plotting.style.nearest_shape_size`), and its rows share the
+        added height, so it has no blank band. When the dashed current box lies on the solid
         box, the export draws the solid box alone and its texts name it the solution box. When a
         projection is dense at the plot size of the export (see :meth:`_dense_scatter`), a table
         of the class shares inside the box takes one more tile after the projections, and it
@@ -2396,8 +2399,13 @@ class XRayController:
             extra = max(needed - tile, 0.0)
         # The figure has the size of its content, so no blank band lies between the tiles and the
         # note. Many projections can make it taller than sqrt(2) x width: the tiles keep the
-        # smallest readable side, _EXPORT_TILE_MIN, and the rows hold no more of them.
+        # smallest readable side, _EXPORT_TILE_MIN, and the rows hold no more of them. A portrait
+        # export takes the next tall-figure shape; _place_axes gives the added height to the rows.
         export_height = tile * export_rows + extra + band + footer
+        if export_height > export_width:
+            export_height = nearest_shape_size(
+                export_width, export_height, minimum_height=export_height
+            )[1]
         figure.set_size_inches(export_width, export_height, forward=False)
         self._footer_inches = footer
         self._legend_band_inches = band

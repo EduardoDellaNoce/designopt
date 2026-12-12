@@ -75,6 +75,7 @@ from designoptpy.core.plotting.figures import wrap_note
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     COLUMN_LAYOUTS,
+    GOLDEN_RATIO,
     GOOD_COLOR,
     ISO_RATIO,
     NEUTRAL_COLOR,
@@ -85,6 +86,7 @@ from designoptpy.core.plotting.style import (
     column_layout,
     darker_color,
     item_color,
+    nearest_shape_size,
     text_size,
 )
 from designoptpy.point.methods.differential_evolution import DifferentialEvolutionIteration
@@ -309,9 +311,12 @@ def _stage_height(width: float, needed: float, limited: bool) -> float:
     A stage figure has the print width of its column. More panels make it taller, up to the
     ISO 216 portrait shape; past it, the constrained layout shrinks the panels to fit. The one
     exception is a staged figure (genetic algorithm, differential evolution): its four stage
-    legends and panels need about 1.7 widths at full width and 2.5 at one column. At sqrt(2)
+    legends and panels need about 1.6 widths at full width and 2.5 at one column. At sqrt(2)
     widths the panels shrink under the legends, to about 1.2 inches at full width and to strips
-    at one column, so the figure keeps the height of its content.
+    at one column, so the figure takes the tall-figure shape of its content
+    (:func:`~designoptpy.core.plotting.style.nearest_shape_size`): the golden portrait at full
+    width, and the height of its content at one column. Content up to 5 % above the golden
+    portrait (a three-line title) tightens to it: the panels give up that height.
 
     Parameters
     ----------
@@ -320,14 +325,18 @@ def _stage_height(width: float, needed: float, limited: bool) -> float:
     needed : float
         Height in inches of the content and the title, positive.
     limited : bool
-        False for a staged figure, which keeps the height of its content.
+        False for a staged figure, which takes the tall-figure shape of its content.
 
     Returns
     -------
     float
-        Figure height in inches: ``min(needed, sqrt(2) * width)``, or ``needed``.
+        Figure height in inches: ``min(needed, sqrt(2) * width)``, or the tall-figure height.
     """
-    return min(needed, ISO_RATIO * width) if limited else needed
+    if limited:
+        return min(needed, ISO_RATIO * width)
+    if needed <= 1.05 * GOLDEN_RATIO * width:
+        needed = min(needed, GOLDEN_RATIO * width)
+    return nearest_shape_size(width, needed, minimum_height=needed)[1]
 
 
 def _set_stage_title(

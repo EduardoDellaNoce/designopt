@@ -554,9 +554,10 @@ def _draw_solution_spaces(
         legend_columns = min(len(handles), 3 if view == 0 else 4)
         legend_rows = int(np.ceil(len(handles) / legend_columns))
         # A 3-D view fills a square region, so it takes the full-width square. A 2-D view takes
-        # the lowest shape that holds its axes and its legend rows.
+        # the shape nearest to the height of its axes and its legend rows: the golden landscape
+        # for one row, the ISO landscape for three. The axes take the added height.
         natural = _FIGURE_WIDTH if width == 3 else 3.7 + 0.25 * legend_rows
-        shape = nearest_shape_size(_FIGURE_WIDTH, natural, minimum_height=natural)
+        shape = nearest_shape_size(_FIGURE_WIDTH, natural)
         sink = summary if summary_view else cases
         figure = sink.new(*_size(*shape, options))
         figure.suptitle(
