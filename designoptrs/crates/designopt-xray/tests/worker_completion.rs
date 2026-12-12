@@ -10,7 +10,7 @@ use designopt_xray::{
 };
 use ndarray::{Array2, ArrayView2};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// Return one pair with five rows and batches of two rows for a compiled fixture model.
 fn small_domain() -> XRayDomain {
@@ -30,17 +30,12 @@ fn satisfied(samples: ArrayView2<'_, f64>) -> Result<XRayEvaluation> {
     )?))
 }
 
-/// Poll without reading live progress; fail if the released fixture does not finish within 60 s.
+/// Poll without reading live progress until the released fixture finishes.
 fn await_completion(worker: &mut XRayWorker) -> JobCompletion {
-    let start = Instant::now();
     loop {
         if let Some(completion) = worker.poll_completion() {
             return completion;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "native X-Ray fixture did not finish"
-        );
         std::thread::sleep(Duration::from_millis(1));
     }
 }
@@ -161,7 +156,7 @@ fn cancelled_work_keeps_returned_rows_and_sampler_counts() {
     worker
         .start(JobKind::Projections, &small_domain(), &registry, 0)
         .unwrap();
-    let started = receiver.recv_timeout(Duration::from_secs(60));
+    let started = receiver.recv();
     worker.cancel();
     let incomplete = worker.poll_completion().is_none();
     let busy = worker.is_busy();

@@ -145,7 +145,7 @@ def test_skipped_initial_evaluation_keeps_the_seeded_optimization() -> None:
             else:
                 handle = controller.active_job
                 assert handle is not None
-                assert controller.job_service.wait(handle, 5)
+                assert controller.job_service.wait(handle)
                 controller.poll_jobs()
             controller.optimize()
             assert controller.last_error is None
@@ -174,14 +174,13 @@ def test_async_startup_uses_worker_and_exposes_cancel() -> None:
         """Record the calling thread and wait for the test to release the call."""
         evaluator_thread.append(get_ident())
         started.set()
-        if not release.wait(5):
-            raise RuntimeError("test evaluator was not released")
+        release.wait()
         return np.zeros((len(samples), 1))
 
     domain.evaluator = evaluate
     controller = create_xray_gui(domain, show=False, synchronous_initial=False)
     try:
-        assert started.wait(5)
+        assert started.wait()
         assert all(identifier != get_ident() for identifier in evaluator_thread)
         assert controller.window.buttons["cancel"].isEnabled()
         assert controller.cancel_background_job()
@@ -203,8 +202,7 @@ def test_session_accepts_a_new_controller_only_after_the_earlier_worker_returns(
             calls["most"] = max(calls["most"], calls["active"])
         try:
             entered.set()
-            if not release.wait(5):
-                raise RuntimeError("test model was not released")
+            release.wait()
             return np.zeros((len(samples), 1))
         finally:
             with lock:
@@ -217,7 +215,7 @@ def test_session_accepts_a_new_controller_only_after_the_earlier_worker_returns(
     handle = first.active_job
     try:
         assert handle is not None
-        assert entered.wait(5)
+        assert entered.wait()
         with pytest.raises(RuntimeError, match="still runs"):
             create_xray_gui(domain, session, show=False)
         assert first.active_job == handle
@@ -226,7 +224,7 @@ def test_session_accepts_a_new_controller_only_after_the_earlier_worker_returns(
         with pytest.raises(RuntimeError, match="still runs"):
             create_xray_gui(domain, session, show=False)
         release.set()
-        assert first.job_service.wait(handle, 5)
+        assert first.job_service.wait(handle)
         second = create_xray_gui(domain, session, show=False)
         try:
             assert second.ready

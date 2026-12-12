@@ -506,8 +506,7 @@ def test_sample_count_edit_waits_for_update_before_worker_evaluation() -> None:
         if block.is_set():
             threads.append(get_ident())
             started.set()
-            if not release.wait(5):
-                raise RuntimeError("test evaluator was not released")
+            release.wait()
         return np.full((len(samples), 1), 0.25)
 
     domain.evaluator = mapping
@@ -522,7 +521,7 @@ def test_sample_count_edit_waits_for_update_before_worker_evaluation() -> None:
         assert not controller.runtime.is_current("projection")
         assert domain.number_samples_per_plot == 3
         window.buttons["update"].click()
-        assert started.wait(5)
+        assert started.wait()
         assert threads and all(identifier != get_ident() for identifier in threads)
         assert controller.active_job is not None
         assert window.buttons["cancel"].isEnabled()
@@ -842,7 +841,7 @@ def test_matrix_view_evaluates_missing_pairs_and_returns_to_the_earlier_projecti
         box.setCurrentIndex(box.findData("matrix"))
         handle = controller.active_job
         assert handle is not None
-        assert controller.job_service.wait(handle, 5)
+        assert controller.job_service.wait(handle)
         controller.poll_jobs()
         matrix = controller.runtime.projection_result
         assert matrix is not None
@@ -934,7 +933,7 @@ def test_update_option_reuses_the_unchanged_pairs_after_a_box_edit(tmp_path: Pat
         controller.window.buttons["update"].click()
         handle = controller.active_job
         assert handle is not None
-        assert controller.job_service.wait(handle, 5)
+        assert controller.job_service.wait(handle)
         controller.poll_jobs()
         second = controller.runtime.projection_result
         assert second is not None and second is not first

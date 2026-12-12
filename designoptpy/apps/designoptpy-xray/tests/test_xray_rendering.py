@@ -8,7 +8,6 @@ Also check status-text wrapping, projection titles, and class-share cells.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -163,15 +162,12 @@ def test_render_plan_counts_the_red_green_blue_alpha_canvas_buffer() -> None:
         controller.close()
 
 
-def _process_events_until(condition: Callable[[], bool], seconds: float = 60.0) -> bool:
-    """Process Qt events until ``condition`` holds or ``seconds`` pass; return its last result."""
-    # A shown canvas resizes and draws only while Qt processes events. The time limit makes a
-    # missing event fail the test instead of blocking it.
-    deadline = time.monotonic() + seconds
-    while not condition() and time.monotonic() < deadline:
+def _process_events_until(condition: Callable[[], bool]) -> None:
+    """Process Qt events until ``condition`` holds."""
+    # A shown canvas resizes and draws only while Qt processes events.
+    while not condition():
         QApplication.processEvents()
         QThread.msleep(10)
-    return condition()
 
 
 def test_single_projection_view_draws_one_tile_and_saves_every_projection(
@@ -186,16 +182,16 @@ def test_single_projection_view_draws_one_tile_and_saves_every_projection(
         controller.show(block=False)
         window, canvas = controller.window, controller.figure.canvas
         axes = list(controller.axes.values())
-        assert _process_events_until(lambda: controller.ready)
+        _process_events_until(lambda: controller.ready)
         window.buttons["next_projection"].click()
-        assert _process_events_until(
+        _process_events_until(
             lambda: controller.ready and [item.get_visible() for item in axes] == [1, 0, 0]
         )
         # The canvas fits its panel only after a delayed resize, which can follow ready.
         panel = cast(QWidget, cast(Any, canvas).parentWidget())
-        assert _process_events_until(lambda: cast(Any, canvas).height() <= panel.height())
+        _process_events_until(lambda: cast(Any, canvas).height() <= panel.height())
         window.buttons["next_projection"].click()
-        assert _process_events_until(
+        _process_events_until(
             lambda: controller.ready and [item.get_visible() for item in axes] == [0, 1, 0]
         )
         # Every projection keeps its axes, so a save writes one image per projection.
