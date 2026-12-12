@@ -3374,6 +3374,18 @@ fn sensitivity_figure(
                 }),
             }
         }
+        // Screen positions and half widths of the value labels of the purity panel.
+        let value_labels: Vec<((f64, f64), f64)> = if k == 3 {
+            individual
+                .iter()
+                .filter(|p| p[3] < 1.0)
+                .filter_map(|p| {
+                    at(p).map(|xy| (xy, 0.5 * text_width(&format!("{:.3}", p[3]), sizes.text)))
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         let mut counts = Vec::new();
         for Stack {
             top,
@@ -3430,12 +3442,43 @@ fn sensitivity_figure(
             // its owner; when it would leave the panel on the left, it stands below right. The
             // word "hidden" ties its values to the covered runs, not to a visible marker beside
             // the count.
-            let left = sx - 6.0 - text_width(&crate::escape(&text), sizes.text);
-            let fits_left = left >= 0.0;
+            // In the purity panel, a value label below a marker can take that room; the count
+            // then keeps 4 pixels from the side of the label.
+            let text_room = text_width(&crate::escape(&text), sizes.text);
+            let count_rows = (at.1 + 5.0, at.1 + 5.0 + sizes.text);
+            let label_room = |left_side: bool| {
+                value_labels
+                    .iter()
+                    .filter(|&&((lx, ly), half)| {
+                        let (low, high) = if left_side {
+                            (sx - 6.0 - text_room, sx - 6.0)
+                        } else {
+                            (sx + 6.0, sx + 6.0 + text_room)
+                        };
+                        let rows = (ly + 19.0 - 0.75 * sizes.text, ly + 19.0 + 0.25 * sizes.text);
+                        lx + half > low
+                            && lx - half < high
+                            && rows.0 < count_rows.1
+                            && rows.1 > count_rows.0
+                    })
+                    .map(|&((lx, _), half)| {
+                        if left_side {
+                            sx - (lx - half - 4.0)
+                        } else {
+                            lx + half + 4.0 - sx
+                        }
+                    })
+                    .fold(6.0, f64::max)
+            };
+            let fits_left = sx - label_room(true) - text_room >= 0.0;
             counts.push(Mark::Text {
                 x: Pos::Data(top[0]),
                 y: Pos::Data(top[k]),
-                dx: if fits_left { -6.0 } else { 6.0 },
+                dx: if fits_left {
+                    -label_room(true)
+                } else {
+                    label_room(false)
+                },
                 // Baseline offset: the text top 5 pixels below the point.
                 dy: 5.0 + 0.75 * sizes.text,
                 text,

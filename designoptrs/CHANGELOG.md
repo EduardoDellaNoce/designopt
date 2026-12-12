@@ -24,6 +24,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   and 16,777,216-pixel raster caps are removed. The example `PNG:` line gives the pixel size.
 - In PNG and GIF copies, the minus, plus, and equals signs of a label with a white halo draw as
   dark as other signs. Before, they drew light gray (issue 157).
+- A text label of an SSO view whose color has a contrast below 4.5:1 on white draws in a darker
+  tint of that color; the mark keeps its color. The light-blue "S006" label of the batch
+  evaluation comparison is now #6666E9.
+- In the purity panel of the batch sensitivity figure, a stack count ("+n hidden under ...")
+  keeps 4 pixels from a value label beside it. Before, the two texts could overlap.
 - A static population stage view moves the ring names of a role into the legend entry of that
   role when one of them has no free position, such as "competing members 1, 2" or "candidates
   1, 2 of the highlighted couple", so no name covers a mark or a link.

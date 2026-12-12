@@ -1614,7 +1614,8 @@ fn fill_path(svg: &mut String, d: &str, fill: &Fill) {
 }
 
 /// Draw text lines with a white halo; the text is escaped with the markup of `interpreter`, and
-/// lines are split at line breaks.
+/// lines are split at line breaks. A light `color` draws in its readable tint
+/// ([`crate::style::readable_text_color`]).
 #[allow(
     clippy::too_many_arguments,
     reason = "Position, anchor, size, color, halo, and markup are the distinct properties of one text."
@@ -1636,7 +1637,7 @@ fn text_lines(
             "<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{size}\" fill=\"{}\"{}>{}</text>",
             y + index as f64 * (size + 2.0),
             anchor.svg(),
-            hex(color),
+            hex(crate::style::readable_text_color(color)),
             if halo {
                 " stroke=\"#ffffff\" stroke-width=\"3\" stroke-linejoin=\"round\" paint-order=\"stroke\""
             } else {

@@ -736,3 +736,74 @@ fn ramp(fraction: f64, nan_fraction: f64, stops: &[(f64, [u8; 3])]) -> [u8; 3] {
 pub(crate) fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
+
+/// Return the text color of a series color: `color` itself when its contrast with the white
+/// background is at least 4.5:1, otherwise the lightest color of the same hue and saturation
+/// (in the hue-lightness-saturation model) that reaches 4.5:1.
+///
+/// 4.5:1 is the Web Content Accessibility Guidelines (WCAG) 2 minimum for text below 18 points:
+/// the contrast is `(L1 + 0.05) / (L2 + 0.05)` of the relative luminances `L` of the two colors.
+/// A light series color, such as periwinkle (#8888EE, 3.1:1), keeps its hue in the label and
+/// becomes #6666E9. Marks keep the series color; only text takes the darker tint.
+pub(crate) fn readable_text_color(color: [u8; 3]) -> [u8; 3] {
+    let channel = |v: f64| {
+        if v <= 0.03928 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let contrast = |c: [f64; 3]| {
+        let luminance = 0.2126 * channel(c[0]) + 0.7152 * channel(c[1]) + 0.0722 * channel(c[2]);
+        1.05 / (luminance + 0.05)
+    };
+    let rgb = color.map(|v| f64::from(v) / 255.0);
+    if contrast(rgb) >= 4.5 {
+        return color;
+    }
+    // Hue, lightness, and saturation of the color.
+    let (high, low) = (
+        rgb.iter().copied().fold(0.0, f64::max),
+        rgb.iter().copied().fold(1.0, f64::min),
+    );
+    let lightness = 0.5 * (high + low);
+    let spread = high - low;
+    let saturation = if spread == 0.0 {
+        0.0
+    } else {
+        spread / (1.0 - (2.0 * lightness - 1.0).abs())
+    };
+    let hue = if spread == 0.0 {
+        0.0
+    } else if high == rgb[0] {
+        60.0 * ((rgb[1] - rgb[2]) / spread).rem_euclid(6.0)
+    } else if high == rgb[1] {
+        60.0 * ((rgb[2] - rgb[0]) / spread + 2.0)
+    } else {
+        60.0 * ((rgb[0] - rgb[1]) / spread + 4.0)
+    };
+    let from_lightness = |l: f64| {
+        let chroma = (1.0 - (2.0 * l - 1.0).abs()) * saturation;
+        let x = chroma * (1.0 - ((hue / 60.0).rem_euclid(2.0) - 1.0).abs());
+        let m = l - 0.5 * chroma;
+        let [r, g, b] = match (hue / 60.0) as u32 {
+            0 => [chroma, x, 0.0],
+            1 => [x, chroma, 0.0],
+            2 => [0.0, chroma, x],
+            3 => [0.0, x, chroma],
+            4 => [x, 0.0, chroma],
+            _ => [chroma, 0.0, x],
+        };
+        [r + m, g + m, b + m].map(|v| (v * 255.0).round() / 255.0)
+    };
+    // Lightness steps of 0.001 down to black, which has the contrast 21:1.
+    let mut step = (lightness * 1000.0).round() as u32;
+    while step > 0 {
+        step -= 1;
+        let candidate = from_lightness(f64::from(step) / 1000.0);
+        if contrast(candidate) >= 4.5 {
+            return candidate.map(|v| (v * 255.0).round() as u8);
+        }
+    }
+    [0, 0, 0]
+}
