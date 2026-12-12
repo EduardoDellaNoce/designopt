@@ -532,12 +532,12 @@ fn sphere_projections(
         .iter()
         .map(|&(i, j)| [variable_name(i), variable_name(j)])
         .collect();
-    // One row of three square panels below one legend, as the DesignOptPy figure draws them.
-    let width = 1020;
+    // Two columns of square panels below one legend fill the 640-pixel column width.
+    let width = 640;
     let plot = ProjectionData::grid_svg(
         &panels,
         &labels,
-        3,
+        2,
         &format!(
             "{PROJECTION_SAMPLES} samples per panel; other variables sampled inside the solution box"
         ),

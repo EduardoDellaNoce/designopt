@@ -696,9 +696,15 @@ fn scatter_matrix_footer_counts_samples() {
         &AxesOptions::default(),
     )
     .unwrap();
-    assert!(plot.svg.contains(
-        "3 samples, 6 scatter panels and 3 histograms; samples shown: 2; with a nonfinite value: 2 (1 in no panel)"
-    ));
+    // The footer wraps at the figure width; its counts are what the test protects.
+    assert!(
+        plot.svg
+            .contains(">3 samples, 6 scatter panels and 3 histograms; samples shown: 2;<")
+    );
+    assert!(
+        plot.svg
+            .contains(">with a nonfinite value: 2 (1 in no panel)<")
+    );
 }
 
 /// The lower triangle keeps the diagonal histograms on one count scale, the measure tint marks only

@@ -1973,26 +1973,33 @@ fn fit_fixed_height(figure: &FigureSpec) -> (Cow<'_, FigureSpec>, Option<f64>) {
             .iter()
             .map(|row| square_room(figure, row, text))
             .collect();
-        // The text bands do not depend on the data heights, so one proportional step reaches
-        // the fixed height unless a row stops at its minimum or keeps its squares. A side legend
-        // taller than the rows does not count: the rows then still fill the fixed height.
-        let natural = stacked_height(&adjusted, false);
-        let data = adjusted
-            .rows
-            .iter()
-            .map(|row| row.height)
-            .sum::<f64>()
-            .max(f64::MIN_POSITIVE);
-        for (row, room) in adjusted.rows.iter_mut().zip(rooms) {
-            let floor = row_floor(row);
-            let scaled = row.height + (total - natural) * row.height / data;
-            let squares = row.panels.iter().all(|panel| panel.square);
-            row.height = if squares {
-                scaled.min(row.height.max(room))
-            } else {
-                scaled
+        // Each step scales the data heights in proportion to the height that the drawing misses.
+        // A text band can depend on the data heights (a tick count, a panel title that wraps in a
+        // narrower panel), so the steps measure the settled figure and repeat until it fits; a row stops at its minimum or keeps its squares. A
+        // side legend taller than the rows does not count: the rows then still fill the fixed
+        // height.
+        for _ in 0..4 {
+            let natural = stacked_height(&settled(&adjusted), false);
+            if (natural - total).abs() < 0.5 {
+                break;
             }
-            .max(floor);
+            let data = adjusted
+                .rows
+                .iter()
+                .map(|row| row.height)
+                .sum::<f64>()
+                .max(f64::MIN_POSITIVE);
+            for (row, &room) in adjusted.rows.iter_mut().zip(&rooms) {
+                let floor = row_floor(row);
+                let scaled = row.height + (total - natural) * row.height / data;
+                let squares = row.panels.iter().all(|panel| panel.square);
+                row.height = if squares {
+                    scaled.min(row.height.max(room))
+                } else {
+                    scaled
+                }
+                .max(floor);
+            }
         }
         return (Cow::Owned(adjusted), Some(total));
     }

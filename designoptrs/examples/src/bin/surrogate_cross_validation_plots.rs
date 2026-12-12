@@ -286,15 +286,17 @@ fn main() -> Result<()> {
                 metrics: metrics_view(&result.metrics),
                 fold_metrics: &fold_metrics,
             },
-            // Compact panels give the ten panels (one row per measure) the width of the
-            // DesignOptPy figure, about 9.9 in, and its data areas of about 1 in. The tick-label
-            // gutter and the right margin take about 95 pixels of the width, and the two-line fit
-            // titles and the axis bands about 140 pixels of the height.
+            // Three compact panels per row fill the 640-pixel column width; the five folds of a
+            // measure take two rows. The tick-label gutter and the right margin take about 95
+            // pixels of the width, and the two-line fit titles and the axis bands about 140 pixels
+            // of the height. The four rows make the figure about 1.5 times as high as wide: three
+            // columns are the most that keep the fold titles at full size in 640 pixels.
             &CrossValidationPlotOptions {
                 panels: CrossValidationPanels::PerFold,
                 measure_names: Some(measure_names.clone()),
-                panel_width: 197,
-                panel_height: 240,
+                max_columns: 3,
+                panel_width: 213,
+                panel_height: 232,
                 ..Default::default()
             },
         )?;
@@ -341,6 +343,8 @@ fn main() -> Result<()> {
                 interpolation_points: INTERPOLATION_POINTS,
                 design_variable_names: Some(design_names.clone()),
                 measure_names: Some(measure_names.clone()),
+                // Three variable columns fill the 640-pixel column width.
+                panel_width: 250,
                 ..Default::default()
             },
         )?;

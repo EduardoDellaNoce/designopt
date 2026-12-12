@@ -203,7 +203,7 @@ fn main() -> Result<()> {
             gradient_data.frame_count(),
             animation.frames_per_second,
             &designopt_plotting::animation::GifOptions {
-                scale: 0.6,
+                scale: Some(0.6),
                 ..Default::default()
             },
             |k| gradient_progress_svg(&gradient_data, Some(k), &gradient_options, &plot),

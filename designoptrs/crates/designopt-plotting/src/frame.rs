@@ -730,6 +730,10 @@ impl Default for Decor {
 /// Smallest room in pixels for the data area of a [`Canvas`]: a lower room is an input error.
 pub(crate) const MIN_DATA_ROOM: f64 = 60.0;
 
+/// Smallest width in pixels of the data area of a [`Canvas`] beside its margins: a narrower
+/// figure is an input error.
+pub(crate) const MIN_DATA_WIDTH: f64 = 80.0;
+
 /// An SVG document under construction with a clipped data group.
 ///
 /// `x` and `y` hold the axis ranges in scaled values (see [`AxisScale`]); with linear scales,
@@ -1007,11 +1011,16 @@ pub(crate) fn require_linear_scales(axes: &AxesOptions) -> Result<()> {
     }
 }
 
+/// Distance in pixels between the lines of a vertical-axis label with a line break.
+fn label_line_step(text: FigureText) -> f64 {
+    text.label + 2.0
+}
+
 /// Return a left margin that holds the vertical tick labels and the axis label of a panel.
 ///
 /// Inputs: the vertical range `y` in scaled values of `scale`, whether the range is explicit
-/// (otherwise it is padded by 4 %, as [`Canvas::new`] pads an automatic axis), whether the
-/// panel has a vertical-axis label, and the text sizes of the panel (tick labels at the axes
+/// (otherwise it is padded by 4 %, as [`Canvas::new`] pads an automatic axis), the number of
+/// lines of the vertical-axis label (0 without a label), and the text sizes of the panel (tick labels at the axes
 /// size, the axis label at the label size). Output: the margin in pixels that [`Canvas::new`]
 /// computes for the widest labels of every automatic bin count, 1 to 9. A finer step can need
 /// fewer decimals (0.2 against 0.25), so no single count gives the widest labels. Stacked panels
@@ -1021,11 +1030,15 @@ pub(crate) fn vertical_axis_margin(
     y: Axis,
     explicit: bool,
     scale: AxisScale,
-    labeled: bool,
+    label_lines: usize,
     text: FigureText,
 ) -> f64 {
     let axis = if explicit { y } else { y.padded(0.04) };
-    let label = if labeled { text.label + 10.0 } else { 0.0 };
+    let label = if label_lines > 0 {
+        text.label + 10.0 + (label_lines - 1) as f64 * label_line_step(text)
+    } else {
+        0.0
+    };
     let ticks = (1..=9)
         .map(|count| Ticks::for_scale(scale, axis, count, false).max_width(text.axes))
         .fold(0.0, f64::max);
@@ -1183,6 +1196,8 @@ impl Canvas {
         }
         let has_x_label = decor.axes && !axes.x_label.is_empty();
         let has_y_label = decor.axes && decor.vertical_axis && !axes.y_label.is_empty();
+        // A line break in the vertical-axis label stacks its lines toward the tick labels.
+        let y_label_lines = axes.y_label.lines().count().max(1);
         // The count-note band: one line step per line ([`count_band`]).
         let scaled = x_scale == AxisScale::Log || y_scale == AxisScale::Log;
         let reserved_lines = decor.count_note.lines(
@@ -1314,12 +1329,14 @@ impl Canvas {
         let base_y = pad(y, axes.y_limits.is_some(), decor.y_pad_pixels);
         let (mut x, mut y) = (base_x, base_y);
         // A first guess of the left margin; the passes below measure it. Compact margins start
-        // lower, so a narrow panel is not rejected before its margin is measured.
-        let mut left = if decor.compact { 50.0 } else { 70.0 };
+        // lower, and no guess leaves less than the smallest data width, so a narrow panel is not
+        // rejected before its margin is measured.
+        let guess: f64 = if decor.compact { 50.0 } else { 70.0 };
+        let mut left = guess.min(figure_width - right - MIN_DATA_WIDTH).max(0.0);
         let mut y_ticks = Ticks::for_scale(y_scale, y, 6, decor.integer_y);
         for pass in 0..5 {
             let width = figure_width - left - right;
-            if width < 80.0 {
+            if width < MIN_DATA_WIDTH {
                 return Err(invalid(
                     "figure is too narrow for its axes and color key: increase the width",
                 ));
@@ -1397,7 +1414,7 @@ impl Canvas {
                     (14.0, 10.0)
                 };
                 edge + if has_y_label {
-                    text.label + label_gap
+                    text.label + label_gap + (y_label_lines - 1) as f64 * label_line_step(text)
                 } else {
                     0.0
                 } + y_ticks.max_width(text.axes)
@@ -1681,17 +1698,21 @@ impl Canvas {
                 .unwrap();
             }
             if has_y_label {
-                write!(
-                    svg,
-                    "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
-                    left - y_ticks.max_width(text.axes)
-                        - if decor.compact { 15.0 } else { 19.0 }
-                        - text.label * 0.2,
-                    top + height / 2.0,
-                    text.label,
-                    text.markup(&axes.y_label)
-                )
-                .unwrap();
+                let last = left
+                    - y_ticks.max_width(text.axes)
+                    - if decor.compact { 15.0 } else { 19.0 }
+                    - text.label * 0.2;
+                for (line, label) in axes.y_label.lines().enumerate() {
+                    write!(
+                        svg,
+                        "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
+                        last - (y_label_lines - 1 - line) as f64 * label_line_step(text),
+                        top + height / 2.0,
+                        text.label,
+                        text.markup(label)
+                    )
+                    .unwrap();
+                }
             }
         }
         if let (Some(colorbar), Some((tick_width, marks))) = (&decor.colorbar, &colorbar_columns) {

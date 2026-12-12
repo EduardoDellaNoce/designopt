@@ -528,7 +528,7 @@ fn components_figure(
         ],
         "component region",
         &FigureOptions {
-            width: 960,
+            width: 640,
             height: 480,
             ..Default::default()
         },

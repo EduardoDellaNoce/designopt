@@ -37,7 +37,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
-use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, nearest_shape_height};
+use designopt_plotting::style::{BAD_COLOR, FigureColumn, GOOD_COLOR, nearest_shape_height};
 use designopt_plotting::{
     AxesOptions, Camera3d, CandidatePlotOptions, CandidateSliceData, EvolutionLegend,
     EvolutionPanel, EvolutionRegion, EvolutionSampleClass, FieldLimits, FigureOptions,
@@ -515,8 +515,9 @@ pub struct ComponentEvolutionOptions {
     pub plot_legend: bool,
     /// One figure per component and iteration, or one per component. Default `Separate`.
     pub layout: EvolutionLayout,
-    /// Positive maximum number of panel columns of a series; one coordinate uses one column. Default 3: six
-    /// iterations then fill a 3 x 2 grid near the golden ratio.
+    /// Positive maximum number of panel columns of a series; one coordinate uses one column. The columns share the
+    /// 640-pixel column width, so a series takes at most the columns of [`MIN_SERIES_PANEL_WIDTH`] pixels or more
+    /// (two). Default 2: six iterations then fill a 2 x 3 grid within the portrait shape.
     pub columns: usize,
     /// Labels by design variable; `None` gives [`variable_name`] (`$x_{1}$` for index 0). They must cover every selected
     /// coordinate. Default `None`.
@@ -558,7 +559,7 @@ impl Default for ComponentEvolutionOptions {
             plot_title: true,
             plot_legend: true,
             layout: EvolutionLayout::Separate,
-            columns: 3,
+            columns: 2,
             variable_names: None,
             plot_evaluated_points: true,
             missing_evidence_policy: MissingEvidencePolicy::Error,
@@ -1151,7 +1152,7 @@ fn class_colors(colors: &PointColors, count: usize) -> Result<Vec<[u8; 3]>> {
 ///
 /// One and two coordinates draw [`component_evolution_svg`] panels. A series draws them as one figure of
 /// [`EvolutionPanel::grid_svg`] with `columns` panels per row (one column for one coordinate), one legend above the
-/// grid, and the height of [`evolution_grid_height`] at a width of 340 pixels per column (760 for one coordinate).
+/// grid, and the height of [`evolution_grid_height`] at the full column width of 640 pixels.
 /// Three coordinates draw [`component_evolution_scene`] with each axis normalized separately, so the design-space
 /// box is a cube. A scene draws no region at the start (a surface has no outline-only form), so that region is not
 /// classified for three coordinates. In a three-coordinate series, the scene that carries the legend grows by the
@@ -1504,10 +1505,13 @@ pub fn component_evolution(
                     class_labels: Vec::new(),
                     notes: Vec::new(),
                 };
+                // The option is a maximum: the columns share the full column width, and each keeps
+                // at least the smallest panel width.
+                let fitting = (FigureColumn::Full.width() / MIN_SERIES_PANEL_WIDTH) as usize;
                 let columns = if d == 1 {
                     1
                 } else {
-                    options.columns.min(panels.len())
+                    options.columns.min(panels.len()).min(fitting)
                 };
                 if d <= 2 {
                     // One legend above the grid; every panel keeps one size, and the figure takes
@@ -1515,7 +1519,7 @@ pub fn component_evolution(
                     let drawn: Vec<EvolutionPanel> =
                         panels.iter().map(|(_, panel)| panel.clone()).collect();
                     let legend = legend_of(0);
-                    let width = if d == 1 { 760 } else { 340 * columns as u32 };
+                    let width = FigureColumn::Full.width();
                     let height =
                         evolution_grid_height(&drawn[0], &legend, drawn.len(), columns, width)?;
                     figures.plots.push(NamedPlot {
@@ -1549,7 +1553,7 @@ pub fn component_evolution(
                     plots.push(scene3d_svg(
                         &scene,
                         &camera(&labels),
-                        &size(380, 350 + extra),
+                        &size(FigureColumn::Full.width() / columns as u32, 300 + extra),
                         &AxesOptions::default(),
                     )?);
                 }
@@ -1564,6 +1568,10 @@ pub fn component_evolution(
     figures.classification_batches = work.1;
     Ok(figures)
 }
+
+/// Smallest panel width in pixels of a series grid: the smallest figure width of
+/// `FigureOptions::validate`, which a 3-D scene panel needs.
+pub const MIN_SERIES_PANEL_WIDTH: u32 = 240;
 
 /// Return figure options of a size in pixels.
 fn size(width: u32, height: u32) -> FigureOptions {

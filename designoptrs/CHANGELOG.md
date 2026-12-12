@@ -36,11 +36,61 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   box is small, and the contour panel shows the same landscape. `Some(true)` keeps the surface.
 - `objective_progress_svg` counts every drawn population of the static view against
   `figure.max_points`. Before, it counted only the largest population.
-- A full-width population stage view of two or more grid columns takes the DesignOptPy width,
-  760 pixels (7.6 in), and is at most as high as the portrait shape of height / width √2:
-  7.6 x 10.75 inches for the two by two genetic-algorithm and differential-evolution stage
-  panels. The panels fill the column width and lose only height, so their data areas are wider
-  than high. A view with one screen scale keeps its data areas and can be taller.
+- Every population stage view is `figure.width` wide (640 pixels at full width) and at most
+  √2 times as high. Above that height, panels of one screen scale, such as the differential
+  evolution panels, narrow with equal outer margins and keep square data areas, down to the
+  width that their axes need; other panels lose height. Before, a full-width view of two or more
+  columns was 760 pixels wide, and a view of one screen scale could be taller.
+- A static population stage view moves a stack count ("n ... here") without a free position
+  into a footnote line, `stack at (x1, x2) = (a, b): counts`. A count that shares its label
+  with a ring name leaves that label when the label has no free position. Before, the count
+  could cover marks or be lost (issue 156).
+- A population stage panel in a low cell keeps the smallest data width of a canvas (80 pixels).
+  A figure is rejected as too narrow only after its left margin is measured. Before, two-variable
+  genetic-algorithm and differential-evolution views in the `GoldenLandscape` and
+  `IsoLandscape` single-column shapes failed with "figure is too narrow".
+- At `FigureColumn::Single`, a stage heading wider than its grid column breaks after its colon,
+  such as "2. donor vectors:" above the formula, so the view keeps the column width.
+- A static single-column differential-evolution view moves the donor step name, "r1, donor:
+  step (dx, dy)", into a footnote line when it has no free position, so it does not cover the
+  axes.
+- PNG and GIF copies have no size cap. `FigureExporter::write_png` takes `scale: Option<f64>`
+  and returns the raster size; `GifOptions::scale` (and `scale` of `write_gif` and
+  `RotationGifOptions` in Python) is `None` by default. The default keeps 2 (PNG) or 1 (GIF)
+  raster pixels per SVG pixel when the shorter side is then 600 to 1000 pixels, and otherwise
+  takes the scale that puts it at the nearer bound. An explicit scale is any finite positive
+  value and is written exactly; only the limits of the renderer and the file format give an
+  error. `png_fitting_scale`, the 1920-pixel width cap of the example runs, and the 16384-pixel
+  and 16,777,216-pixel raster caps are removed. The example `PNG:` line gives the pixel size.
+- In PNG and GIF copies, the minus, plus, and equals signs of a label with a white halo draw as
+  dark as other signs. Before, they drew light gray (issue 157).
+- A run name in a batch figure has at least 4.5:1 contrast on white, with the rule of
+  DesignOptPy: a light run color starts from its 0.6 shade, and the channels shrink by 10 %
+  steps until the contrast reaches 4.5. Periwinkle `#8888EE` writes its names in `#6363AD`,
+  mauve `#BB88AA` in `#88637B`, yellow `#CCBB44` in `#7A7028`, and cyan `#66CCEE` in `#3D7A8E`.
+  The marks keep their color.
+- In the purity panel of the batch sensitivity figure, a stack count ("+n hidden under ...")
+  keeps 4 pixels from a value label beside it. Before, the two texts could overlap.
+- `nearest_shape_height` returns at most √2 times the width; a taller content height makes the
+  rows smaller. Before, it could return the golden and 2:1 portrait heights.
+- A figure of the SSO frame with a fixed height, such as an evolution grid, reaches that height
+  also when its panel titles wrap in the smaller panels. Before, it could be up to one title line
+  per row higher.
+- A scatter-matrix data area can be 120 pixels wide (was 204), so three matrix columns fit the
+  640-pixel full column width.
+- A metrics title of `cross_validation_svg` that is wider than its panel breaks after R², and
+  the panel grows by that line, so its data area keeps its size. Before, only rows of four or
+  more panels broke it, and a narrow panel cut the title.
+- A vertical-axis label of the point-result views can have a line break; its lines stack toward
+  the tick labels. The scalarized-objectives view writes "final minus current, normalized" on two
+  lines, as in DesignOptPy.
+- The example figures are at most 640 pixels (6.4 inches) wide: more panels make a figure taller,
+  not wider. This applies to the dashboards, the truss cases, the progress views, the SSO grids,
+  the surrogate views, the cross-validation views, and the Pareto archive view. The `columns`
+  of `ComponentEvolutionOptions` is a maximum: a series takes at most the columns of 240 pixels
+  that fit the column width (two).
+- The objective panel of `pareto_archive_svg` writes its note on three lines: "objective space;",
+  "archive: non-dominated set found,", and "not a certified Pareto front", as in DesignOptPy.
 - A static population stage view moves the ring names of a role into the legend entry of that
   role when one of them has no free position, such as "competing members 1, 2" or "candidates
   1, 2 of the highlighted couple", so no name covers a mark or a link.
@@ -603,9 +653,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The `FigureShape` docs state that the seven shapes are defaults that the views choose; any
   other size is fine when the caller asks for it or the content needs it, and 2:1 is the widest
   advised shape for a row of panels.
-- `png_fitting_scale` takes a `max_width` cap. The example runs cap the width of a PNG copy at
-  1920 pixels; a wider figure gets the largest scale that fits, and the `PNG:` line names the cap.
-  Narrower figures, also tall single-column ones, keep scale 2 (200 pixels per inch).
 - The progress views take an `ObjectiveBackground` from `LandscapeGrid::background` instead of
   `ContourData`: `PairContour` is removed, and each background names its pair. Python:
   `LandscapeGrid.background(levels)` returns an `ObjectiveBackground`, and

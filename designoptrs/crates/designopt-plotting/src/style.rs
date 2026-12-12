@@ -431,13 +431,16 @@ pub(crate) fn fitted_columns(width: u32, columns: usize) -> usize {
 /// A figure whose natural height follows its content (a height per panel row, per bar, or per
 /// legend line) takes this height instead, and its rows fill it. The nearest ratio is the nearest
 /// on a logarithmic scale, so 10 % too wide and 10 % too high count the same. The width stays, so
-/// the text keeps its size relative to the figure. Inputs: `width` positive; `natural_height`
-/// positive and finite. Output: `width / ratio`, rounded to the nearest pixel.
+/// the text keeps its size relative to the figure. A figure is at most √2 times as high as wide,
+/// so the tallest shape is [`FigureShape::IsoPortrait`]: a taller natural height makes the rows
+/// smaller. Inputs: `width` positive; `natural_height` positive and finite. Output:
+/// `width / ratio`, rounded to the nearest pixel.
 pub fn nearest_shape_height(width: u32, natural_height: f64) -> u32 {
     let natural = (f64::from(width) / natural_height).ln();
     let ratio = FigureShape::ALL
         .into_iter()
         .map(FigureShape::ratio)
+        .filter(|&ratio| ratio >= std::f64::consts::FRAC_1_SQRT_2 - 1e-12)
         .min_by(|a, b| {
             (a.ln() - natural)
                 .abs()
@@ -736,4 +739,34 @@ fn ramp(fraction: f64, nan_fraction: f64, stops: &[(f64, [u8; 3])]) -> [u8; 3] {
 /// Format three bytes as a CSS hexadecimal color.
 pub(crate) fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// Return the text color of a run name in the series color `color`: a shade with at least 4.5:1
+/// contrast on white.
+///
+/// 4.5:1 is the Web Content Accessibility Guidelines (WCAG 2.1) minimum for text below 18 points:
+/// the contrast is `1.05 / (L + 0.05)` of the relative luminance `L` of the text. A light color
+/// ([`is_light_color`]) starts from its 0.6 shade, as its marker outline does; another color starts
+/// from itself. The channels then shrink in steps of 10 % until the contrast reaches 4.5, and each
+/// channel rounds down to 8 bits, which keeps the contrast. The rule is the one of DesignOptPy, so
+/// both implementations write one color: periwinkle #8888EE gives #6363AD, mauve #BB88AA #88637B,
+/// yellow #CCBB44 #7A7028, and cyan #66CCEE #3D7A8E. Marks keep the series color.
+pub(crate) fn readable_text_color(color: [u8; 3]) -> [u8; 3] {
+    let channel = |v: f64| {
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    let contrast = |c: [f64; 3]| {
+        let luminance = 0.2126 * channel(c[0]) + 0.7152 * channel(c[1]) + 0.0722 * channel(c[2]);
+        1.05 / (luminance + 0.05)
+    };
+    let start = if is_light_color(color) { 0.6 } else { 1.0 };
+    let mut rgb = color.map(|v| start * f64::from(v) / 255.0);
+    while contrast(rgb) < 4.5 {
+        rgb = rgb.map(|v| 0.9 * v);
+    }
+    rgb.map(|v| (255.0 * v).floor() as u8)
 }

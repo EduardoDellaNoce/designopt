@@ -57,9 +57,8 @@
 //! `--no-metaheuristic-runtime`, and `--no-cost-parameters-in-title` leave out the median lines, the runtime panel,
 //! and the cost parameters of the cost-figure titles. Built with the Cargo feature `figure-export`,
 //! `--figure-formats svg,png` also saves a PNG copy of each figure: `cargo run --release -p designopt-examples
-//! --features figure-export --bin application_uav_product_family -- --figure-formats svg,png`. PNG copies accept the
-//! full size range: a figure whose PNG copy at 2 raster pixels per SVG pixel exceeds the raster limits is written at
-//! the largest scale that fits, and its `PNG:` line names that scale (above 1206x746 at the default proportions).
+//! --features figure-export --bin application_uav_product_family -- --figure-formats svg,png`. Each `PNG:` line
+//! gives the pixel size of the copy.
 //! No build writes PDF files: `pdf` is an input error that names the missing PDF backend.
 //!
 //! `--threads N` runs the products of steps 2 and 7 and the GA runs of step 6 on up to N threads.
