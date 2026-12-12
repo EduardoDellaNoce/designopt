@@ -869,8 +869,9 @@ fn stage_svg_at(
         0
     };
     lines.extend(shown_notes.into_iter().map(|l| (l, true)));
-    // A static view moves a stack count without a free position into a footnote line.
-    for line in drawn.iter().filter_map(|body| body.moved_stack.as_deref()) {
+    // A static view moves a donor step name or a stack count without a free position into a
+    // footnote line.
+    for line in drawn.iter().flat_map(|body| &body.moved_notes) {
         lines.extend(
             wrap(line, text_room, sizes.note, sizes.interpreter)
                 .into_iter()
@@ -989,9 +990,11 @@ struct DrawnPanel {
     /// Ring names without a free position in a static view, with the ring role: the legend entry
     /// of the role carries them instead of the panel.
     moved_names: Vec<(RingRole, String)>,
-    /// Stack count without a free position in a static view, as a footnote line: `"stack at
-    /// ({x}, {y}) = ({a}, {b}): {counts}"` with the axis names and the counts of the note.
-    moved_stack: Option<String>,
+    /// Footnote lines of a static view: a donor step name without a free position in a
+    /// single-column view, `"r1, donor: step ({dx}, {dy}) in ({x}, {y})"`, and a stack count
+    /// without a free position, `"stack at ({x}, {y}) = ({a}, {b}): {counts}"`, with the axis
+    /// names and the counts of the note.
+    moved_notes: Vec<String>,
     /// True in a static view when the step arrow is shorter than a ring diameter, so the rings
     /// hide it.
     hidden_step: bool,
@@ -2288,12 +2291,12 @@ fn draw_panel(
     };
     // Each name keeps the role of its own ring, so a moved shared name joins the right entry.
     type RingNames = Vec<(String, RingRole)>;
-    let mut named: Vec<([f64; 2], RingNames, RingRole)> = Vec::new();
+    let mut named: Vec<([f64; 2], RingNames)> = Vec::new();
     for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
         let Some(name) = &ring.name else { continue };
-        match named.iter_mut().find(|(p, _, _)| overlap(p, &ring.point)) {
-            Some((_, names, _)) => names.push((name.clone(), ring.role)),
-            None => named.push((ring.point, vec![(name.clone(), ring.role)], ring.role)),
+        match named.iter_mut().find(|(p, _)| overlap(p, &ring.point)) {
+            Some((_, names)) => names.push((name.clone(), ring.role)),
+            None => named.push((ring.point, vec![(name.clone(), ring.role)])),
         }
     }
     // The donor panel of differential evolution rings x_r1, x_r2, x_r3 (members, in this order)
@@ -2308,8 +2311,7 @@ fn draw_panel(
     // A stack count at a named ring is the last line of that name, so the two labels of one
     // point do not compete for space. A count breaks after its comma when it is wide.
     let stack_note = panel.stack_note.as_ref().filter(|note| finite(&note.at));
-    let joined =
-        stack_note.and_then(|note| named.iter().position(|(p, _, _)| overlap(p, &note.at)));
+    let joined = stack_note.and_then(|note| named.iter().position(|(p, _)| overlap(p, &note.at)));
     let count_forms: Vec<Vec<String>> = stack_note.map_or_else(Vec::new, |note| {
         let text = note.text.as_str();
         let mut forms = vec![vec![text.to_string()]];
@@ -2329,7 +2331,9 @@ fn draw_panel(
     let mut label_names: Vec<Vec<(RingRole, String)>> = Vec::new();
     // The forms and names of the label that carries the stack count, without the count.
     let mut joined_alone = None;
-    for (index, (point_data, names, role)) in named.iter().enumerate() {
+    // The index and text of the donor step name.
+    let mut step_label = None;
+    for (index, (point_data, names)) in named.iter().enumerate() {
         let parts: Vec<&str> = names.iter().map(|(name, _)| name.as_str()).collect();
         let mut own: Vec<(RingRole, String)> = names
             .iter()
@@ -2350,7 +2354,8 @@ fn draw_panel(
                 signed(donor[1] - base[1])
             );
             name = format!("r1, donor: {step}");
-            own = vec![(*role, name.clone())];
+            own = vec![(names[0].1, name.clone())];
+            step_label = Some((index, name.clone()));
             forms = vec![vec![name.clone()], vec!["r1, donor:".to_string(), step]];
         }
         if joined == Some(index) {
@@ -2401,6 +2406,28 @@ fn draw_panel(
         detached = true;
         spots = place_labels(&labels, font, area, &obstacles).0;
     }
+    // In a static single-column view, the donor step name is wider than the small data area, so
+    // without a free position it would cover the axes. A footnote line carries it instead, and
+    // the other labels are placed again without it.
+    let mut moved_notes = Vec::new();
+    if !view.animated
+        && figure.column == FigureColumn::Single
+        && let Some((j, name)) = step_label.filter(|(j, _)| joined != Some(*j))
+        && !spots[j].free
+    {
+        labels.remove(j);
+        label_names.remove(j);
+        if let Some(k) = stack_label.as_mut()
+            && *k > j
+        {
+            *k -= 1;
+        }
+        spots = place_labels(&labels, font, area, &obstacles).0;
+        moved_notes.push(format!(
+            "{name} in ({}, {})",
+            view.names[panel.pair[0]], view.names[panel.pair[1]]
+        ));
+    }
     // In a static view, a ring name without a free position would cover a mark or a link. The
     // stage legend entry of its ring role carries it instead, and the other labels are placed
     // again without it. The shared legend of particle swarm takes no names.
@@ -2450,7 +2477,6 @@ fn draw_panel(
     // In a static view, a stack count without a free position would cover a mark or a link, and
     // no legend entry can take it. A footnote line carries it instead, and the other labels are
     // placed again without it.
-    let mut moved_stack = None;
     if !view.animated
         && let Some(note) = stack_note
         && (detached || stack_label.is_some_and(|k| !spots[k].free))
@@ -2460,7 +2486,7 @@ fn draw_panel(
             spots = place_labels(&labels, font, area, &obstacles).0;
         }
         let plain = |value: f64| signed(value).trim_start_matches('+').to_string();
-        moved_stack = Some(format!(
+        moved_notes.push(format!(
             "stack at ({}, {}) = ({}, {}): {}",
             view.names[panel.pair[0]],
             view.names[panel.pair[1]],
@@ -2581,7 +2607,7 @@ fn draw_panel(
         plotted,
         skipped,
         moved_names,
-        moved_stack,
+        moved_notes,
         hidden_step,
         hidden_links,
     })

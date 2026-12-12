@@ -38,6 +38,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   `IsoLandscape` single-column shapes failed with "figure is too narrow".
 - At `FigureColumn::Single`, a stage heading wider than its grid column breaks after its colon,
   such as "2. donor vectors:" above the formula, so the view keeps the column width.
+- A static single-column differential-evolution view moves the donor step name, "r1, donor:
+  step (dx, dy)", into a footnote line when it has no free position, so it does not cover the
+  axes.
 - PNG and GIF copies have no size cap. `FigureExporter::write_png` takes `scale: Option<f64>`
   and returns the raster size; `GifOptions::scale` (and `scale` of `write_gif` and
   `RotationGifOptions` in Python) is `None` by default. The default keeps 2 (PNG) or 1 (GIF)
