@@ -89,3 +89,36 @@ fn embedded_subset_maps_every_drawn_character_of_its_face() {
         svg
     );
 }
+
+/// A lowercase Greek variable in a math span is math italic, and the embedded font draws it.
+#[test]
+fn greek_variable_is_math_italic_and_embedded() {
+    let axes = designopt_plotting::AxesOptions {
+        x_label: "step size $α$".into(),
+        y_label: "Δ objective".into(),
+        ..designopt_plotting::AxesOptions::default()
+    };
+    let plot = designopt_plotting::history_svg(
+        &[1.0, 0.5],
+        &designopt_plotting::FigureOptions::default(),
+        &axes,
+    )
+    .unwrap();
+    // The variable becomes the mathematical italic small alpha; the capital delta stays upright.
+    assert!(plot.svg.contains("step size \u{1D6FC}"));
+    assert!(plot.svg.contains("Δ objective"));
+    let embedded = plot.with_embedded_font().unwrap();
+    let rule = embedded
+        .svg
+        .split("@font-face{")
+        .find(|rule| rule.starts_with("font-family:'DesignOpt Math Italic'"))
+        .expect("the math italic face is embedded");
+    let data = rule
+        .split_once("base64,")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .unwrap()
+        .0;
+    let font = decode_base64(data);
+    let face = ttf_parser::Face::parse(&font, 0).expect("the subset is an OpenType font");
+    assert!(face.glyph_index('\u{1D6FC}').is_some());
+}

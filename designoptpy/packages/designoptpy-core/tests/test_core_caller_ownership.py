@@ -66,7 +66,10 @@ def test_recursive_snapshots_break_aliases_and_reject_nested_mutation() -> None:
     assert_allclose(record.samples, np.arange(6.0).reshape(3, 2), rtol=1e-14, atol=1e-14)
     assert isinstance(record.payload, Mapping)
     history = record.payload["history"]
-    assert isinstance(history, tuple)
+    # A list in a mapping stays a list, because keyword arguments can give lists a meaning.
+    assert isinstance(history, list)
+    with pytest.raises(TypeError):
+        history.append(source)
     nested = history[0]
     assert isinstance(nested, np.ndarray)
     assert_allclose(nested, np.array([[2.0, 3.0], [4.0, 5.0]]), rtol=1e-14, atol=1e-14)

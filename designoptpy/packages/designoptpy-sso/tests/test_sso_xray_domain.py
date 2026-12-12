@@ -523,7 +523,7 @@ def test_every_option_input_form_owns_nested_values(form: str, option: str) -> N
     source["nested"]["schedule"][0] = 20
     installed = getattr(domain, option)
     np.testing.assert_allclose(installed["nested"]["position"], [0.2, 0.4], atol=1e-12)
-    assert installed["nested"]["schedule"] == (1, 2)
+    assert installed["nested"]["schedule"] == [1, 2]
     with pytest.raises(TypeError):
         installed["nested"] = {}
     with pytest.raises(TypeError):

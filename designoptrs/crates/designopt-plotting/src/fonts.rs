@@ -4,18 +4,26 @@
 //! first. CMU Serif (Computer Modern Unicode) is the Unicode version of Computer Modern, the
 //! default font of LaTeX documents, so a figure and the text of a LaTeX paper share one typeface.
 //! The crate bundles two faces of it, Roman and Italic, under the SIL Open Font License 1.1 (the
-//! files and the license are in the `fonts` folder of the crate). The faces serve three purposes:
+//! files and the license are in the `fonts` folder of the crate).
+//!
+//! CMU Serif has no mathematics italic face, and its text italic α reads as the letter a. A Greek
+//! variable is therefore a mathematical italic letter (U+1D6FC to U+1D71B), which the third bundled
+//! face draws: "DesignOpt Math Italic", the Greek math italic letters of Latin Modern Math, under
+//! the GUST Font License. Latin Modern Math continues Computer Modern, so the letters are those of
+//! TeX. The faces serve three purposes:
 //!
 //! - Layout measures text with their glyph advance widths ([`text_width`]), so the room that a
-//!   figure reserves for a label is the width that the label takes in CMU Serif.
+//!   figure reserves for a label is the width that the label takes in these faces.
 //! - The PNG writer (`FigureExporter`) and the GIF writer register them with the renderer, so a
-//!   raster copy draws CMU Serif on every machine, also without installed fonts.
+//!   raster copy draws them on every machine, also without installed fonts.
 //! - [`crate::SvgPlot::with_embedded_font`] embeds the glyphs that an SVG uses, so the SVG shows
-//!   CMU Serif in every viewer.
+//!   these faces in every viewer.
 //!
 //! An SVG without the embedded font names the font only. A viewer without CMU Serif takes the
 //! next font of the stack. Latin Modern Roman has the same widths. The Times-like fallbacks are
-//! narrower, so text never runs past the room that layout reserved for it.
+//! narrower, so text never runs past the room that layout reserved for it. A viewer without the
+//! math italic face draws a mathematical italic letter from a mathematics font of the system, such
+//! as Cambria Math.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -29,6 +37,43 @@ pub(crate) const SERIF_ROMAN: &[u8] = include_bytes!("../fonts/cmunrm.otf");
 
 /// CMU Serif Italic (`cmunti.otf` of the same release).
 pub(crate) const SERIF_ITALIC: &[u8] = include_bytes!("../fonts/cmunti.otf");
+
+/// The Greek mathematical italic letters of Latin Modern Math 1.959, OpenType with compact font
+/// format (CFF) outlines (see the `fonts/README.md` file of the crate).
+pub(crate) const MATH_ITALIC: &[u8] = include_bytes!("../fonts/DesignOptMathItalic-Regular.otf");
+
+/// Family name of the math italic face ([`MATH_ITALIC`]), a name of [`crate::style::FONT_FAMILY`].
+pub(crate) const MATH_ITALIC_FAMILY: &str = "DesignOpt Math Italic";
+
+/// Return the mathematical italic letter of a lowercase Greek letter or Greek symbol variant, such
+/// as U+1D6FC "𝛼" for "α"; `None` for another character, such as a capital Greek letter, which
+/// TeX keeps upright.
+pub(crate) fn math_italic(character: char) -> Option<char> {
+    let code = match character {
+        'α'..='ω' => 0x1D6FC + (u32::from(character) - u32::from('α')),
+        'ϵ' => 0x1D716,
+        'ϑ' => 0x1D717,
+        'ϰ' => 0x1D718,
+        'ϕ' => 0x1D719,
+        'ϱ' => 0x1D71A,
+        'ϖ' => 0x1D71B,
+        _ => return None,
+    };
+    char::from_u32(code)
+}
+
+/// Return true for a character that the math italic face draws: a letter from U+1D6FC to U+1D71B
+/// that the Roman face lacks. The Roman face has the italic theta U+1D703, which comes first in the
+/// font stack, so a viewer draws it from CMU Serif.
+fn is_math_italic(character: char) -> bool {
+    ('\u{1D6FC}'..='\u{1D71B}').contains(&character) && face(false).glyph_index(character).is_none()
+}
+
+/// Return the parsed math italic face.
+fn math_face() -> &'static Face<'static> {
+    static MATH: OnceLock<Face<'static>> = OnceLock::new();
+    MATH.get_or_init(|| Face::parse(MATH_ITALIC, 0).expect("the bundled math italic face parses"))
+}
 
 /// Advance width in em of a character that the bundled face does not have.
 ///
@@ -437,7 +482,8 @@ pub(crate) fn weight_signs(svg: String) -> String {
 /// Return the advance width of `character` in em: its glyph advance in the Roman or Italic face
 /// divided by the units per em of the face. A format character without width, such as the word
 /// joiner U+2060, gives 0; the nabla "∇" takes the advance of the capital delta ([`nabla_face`]);
-/// another character without a glyph gives [`FALLBACK_ADVANCE`].
+/// a mathematical italic Greek letter takes its advance in the math italic face; another character
+/// without a glyph gives [`FALLBACK_ADVANCE`].
 pub(crate) fn advance(character: char, italic: bool) -> f64 {
     if matches!(character, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}') {
         return 0.0;
@@ -445,7 +491,11 @@ pub(crate) fn advance(character: char, italic: bool) -> f64 {
     if character == '\u{2207}' {
         return advance('\u{394}', false);
     }
-    let face = face(italic);
+    let face = if is_math_italic(character) {
+        math_face()
+    } else {
+        face(italic)
+    };
     face.glyph_index(character)
         .and_then(|glyph| face.glyph_hor_advance(glyph))
         .map_or(FALLBACK_ADVANCE, |units| {
@@ -566,15 +616,16 @@ pub(crate) fn text_width(markup: &str, size: f64) -> f64 {
     (em + shifted) * size
 }
 
-/// Register the bundled Roman and Italic faces and the nabla face with the font database of the
-/// renderer.
+/// Register the bundled Roman and Italic faces, the nabla face, and the math italic face with the
+/// font database of the renderer.
 ///
 /// The faces are added before the system fonts, which still serve the characters that CMU Serif
 /// does not have. The renderer takes the first face that has a missing character as its fallback,
-/// so the nabla face draws "∇". The database shares the bytes of the faces; it copies nothing.
+/// so the nabla face draws "∇" and the math italic face the Greek variables. The database shares
+/// the bytes of the faces; it copies nothing.
 #[cfg(any(feature = "figure-export", feature = "gif-export"))]
 pub(crate) fn register_faces(database: &mut resvg::usvg::fontdb::Database) {
-    for face in [SERIF_ROMAN, SERIF_ITALIC, nabla_face()] {
+    for face in [SERIF_ROMAN, SERIF_ITALIC, nabla_face(), MATH_ITALIC] {
         database.load_font_source(resvg::usvg::fontdb::Source::Binary(std::sync::Arc::new(
             face,
         )));
@@ -589,8 +640,10 @@ pub(crate) fn register_faces(database: &mut resvg::usvg::fontdb::Database) {
 /// characters in both subsets, because renderers such as resvg shape a whole element with the
 /// face of each span and replace every glyph when another face covers the element. A face without
 /// characters is left out, and so is a character without a glyph, which a viewer draws from a
-/// fallback font. A nabla "∇" adds the whole [`nabla_face`] as a third rule. The rules go into a
-/// `<defs>` element right after the root start tag.
+/// fallback font. A nabla "∇" adds the whole [`nabla_face`] as a third rule, and a mathematical
+/// italic Greek letter adds a subset of the math italic face. The rules go into a `<defs>` element
+/// after the root start tag and its `<title>` and `<desc>`, so the accessible name stays the first
+/// child of the root, where [`crate::SvgPlot::with_description`] finds it.
 ///
 /// # Errors
 ///
@@ -636,7 +689,12 @@ pub(crate) fn embed_font_subset(svg: &str) -> crate::Result<String> {
         if characters.is_empty() {
             continue;
         }
-        let font = subset_face(italic, characters)?;
+        let (data, face) = if italic {
+            (SERIF_ITALIC, face(true))
+        } else {
+            (SERIF_ROMAN, face(false))
+        };
+        let font = subset_face(data, face, characters)?;
         let style = if italic { "italic" } else { "normal" };
         rules.push_str(&format!(
             "@font-face{{font-family:'CMU Serif';font-style:{style};\
@@ -653,17 +711,39 @@ pub(crate) fn embed_font_subset(svg: &str) -> crate::Result<String> {
             base64(nabla_face())
         ));
     }
+    let math: std::collections::BTreeSet<char> = used
+        .iter()
+        .flatten()
+        .copied()
+        .filter(|&character| is_math_italic(character))
+        .collect();
+    if !math.is_empty() {
+        rules.push_str(&format!(
+            "@font-face{{font-family:'{MATH_ITALIC_FAMILY}';\
+             src:url(data:font/otf;base64,{}) format('opentype');}}",
+            base64(&subset_face(MATH_ITALIC, math_face(), &math)?)
+        ));
+    }
     if rules.is_empty() {
         return Ok(svg.to_string());
     }
+    let mut insert = root_end;
+    for (open, close) in [("<title>", "</title>"), ("<desc ", "</desc>")] {
+        if svg[insert..].starts_with(open)
+            && let Some(end) = svg[insert..].find(close)
+        {
+            insert += end + close.len();
+        }
+    }
     Ok(format!(
         "{}<defs><style>{rules}</style></defs>{}",
-        &svg[..root_end],
-        &svg[root_end..]
+        &svg[..insert],
+        &svg[insert..]
     ))
 }
 
-/// Return an OpenType font with the glyphs of `characters` from the Roman or Italic face.
+/// Return an OpenType font with the glyphs of `characters` from the bundled font `data`, parsed as
+/// `face`.
 ///
 /// The `subsetter` crate keeps the outlines (compact font format, CFF) and the head, hhea, hmtx,
 /// maxp, name, and post tables of the used glyphs, with new glyph numbers. It writes no
@@ -671,11 +751,10 @@ pub(crate) fn embed_font_subset(svg: &str) -> crate::Result<String> {
 /// both, so this function adds a cmap that maps each character to its new glyph and the OS/2
 /// table of the full face, whose values describe the whole face and stay valid for a subset.
 fn subset_face(
-    italic: bool,
+    data: &[u8],
+    face: &Face<'_>,
     characters: &std::collections::BTreeSet<char>,
 ) -> crate::Result<Vec<u8>> {
-    let data = if italic { SERIF_ITALIC } else { SERIF_ROMAN };
-    let face = face(italic);
     let mut remapper = subsetter::GlyphRemapper::new();
     // The first glyph of every font is the .notdef glyph.
     remapper.remap(0);

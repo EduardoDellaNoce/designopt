@@ -1161,3 +1161,13 @@ fn figure_description_adds_a_referenced_desc_and_a_new_name() {
     assert!(described.with_description("", "again").is_err());
     assert!(plot.with_description("", "two\nlines").is_err());
 }
+
+/// A description can follow an embedded font, and the name stays the first child of the root.
+#[test]
+fn figure_description_follows_an_embedded_font() {
+    let embedded = curves(sized("Curves")).with_embedded_font().unwrap();
+    let described = embedded.with_description("", "two curves").unwrap();
+    let children = described.svg.split_once('>').unwrap().1;
+    assert!(children.starts_with("<title>"));
+    assert!(children.contains("</title><desc id=\"figure-description\">two curves</desc><defs>"));
+}
