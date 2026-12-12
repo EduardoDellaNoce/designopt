@@ -364,6 +364,16 @@ def test_hollow_lines_keep_per_element_colors_alphas_and_cyclic_widths(figure: F
     colored = plot(colors=["blue", "green", "red"], alpha=alphas)
     faded = plot(alpha=alphas)
     translucent = plot(colors=[(0.0, 0.0, 1.0, 0.2)])
+    mapped = plot(cmap=ListedColormap([(0.0, 0.0, 1.0, 0.2), (1.0, 0.0, 0.0, 0.2)]))
+    # In 3D, the default endpoint markers take the alpha of their element.
+    spatial = plot_truss_element_response(
+        figure.add_subplot(projection="3d"),
+        [[*node, 0.0] for node in nodes],
+        members,
+        response,
+        alpha=alphas,
+        show_colorbar=False,
+    )
     uncolored = [plot(colors="none"), plot(colors=[])]
     cycled = plot(linewidths=[1.0, 2.0])
     figure.canvas.draw()
@@ -374,6 +384,8 @@ def test_hollow_lines_keep_per_element_colors_alphas_and_cyclic_widths(figure: F
     assert_allclose(colored.get_edgecolor(), expected)
     assert_allclose(faded.get_edgecolor()[:, 3], segment_alphas)
     assert_allclose(translucent.get_edgecolor()[1], [1.0, 1.0, 1.0, 0.2])
+    assert_allclose(mapped.get_edgecolor()[1], [1.0, 1.0, 1.0, 0.2])
+    assert_allclose(spatial.get_edgecolor()[:, 3], segment_alphas)
     assert all(collection.get_edgecolor().size == 0 for collection in uncolored)
     assert_allclose(cycled.get_linewidths(), [HOLLOW_WIDTH_FACTOR, HOLLOW_CORE_FACTOR, 2.0, 1.0])
 

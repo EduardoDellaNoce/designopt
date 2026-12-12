@@ -832,7 +832,8 @@ def member_line_key(
             [], [], color=color, linestyle="-" if style == "solid" else "--", linewidth=linewidth
         )
     # The line draws the outline; a path effect then draws the white core over it.
-    core = patheffects.Stroke(linewidth=HOLLOW_CORE_FACTOR * linewidth, foreground="white")
+    white = (1.0, 1.0, 1.0, to_rgba(color)[3])
+    core = patheffects.Stroke(linewidth=HOLLOW_CORE_FACTOR * linewidth, foreground=white)
     return Line2D(
         [],
         [],
@@ -3116,6 +3117,11 @@ def _build_layer(
     ):
         if options.get(name) is not None:
             scatter_options[scatter_name] = options[name]
+    element_alpha = scatter_options.get("alpha")
+    if element_alpha is not None and np.ndim(element_alpha) > 0:
+        # Per-element alphas: each endpoint takes the alpha of its element.
+        alphas = np.repeat(np.asarray(element_alpha, dtype=np.float64), 2)
+        scatter_options["alpha"] = alphas[endpoint_indices]
     if "facecolors" not in scatter_options:
         # Without an explicit face color, each endpoint repeats its element's color.
         if scalar_values is not None:
@@ -3145,8 +3151,8 @@ def _make_hollow(
     entries white. The segments of one element are consecutive, so an element drawn later covers
     the outline and the core of an earlier one together. Per-element widths, alphas, and explicit
     ``colors`` cycle over the elements, as Matplotlib cycles them, and then follow each segment
-    to its element. With explicit ``colors``, each core is white with the alpha of its element
-    color.
+    to its element. With explicit ``colors``, or with a translucent colormap color, each core is
+    white with the alpha of its element color.
     """
     count = len(segments)
 
@@ -3160,6 +3166,12 @@ def _make_hollow(
     factor = np.where(core, HOLLOW_CORE_FACTOR, np.where(outline, HOLLOW_WIDTH_FACTOR, 1.0))
     widths = per_element(np.atleast_1d(np.asarray(collection.get_linewidth(), dtype=np.float64)))
     alpha = collection.get_alpha()
+    if colors is None and alpha is None:
+        # The colormap draws every core in one "bad" color. A core must keep the alpha of a
+        # translucent colormap color, so such element colors become explicit.
+        mapped = collection.to_rgba(response)
+        if np.any(mapped[compressed, 3] < 1.0):
+            colors = mapped
     collection.set_segments(list(segments[element]))
     collection.set_linewidth((widths[element] * factor).tolist())
     collection.set_array(np.ma.masked_array(response[element], mask=core))
