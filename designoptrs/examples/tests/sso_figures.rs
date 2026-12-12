@@ -291,8 +291,9 @@ fn partial_evolution_draws_each_available_region_state() -> Result<()> {
     Ok(())
 }
 
-/// Run a seeded one-component SSO on the ball `x . x <= 0.5` in `[-1, 1]^2 x [-z, z]`.
-fn ball_run(z: f64) -> Result<ComponentOptimizationResult> {
+/// Run a seeded one-component SSO on the ball `x . x <= 0.5` in `[-1, 1]^2 x [-z, z]` with
+/// `explorations` exploration iterations and one consolidation iteration.
+fn ball_run(z: f64, explorations: usize) -> Result<ComponentOptimizationResult> {
     let domain = DesignBox::new(array![-1.0, -1.0, -z], array![1.0, 1.0, z])?;
     let seed = DesignBox::new(array![-0.1, -0.1, -0.1], array![0.1, 0.1, 0.1])?;
     let layout = ComponentLayout::new(vec![vec![0, 1, 2]], 3)?;
@@ -305,7 +306,7 @@ fn ball_run(z: f64) -> Result<ComponentOptimizationResult> {
     )?;
     let options = ComponentSsoOptions {
         number_samples: 20,
-        maximum_exploration_iterations: Some(1),
+        maximum_exploration_iterations: Some(explorations),
         maximum_consolidation_iterations: Some(1),
         retain_regions: true,
         retain_samples: true,
@@ -384,7 +385,7 @@ fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
 /// Three-coordinate evolution figures carry the requested titles on separate figures and series panels.
 #[test]
 fn three_coordinate_evolution_writes_the_titles() -> Result<()> {
-    let result = ball_run(1.0)?;
+    let result = ball_run(1.0, 1)?;
     let separate = component_evolution(&result, &grid(EvolutionLayout::Separate))?;
     assert!(
         separate.plots[0]
@@ -402,7 +403,7 @@ fn three_coordinate_evolution_writes_the_titles() -> Result<()> {
 /// A three-coordinate evolution figure draws the design-space box as a cube also for unequal ranges.
 #[test]
 fn three_coordinate_evolution_draws_a_cube() -> Result<()> {
-    let result = ball_run(3.0)?;
+    let result = ball_run(3.0, 1)?;
     let figures = component_evolution(
         &result,
         &ComponentEvolutionOptions {
@@ -427,7 +428,7 @@ fn three_coordinate_evolution_draws_a_cube() -> Result<()> {
 /// A three-coordinate figure classifies only the region states that its scene draws.
 #[test]
 fn three_coordinate_evolution_classifies_only_drawn_states() -> Result<()> {
-    let result = ball_run(1.0)?;
+    let result = ball_run(1.0, 1)?;
     let count = |reuse: bool| -> Result<usize> {
         let figures = component_evolution(
             &result,
@@ -450,7 +451,7 @@ fn three_coordinate_evolution_classifies_only_drawn_states() -> Result<()> {
 /// In a three-coordinate series, the legend panel writes every legend line and keeps a full-size box.
 #[test]
 fn three_coordinate_series_legend_fits_its_panel() -> Result<()> {
-    let result = ball_run(1.0)?;
+    let result = ball_run(1.0, 1)?;
     let series = component_evolution(&result, &grid(EvolutionLayout::Series))?;
     let svg = &series.plots[0].plot.svg;
     for line in [
@@ -475,6 +476,20 @@ fn three_coordinate_series_legend_fits_its_panel() -> Result<()> {
         size(&frames[0]),
         size(&frames[1])
     );
+    Ok(())
+}
+
+/// A three-coordinate series of three panels asked for in three columns takes the two columns that fit.
+#[test]
+fn three_coordinate_series_takes_the_columns_that_fit() -> Result<()> {
+    let result = ball_run(1.0, 2)?;
+    let options = ComponentEvolutionOptions {
+        columns: 3,
+        slice_panels: false,
+        ..grid(EvolutionLayout::Series)
+    };
+    let series = component_evolution(&result, &options)?;
+    assert_eq!(box_frames(&series.plots[0].plot.svg).len(), 3);
     Ok(())
 }
 

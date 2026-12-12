@@ -516,7 +516,8 @@ pub struct ComponentEvolutionOptions {
     /// One figure per component and iteration, or one per component. Default `Separate`.
     pub layout: EvolutionLayout,
     /// Positive maximum number of panel columns of a series; one coordinate uses one column. The columns share the
-    /// 640-pixel column width. Default 2: six iterations then fill a 2 x 3 grid within the portrait shape.
+    /// 640-pixel column width, so a series takes at most the columns of [`MIN_SERIES_PANEL_WIDTH`] pixels or more
+    /// (two). Default 2: six iterations then fill a 2 x 3 grid within the portrait shape.
     pub columns: usize,
     /// Labels by design variable; `None` gives [`variable_name`] (`$x_{1}$` for index 0). They must cover every selected
     /// coordinate. Default `None`.
@@ -1504,10 +1505,13 @@ pub fn component_evolution(
                     class_labels: Vec::new(),
                     notes: Vec::new(),
                 };
+                // The option is a maximum: the columns share the full column width, and each keeps
+                // at least the smallest panel width.
+                let fitting = (FigureColumn::Full.width() / MIN_SERIES_PANEL_WIDTH) as usize;
                 let columns = if d == 1 {
                     1
                 } else {
-                    options.columns.min(panels.len())
+                    options.columns.min(panels.len()).min(fitting)
                 };
                 if d <= 2 {
                     // One legend above the grid; every panel keeps one size, and the figure takes
@@ -1564,6 +1568,10 @@ pub fn component_evolution(
     figures.classification_batches = work.1;
     Ok(figures)
 }
+
+/// Smallest panel width in pixels of a series grid: the smallest figure width of
+/// `FigureOptions::validate`, which a 3-D scene panel needs.
+pub const MIN_SERIES_PANEL_WIDTH: u32 = 240;
 
 /// Return figure options of a size in pixels.
 fn size(width: u32, height: u32) -> FigureOptions {

@@ -60,7 +60,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   lines, as in DesignOptPy.
 - The example figures are at most 640 pixels (6.4 inches) wide: more panels make a figure taller,
   not wider. This applies to the dashboards, the truss cases, the progress views, the SSO grids,
-  the surrogate views, the cross-validation views, and the Pareto archive view.
+  the surrogate views, the cross-validation views, and the Pareto archive view. The `columns`
+  of `ComponentEvolutionOptions` is a maximum: a series takes at most the columns of 240 pixels
+  that fit the column width (two).
 - The objective panel of `pareto_archive_svg` writes its note on three lines: "objective space;",
   "archive: non-dominated set found,", and "not a certified Pareto front", as in DesignOptPy.
 - A static population stage view moves the ring names of a role into the legend entry of that
