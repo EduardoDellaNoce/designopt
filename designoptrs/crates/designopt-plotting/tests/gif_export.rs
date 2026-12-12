@@ -62,7 +62,7 @@ fn gif_export_streams_every_frame_with_the_requested_delay() {
         6,
         5.0,
         &GifOptions {
-            scale: 0.5,
+            scale: Some(0.5),
             ..GifOptions::default()
         },
         history_frame,
@@ -86,7 +86,7 @@ fn gif_export_streams_every_frame_with_the_requested_delay() {
             loop_count: 2,
             frame_delay_milliseconds: Some(250.0),
             comment: Some("designopt test".into()),
-            scale: 0.5,
+            scale: Some(0.5),
             ..GifOptions::default()
         },
         history_frame,
@@ -117,7 +117,7 @@ fn failed_gif_export_keeps_the_previous_file() {
         2,
         5.0,
         &GifOptions {
-            scale: 0.4,
+            scale: Some(0.4),
             ..GifOptions::default()
         },
         history_frame,
@@ -129,7 +129,7 @@ fn failed_gif_export_keeps_the_previous_file() {
         5,
         5.0,
         &GifOptions {
-            scale: 0.4,
+            scale: Some(0.4),
             ..GifOptions::default()
         },
         |k| {

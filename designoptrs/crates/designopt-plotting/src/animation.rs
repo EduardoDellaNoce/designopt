@@ -421,10 +421,8 @@ mod gif_export {
     use std::io::{BufWriter, Write};
     use std::path::{Path, PathBuf};
 
-    /// Largest raster side of a GIF frame, in pixels.
-    const MAX_SIDE: u32 = 16384;
-    /// Largest raster area of a GIF frame, in pixels (64 MiB of RGBA).
-    const MAX_PIXELS: u64 = 16_777_216;
+    /// Largest raster side of a GIF frame, in pixels: the 16-bit size fields of the GIF format.
+    const MAX_SIDE: u64 = u16::MAX as u64;
     /// Largest frame delay in milliseconds: 65535 hundredths of a second, the 16-bit GIF field.
     const MAX_DELAY_MILLISECONDS: f64 = 655_350.0;
     /// Frames per thread in one batch of [`GifWriter::write_frames`]. Several frames per thread
@@ -443,9 +441,10 @@ mod gif_export {
         /// Text of one comment extension, written as UTF-8 bytes, at most 65535 bytes. Default:
         /// `None` (no comment).
         pub comment: Option<String>,
-        /// Raster pixels per SVG pixel, finite in `(0, 8]`. Default: 1.0 (one GIF pixel per SVG
-        /// pixel).
-        pub scale: f64,
+        /// Raster pixels per SVG pixel, finite and positive, applied exactly. Default: `None`, which
+        /// takes one GIF pixel per SVG pixel when the shorter side of the first frame is then 600 to
+        /// 1000 pixels, and otherwise the scale that puts that side at the nearer of these bounds.
+        pub scale: Option<f64>,
         /// NeuQuant sampling speed, `1..=30`. 1 gives the best colors and is the slowest; a faster
         /// speed samples fewer pixels and can choose worse colors. Default: 10.
         pub quantization_speed: i32,
@@ -464,7 +463,7 @@ mod gif_export {
                 frame_delay_milliseconds: None,
                 loop_count: 0,
                 comment: None,
-                scale: 1.0,
+                scale: None,
                 quantization_speed: 10,
                 workers: WorkerCount::available(),
             }
@@ -486,8 +485,8 @@ mod gif_export {
                     "GIF delay must be positive, finite, and at most 655350 milliseconds",
                 ));
             }
-            if !(self.scale.is_finite() && self.scale > 0.0 && self.scale <= 8.0) {
-                return Err(invalid("GIF scale must be finite and within (0, 8]"));
+            if let Some(scale) = self.scale {
+                crate::export::check_scale(scale, "GIF")?;
             }
             if !(1..=30).contains(&self.quantization_speed) {
                 return Err(invalid("GIF quantization_speed must be within 1..=30"));
@@ -542,21 +541,16 @@ mod gif_export {
     /// Return the root size of frame `index` and its raster size, `ceil(side * scale)` pixels.
     ///
     /// Errors: an input error when the frame is not a generated SVG document, or when the raster
-    /// has a zero side, a side above 16384 pixels, or more than 16,777,216 pixels.
+    /// has a zero side or a side above 65535 pixels, the limit of the GIF format.
     fn frame_size(plot: &SvgPlot, index: usize, scale: f64) -> Result<((u32, u32), (u16, u16))> {
         let shape = svg_size(plot)?;
         let raster = (
             (shape.0 as f64 * scale).ceil() as u64,
             (shape.1 as f64 * scale).ceil() as u64,
         );
-        if raster.0 > MAX_SIDE as u64
-            || raster.1 > MAX_SIDE as u64
-            || raster.0 * raster.1 > MAX_PIXELS
-            || raster.0 == 0
-            || raster.1 == 0
-        {
+        if raster.0 > MAX_SIDE || raster.1 > MAX_SIDE || raster.0 == 0 || raster.1 == 0 {
             return Err(invalid(&format!(
-                "GIF frame {index} needs {}x{} pixels; each side must be at most 16384 and the area at most 16777216 pixels",
+                "GIF frame {index} needs {}x{} pixels; each side must be 1 to 65535 pixels",
                 raster.0, raster.1
             )));
         }
@@ -581,10 +575,14 @@ mod gif_export {
         let svg = crate::fonts::weight_signs(plot.svg.clone());
         let tree = usvg::Tree::from_str(&svg, parser)
             .map_err(|error| DesignOptError::Io(format!("parse GIF frame {index}: {error}")))?;
-        let mut pixmap = tiny_skia::Pixmap::new(raster.0.into(), raster.1.into())
-            .ok_or_else(|| DesignOptError::Io(format!("allocate GIF frame {index}")))?;
         // An opaque white background makes the premultiplied pixels equal straight RGBA.
-        pixmap.fill(tiny_skia::Color::WHITE);
+        let mut pixmap = crate::export::white_pixmap([raster.0.into(), raster.1.into()])
+            .ok_or_else(|| {
+                DesignOptError::Io(format!(
+                    "allocate GIF frame {index}: no memory for {}x{} pixels",
+                    raster.0, raster.1
+                ))
+            })?;
         resvg::render(
             &tree,
             tiny_skia::Transform::from_scale(scale as f32, scale as f32),
@@ -612,6 +610,8 @@ mod gif_export {
         size: Option<((u32, u32), (u16, u16))>,
         /// Validated options.
         options: GifOptions,
+        /// Raster scale: `options.scale`, or the default scale that the first frame sets.
+        scale: Option<f64>,
         /// Stored delay in hundredths of a second.
         delay_centiseconds: u16,
         /// SVG parser options with the bundled CMU Serif faces and the system fonts, loaded once.
@@ -677,6 +677,7 @@ mod gif_export {
                 encoder: None,
                 size: None,
                 options: options.clone(),
+                scale: options.scale,
                 delay_centiseconds: (delay / 10.0).floor() as u16,
                 parser,
                 frames: 0,
@@ -687,28 +688,38 @@ mod gif_export {
         /// Rasterize, quantize, and write one frame on the calling thread before returning.
         ///
         /// The SVG is rendered on white at `ceil(width * scale)` by `ceil(height * scale)` pixels,
-        /// quantized to at most 256 colors, and written with the delay of the writer.
+        /// quantized to at most 256 colors, and written with the delay of the writer. Without an
+        /// explicit `GifOptions::scale`, the first frame sets the default scale of every frame.
         /// [`GifWriter::write_frames`] does the same work for many frames on several threads.
         ///
         /// # Errors
         ///
         /// [`DesignOptError::InvalidInput`] when the frame is not a generated SVG document, has
-        /// another root size than the first frame, or needs a raster side above 16384 pixels or
-        /// more than 16,777,216 pixels; [`DesignOptError::Io`], naming the zero-based frame index,
-        /// when parsing, rendering, or encoding fails.
+        /// another root size than the first frame, or needs a raster side above 65535 pixels;
+        /// [`DesignOptError::Io`], naming the zero-based frame index, when the memory for the
+        /// raster is not available, or when parsing, rendering, or encoding fails.
         pub fn write_frame(&mut self, plot: &SvgPlot) -> Result<()> {
             let index = self.frames;
-            let (shape, raster) = frame_size(plot, index, self.options.scale)?;
+            let scale = match self.scale {
+                Some(scale) => scale,
+                None => {
+                    let shape = svg_size(plot)?;
+                    crate::export::default_scale([shape.0, shape.1], 1.0)
+                }
+            };
+            let (shape, raster) = frame_size(plot, index, scale)?;
             self.check_size(shape)?;
             let pixels = rasterize(
                 plot,
                 index,
                 raster,
-                self.options.scale,
+                scale,
                 self.options.quantization_speed,
                 &self.parser,
             )?;
-            self.encode(shape, raster, pixels, (plot.plotted, plot.skipped))
+            self.encode(shape, raster, pixels, (plot.plotted, plot.skipped))?;
+            self.scale = Some(scale);
+            Ok(())
         }
 
         /// Build, rasterize, quantize, and write `count` frames on `GifOptions::workers` threads.
@@ -749,8 +760,14 @@ mod gif_export {
                 return Ok(());
             }
             let batch_size = workers.get().saturating_mul(FRAMES_PER_THREAD);
-            let (scale, speed) = (self.options.scale, self.options.quantization_speed);
             let mut start = 0;
+            // A default scale comes from the first frame of the file, so that frame goes first.
+            if self.scale.is_none() && count > 0 {
+                self.write_frame(&render(0)?)?;
+                start = 1;
+            }
+            let speed = self.options.quantization_speed;
+            let scale = self.scale.unwrap_or(1.0);
             while start < count {
                 let batch: Vec<usize> =
                     (start..count.min(start.saturating_add(batch_size))).collect();

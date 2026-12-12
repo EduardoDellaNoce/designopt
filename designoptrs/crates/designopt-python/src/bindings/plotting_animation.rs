@@ -77,14 +77,16 @@ fn py_write_frame_sequence<'py>(
 /// Inputs: the target `path` (its folder must exist), at least one frame, and the GIF options:
 /// `frames_per_second` (rate of the default delay), `frame_delay_milliseconds` (finite, positive,
 /// at most 655350; None is `round(1000 / frames_per_second)`), `loop_count` (repeats after the
-/// first play; 0 repeats forever), `comment`, `scale` (raster pixels per SVG pixel in `(0, 8]`),
+/// first play; 0 repeats forever), `comment`, `scale` (raster pixels per SVG pixel, finite and positive;
+/// None, the default, takes 1 when the shorter side of the first frame is then 600 to 1000 pixels and
+/// otherwise the scale that puts that side at the nearer bound),
 /// `quantization_speed` (1 to 30; 1 gives the best colors and is the slowest), and `workers` (the
 /// thread count, at least one; None, the default, uses every available thread; 1 renders one frame
 /// after the other). Output: `{"path", "frame_count", "width", "height", "delay_centiseconds",
 /// "font_faces", "plotted", "skipped"}`; `font_faces=0` means that no text was rendered. Errors:
 /// `ValueError("workers must be at least one")` for `workers=0`, before any file work. A failed
 /// export keeps an existing file at `path`.
-#[pyfunction(name = "write_gif", signature = (path, plots, *, frames_per_second=5.0, frame_delay_milliseconds=None, loop_count=0, comment=None, scale=1.0, quantization_speed=10, workers=None))]
+#[pyfunction(name = "write_gif", signature = (path, plots, *, frames_per_second=5.0, frame_delay_milliseconds=None, loop_count=0, comment=None, scale=None, quantization_speed=10, workers=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "The path, the frames, and each GIF option are distinct public keywords."
@@ -97,7 +99,7 @@ fn py_write_gif<'py>(
     #[pyo3(from_py_with = checked_extract)] frame_delay_milliseconds: Option<f64>,
     #[pyo3(from_py_with = checked_extract)] loop_count: u16,
     comment: Option<String>,
-    #[pyo3(from_py_with = checked_extract)] scale: f64,
+    #[pyo3(from_py_with = checked_extract)] scale: Option<f64>,
     #[pyo3(from_py_with = checked_extract)] quantization_speed: i32,
     #[pyo3(from_py_with = checked_extract)] workers: Option<usize>,
 ) -> PyResult<Bound<'py, PyDict>> {

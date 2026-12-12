@@ -694,11 +694,7 @@ pub struct UavFigureOptions {
     /// `FigureOptions::validate`. The two limits apply separately, so the rule stays simple.
     ///
     /// PNG copies ([`RunOptions::figure_formats`](crate::RunOptions::figure_formats) with `Png`)
-    /// accept the same range. A composed figure whose PNG copy would exceed the raster limits of
-    /// [`RunOutput::write_svg`](crate::RunOutput::write_svg) is written at the largest scale that
-    /// fits, and its console line names that scale. For the five products of the quadrotor study
-    /// at the default proportions, this starts above 1206 x 746 pixels, with the 3D solution space
-    /// figure.
+    /// accept the same range.
     pub figure_size: Option<[u32; 2]>,
     /// Draw the dashed `Median` line in the final-cost and the runtime panels of the run-distribution figure.
     /// Default true.

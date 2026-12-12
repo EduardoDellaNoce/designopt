@@ -14,6 +14,14 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - A static population stage view moves a stack count ("n ... here") without a free position
   into a footnote line, `stack at (x1, x2) = (a, b): counts`. Before, the count could cover
   marks or be lost (issue 156).
+- PNG and GIF copies have no size cap. `FigureExporter::write_png` takes `scale: Option<f64>`
+  and returns the raster size; `GifOptions::scale` (and `scale` of `write_gif` and
+  `RotationGifOptions` in Python) is `None` by default. The default keeps 2 (PNG) or 1 (GIF)
+  raster pixels per SVG pixel when the shorter side is then 600 to 1000 pixels, and otherwise
+  takes the scale that puts it at the nearer bound. An explicit scale is any finite positive
+  value and is written exactly; only the limits of the renderer and the file format give an
+  error. `png_fitting_scale`, the 1920-pixel width cap of the example runs, and the 16384-pixel
+  and 16,777,216-pixel raster caps are removed. The example `PNG:` line gives the pixel size.
 - A static population stage view moves the ring names of a role into the legend entry of that
   role when one of them has no free position, such as "competing members 1, 2" or "candidates
   1, 2 of the highlighted couple", so no name covers a mark or a link.
@@ -578,9 +586,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The `FigureShape` docs state that the seven shapes are defaults that the views choose; any
   other size is fine when the caller asks for it or the content needs it, and 2:1 is the widest
   advised shape for a row of panels.
-- `png_fitting_scale` takes a `max_width` cap. The example runs cap the width of a PNG copy at
-  1920 pixels; a wider figure gets the largest scale that fits, and the `PNG:` line names the cap.
-  Narrower figures, also tall single-column ones, keep scale 2 (200 pixels per inch).
 - The progress views take an `ObjectiveBackground` from `LandscapeGrid::background` instead of
   `ContourData`: `PairContour` is removed, and each background names its pair. Python:
   `LandscapeGrid.background(levels)` returns an `ObjectiveBackground`, and

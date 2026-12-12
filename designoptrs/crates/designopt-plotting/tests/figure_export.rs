@@ -7,22 +7,32 @@
 use designopt_plotting::style::BLUE;
 use designopt_plotting::{
     AxesOptions, CoordinateOrder, DesignOptError, FigureExporter, FigureFormat, FigureOptions,
-    Series2d, SeriesStyle, diagnostic_svg, png_fitting_scale, png_raster_size, svg_grid,
+    Series2d, SeriesStyle, diagnostic_svg, svg_grid,
 };
 
-/// A width cap lowers the PNG scale of a wide figure only, not of a tall one.
+/// The default PNG scale keeps 2 pixels per SVG pixel inside 600-1000 shorter-side pixels and meets the bounds otherwise.
 #[test]
-fn png_width_cap_lowers_only_the_scale_of_a_wide_figure() {
-    assert_eq!(png_fitting_scale([640, 453], 2.0, Some(1920)).unwrap(), 2.0);
-    let scale = png_fitting_scale([1124, 796], 2.0, Some(1920)).unwrap();
-    assert_eq!(scale, 1.7);
-    assert_eq!(png_raster_size([1124, 796], scale).unwrap(), [1911, 1354]);
-    assert_eq!(png_fitting_scale([1124, 796], 2.0, None).unwrap(), 2.0);
-    assert_eq!(
-        png_fitting_scale([340, 1200], 2.0, Some(1920)).unwrap(),
-        2.0
-    );
-    assert!(png_fitting_scale([640, 453], 2.0, Some(0)).is_err());
+fn default_png_scale_puts_the_shorter_side_in_range() {
+    let folder = tempfile::tempdir().unwrap();
+    let exporter = FigureExporter::new();
+    // A blank document of each size: in range at scale 2, too small, and too large.
+    for (size, raster) in [
+        ([400, 300], [800, 600]),
+        ([340, 210], [972, 600]),
+        ([960, 640], [1500, 1000]),
+    ] {
+        let plot = designopt_plotting::SvgPlot {
+            svg: format!(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{0}\" height=\"{1}\" viewBox=\"0 0 {0} {1}\"></svg>",
+                size[0], size[1]
+            ),
+            plotted: 0,
+            skipped: 0,
+            hidden_back_faces: 0,
+        };
+        let path = folder.path().join("default.png");
+        assert_eq!(exporter.write_png(&plot, &path, None).unwrap(), raster);
+    }
 }
 
 /// The exporter writes a PNG of the figure size times the scale, and format names follow the build.
@@ -50,7 +60,10 @@ fn exporter_writes_a_png_of_the_figure() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("figure.png");
     let exporter = FigureExporter::new();
-    exporter.write_png(&plot, &path, 1.5).unwrap();
+    assert_eq!(
+        exporter.write_png(&plot, &path, Some(1.5)).unwrap(),
+        [600, 450]
+    );
     let bytes = std::fs::read(&path).unwrap();
     assert!(bytes.starts_with(&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n']));
     // The IHDR chunk follows the signature: length, type, then width and height as big-endian 32-bit integers.
@@ -58,9 +71,9 @@ fn exporter_writes_a_png_of_the_figure() {
     let side = |offset: usize| u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
     assert_eq!((side(16), side(20)), (600, 450));
     let rejected = folder.path().join("rejected.png");
-    for scale in [0.0, 9.0, f64::NAN] {
+    for scale in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         assert!(matches!(
-            exporter.write_png(&plot, &rejected, scale),
+            exporter.write_png(&plot, &rejected, Some(scale)),
             Err(DesignOptError::InvalidInput(_))
         ));
     }
@@ -175,7 +188,7 @@ fn dashed_line_through_a_far_point_writes_its_visible_picture() {
     let exporter = FigureExporter::new();
     let raster = |plot: &designopt_plotting::SvgPlot, name: &str| {
         let path = folder.path().join(name);
-        exporter.write_png(plot, &path, 1.0).unwrap();
+        exporter.write_png(plot, &path, Some(1.0)).unwrap();
         resvg::tiny_skia::Pixmap::load_png(&path).unwrap()
     };
     let (drawn, expected) = (
@@ -224,7 +237,7 @@ fn distant_line_across_the_canvas_keeps_its_visible_part() {
     let exporter = FigureExporter::new();
     let raster = |plot: &designopt_plotting::SvgPlot, name: &str| {
         let path = folder.path().join(name);
-        exporter.write_png(plot, &path, 1.0).unwrap();
+        exporter.write_png(plot, &path, Some(1.0)).unwrap();
         resvg::tiny_skia::Pixmap::load_png(&path).unwrap()
     };
     // The reference draws the same line y = x with both cuts outside the canvas.

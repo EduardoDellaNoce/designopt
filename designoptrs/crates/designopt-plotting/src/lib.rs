@@ -115,7 +115,7 @@ pub use evolution::{
     RegionStyle, component_evolution_legend_height, component_evolution_scene,
     component_evolution_svg,
 };
-pub use export::{FigureFormat, png_fitting_scale, png_raster_size};
+pub use export::{FigureFormat, png_raster_size};
 // The PNG writer needs the renderer of the `figure-export` feature.
 #[cfg(feature = "figure-export")]
 pub use export::FigureExporter;
@@ -916,7 +916,7 @@ impl SvgPlot {
     /// Return the figure size `[width, height]` in SVG pixels, read from the root `width` and
     /// `height` attributes.
     ///
-    /// Use it with [`png_fitting_scale`] to choose a PNG scale before a PNG copy is written.
+    /// Use it with [`png_raster_size`] to check the size of a PNG copy before it is written.
     ///
     /// # Errors
     ///

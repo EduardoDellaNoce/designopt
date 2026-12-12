@@ -2439,7 +2439,7 @@ pub fn write_movable_node_figure(
             &figure.options,
             &AxesOptions::default(),
             Some(&designopt_plotting::animation::GifOptions {
-                scale: ROTATION_GIF_SCALE,
+                scale: Some(ROTATION_GIF_SCALE),
                 ..Default::default()
             }),
             &path,

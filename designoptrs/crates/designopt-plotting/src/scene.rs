@@ -846,7 +846,7 @@ pub fn azimuth_rotation_frame(
 ///     ..Scene3d::default()
 /// };
 /// let rotation = AzimuthRotationOptions { duration: 2.0, frames_per_second: 12.0, ..Default::default() };
-/// let gif = GifOptions { scale: 0.5, ..GifOptions::default() };
+/// let gif = GifOptions { scale: Some(0.5), ..GifOptions::default() };
 /// let summary = azimuth_rotation_gif(
 ///     &scene,
 ///     &Camera3d::default(),

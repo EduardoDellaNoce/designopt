@@ -3553,7 +3553,7 @@ def write_frame_sequence(parent: str | PathLike[str], name: str, plots: Sequence
     """Write a list of SVG frames as a numbered frame sequence with a manifest, as one set."""
     ...
 
-def write_gif(path: str | PathLike[str], plots: Sequence[SvgPlot], *, frames_per_second: float=5.0, frame_delay_milliseconds: float | None=None, loop_count: int=0, comment: str | None=None, scale: float=1.0, quantization_speed: int=10, workers: int | None=None) -> GifSummary:
+def write_gif(path: str | PathLike[str], plots: Sequence[SvgPlot], *, frames_per_second: float=5.0, frame_delay_milliseconds: float | None=None, loop_count: int=0, comment: str | None=None, scale: float | None=None, quantization_speed: int=10, workers: int | None=None) -> GifSummary:
     """Write a list of SVG frames as one GIF file."""
     ...
 
