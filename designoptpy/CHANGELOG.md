@@ -13,6 +13,13 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The truss-case figures of `truss_analysis_cases.py` have the full print width (6.4 inches
   square) and a one-column legend, so their text has the size of the style table. The 3-D
   panels take the tick step of their longest side, and every axis writes the fewest decimals.
+- The point-optimization dashboard and the population stage views have the full print width
+  (6.4 inches) instead of 7.6 to 9.2 inches, so their text has the size of the style table.
+  More panels make a figure taller, up to sqrt(2) times its width. A one-column staged view
+  (genetic algorithm, differential evolution) keeps the height of its four legends and panels.
+  The stage legends break long entries to fit their panel width, and a row of four stage panels
+  takes the short stage names. The surface panel of the dashboard has a smaller box, three tick
+  intervals per axis, and a three-line view note.
 - `ProgressStyleOptions.donor_vector` accepts a color as `c`. The faded donor of the
   differential-evolution recombination panel keeps the hue of a caller donor color.
 - The largest-violation panel of the constrained progress view keeps its zero level 4 % of the

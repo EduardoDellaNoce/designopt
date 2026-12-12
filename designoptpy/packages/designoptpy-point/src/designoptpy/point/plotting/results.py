@@ -185,7 +185,7 @@ LANDSCAPE_COLUMN_WIDTH = 1.3
 SURFACE_VIEW = (35.0, 25.0)
 """Azimuth and elevation in degrees of the three-dimensional surface panel, as in DesignOptRs."""
 
-SURFACE_ZOOM = 1.1
+SURFACE_ZOOM = 0.95
 """Zoom of the three-dimensional surface box in its panel; the labels stay inside the panel."""
 
 SPATIAL_ROW_HEIGHT = 1.6
@@ -750,8 +750,12 @@ def plot_point_optimization_results(
             natural = min(SINGLE_ROW_HEIGHT * sum(row_heights), PORTRAIT_HEIGHT_LIMIT)
             size = nearest_shape_size(width, natural, minimum_height=natural)
         else:
-            # ISO 216 (sqrt 2) cells, so a 2 x 2 dashboard is an ISO 216 figure too.
-            size = nearest_shape_size(4.6 * columns, 4.6 / ISO_RATIO * rows)
+            # The columns share the full print width. A history row has ISO 216 (sqrt 2)
+            # cells, and a row of spatial panels is taller. The height takes the nearest figure
+            # shape, at most the ISO portrait, and the rows share it.
+            width = COLUMN_LAYOUTS["full"].width
+            natural = width / columns / ISO_RATIO * sum(row_heights)
+            size = nearest_shape_size(width, min(natural, ISO_RATIO * width))
         figure = plt.figure(figsize=size)
         grid = figure.add_gridspec(rows, columns, height_ratios=row_heights)
         axes_list: list[Axes] = []
@@ -1065,7 +1069,7 @@ def plot_point_optimization_results(
                 pad = 6.0 if column == "full" else 1.0
                 axis.set_xlabel(names[0], labelpad=pad)
                 axis.set_ylabel(names[1], labelpad=pad)
-                axis.set_zlabel(scalar, labelpad=14.0 if column == "full" else 8.0)
+                axis.set_zlabel(scalar, labelpad=8.0)
                 # The view of DesignOptRs: orthographic, so the axes keep their scale in depth,
                 # and a cube box: each axis range takes one length.
                 axis.set_proj_type("ortho")
@@ -1085,8 +1089,8 @@ def plot_point_optimization_results(
                 _surface_box(axis)
                 # At least three ticks at the allowed steps give each axis a readable scale. The
                 # x axis leaves out a tick at its upper end, the front corner, where the end tick
-                # of the y axis stands. The small single-column box has room for fewer labels.
-                bins = 4 if column == "full" else 3
+                # of the y axis stands. The box has room for three intervals per axis.
+                bins = 3
                 axis.yaxis.set_major_locator(tick_locator(bins, min_n_ticks=3))
                 low, high = axis.get_xlim()
                 x_ticks = tick_locator(bins, min_n_ticks=3).tick_values(low, high)
@@ -1123,7 +1127,8 @@ def plot_point_optimization_results(
                 )
                 _secondary_heading(
                     axis.set_title(
-                        f"orthographic view, azimuth ${SURFACE_VIEW[0]:g}^\\circ$, "
+                        "orthographic view,\n"
+                        f"azimuth ${SURFACE_VIEW[0]:g}^\\circ$, "
                         f"elevation ${SURFACE_VIEW[1]:g}^\\circ$;\n"
                         "each axis normalized separately",
                         loc="center",
