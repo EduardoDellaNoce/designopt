@@ -239,6 +239,7 @@ def test_save_accepts_a_figure_width_just_below_a_whole_pixel(
     # is wider than the golden ratio, so its figure shape grows the height and keeps this width.
     monkeypatch.setattr(gui, "_ALONE_TILE", 4.02)
     monkeypatch.setattr(gui, "_ROW_LEGEND_SHARE", 1.0)
+    monkeypatch.setattr(gui, "_EXPORT_WIDTH", 2 * 4.02)
     controller = editing_controller(tmp_path)
     try:
         assert controller.render_policy.export_dpi == 200
