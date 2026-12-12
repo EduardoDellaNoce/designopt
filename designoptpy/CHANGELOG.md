@@ -4,6 +4,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The local check runners have no time limit. `run_all_tests.py` loses `--timeout-seconds` and
+  exit status 124, and the pre-release stages lose their deadlines and the `timed_out` status.
+  `--rerun-failed` repeats only what failed in the last run: the failed tests (and, in a strict
+  run, the skipped tests) for `run_all_tests.py`, and the failed stage and the stages after it for
+  `run_pre_release_checks.py`. A run that passes leaves nothing to repeat.
 - The figure style draws the micro prefix of a unit upright, as in "μs", from the bundled
   font `DesignOpt Text Fallback`, a subset of CMU Serif Roman that follows `cmr10` in the font
   list. Before, the SSO time axes wrote it as the italic mathematics letter `$\mu$`.

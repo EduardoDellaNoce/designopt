@@ -6,7 +6,7 @@
 A process tree is a process and all processes that it starts, directly or indirectly. The
 runners start pytest, Nox, and the static checkers through :func:`owned_process`. When the
 ``with`` block ends, every process of the tree is killed: after a normal exit, after an
-error such as a timeout, and after cancellation with Ctrl+C (``KeyboardInterrupt``).
+error, and after cancellation with Ctrl+C (``KeyboardInterrupt``).
 Processes that outlive the main process of the command are also killed, so a check cannot
 leave work running after it reports.
 
@@ -56,6 +56,9 @@ _BASIC_PROCESS_ID_LIST = 3
 _PROCESS_SET_QUOTA_AND_TERMINATE = 0x0100 | 0x0001
 _SYNCHRONIZE = 0x00100000
 _LISTED_MEMBERS = 1024
+# After the termination, wait at most this long for each member to exit. A process stuck in the
+# kernel, for example on a lost network share, can stay forever, so an unbounded wait could hang
+# a finished run.
 _CLEANUP_SECONDS = 5.0
 
 

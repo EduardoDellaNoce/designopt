@@ -664,9 +664,7 @@ mod gif_export {
                     parent.display()
                 )));
             }
-            let file = tempfile::Builder::new()
-                .prefix(".designopt-gif-")
-                .tempfile_in(parent)
+            let file = crate::staged_sibling(&path, ".designopt-gif-")
                 .map_err(|error| io_error("stage GIF file", &path, error))?;
             let mut parser = usvg::Options::default();
             crate::fonts::register_faces(parser.fontdb_mut());

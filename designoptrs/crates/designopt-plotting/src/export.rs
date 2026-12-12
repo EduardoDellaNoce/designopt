@@ -287,13 +287,7 @@ mod raster {
                     ));
                 }
             };
-            let parent = path
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .unwrap_or_else(|| Path::new("."));
-            let mut temporary = tempfile::Builder::new()
-                .prefix(".designopt-png-")
-                .tempfile_in(parent)
+            let mut temporary = crate::staged_sibling(path, ".designopt-png-")
                 .map_err(|error| io("stage PNG file", &error))?;
             temporary
                 .write_all(&bytes)

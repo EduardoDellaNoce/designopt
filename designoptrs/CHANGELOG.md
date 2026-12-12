@@ -4,6 +4,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- SVG, PNG, and GIF files save on Windows when their path has more than 260 characters.
+  Before, the save failed with "failed to persist temporary file", for example at the last
+  figure of `tutorial_07_batch_analysis` below a long `--output` folder. The new
+  `designopt_core::extended_length_path` gives the Windows extended-length form of a path.
 - A single lowercase Greek letter in a math span, such as `$α$` in "step size $α$", is a variable
   in TeX math italic: the markup writes its mathematical italic letter (U+1D6FC for α), and the
   bundled font `DesignOpt Math Italic`, a subset of Latin Modern Math, draws it. The text italic

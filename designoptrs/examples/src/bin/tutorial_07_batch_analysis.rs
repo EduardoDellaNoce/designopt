@@ -18,10 +18,7 @@
 //! settings, and per case the executed settings and the search record). A saved run keeps the optimization result
 //! of each case for its search record; the retention changes no search result. Then it opens the figure index
 //! `index.html`. `--no-case-figures` skips the case figures, `--no-show` keeps the viewer closed, `--no-save`
-//! writes no file and draws no figure, and `--output DIRECTORY` replaces `RESULTS`. The deepest figure path below
-//! that folder, `tutorial_07_batch_analysis/<time>/batch_metrics/OptionSensitivity/<option>/<case>/Sensitivity.svg`,
-//! has about 120 characters. On Windows without long-path support a path above 260 characters fails to save, so keep
-//! the results folder path short.
+//! writes no file and draws no figure, and `--output DIRECTORY` replaces `RESULTS`.
 //!
 //! Options (`--help` lists them): `--seed N` (4), `--cases PATH` (a case table in any format of
 //! `read_batch_cases`: delimited text `.csv`, `.tsv`, `.txt`, `.dat`, the Excel workbooks `.xlsx`, `.xlsm`, `.xltx`,

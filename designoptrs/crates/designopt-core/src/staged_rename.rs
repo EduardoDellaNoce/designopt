@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 /// Windows error code of the access-denied error (`ERROR_ACCESS_DENIED`).
@@ -37,6 +37,49 @@ const RETRY_WAITS_MILLISECONDS: [u64; 8] = [10, 20, 40, 80, 160, 320, 640, 640];
 /// The `std::fs::rename` error of the last attempt, unchanged.
 pub fn rename_staged(staged: &Path, destination: &Path) -> io::Result<()> {
     retry_staged_rename(|| std::fs::rename(staged, destination))
+}
+
+/// Return `path` in a form that a Windows path function accepts past 260 characters.
+///
+/// Most Windows path functions refuse a path longer than 260 characters (`MAX_PATH`) unless the path is an
+/// extended-length path: an absolute path with the prefix `\\?\` (`\\?\UNC\` for a network share). `std::fs`
+/// adds this prefix itself, but some libraries pass a path to Windows unchanged; `tempfile` does so when it
+/// persists a file. Windows does not normalize an extended-length path, so the function first makes `path`
+/// absolute and removes `.` and `..` with `std::path::absolute`, as Windows does for an ordinary path.
+///
+/// Input: any path. Output: on Windows, the absolute extended-length form of `path`; a path that already has a
+/// `\\?\` or `\\.\` prefix stays as `std::path::absolute` returns it. On other systems, `path` unchanged.
+///
+/// # Errors
+///
+/// The `std::path::absolute` error, for example for an empty path or a failed read of the current folder.
+pub fn extended_length_path(path: &Path) -> io::Result<PathBuf> {
+    #[cfg(windows)]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use std::path::{Component, Prefix};
+
+        let absolute = std::path::absolute(path)?;
+        let wide: Vec<u16> = absolute.as_os_str().encode_wide().collect();
+        let extended = match absolute.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                // `C:\folder` becomes `\\?\C:\folder`.
+                Prefix::Disk(_) => [r"\\?\".encode_utf16().collect(), wide].concat(),
+                // `\\server\share\folder` becomes `\\?\UNC\server\share\folder`.
+                Prefix::UNC(..) => {
+                    [r"\\?\UNC".encode_utf16().collect(), wide[1..].to_vec()].concat()
+                }
+                _ => wide,
+            },
+            _ => wide,
+        };
+        Ok(PathBuf::from(OsString::from_wide(&extended)))
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(path.to_path_buf())
+    }
 }
 
 /// Run one rename attempt that publishes staged output, and retry it when Windows refuses it.
