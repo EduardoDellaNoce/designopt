@@ -21,9 +21,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   `figure.max_points`. Before, it counted only the largest population.
 - Every population stage view is `figure.width` wide (640 pixels at full width) and at most
   √2 times as high. Above that height, panels of one screen scale, such as the differential
-  evolution panels, narrow with equal outer margins and keep square data areas; other panels
-  lose height. Before, a full-width view of two or more columns was 760 pixels wide, and a view
-  of one screen scale could be taller.
+  evolution panels, narrow with equal outer margins and keep square data areas, down to the
+  width that their axes need; other panels lose height. Before, a full-width view of two or more
+  columns was 760 pixels wide, and a view of one screen scale could be taller.
 - A static population stage view moves a stack count ("n ... here") without a free position
   into a footnote line, `stack at (x1, x2) = (a, b): counts`. Before, the count could cover
   marks or be lost (issue 156).

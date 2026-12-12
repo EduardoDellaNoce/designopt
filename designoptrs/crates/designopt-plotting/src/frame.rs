@@ -726,6 +726,10 @@ impl Default for Decor {
 /// Smallest room in pixels for the data area of a [`Canvas`]: a lower room is an input error.
 pub(crate) const MIN_DATA_ROOM: f64 = 60.0;
 
+/// Smallest width in pixels of the data area of a [`Canvas`] beside its margins: a narrower
+/// figure is an input error.
+pub(crate) const MIN_DATA_WIDTH: f64 = 80.0;
+
 /// An SVG document under construction with a clipped data group.
 ///
 /// `x` and `y` hold the axis ranges in scaled values (see [`AxisScale`]); with linear scales,
@@ -1326,7 +1330,7 @@ impl Canvas {
         let mut y_ticks = Ticks::for_scale(y_scale, y, 6, decor.integer_y);
         for pass in 0..5 {
             let width = figure_width - left - right;
-            if width < 80.0 {
+            if width < MIN_DATA_WIDTH {
                 return Err(invalid(
                     "figure is too narrow for its axes and color key: increase the width",
                 ));

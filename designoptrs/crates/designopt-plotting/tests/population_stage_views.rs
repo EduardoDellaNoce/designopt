@@ -627,6 +627,20 @@ fn narrow_swarm_views_render_without_a_reachable_shape() {
     }
 }
 
+/// A 4-D particle-swarm view in the ISO portrait shape renders under the height cap.
+#[test]
+fn portrait_swarm_view_keeps_the_axes_width_under_the_height_cap() {
+    let (lower, upper, swarm) = six_member_history(PopulationStage::ParticleSwarm, 4);
+    let history = history_of(&lower, &upper, vec![swarm[0].view()]);
+    for column in [FigureColumn::Full, FigureColumn::Single] {
+        let plot = FigureOptions::with_shape(FigureShape::IsoPortrait, column);
+        for frame in [None, Some(0)] {
+            population_stage_svg(&history, frame, None, &named(4), &plot)
+                .unwrap_or_else(|e| panic!("{column:?}, frame {frame:?}: {e}"));
+        }
+    }
+}
+
 /// Each stage view at the single-column width renders its four panels in two columns.
 #[test]
 fn single_column_stage_views_render_in_two_columns() {

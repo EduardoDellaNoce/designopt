@@ -127,8 +127,9 @@ const MIN_COMPACT_COLUMN_WIDTH: u32 = 150;
 ///   shrink until the columns fill `figure.width`, and the height follows the content: title
 ///   lines, legend bands, panel rows, and footnotes. Above the portrait cap, the data areas lose
 ///   height; the columns of one screen scale narrow with them, so their data areas keep their
-///   shape, and two equal outer margins take the freed width. A particle-swarm legend wider than
-///   the columns widens the two outer margins equally, not the columns.
+///   shape, and two equal outer margins take the freed width. A column does not narrow below the
+///   width that its axes need, so such a view can stay taller than the cap. A particle-swarm
+///   legend wider than the columns widens the two outer margins equally, not the columns.
 /// - Without such a column, the panel height changes so that the whole view takes the nearest
 ///   figure shape up to the portrait cap ([`crate::style::nearest_shape_height`]).
 /// - `figure.max_points` bounds the total design markers of the figure.
@@ -277,8 +278,9 @@ pub fn population_stage_svg(
             d -= 1.0;
         }
         // Above the portrait cap, the data areas lose height. Columns of one screen scale narrow
-        // with them, so their data areas keep their shape, and the freed width goes to two equal
-        // outer margins; other columns keep their width.
+        // with them, so their data areas keep their shape, down to the width that their axes need
+        // (`StageLayout::axes_floor`); the freed width goes to two equal outer margins, and other
+        // columns keep their width.
         d = d.min((d0 + (highest - height) / rows).floor()).max(lowest);
         let margin = ((view_width - width_at(d)) / 2.0).max(0.0).floor();
         let cell = f64::from(figure.height) + d - d0;
@@ -377,6 +379,9 @@ struct StageLayout {
     /// Whether the panels of each column have one screen scale and drop their side bands, so
     /// their width grows with the data height.
     scalable: Vec<bool>,
+    /// Smallest width of each grid column in pixels: the margins of its panels beside the
+    /// smallest data width of a canvas.
+    axes_floor: Vec<f64>,
     /// Height of the data areas in pixels.
     data_height: f64,
     /// Smallest figure width in pixels: the particle-swarm legend in its columns (0 otherwise).
@@ -390,8 +395,15 @@ impl StageLayout {
             .iter()
             .zip(&self.legend_part)
             .zip(&self.scalable)
-            .map(|((&p, &l), &scales)| {
-                let p = if scales { p + d - self.data_height } else { p };
+            .zip(&self.axes_floor)
+            .map(|(((&p, &l), &scales), &floor)| {
+                // A column narrows with its data areas down to its axes floor; below it, the
+                // data areas keep that width and lose height only.
+                let p = if scales {
+                    (p + d - self.data_height).max(floor)
+                } else {
+                    p
+                };
                 p.max(l).ceil()
             })
             .collect()
@@ -571,10 +583,13 @@ fn stage_svg_at(
     let mut panel_part = vec![0.0f64; columns];
     let mut legend_part = vec![0.0f64; columns];
     let mut scalable = vec![true; columns];
+    let mut axes_floor = vec![0.0f64; columns];
     let mut data_height = 0.0f64;
     for (index, (panel, body)) in data.panels.iter().zip(&drawn).enumerate() {
         let c = panel.cell % columns;
         panel_part[c] = panel_part[c].max(body.width);
+        axes_floor[c] =
+            axes_floor[c].max(body.width - body.data_width + crate::frame::MIN_DATA_WIDTH);
         scalable[c] &= body.fitted;
         data_height = data_height.max(body.data_height);
         if panel.heading.is_some() {
@@ -920,6 +935,7 @@ fn stage_svg_at(
         panel_part,
         legend_part,
         scalable,
+        axes_floor,
         data_height,
         legend_floor,
     })
