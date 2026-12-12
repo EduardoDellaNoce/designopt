@@ -784,20 +784,29 @@ def _draw_design_figure(
     Returns
     -------
     Figure
-        Figure with ``m`` panels in rows of at most two, at the figure shape nearest to
-        ``(3.6 c + 1.6, 4.1 r)`` inches for ``c`` columns and ``r`` rows (see
-        :func:`designoptpy.core.plotting.style.nearest_shape_size`). Gids: ``panel-<method>``
-        for each axes and ``design-<method>-<g>`` for the marker of group ``g``.
+        Figure of the full print width with ``m`` panels in rows of at most two, at the
+        figure shape nearest to a height of ``4.1 r`` inches for ``r`` rows, at most an ISO
+        216 portrait (see :func:`designoptpy.core.plotting.style.nearest_shape_size`). Gids:
+        ``panel-<method>`` for each axes and ``design-<method>-<g>`` for the marker of group
+        ``g``.
     """
     import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.style import GOOD_COLOR, NEUTRAL_COLOR, nearest_shape_size
+    from designoptpy.core.plotting.figures import use_exact_decimal_ticks
+    from designoptpy.core.plotting.style import (
+        COLUMN_LAYOUTS,
+        GOOD_COLOR,
+        ISO_RATIO,
+        NEUTRAL_COLOR,
+        nearest_shape_size,
+    )
 
     # Rows of at most two panels: a row of three would be about 3:1. A third panel starts a
     # second row, and the fourth cell stays empty.
     columns = min(2, len(panels))
     rows = math.ceil(len(panels) / columns)
-    figure = plt.figure(figsize=nearest_shape_size(3.6 * columns + 1.6, 4.1 * rows))
+    width = COLUMN_LAYOUTS["full"].width
+    figure = plt.figure(figsize=nearest_shape_size(width, min(4.1 * rows, ISO_RATIO * width)))
     try:
         grid = figure.subplots(rows, columns, squeeze=False, sharex=True, sharey=True).ravel()
         for unused in grid[len(panels) :]:
@@ -836,6 +845,8 @@ def _draw_design_figure(
                 detail = "no verified design"
             _format_design_axes(axes)
             axes.set_title(f"{name}\n{detail}")
+        # The labels of an axis share the fewest decimals: 0, 0.2, ..., 1.
+        use_exact_decimal_ticks(figure)
     except BaseException:
         plt.close(figure)
         raise

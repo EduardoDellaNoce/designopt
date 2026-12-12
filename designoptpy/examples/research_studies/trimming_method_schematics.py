@@ -924,7 +924,6 @@ def _legend(figure: Figure, entries: list[str], *, one_dimensional: bool = False
         entries,
         loc="outside lower center",
         ncols=2,
-        fontsize="small",
     )
 
 
@@ -1325,8 +1324,9 @@ def _figure_plan(
         ),
         ("corner_1d", (6.4, 2.4), _draw_corner_1d),
         ("corner_2d", (6.4, 6.4), _draw_corner_2d),
-        ("corner_3d_separate", (6.4, 11.0), lambda figure: _draw_corner_3d(figure, overlay=False)),
-        ("corner_3d_overlay", (6.4, 11.0), lambda figure: _draw_corner_3d(figure, overlay=True)),
+        # Eight cube panels in four rows fill an ISO 216 portrait, the tallest figure shape.
+        ("corner_3d_separate", (6.4, 9.05), lambda figure: _draw_corner_3d(figure, overlay=False)),
+        ("corner_3d_overlay", (6.4, 9.05), lambda figure: _draw_corner_3d(figure, overlay=True)),
         ("hole_1d", (6.4, 2.4), lambda figure: _draw_hole(figure, 1)),
         ("hole_2d", (6.4, 4.8), lambda figure: _draw_hole(figure, 2)),
         ("hole_3d", (6.4, 4.8), lambda figure: _draw_hole(figure, 3)),

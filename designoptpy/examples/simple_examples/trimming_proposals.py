@@ -572,11 +572,13 @@ def _draw_panel(axes: Axes, lesson: ProposalLesson, index: int, *, show_cut_geom
     )
     # The titles use the base text size, so the longest title fits above its panel. Math text
     # draws the minus sign of a negative normal component; the font has no plain minus glyph.
+    # A planar title is wider than its panel, so a larger pad keeps it above the top tick label.
     if isinstance(cut, PlanarCut):
         normal = cut.inward_normal
         axes.set_title(
             f"Plane {index + 1}: inward normal $[{normal[0]:.3f}, {normal[1]:.3f}]$",
             fontsize="medium",
+            pad=10.0,
         )
     else:
         axes.set_title(
@@ -592,8 +594,17 @@ def _draw_panel(axes: Axes, lesson: ProposalLesson, index: int, *, show_cut_geom
 
         scene = cast(Axes3D, axes)
         scene.set_zlim(0.0, 1.0)
+        # Three ticks per axis keep the labels of a small three-dimensional panel apart.
+        for set_ticks in (scene.set_xticks, scene.set_yticks, scene.set_zticks):
+            set_ticks([0.0, 0.5, 1.0])
+        # Tick labels close to the axes and axis names farther out keep the two apart.
+        scene.tick_params(pad=0.0)
+        scene.xaxis.labelpad = 8.0
+        scene.yaxis.labelpad = 8.0
         scene.set_zlabel("$x_{3}$")
-        scene.set_box_aspect((1.0, 1.0, 1.0))
+        # The constrained layout leaves the tick labels and axis names of 3-D axes out of its
+        # space calculation, so a smaller box keeps them inside the panel of a 4 x 2 grid.
+        scene.set_box_aspect((1.0, 1.0, 1.0), zoom=0.68)
         scene.view_init(elev=25, azim=35)
     else:
         axes.set_aspect("equal")
@@ -618,9 +629,10 @@ def draw_proposals(lesson: ProposalLesson, *, show_cut_geometry: bool = True) ->
     Returns
     -------
     Figure
-        Pyplot figure with a grid of panels: 2 x 3 for ``"planar"`` (the sixth panel is
-        hidden), 2 x 2 for ``"corner-2d"``, and 2 x 4 three-dimensional panels for
-        ``"corner-3d"``. Pyplot keeps the figure until ``matplotlib.pyplot.close(figure)``.
+        Pyplot figure of the full print width with a grid of panels: 3 x 2 for ``"planar"``
+        (the sixth panel is hidden), 2 x 2 for ``"corner-2d"``, and 4 x 2 three-dimensional
+        panels for ``"corner-3d"``. Pyplot keeps the figure until
+        ``matplotlib.pyplot.close(figure)``.
 
     Raises
     ------
@@ -638,19 +650,20 @@ def draw_proposals(lesson: ProposalLesson, *, show_cut_geometry: bool = True) ->
     from matplotlib.lines import Line2D
     from matplotlib.quiver import Quiver
 
+    from designoptpy.core.plotting.figures import use_exact_decimal_ticks
     from designoptpy.core.plotting.style import (
-        GOLDEN_RATIO,
+        COLUMN_LAYOUTS,
         ISO_RATIO,
         NEUTRAL_COLOR,
         figure_style,
     )
 
-    # Rows, columns, and a size in inches that keeps the panels about square and the
-    # four-column legend inside the figure. Each column is wide enough for the one-line panel
-    # title. The planar grid is an ISO 216 landscape, the corner-2d grid a square, and the
-    # corner-3d grid a golden landscape.
-    layout = {"planar": (2, 3, (10.4, 10.4 / ISO_RATIO)), "corner-2d": (2, 2, (8.8, 8.8))}
-    rows, columns, size = layout.get(lesson.kind, (2, 4, (12.8, 12.8 / GOLDEN_RATIO)))
+    # Two columns share the full print width, so each column is wide enough for the one-line
+    # panel title. More panels take more rows, up to an ISO 216 portrait; the rows then share
+    # that height.
+    rows, columns = {"planar": (3, 2), "corner-2d": (2, 2)}.get(lesson.kind, (4, 2))
+    width = COLUMN_LAYOUTS["full"].width
+    size = (width, min(rows * width / columns + 0.6, ISO_RATIO * width))
     if len(lesson.cuts) > rows * columns:
         raise ValueError("the lesson has more proposals than the figure has panels")
     projection = "3d" if lesson.samples.shape[1] == 3 else None
@@ -687,8 +700,10 @@ def draw_proposals(lesson: ProposalLesson, *, show_cut_geometry: bool = True) ->
                         )
                     handles.setdefault(label, handle)
             figure.legend(
-                list(handles.values()), list(handles), loc="outside upper center", ncols=4
+                list(handles.values()), list(handles), loc="outside upper center", ncols=3
             )
+            # The labels of an axis share the fewest decimals: 0, 0.2, ..., 1.
+            use_exact_decimal_ticks(figure)
         except BaseException:
             plt.close(figure)
             raise

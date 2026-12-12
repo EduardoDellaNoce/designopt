@@ -409,11 +409,13 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
     """
     import matplotlib.pyplot as plt
 
+    from designoptpy.core.plotting.figures import use_exact_decimal_ticks
     from designoptpy.core.plotting.style import (
         ITEM_COLORS,
         ITEM_LINESTYLES,
         NEUTRAL_COLOR,
         darker_color,
+        figure_size,
         figure_style,
         is_light_color,
     )
@@ -421,7 +423,8 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
     if len(runs) > len(ITEM_COLORS):
         raise ValueError(f"draw_alternatives draws at most {len(ITEM_COLORS)} runs")
     with plt.rc_context(figure_style()):
-        figure = plt.figure(figsize=(10.0, 5.0))
+        # Two panels share the full print width; the legend takes rows above them.
+        figure = plt.figure(figsize=figure_size("golden_landscape"))
         try:
             rates_axes, boxes_axes = figure.subplots(1, 2)
             angles = np.linspace(0.0, 2.0 * np.pi, 200)
@@ -485,8 +488,10 @@ def draw_alternatives(runs: Sequence[AlternativeRun]) -> Figure:
                 list(handles.values()),
                 list(handles),
                 loc="outside upper center",
-                ncols=len(handles),
+                ncols=3,
             )
+            # The labels of an axis share the fewest decimals: -1, -0.5, 0.
+            use_exact_decimal_ticks(figure)
         except BaseException:
             plt.close(figure)
             raise

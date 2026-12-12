@@ -441,7 +441,8 @@ def run(
                     columns = min(2, len(rules))
                     rows = math.ceil(len(rules) / columns)
                     # pyplot registers the figure, so plt.show() can display it in a window.
-                    figure = plt.figure(figsize=nearest_shape_size(9.0, 4.0 * rows + 0.5))
+                    # The panels share the full print width; more searches take more rows.
+                    figure = plt.figure(figsize=nearest_shape_size(6.4, 3.2 * rows + 0.5))
                     figures.append(figure)
                     for index, (name, result) in enumerate(searches.items()):
                         axes = cast(
@@ -478,6 +479,9 @@ def run(
                         axes.set_xlim(-4.0, 4.0)
                         axes.set_ylim(-4.0, 4.0)
                         axes.set_zlim(-4.0, 4.0)
+                        # A tick every 2 units keeps the labels of a 3.2-inch panel apart.
+                        for set_ticks in (axes.set_xticks, axes.set_yticks, axes.set_zticks):
+                            set_ticks([-4.0, -2.0, 0.0, 2.0, 4.0])
                         axes.set_xlabel("$x_1$")
                         axes.set_ylabel("$x_2$")
                         axes.set_zlabel("$x_3$")

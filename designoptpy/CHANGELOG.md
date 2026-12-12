@@ -15,7 +15,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   panels take the tick step of their longest side, and every axis writes the fewest decimals.
   A 3-D colorbar starts at the panel top, so the y-axis name stays clear of it.
 - The movable-node truss figures and the candidate-region figures of
-  `candidate_region_growth_and_update.py` have the full print width (6.4 inches).
+  `candidate_region_growth_and_update.py` have the full print width (6.4 inches). The
+  candidate-region tick labels share the fewest decimals (0, 0.5, 1).
 - `set_omission_note` wraps a footer line wider than the figure, as it wraps the note.
 - The surrogate views have the full print width: `plot_cross_validation_predictions`,
   `plot_data_scatter_full`, `plot_surrogate_sections`, the measure-variable scatter matrix,
@@ -49,6 +50,21 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   sqrt(2) times the width.
 - A run name in a batch figure has at least a 4.5:1 contrast on white: periwinkle `#8888EE`
   writes its names in `#6363AD`, and mauve `#BB88AA` in `#88637B`. The marks keep their color.
+- A batch figure accepts a run style whose color is an RGB tuple; the run-name color no longer
+  fails on it.
+- The component evolution frames, the purity-normalized box metrics, the population scatter
+  matrix, and the top-down learning progress have at most the full print width (6.4 inches).
+  The box metrics take three panels per row instead of four. A scatter matrix of four or more
+  variables and the slice panels of the component evolution take at most three tick intervals.
+- The example figures wider than 6.4 inches have the full print width, and more panels make them
+  taller, up to sqrt(2) times the width: `growth_and_measure_alternatives.py`,
+  `product_sampling_comparison.py`, `benchmarking_surrogate_figures.py`,
+  `visualize_benchmark_functions.py` (Hartman 3-D projection), `color_gallery.py`,
+  `trimming_proposals.py`, `product_family_ellipses.py`, `truss_bar_property_solution_spaces.py`,
+  and tutorials 3, 4, 6, and 8. Their tick labels share the fewest decimals. The trimming-method
+  schematics write their legends at the base text size.
+- The README animations `differential_evolution.gif` and `quasi_newton.gif` show the full-width
+  figures.
 - `ProgressStyleOptions.donor_vector` accepts a color as `c`. The faded donor of the
   differential-evolution recombination panel keeps the hue of a caller donor color.
 - The largest-violation panel of the constrained progress view keeps its zero level 4 % of the

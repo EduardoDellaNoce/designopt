@@ -1029,7 +1029,7 @@ def _stage_figure(
     from matplotlib.colors import to_hex, to_rgba
     from matplotlib.patches import Patch
 
-    from designoptpy.core.plotting.figures import set_omission_note
+    from designoptpy.core.plotting.figures import set_omission_note, use_exact_decimal_ticks
     from designoptpy.core.plotting.style import (
         COLUMN_LAYOUTS,
         ITEM_COLORS,
@@ -1133,6 +1133,8 @@ def _stage_figure(
             corner.set_yticks(
                 [tick for tick in corner.get_xticks() if limits[0] <= tick <= limits[1]]
             )
+            # The labels of an axis share the fewest decimals: 0, 0.5, 1.
+            use_exact_decimal_ticks(figure)
             fit_height()
         except BaseException:
             plt.close(figure)

@@ -1002,7 +1002,8 @@ def _shape_frame(figure: Figure) -> Bbox:
     """Return the drawn content of ``figure``, for a spatial truss padded to a square.
 
     The frame is the tight bounding box in inches with a 0.1-inch margin, as a tight crop. A
-    planar truss keeps this frame, so its saved file has no blank band. For a spatial truss (a
+    planar truss keeps this frame, so its saved file has no blank band; its side margins
+    shrink so that the frame is not wider than the figure. For a spatial truss (a
     figure with 3-D axes), the width or height then grows, centered, to the square shape: a
     scene wider than the square gets white margins above and below, a taller one at its sides.
     The frame stays inside the figure where the figure is large enough, so a margin can lie on
@@ -1031,7 +1032,11 @@ def _shape_frame(figure: Figure) -> Bbox:
             (height_px - rows.min()) / figure.dpi,
         ).padded(0.1)
     else:
-        return figure.get_tightbbox().padded(0.1)
+        tight = figure.get_tightbbox()
+        # The side margins shrink when the content nearly fills the figure width, so the file
+        # keeps at most the print width of the figure.
+        side = min(0.1, max(0.0, (figure.get_figwidth() - tight.width) / 2.0))
+        return Bbox.from_extents(tight.x0 - side, tight.y0 - 0.1, tight.x1 + side, tight.y1 + 0.1)
     target = _FIGURE_SHAPE_3D
     width, height = max(frame.width, frame.height * target), max(frame.height, frame.width / target)
     center_x, center_y = (frame.x0 + frame.x1) / 2.0, (frame.y0 + frame.y1) / 2.0

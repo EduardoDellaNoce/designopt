@@ -454,15 +454,18 @@ def _draw_incorrect_predictions(panels: list[tuple[LabelValidation, str]]) -> Fi
     Returns
     -------
     Figure
-        A pyplot figure with two rows and one column per record. The caller saves, shows,
-        and closes it. The figure is closed when drawing fails.
+        A pyplot figure of the full print width with two rows and one column per record. The
+        caller saves, shows, and closes it. The figure is closed when drawing fails.
     """
     import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.style import NEUTRAL_COLOR, item_color, nearest_shape_size
+    from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_size, item_color
 
     columns = len(panels)
-    figure = plt.figure(figsize=nearest_shape_size(4.8 * columns, 7.2))
+    # The columns share the full print width of an ISO 216 portrait. The slice row holds a
+    # legend below its axes, so it gets the larger part of the height.
+    figure = plt.figure(figsize=figure_size("iso_portrait"))
+    grid = figure.add_gridspec(2, columns, height_ratios=(1.0, 1.35))
     try:
         angles = np.linspace(0.0, 2.0 * np.pi, 361)
         unit_circle = np.column_stack((np.cos(angles), np.sin(angles)))
@@ -472,7 +475,7 @@ def _draw_incorrect_predictions(panels: list[tuple[LabelValidation, str]]) -> Fi
         )
         for index, (record, title) in enumerate(panels):
             designs = record.designs
-            view = cast("Axes3D", figure.add_subplot(2, columns, index + 1, projection="3d"))
+            view = cast("Axes3D", figure.add_subplot(grid[0, index], projection="3d"))
             _draw_limit_spheres(view)
             positive, negative = designs[record.false_positive], designs[record.false_negative]
             view.scatter(
@@ -495,10 +498,13 @@ def _draw_incorrect_predictions(panels: list[tuple[LabelValidation, str]]) -> Fi
                 label="false negative",
             )
             view.set_title(f"{title}\nprediction error rate: {100.0 * record.error_rate:g}%")
-            # The upper left corner of the default 3-D view is free of designs and tick labels.
-            view.legend(loc="upper left", frameon=False)
+            # Five ticks per axis keep the labels of a half-width 3-D view apart, and a smaller
+            # box keeps the axis names inside the panel.
+            for set_ticks in (view.set_xticks, view.set_yticks, view.set_zticks):
+                set_ticks([-6.0, -3.0, 0.0, 3.0, 6.0])
+            view.set_box_aspect((1.0, 1.0, 1.0), zoom=0.8)
 
-            section = figure.add_subplot(2, columns, columns + index + 1)
+            section = figure.add_subplot(grid[1, index])
             in_slice = np.abs(designs[:, 2]) <= SLICE_HALF_WIDTH
             section.plot(
                 circles[:, 0],
@@ -526,14 +532,23 @@ def _draw_incorrect_predictions(panels: list[tuple[LabelValidation, str]]) -> Fi
             )
             section.set_xlim(-6.0, 6.0)
             section.set_ylim(-6.0, 6.0)
-            section.set_aspect("equal")
+            # The width limits the square slice, so height is left over. The top anchor puts it
+            # below the legend, where the saved image is cropped.
+            section.set_aspect("equal", anchor="N")
             section.set_xlabel("$x_1$")
             section.set_ylabel("$x_2$")
             section.set_title(
-                rf"slice $|x_3| \leq {SLICE_HALF_WIDTH:g}$: "
-                f"{np.count_nonzero(in_slice)} of {record.sample_count} validation designs"
+                rf"slice $|x_3| \leq {SLICE_HALF_WIDTH:g}$:"
+                f"\n{np.count_nonzero(in_slice)} of {record.sample_count} validation designs"
             )
-            section.legend(loc="upper center", bbox_to_anchor=(0.5, -0.12), ncols=3, frameon=False)
+            section.legend(loc="upper center", bbox_to_anchor=(0.5, -0.16), frameon=False)
+        # The 3-D views share their entries, so one legend above the figure names them.
+        figure.legend(
+            *figure.axes[0].get_legend_handles_labels(),
+            loc="outside upper center",
+            ncols=4,
+            frameon=False,
+        )
     except BaseException:
         # A figure that fails to draw does not stay open.
         plt.close(figure)
@@ -804,7 +819,9 @@ def run(
                     if archive is not None:
                         assert archive.path is not None
                         save_figure(figures[0], archive.path / "training_data.png")
-                        save_figure(figures[1], archive.path / "incorrect_predictions.png")
+                        save_figure(
+                            figures[1], archive.path / "incorrect_predictions.png", crop=True
+                        )
                 except BaseException:
                     # Figures that fail to draw or save do not stay open.
                     for created in figures:

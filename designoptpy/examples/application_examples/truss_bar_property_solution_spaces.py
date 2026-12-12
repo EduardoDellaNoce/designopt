@@ -147,6 +147,7 @@ from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.plotting.figures import save_print_figure, set_figure_size
 from designoptpy.core.plotting.style import (
+    COLUMN_LAYOUTS,
     NEUTRAL_COLOR,
     TOL_BRIGHT,
     figure_size,
@@ -224,9 +225,12 @@ _VALIDATION_SEED_OFFSET: Final[int] = 104_729
 # square (designoptpy.core.plotting.style.figure_size). Raster files have the shared
 # resolution of 200 dots per inch.
 _FIGURE_SIZE_CM: Final[tuple[float, float]] = ((1.0 + math.sqrt(5.0)) / 2.0 * 8.5, 8.5)
-# A planar truss of a bar-property study is long and flat, so its figure is 2:1 at the same
-# height: the truss then fills more of the frame.
-_PLANAR_TRUSS_FIGURE_SIZE_CM: Final[tuple[float, float]] = (2.0 * 8.5, 8.5)
+# A planar truss of a bar-property study is long and flat, so its figure is 2:1 at the full
+# print width: the truss then fills more of the frame.
+_PLANAR_TRUSS_FIGURE_SIZE_CM: Final[tuple[float, float]] = (
+    COLUMN_LAYOUTS["full"].width * 2.54,
+    COLUMN_LAYOUTS["full"].width * 2.54 / 2.0,
+)
 _ELEMENT_LABELS: Final[dict[int, tuple[str, ...]]] = {
     3: ("Element radius [m]", "Element thickness [m]", "Young's modulus [Pa]"),
     2: ("Element thickness [m]", "Young's modulus [Pa]"),

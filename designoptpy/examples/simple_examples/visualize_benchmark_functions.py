@@ -1027,14 +1027,14 @@ def plot_benchmark_3d_projection(
         Result of :func:`compute_benchmark_statistics` for a benchmark with three or more
         design variables. ``statistics.projection`` selects the output.
     figure : matplotlib.figure.Figure or None, default=None
-        Figure that receives the three panels. None creates an unmanaged ISO 216 landscape
-        figure of 10 by 7.07 inches (see "Figures" in the module docstring).
+        Figure that receives the three panels. None creates an unmanaged ISO 216 portrait
+        figure of the full print width (see "Figures" in the module docstring).
 
     Returns
     -------
     matplotlib.figure.Figure
-        The figure with three new 3-D axes, panel 1 on the left and panels 2 and 3 stacked on
-        the right, and a figure title
+        The figure with three new 3-D axes, panel 1 on top and panels 2 and 3 side by side
+        below it, and a figure title
         ``"<display name>: <response label>, requirement [<lower>, <upper>]"``. The scatter
         collections carry the ``gid`` values ``"selected-response"``, ``"good-designs"``, and
         ``"bad-designs"``.
@@ -1058,23 +1058,24 @@ def plot_benchmark_3d_projection(
     # table of the script run without its import time.
     from matplotlib.figure import Figure
 
-    from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, ISO_RATIO
+    from designoptpy.core.plotting.figures import use_exact_decimal_ticks
+    from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, figure_size
 
     projection = statistics.projection
     designs = statistics.retained_designs[:, :3]
     good = statistics.retained_is_good
     n_retained = designs.shape[0]
     response_label = _response_label(projection)
-    figure = Figure(figsize=(10.0, 10.0 / ISO_RATIO)) if figure is None else figure
+    figure = Figure(figsize=figure_size("iso_portrait")) if figure is None else figure
     figure.suptitle(
         f"{statistics.display_name}: {response_label}, requirement "
         f"[{projection.lower_limit:g}, {projection.upper_limit:g}]"
     )
-    # A large panel 1 and two half-size panels beside it fill an ISO 216 landscape; a row of
-    # three would be 3:1.
-    grid = figure.add_gridspec(2, 2, width_ratios=(2.0, 1.0))
+    # A large panel 1 and two half-width panels below it fill an ISO 216 portrait of the full
+    # print width; a row of three would be 3:1.
+    grid = figure.add_gridspec(2, 2, height_ratios=(1.5, 1.0))
     panels = [
-        figure.add_subplot(cell, projection="3d") for cell in (grid[:, 0], grid[0, 1], grid[1, 1])
+        figure.add_subplot(cell, projection="3d") for cell in (grid[0, :], grid[1, 0], grid[1, 1])
     ]
     response = panels[0].scatter(
         designs[:, 0],
@@ -1096,7 +1097,7 @@ def plot_benchmark_3d_projection(
         s=3,
         gid="good-designs",
     )
-    panels[1].set_title(f"Good designs ({int(np.count_nonzero(good))} of {n_retained} retained)")
+    panels[1].set_title(f"Good designs\n({int(np.count_nonzero(good))} of {n_retained} retained)")
     panels[2].scatter(
         designs[~good, 0],
         designs[~good, 1],
@@ -1106,16 +1107,27 @@ def plot_benchmark_3d_projection(
         s=3,
         gid="bad-designs",
     )
-    panels[2].set_title(f"Bad designs ({int(np.count_nonzero(~good))} of {n_retained} retained)")
+    panels[2].set_title(f"Bad designs\n({int(np.count_nonzero(~good))} of {n_retained} retained)")
     lower = entry.design_space_lower_bound
     upper = entry.design_space_upper_bound
     for axes in panels:
         axes.set_xlim(lower[0], upper[0])
         axes.set_ylim(lower[1], upper[1])
         axes.set_zlim(lower[2], upper[2])
+        # Three ticks per axis, at the bounds and the middle, keep the labels of a half-width
+        # panel apart.
+        axes.set_xticks(np.linspace(lower[0], upper[0], 3))
+        axes.set_yticks(np.linspace(lower[1], upper[1], 3))
+        axes.set_zticks(np.linspace(lower[2], upper[2], 3))
         axes.set_xlabel("$x_{1}$")
         axes.set_ylabel("$x_{2}$")
         axes.set_zlabel("$x_{3}$")
+    # The constrained layout leaves the axis names of 3-D axes out of its space calculation, so
+    # a smaller box keeps them inside the half-width panels.
+    for axes in panels[1:]:
+        axes.set_box_aspect((4.0, 4.0, 3.0), zoom=0.85)
+    # The labels of an axis share the fewest decimals: 0, 0.5, 1.
+    use_exact_decimal_ticks(figure)
     return figure
 
 
