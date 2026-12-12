@@ -20,6 +20,12 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   The stage legends break long entries to fit their panel width, and a row of four stage panels
   takes the short stage names. The surface panel of the dashboard has a smaller box, three tick
   intervals per axis, and a three-line view note.
+- The selective design-space projection and the `"series"` layout of the component evolution
+  have the full print width; their panels share 6.4 inches. A projection panel under 2.5
+  inches gets four tick intervals, and a series of three or more columns breaks its panel
+  titles into two lines. The tutorial 9 component figure is a 6.4 by 3.2 inch figure.
+- A run name in a batch figure has at least a 4.5:1 contrast on white: periwinkle `#8888EE`
+  writes its names in `#6363AD`, and mauve `#BB88AA` in `#88637B`. The marks keep their color.
 - `ProgressStyleOptions.donor_vector` accepts a color as `c`. The faded donor of the
   differential-evolution recombination panel keeps the hue of a caller donor color.
 - The largest-violation panel of the constrained progress view keeps its zero level 4 % of the

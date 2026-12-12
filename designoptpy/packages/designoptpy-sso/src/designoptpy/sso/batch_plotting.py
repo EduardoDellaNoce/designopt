@@ -117,7 +117,7 @@ from matplotlib.transforms import (
     ScaledTranslation,
 )
 from matplotlib.typing import LineStyleType
-from numpy.typing import ArrayLike
+from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import (
@@ -561,13 +561,27 @@ _IDENTIFIER_ESCAPES = {
 
 
 def _label_color(style: Mapping[str, Any]) -> str:
-    """Return the text color of a run name: a 0.6 shade of a light run color, else the line color.
+    """Return the text color of a run name: a shade of the run color with 4.5:1 contrast on white.
 
     A light run color keeps its marker face and gets a darker line (``_line_shade``). Text
-    needs more contrast than a line, so it takes a darker shade of the face.
+    needs more contrast than a line, so it starts from a 0.6 shade of a light face, else from
+    the line color. The channels then shrink in steps of 10 % until the Web Content
+    Accessibility Guidelines (WCAG 2.1) contrast ratio on white reaches 4.5, the ratio for
+    small text: periwinkle ``#8888EE`` (3.1:1) becomes ``#6363AD``.
     """
     face = str(style.get("markerfacecolor", style["color"]))
-    return to_hex(darker_color(face, 0.6)) if is_light_color(face) else str(style["color"])
+    start = darker_color(face, 0.6) if is_light_color(face) else to_rgba(str(style["color"]))[:3]
+    channels = np.array(start, dtype=np.float64)
+
+    def contrast_on_white(rgb: NDArray[np.float64]) -> float:
+        """Return the WCAG contrast ratio of an sRGB color on white."""
+        linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
+        return 1.05 / (float(linear @ np.array([0.2126, 0.7152, 0.0722])) + 0.05)
+
+    while contrast_on_white(channels) < 4.5:
+        channels = 0.9 * channels
+    # Rounding down to 8-bit channels keeps the ratio at or above 4.5.
+    return to_hex(tuple(np.floor(255.0 * channels) / 255.0))
 
 
 def _line_shade(color: str) -> str:

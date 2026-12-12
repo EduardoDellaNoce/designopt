@@ -155,6 +155,7 @@ from designoptpy.core.plotting.style import (
     GOOD_COLOR,
     GRID_WIDTH,
     INFEASIBLE_RING_COLOR,
+    ISO_RATIO,
     ITEM_COLORS,
     ITEMS_PER_LINE_STYLE,
     LINE_WIDTH,
@@ -2768,11 +2769,13 @@ def plot_selective_projection(
                 raise ValueError("all supplied axes must belong to the same figure")
         else:
             if figure is None:
-                # About 3.3 inches per square panel, plus room for the legend above; one
-                # panel gets a wider figure, so the legend fits. The grid then takes the
-                # nearest figure shape.
-                natural = (max(3.3 * grid_columns, 4.8), 3.3 * rows + 0.9)
-                sizing = {"figsize": nearest_shape_size(*natural)}
+                # The panels share the full print width, at most 3.3 inches each, plus room
+                # for the legend above. More rows make the figure taller, up to sqrt(2)
+                # widths; the grid then takes the nearest figure shape.
+                width = COLUMN_LAYOUTS["full"].width
+                panel = min(3.3, (width - 0.3) / grid_columns)
+                height = min(panel * rows + 0.9, ISO_RATIO * width)
+                sizing = {"figsize": nearest_shape_size(width, height)}
                 target_figure, axes_array = plt.subplots(
                     rows,
                     grid_columns,
@@ -2842,10 +2845,12 @@ def plot_selective_projection(
             )
             # Square panels: both variables get the same scale when their ranges are equal,
             # and both axes one tick count, so equal ranges also get one tick step. Six
-            # intervals suit the 2.5 to 3.3 inch panels of this grid.
+            # intervals suit a panel of 2.5 inches or more; a smaller one, such as one of three
+            # in a row, has room for the labels of four.
             subplot.set_box_aspect(1.0)
+            panel_inches = subplot.get_figure(root=True).get_figwidth() / grid_columns
             for coordinate_axis in (subplot.xaxis, subplot.yaxis):
-                coordinate_axis.set_major_locator(tick_locator(6))
+                coordinate_axis.set_major_locator(tick_locator(6 if panel_inches >= 2.5 else 4))
             subplot.grid(visible=True, which="both", alpha=0.25)
         if remove_unused_axes:
             for unused_axes in axes_flat[len(projections) :]:
@@ -8748,8 +8753,8 @@ def plot_component_evolution(
         example the first, a middle, and the last one.
     columns : int, default=2
         Largest number of panel columns in the ``"series"`` layout. A one-coordinate component
-        always uses one column of wide rows. Two columns keep two- or three-coordinate panels
-        within a text width of about 7 inches.
+        always uses one column of wide rows. The columns share the full print width (6.4
+        inches), so more columns give smaller panels.
     variable_names : Sequence[str] | None, default=None
         Display label of each design variable, indexed by global design coordinate. None uses
         ``x_1``, ``x_2``, and so on (one-based).
@@ -8987,17 +8992,23 @@ def plot_component_evolution(
                 # the separate figures, so shapes compare across panels.
                 grid_columns = 1 if count == 1 else min(columns, len(iterations))
                 grid_rows = -(-len(iterations) // grid_columns)
-                panel_width, panel_height = {1: (7.6, 3.1), 2: (3.05, 2.75), 3: (3.8, 3.5)}[count]
+                # The panels share the full print width; each keeps the side ratio of its
+                # kind (a wide strip, a square, or a cube with its labels).
+                width = COLUMN_LAYOUTS["full"].width
+                ratio = {1: 3.1 / 7.6, 2: 2.75 / 3.05, 3: 3.5 / 3.8}[count]
+                panel_width = (width - 0.3) / grid_columns
                 # Cube panels leave an empty last cell when the iterations do not fill the
                 # grid. The legend then takes that cell instead of a band above the panels.
-                # The grid then takes the nearest figure shape; the panels scale to fill it.
+                # More rows make the figure taller, up to sqrt(2) widths; the grid then takes
+                # the nearest figure shape, and the panels scale to fill it.
                 legend_cell = plot_legend and count == 3 and len(iterations) % grid_columns != 0
-                natural = (
-                    panel_width * grid_columns + 0.3,
-                    panel_height * grid_rows + (1.5 if plot_legend and not legend_cell else 0.5),
+                height = min(
+                    ratio * panel_width * grid_rows
+                    + (1.5 if plot_legend and not legend_cell else 0.5),
+                    ISO_RATIO * width,
                 )
                 with plt.rc_context(figure_style()):
-                    figure = plt.figure(figsize=nearest_shape_size(*natural))
+                    figure = plt.figure(figsize=nearest_shape_size(width, height))
                     series_axes = [
                         figure.add_subplot(grid_rows, grid_columns, position + 1, **subplot)
                         for position in range(len(iterations))
@@ -9467,9 +9478,11 @@ def plot_component_evolution(
                         axes.set_xlabel("")
                 if plot_title:
                     # One-based numbers, as in the metric views (component 1 is index 0). A
-                    # series names the component once, in the legend title.
+                    # series names the component once, in the legend title. Three or more
+                    # columns leave a panel too narrow for the title on one line.
                     axes.set_title(
-                        f"iteration $k = {iteration + 1}$, {record.phase.value}"
+                        f"iteration $k = {iteration + 1}$,"
+                        f"{chr(10) if grid_columns > 2 else ' '}{record.phase.value}"
                         if series
                         else f"component {component + 1}, iteration $k = {iteration + 1}$, "
                         f"{record.phase.value}",
@@ -9543,7 +9556,10 @@ def plot_component_evolution(
                                 axes.text(
                                     0.5,
                                     0.96,
-                                    "no region before\nthe first iteration",
+                                    # Three lines fit the narrow panels of three columns.
+                                    "no region\nbefore the first\niteration"
+                                    if series and grid_columns > 2
+                                    else "no region before\nthe first iteration",
                                     transform=axes.transAxes,
                                     ha="center",
                                     va="top",
