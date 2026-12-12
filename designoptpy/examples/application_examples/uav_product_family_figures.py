@@ -47,7 +47,8 @@ formats, and the display toggles. With a save folder, every figure is saved once
 The summary figures can also stay open (``keep_figures``) as pyplot figures, so
 ``plt.show()`` displays them. The case figures and the per-product solution-space figures are
 saved and closed at once: they need a save folder and never stay open, so the open figures
-stay few. This module never calls ``plt.show()``;
+stay few. ``product_views`` of :func:`draw_family_figures` makes the views of chosen products
+summary figures, so they also open without a save folder. This module never calls ``plt.show()``;
 :func:`uav_product_family.run` decides when to show.
 """
 
@@ -56,6 +57,7 @@ from __future__ import annotations
 import functools
 import textwrap
 import time
+from collections.abc import Collection
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
 
@@ -221,6 +223,7 @@ def draw_family_figures(
     assignment_figures: bool = False,
     search_metric_figures: bool = False,
     keep_figures: bool = True,
+    product_views: Collection[int] = (),
     options: UavFigureOptions | None = None,
 ) -> tuple[Figure, ...]:
     """Draw the summary figures and, optionally, the case figures of a complete result.
@@ -232,7 +235,7 @@ def draw_family_figures(
         converted once with :func:`~uav_product_family_results.uav_figure_data`.
     save_folder : pathlib.Path or None, default=None
         Folder of the figure files, one file per format of ``options.formats``; None saves
-        nothing and draws no per-product solution-space figure.
+        nothing and draws only the per-product solution-space figures of ``product_views``.
     assignment_figures : bool, default=False
         Also draw one case figure per assignment of each family search that had a cost search,
         saved as ``component-<k>-<name>/<kind>/assignment-<n>``.
@@ -245,6 +248,11 @@ def draw_family_figures(
         Keep the summary figures open as pyplot figures and return them, also after they are
         saved: per component, the all-products solution-space figure, the cost figure, and
         the run-distribution figure. ``False`` releases each summary figure after it is saved.
+    product_views : collection of int, default=()
+        One-based products, each in ``1..len(products)``, whose solution-space figures are
+        summary figures: they are drawn also without a save folder and, with
+        ``keep_figures``, stay open. Each product adds one figure per component (five).
+        The other per-product figures are saved and released at once.
     options : UavFigureOptions or None, default=None
         Display settings. None uses ``source.options.figures`` for a result and
         ``UavFigureOptions()`` for figure data.
@@ -258,9 +266,9 @@ def draw_family_figures(
     Raises
     ------
     ValueError
-        If a result is not complete, or if ``assignment_figures`` or
-        ``search_metric_figures`` is True without a save folder: each case figure is saved
-        into ``save_folder`` and closed at once.
+        If a result is not complete, if ``assignment_figures`` or ``search_metric_figures``
+        is True without a save folder (each case figure is saved into ``save_folder`` and
+        closed at once), or if a ``product_views`` entry is not a product number.
 
     Notes
     -----
@@ -272,15 +280,16 @@ def draw_family_figures(
 
     The drawing order and the progress lines are fixed. With ``search_metric_figures``, the
     convergence figures are drawn first. Then, for each component in design-column order,
-    the solution-space figures (``solution-spaces-all-products``, then with a save folder
-    ``solution-spaces-product-<p>`` for each one-based product ``p``), the cost figure
+    the solution-space figures (``solution-spaces-all-products``, then
+    ``solution-spaces-product-<p>`` for each one-based product ``p`` that is saved or in
+    ``product_views``), the cost figure
     (``cost-vs-number-of-designs``), with ``assignment_figures`` the assignment
     figures of each family (box, component, then compensation), and with the metaheuristic
     study the run-distribution figure (``metaheuristic-run-distributions``). Each SSO search
     opens all its convergence views before it saves and closes them. Because this happens
-    before the kept summary figures exist, and the per-product solution-space figures are not
-    kept, the number of open pyplot figures stays below 20, the limit above which Matplotlib
-    warns (``figure.max_open_warning``).
+    before the kept summary figures exist, and only the per-product solution-space figures of
+    ``product_views`` are kept, the number of open pyplot figures stays at most 20, the limit
+    above which Matplotlib warns (``figure.max_open_warning``), with one product view.
 
     The figure data holds each region as a polytope with precomputed faces, so the drawing
     computes no hull: it rebuilds the closed outline or the facet polygons from the faces.
@@ -298,6 +307,12 @@ def draw_family_figures(
     if data is None:
         assert isinstance(source, UavFamilyResult)
         data = uav_figure_data(source)
+    views = frozenset(product_views)
+    if not views <= set(range(1, len(data.products) + 1)):
+        raise ValueError(
+            f"product_views must hold product numbers from 1 to {len(data.products)}, "
+            f"not {sorted(views)}"
+        )
     summary = _FigureSink(save_folder, keep_figures, settings.formats, settings.pickle_file)
     # The case figures number in the hundreds; each one is saved and released at once.
     cases = _FigureSink(save_folder, False, settings.formats, settings.pickle_file)
@@ -321,7 +336,7 @@ def draw_family_figures(
                 started = time.perf_counter()
                 print(f"Drawing the figures of component {name}.", flush=True)
                 folder = f"component-{index + 1}-{name}"
-                _draw_solution_spaces(summary, cases, data, index, folder, settings)
+                _draw_solution_spaces(summary, cases, data, index, folder, views, settings)
                 _draw_cost_comparison(summary, data, index, folder, settings)
                 if assignment_figures:
                     for family in component.families:
@@ -480,14 +495,15 @@ def _draw_solution_spaces(
     data: UavFigureData,
     index: int,
     folder: str,
+    product_views: frozenset[int],
     options: UavFigureOptions,
 ) -> None:
     """Draw the solution-space figures of one component: all products, then one per product.
 
-    ``summary`` receives the all-products figure and ``cases`` the per-product figures, which
-    are drawn only with a save folder. ``index`` is the zero-based component index, and
-    ``folder`` the relative output folder of the component. The module docstring describes
-    the encoding.
+    ``summary`` receives the all-products figure and the per-product figures of the one-based
+    ``product_views``; ``cases`` receives the other per-product figures, which are drawn only
+    with a save folder. ``index`` is the zero-based component index, and ``folder`` the
+    relative output folder of the component. The module docstring describes the encoding.
     """
     component = data.components[index]
     name = component.name
@@ -521,8 +537,10 @@ def _draw_solution_spaces(
         )
     kind_handles.append(Line2D([], [], color="black", lw=2.0, label="Physical feasibility"))
     # View 0 shows all products; view p shows product p (one-based).
-    views = len(products) + 1 if cases.save_folder is not None else 1
-    for view in range(views):
+    for view in range(len(products) + 1):
+        summary_view = view == 0 or view in product_views
+        if not summary_view and cases.save_folder is None:
+            continue
         shown = range(len(products)) if view == 0 else (view - 1,)
         handles = kind_handles
         if view == 0:
@@ -539,7 +557,7 @@ def _draw_solution_spaces(
         # the lowest shape that holds its axes and its legend rows.
         natural = _FIGURE_WIDTH if width == 3 else 3.7 + 0.25 * legend_rows
         shape = nearest_shape_size(_FIGURE_WIDTH, natural, minimum_height=natural)
-        sink = summary if view == 0 else cases
+        sink = summary if summary_view else cases
         figure = sink.new(*_size(*shape, options))
         figure.suptitle(
             f"Component {index + 1}: {name} solution spaces, "

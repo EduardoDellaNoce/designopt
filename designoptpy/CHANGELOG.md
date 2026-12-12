@@ -98,7 +98,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   width (6.4 inches) and the base text size. Each component has one solution-space figure of
   all products (`solution-spaces-all-products`) and, with a save folder, one per product
   (`solution-spaces-product-<p>`), so a 3-D view fills a 6.4-inch square. Only the
-  all-products figure stays open. The run distributions stack their panels
+  all-products figure stays open; `product_views` of `draw_family_figures` and
+  `redraw_figures` opens the views of chosen products, also without a save folder. The run
+  distributions stack their panels
   and use whole-number count ticks. An assignment figure has its legend below the axes, with
   long group names on two lines, and a two-line title. The 3-D views take at most four ticks
   per axis.

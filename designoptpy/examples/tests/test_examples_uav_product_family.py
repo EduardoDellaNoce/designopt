@@ -821,6 +821,20 @@ def test_figure_data_round_trips_through_the_results_file(tmp_path: Path) -> Non
     assert len(_figure_files(tmp_path / "figures")) == 35
 
 
+def test_product_views_open_the_solution_spaces_of_chosen_products() -> None:
+    """Without a save folder, ``product_views`` keeps the views of chosen products open."""
+    data = synthetic_figure_data()
+    kept = draw_family_figures(data, keep_figures=True, product_views=(3,))
+    titles = {figure.get_suptitle() for figure in kept}
+    # Per component: all products, product 3, and the cost figure (titled on its axes).
+    assert len(kept) == 3 * len(data.components)
+    for index, component in enumerate(data.components, start=1):
+        spaces = f"Component {index}: {component.name} solution spaces"
+        assert {f"{spaces}, all products", f"{spaces}, {data.products[2]}"} <= titles
+    with pytest.raises(ValueError, match="product_views"):
+        draw_family_figures(data, keep_figures=False, product_views=(len(data.products) + 1,))
+
+
 def _without_product_spaces(component: ComponentFigureData) -> ComponentFigureData:
     """Return a copy of the component with no product space."""
     return replace(component, spaces=())

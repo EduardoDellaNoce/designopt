@@ -54,14 +54,29 @@ current folder: the console log, one checkpoint per product, ``Results.json`` wi
 settings, the results, and the figure data, and the figures (see :func:`run`). Then it shows the
 summary figures and waits until their windows close. ``run(..., results_folder=None)`` writes no
 file, ``show_figures=False`` shows nothing, and ``keep_figures=True`` keeps the summary figures
-open after :func:`run` returns. A saved run can be drawn again without any search, because
-``Results.json`` holds every value that a figure draws::
+open after :func:`run` returns. The summary figures are, per component, the solution spaces of
+all products, the cost against the number of designs, and with step 6 the run distributions.
+The solution-space figure of each single product is saved in the run folder, but it does not
+open. To open the views of one product, for example product 3, draw the figures of the result
+again with ``product_views``; this also works without a run folder::
+
+    import matplotlib.pyplot as plt
+
+    from examples.application_examples.uav_product_family import FAST_FIRST_RUN, run
+    from examples.application_examples.uav_product_family_figures import draw_family_figures
+
+    result = run(FAST_FIRST_RUN, results_folder=None, show_figures=False)
+    draw_family_figures(result, product_views=(3,))
+    plt.show()
+
+A saved run can be drawn again without any search, because ``Results.json`` holds every value
+that a figure draws. :func:`redraw_figures` also takes ``product_views``::
 
     from examples.application_examples.uav_product_family import redraw_figures
 
-    redraw_figures("RESULTS/uav_product_family/<timestamp>/Results.json")
+    redraw_figures("RESULTS/uav_product_family/<timestamp>/Results.json", product_views=(3,))
 
-``python uav_product_family.py --redraw RESULTS_FILE`` does the same from the command line.
+``python uav_product_family.py --redraw RESULTS_FILE`` redraws from the command line.
 
 Terms
 -----
@@ -163,7 +178,7 @@ import functools
 import io
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, replace
@@ -3923,9 +3938,10 @@ def run(
     -----
     The run draws figures only when :attr:`UavFamilyOptions.create_figures` holds and the run
     saves, shows, or keeps them; the preview draws none. The summary figures show, for each
-    component, the solution spaces, the family cost against the number of component designs,
-    and with step 6 the run distributions. ``step_seconds["figures"]`` exists only when the
-    run drew figures.
+    component, the solution spaces of all products, the family cost against the number of
+    component designs, and with step 6 the run distributions. The solution spaces of each
+    single product are saved, not shown; the module docstring shows how to open them.
+    ``step_seconds["figures"]`` exists only when the run drew figures.
 
     ``Results.json`` holds the settings (the catalogue as ``"bundled"`` or ``"custom"``, never a
     path) and the results: the status, the products, and the stored-design responses; a
@@ -4190,6 +4206,7 @@ def redraw_figures(
     show_figures: bool = True,
     keep_figures: bool = False,
     case_figures: bool = True,
+    product_views: Collection[int] = (),
     options: UavFigureOptions | None = None,
     input_limits: InputLimits | None = None,
 ) -> tuple[Figure, ...]:
@@ -4210,6 +4227,10 @@ def redraw_figures(
     case_figures : bool, default=True
         Also draw the case figures (assignment and convergence figures); they need a run
         folder, because each one is saved and closed at once.
+    product_views : collection of int, default=()
+        One-based products whose per-product solution-space figures are summary figures, so
+        they are shown and kept also without a run folder (see
+        ``uav_product_family_figures.draw_family_figures``).
     options : UavFigureOptions or None, default=None
         Display settings of the redraw; ``None`` uses ``UavFigureOptions()``. The saved settings
         of the run are informative only.
@@ -4226,8 +4247,9 @@ def redraw_figures(
     ------
     ValueError
         If the file is not a valid results file, holds no figure data (a preview or an
-        unfinished run), or holds malformed figure data. The file is read before any folder is
-        created, so a bad file creates no folder.
+        unfinished run), or holds malformed figure data, or if a ``product_views`` entry is not
+        a product number. The file and ``product_views`` are checked before any folder is
+        created, so a bad input creates no folder.
 
     Notes
     -----
@@ -4235,6 +4257,11 @@ def redraw_figures(
     of the run (the formats follow ``options``).
     """
     data = read_uav_figure_data(results_file, input_limits=input_limits)
+    if not set(product_views) <= set(range(1, len(data.products) + 1)):
+        raise ValueError(
+            f"product_views must hold product numbers from 1 to {len(data.products)}, "
+            f"not {sorted(set(product_views))}"
+        )
     settings = UavFigureOptions() if options is None else options
     figures: tuple[Figure, ...] = ()
     # Matplotlib loads only when figures are drawn.
@@ -4258,6 +4285,7 @@ def redraw_figures(
             assignment_figures=case,
             search_metric_figures=case,
             keep_figures=show_figures or keep_figures,
+            product_views=product_views,
             options=settings,
         )
     if figures:
