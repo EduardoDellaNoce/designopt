@@ -490,7 +490,7 @@ def test_stem_history_hides_future_segments() -> None:
 
 
 def test_path_style_keeps_a_list_markevery_as_marker_positions() -> None:
-    """A list ``markevery`` in a style mapping marks those positions; it is not a (start, step) pair."""
+    """A list ``markevery`` style marks those positions; a tuple would be (start, step)."""
     result = two_step_result(
         OptimizationProblem(
             lambda x: np.sum(x * x, axis=1), [[0.0, 0.0]], Bounds([0.0, 0.0], [1.0, 1.0])
