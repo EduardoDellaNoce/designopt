@@ -1066,7 +1066,8 @@ def save_figure(
 
     The function writes one file per format: ``path`` with the format suffix. Each image
     shows the whole figure canvas, so a raster image has the figure size times the resolution
-    in pixels and the shape of the figure. The output is staged, and the figure is neither closed nor changed (see the module docstring).
+    in pixels and the shape of the figure. The output is staged, and the figure is neither
+    closed nor changed (see the module docstring).
 
     Parameters
     ----------
@@ -1167,7 +1168,7 @@ def save_figure(
         )
         dpi = raster_dpi(*_saved_box_inches(figure, bbox_inches, options))
     with staged_output_files(created) as staged:
-        for format_name, temporary, output in zip(normalized, staged, created, strict=True):
+        for format_name, temporary in zip(normalized, staged, strict=True):
             if format_name == "pickle" and figure_file is not None:
                 temporary.write_bytes(figure_file)
                 continue

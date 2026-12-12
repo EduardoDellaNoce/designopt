@@ -352,7 +352,11 @@ def plot_results(
         figure, axes_array = plt.subplots(
             1,
             panel_count,
-            figsize=nearest_shape_size(3.2 * panel_count, 4.3),
+            # The panels share the full print width.
+            figsize=nearest_shape_size(
+                COLUMN_LAYOUTS["full"].width,
+                4.3 * COLUMN_LAYOUTS["full"].width / (3.2 * panel_count),
+            ),
             width_ratios=(1.0, 1.0, LANDSCAPE_COLUMN_WIDTH) if panel_count == 3 else None,
         )
         axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
@@ -2555,7 +2559,7 @@ def plot_point_multiobjective_optimization_results(
         styles.optimum_candidate,
     )
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, 2, figsize=(9.6, 4.8))
+        figure, axes_array = plt.subplots(1, 2, figsize=figure_size("double_landscape"))
         axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
         objective_axis, design_axis = axes
         symbols: list[Artist] = []
@@ -3216,7 +3220,12 @@ def plot_point_scalarized_objective_results(
     row_count = pair_rows + 3
 
     with _figure_context(True):
-        figure = plt.figure(figsize=nearest_shape_size(3.2 * columns, 3.2 * row_count))
+        # The columns share the full print width; more rows make the figure taller, up to
+        # sqrt(2) widths.
+        width = COLUMN_LAYOUTS["full"].width
+        figure = plt.figure(
+            figsize=nearest_shape_size(width, min(width / columns * row_count, ISO_RATIO * width))
+        )
         # The colorbar of the projections has a narrow grid column of its own, so it does not
         # narrow the panels of its column in every row.
         grid = figure.add_gridspec(

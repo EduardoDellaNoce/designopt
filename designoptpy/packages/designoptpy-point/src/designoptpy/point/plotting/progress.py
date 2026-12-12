@@ -59,6 +59,7 @@ from designoptpy.core.plotting.style import (
     PHASE_COLOR,
     FigureColumn,
     darker_color,
+    figure_size,
     item_color,
     nearest_shape_size,
     text_size,
@@ -457,12 +458,12 @@ def plot_objective_value_progress_nd(
             cells = dimension - 1
             corner = max(1, cells // 2)
             static_key = include_legend and not animate
-            figure = plt.figure(
-                figsize=nearest_shape_size(
-                    2.7 * cells + 0.8,
-                    2.7 * cells + 0.9 + (0.4 if title else 0.0) + (0.4 if static_key else 0.0),
-                )
-            )
+            # The cells share the full print width; the figure is about as high, at most
+            # sqrt(2) widths.
+            width = COLUMN_LAYOUTS["full"].width
+            cell = (width - 0.8) / cells
+            height = cell * cells + 0.9 + (0.4 if title else 0.0) + (0.4 if static_key else 0.0)
+            figure = plt.figure(figsize=nearest_shape_size(width, min(height, ISO_RATIO * width)))
             # A static key spans the figure under its title. The panels then sit in a subfigure,
             # whose layout reserves the key height above all of them, the corner included.
             panels: Figure | SubFigure = (
@@ -505,12 +506,13 @@ def plot_objective_value_progress_nd(
                 )
             else:
                 rows, columns = _panel_grid(panel_count)
-                # The legend above the first row takes about 1.3 inches; the panels keep the
-                # rest.
+                # The columns share the full print width, and a panel is about as high as it
+                # is wide. The legend above the first row takes about 1.3 inches; the panels
+                # keep the rest, up to a height of sqrt(2) widths.
+                width = COLUMN_LAYOUTS["full"].width
+                height = 0.95 * width / columns * rows + 1.3 + (0.4 if title else 0.0)
                 figure = plt.figure(
-                    figsize=nearest_shape_size(
-                        4.3 * columns, 4.1 * rows + 1.3 + (0.4 if title else 0.0)
-                    )
+                    figsize=nearest_shape_size(width, min(height, ISO_RATIO * width))
                 )
             grid = figure.add_gridspec(rows, columns)
             # The objective history takes the rest of the last row, so no cell stays empty.
@@ -1333,8 +1335,10 @@ def plot_constraint_optimization_progress(
 
     with _figure_context(True):
         # The design space spans the left column; the two histories stack on the right. A 1 x 3
-        # strip would be about 2.6:1, wider than the widest figure shape.
-        figure = plt.figure(figsize=(9.6, 9.6 / ISO_RATIO))
+        # strip would be about 2.6:1, wider than the widest figure shape. A square figure gives
+        # each history, under its legend, the height of its two-line axis name.
+        width = COLUMN_LAYOUTS["full"].width
+        figure = plt.figure(figsize=(width, width))
         grid = figure.add_gridspec(2, 2, width_ratios=(1.1, 1.0))
         spatial_axis = figure.add_subplot(grid[:, 0])
         history_axis = figure.add_subplot(grid[0, 1])
@@ -1702,7 +1706,9 @@ def _constraint_history_plot(
         dtype=bool,
     )
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, 2, figsize=(9.4, 4.7), sharex=True)
+        figure, axes_array = plt.subplots(
+            1, 2, figsize=figure_size("double_landscape"), sharex=True
+        )
         axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
         objectives = np.asarray([item.objective_value for item in records], dtype=np.float64)
         _plot_objective_history(

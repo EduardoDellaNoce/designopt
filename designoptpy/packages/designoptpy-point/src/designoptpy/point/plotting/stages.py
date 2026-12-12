@@ -76,9 +76,9 @@ from designoptpy.core.plotting.style import (
     BAD_COLOR,
     COLUMN_LAYOUTS,
     GOOD_COLOR,
+    ISO_RATIO,
     NEUTRAL_COLOR,
     NOTE_LINE_SPACING,
-    ISO_RATIO,
     PHASE_COLOR,
     ColumnLayout,
     FigureColumn,
@@ -2065,9 +2065,7 @@ def _stage_row_legends(
     per_row = _row_panels(axes[0])
     if per_row > 2 or not _is_full_width(layout):
         titles = [_short_title(title) for title in titles]
-    rows = [
-        range(start, min(start + per_row, len(axes))) for start in range(0, len(axes), per_row)
-    ]
+    rows = [range(start, min(start + per_row, len(axes))) for start in range(0, len(axes), per_row)]
 
     def height(labels: Sequence[str]) -> float:
         """Return the height of legend entries in font sizes: 1.2 per line and 0.5 between."""

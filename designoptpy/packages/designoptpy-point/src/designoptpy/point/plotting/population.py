@@ -216,7 +216,7 @@ def plot_population(
         figure, axes_array = plt.subplots(
             1,
             2,
-            figsize=(9.4, 4.7),
+            figsize=figure_size("double_landscape"),
             # The strip of one variable needs little width; the history takes the rest.
             gridspec_kw={"width_ratios": (1.0, 1.5)} if dimension == 1 else None,
         )

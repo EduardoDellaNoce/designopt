@@ -59,12 +59,12 @@ from designoptpy.core.plotting.figures import (
 )
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
-    GOLDEN_RATIO,
     GOOD_COLOR,
     ISO_RATIO,
     NEUTRAL_COLOR,
     PHASE_COLOR,
     darker_color,
+    figure_size,
     item_color,
     text_size,
 )
@@ -180,7 +180,7 @@ def plot_gradients(
         "markersize": 4.5,
     }
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, 2, figsize=(9.4, 4.7))
+        figure, axes_array = plt.subplots(1, 2, figsize=figure_size("double_landscape"))
         axes = tuple(np.asarray(axes_array).reshape(-1))
         for axis, values, title, quantity in (
             (axes[0], norms, "gradient norm at the step start", r"$\|\nabla f\|_2$"),
@@ -783,14 +783,14 @@ def plot_point_gradient_progress(
 ) -> PlotResult | AnimationController:
     """Plot the recorded gradients, search directions, and accepted designs of a local run.
 
-    The left panel is a local view of one step. It shows the gradient (purple arrow, named by the
+    The upper panel is a local view of one step. It shows the gradient (purple arrow, named by the
     gradient symbol) and the search direction (blue arrow, named ``d``) at the step start (open
     circle), and the step end (dark circle). Its limits follow the step and its arrows, with equal
     scaling of all coordinates (a cubic box for three variables). With a contour, grey marks the
-    space outside the bounds, where the field ends. The right panel shows the design path through
+    space outside the bounds, where the field ends. The lower panel shows the design path through
     the shown step, from the start (open circle) to the final design (open diamond), and marks the
     step end (dark circle). For two variables, a dashed box at its true size marks the window of
-    the local view, and a leader names it "local view (left panel)". A window narrower than
+    the local view, and a leader names it "local view (upper panel)". A window narrower than
     :data:`WINDOW_MIN_DRAWN` of the span is not drawn; a vertical leader then points to its
     center. Both panels of three variables use an orthographic projection, so the arrows keep
     their relative lengths on the screen. A static figure shows the last retained step; an
@@ -906,11 +906,11 @@ def plot_point_gradient_progress(
         }
 
     with _figure_context(True):
-        # Golden landscape for two variables. Three-dimensional boxes need more height for the
-        # same width, so three variables take the ISO landscape shape (sqrt 2).
-        figure = plt.figure(figsize=(9.6, 9.6 / (ISO_RATIO if dimension == 3 else GOLDEN_RATIO)))
-        iteration_axis = figure.add_subplot(121, projection=projection)
-        progress_axis = figure.add_subplot(122, projection=projection)
+        # The local view stacks above the whole design space. Each panel then has the full print
+        # width for its legend, whose notes are long.
+        figure = plt.figure(figsize=figure_size("iso_portrait"))
+        iteration_axis = figure.add_subplot(211, projection=projection)
+        progress_axis = figure.add_subplot(212, projection=projection)
         axes = (iteration_axis, progress_axis)
         if show_contour and dimension == 2:
             _check_landscape_budget(landscape, 1)
@@ -1124,7 +1124,7 @@ def plot_point_gradient_progress(
             progress_axis.add_patch(local_window)
             # A short leader names the window beside it, clear of the markers inside it.
             window_name = progress_axis.annotate(
-                "local view (left panel)",
+                "local view (upper panel)",
                 xy=(0.0, 0.0),
                 xytext=(0.0, 0.0),
                 textcoords="offset points",
@@ -1272,7 +1272,7 @@ def plot_point_gradient_progress(
                         )
                     )
             # The detail panel zooms to this step, so short late steps and their arrows stay
-            # visible; the right panel keeps the whole design space.
+            # visible; the lower panel keeps the whole design space.
             corners = np.vstack(
                 (
                     previous,
