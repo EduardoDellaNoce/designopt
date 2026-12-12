@@ -5815,9 +5815,11 @@ def _comparison_final_figure(
             if exponent < -2 or exponent > 3:
                 # The axis name carries the power of ten on its own line. Matplotlib would write
                 # it as an offset text at the axis end, on top of the two-line axis name.
-                scale = 10.0**-exponent
+                # Dividing by 10**exponent keeps a subnormal measure such as 1e-309 finite;
+                # its reciprocal power 10**309 would overflow.
+                power = 10.0**exponent
                 axes[0].xaxis.set_major_formatter(
-                    FuncFormatter(lambda value, _position: f"{value * scale:g}")
+                    FuncFormatter(lambda value, _position: f"{value / power:g}")
                 )
                 axes[0].set_xlabel(
                     _panel_label(
