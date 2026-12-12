@@ -12,6 +12,7 @@ from threading import Event, Thread
 
 import numpy as np
 import pytest
+from xray_domains import wait_for_entry
 
 from designoptpy.core import DesignEvaluation, DesignEvaluator
 from designoptpy.sso import BoxSsoOptions, LeannessPolicy
@@ -119,7 +120,7 @@ def test_projection_job_stops_at_its_first_check_after_the_deadline() -> None:
     service = XRayJobService(clock=clock)
     try:
         handle = service.submit_projection_evaluation(session, number_samples=2)
-        assert evaluator.started.wait()
+        wait_for_entry(evaluator.started, service, handle)
         # The first pair passes the 30 s deadline, so the check after it ends the 3-pair job.
         clock.now = 30.0
         evaluator.release.set()
@@ -147,7 +148,7 @@ def test_default_shutdown_does_not_wait_for_a_worker_past_its_deadline() -> None
     service = XRayJobService(clock=clock)
     try:
         handle = service.submit_projection_evaluation(session, number_samples=2)
-        assert evaluator.started.wait()
+        wait_for_entry(evaluator.started, service, handle)
         clock.now = 31.0
         service.shutdown()
         assert service.is_running(handle)
@@ -197,7 +198,7 @@ def test_projection_job_cancellation_is_terminal_and_transactional() -> None:
     service = XRayJobService()
     try:
         handle = service.submit_projection_evaluation(session, number_samples=3)
-        assert evaluator.started.wait()
+        wait_for_entry(evaluator.started, service, handle)
         assert service.cancel(handle)
         evaluator.release.set()
         assert service.wait(handle)
@@ -224,7 +225,7 @@ def test_optimization_cancellation_stops_before_the_next_batch_and_hides_the_pro
     )
     try:
         handle = service.submit_optimization(session, options=options)
-        assert evaluator.started.wait()
+        wait_for_entry(evaluator.started, service, handle)
         assert service.cancel(handle)
         evaluator.release.set()
         assert service.wait(handle)
@@ -296,7 +297,7 @@ def test_shutdown_cancels_active_work_joins_worker_and_closes_service() -> None:
     shutdown: Thread | None = None
     try:
         handle = service.submit_projection_evaluation(session, number_samples=2)
-        assert evaluator.started.wait()
+        wait_for_entry(evaluator.started, service, handle)
         shutdown = Thread(target=service.shutdown)
         shutdown.start()
         assert service.wait_for_cancellation(handle)
@@ -330,7 +331,7 @@ def test_export_job_reports_its_published_folder_after_a_cancel_request(tmp_path
     shutdown: Thread | None = None
     try:
         handle = service.submit_export(write, 1)
-        assert started.wait()
+        wait_for_entry(started, service, handle)
         assert not service.cancel(handle)
         assert not service.runs_model()
         shutdown = Thread(target=service.shutdown)
@@ -367,7 +368,7 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
         controller.window.buttons["update"].click()
         handle = controller.active_job
         assert handle is not None
-        assert evaluator.started.wait()
+        wait_for_entry(evaluator.started, controller.job_service, handle)
         evaluator.release.set()
         assert controller.job_service.wait(handle)
         for projection, samples in zip(session.projections, prior, strict=True):
@@ -411,7 +412,7 @@ def test_public_model_work_waits_for_the_active_background_job() -> None:
         controller.window.buttons["update"].click()
         handle = controller.active_job
         assert handle is not None
-        assert evaluator.started.wait()
+        wait_for_entry(evaluator.started, controller.job_service, handle)
         box, revision = session.domain.solution_box.as_array(), session.domain.revision
         for request in (
             partial(controller.set_solution_box, 0, -0.1, 0.1),
@@ -475,7 +476,7 @@ def test_controller_close_cancels_and_joins_its_active_worker() -> None:
         controller.window.buttons["update"].click()
         handle = controller.active_job
         assert handle is not None
-        assert evaluator.started.wait()
+        wait_for_entry(evaluator.started, controller.job_service, handle)
         cancellation_observed = Event()
 
         def _release_after_cancel() -> None:

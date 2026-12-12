@@ -31,6 +31,7 @@ from xray_domains import (
     mixed_unit_domain,
     parameter_domain,
     press_mouse_sequence,
+    wait_for_entry,
     zero_measure_domain,
 )
 
@@ -521,7 +522,7 @@ def test_sample_count_edit_waits_for_update_before_worker_evaluation() -> None:
         assert not controller.runtime.is_current("projection")
         assert domain.number_samples_per_plot == 3
         window.buttons["update"].click()
-        assert started.wait()
+        wait_for_entry(started, controller.job_service, controller.active_job)
         assert threads and all(identifier != get_ident() for identifier in threads)
         assert controller.active_job is not None
         assert window.buttons["cancel"].isEnabled()

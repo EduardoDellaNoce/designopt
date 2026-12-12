@@ -21,6 +21,12 @@ from tooling.pytest_timing import FileTiming
 from tooling.sampling_profile import SWITCH_INTERVAL_SECONDS, StackSampler
 
 
+@pytest.fixture(autouse=True)
+def _private_failure_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the failure record of each runner call out of the repository ``.artifacts`` folder."""
+    monkeypatch.setattr(run_all_tests, "LAST_FAILED_FILE", tmp_path / "last-failed-tests.json")
+
+
 def _suite(root: Path, files: dict[str, str]) -> Path:
     """Write test files, a ``pytest.ini`` root, and a conftest that loads the strict-skip policy."""
     root.mkdir(parents=True)
@@ -173,20 +179,28 @@ def test_file_timing_sums_the_phase_durations_of_each_file(tmp_path: Path) -> No
     }
 
 
-def test_failed_run_prints_the_command_that_reruns_only_the_failed_tests(
+def test_rerun_failed_runs_only_the_failed_tests_of_the_last_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A failed run prints a rerun command that names the failed tests and no passed test."""
+    """``--rerun-failed`` runs only the failed tests of the last run, also with shell characters."""
     suite = _suite(
         tmp_path / "suite",
-        {"test_mixed.py": "def test_passes():\n    pass\n\ndef test_fails():\n    assert False\n"},
+        {
+            "test_mixed.py": (
+                "import pytest\n\n"
+                "def test_passes():\n    pass\n\n"
+                "@pytest.mark.parametrize('name', ['a \"b\" $(c)'])\n"
+                "def test_fails(name):\n    assert False\n"
+            )
+        },
     )
-    assert run_all_tests.main([str(suite), *_outputs(tmp_path)]) == 1
-    rerun = capsys.readouterr().out.split("Run only the failed tests again:\n", 1)[1]
-    command = rerun.splitlines()[0]
-    assert command.startswith("uv run python run_all_tests.py ")
-    assert "test_mixed.py::test_fails" in command
-    assert "test_passes" not in command
+    assert run_all_tests.main([str(suite), *_outputs(tmp_path / "first")]) == 1
+    assert "run_all_tests.py --rerun-failed" in capsys.readouterr().out
+    assert run_all_tests.main(["--rerun-failed", *_outputs(tmp_path / "rerun")]) == 1
+    # The JUnit report of the rerun names the failed test only.
+    report = (tmp_path / "rerun" / "junit.xml").read_text(encoding="utf-8")
+    assert report.count("<testcase ") == 1
+    assert "test_fails[a &quot;b&quot; $(c)]" in report
 
 
 def test_coverage_data_is_written_beside_the_xml_report(tmp_path: Path) -> None:

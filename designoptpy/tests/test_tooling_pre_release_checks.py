@@ -12,6 +12,7 @@ import errno
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,6 +37,12 @@ def test_default_run_folder_uses_hidden_output_root(tmp_path: Path, lane: str) -
     folder = checks.dated_artifact_root(lane, tmp_path)
     assert folder.parent == tmp_path / ".artifacts"
     assert folder.name.endswith(f"_{lane}")
+
+
+@pytest.fixture(autouse=True)
+def _private_failed_run_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the failed-run record of each gate call out of the repository ``.artifacts`` folder."""
+    monkeypatch.setattr(checks, "LAST_FAILED_RUN_FILE", tmp_path / "last-failed-pre-release.json")
 
 
 def _executor(return_codes: dict[str, int] | None = None, *, archives: bool = True) -> Executor:
@@ -179,16 +186,10 @@ def test_cleanup_failure_after_an_interrupted_stage_records_both_failures(
     assert "controlled stage failure" in report["stages"][0]["error"]
 
 
-def test_failed_stage_stops_the_run_and_keeps_its_log(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A failed stage stops the run, keeps its log, and prints a rerun without passed stages."""
+def test_failed_stage_stops_the_run_and_keeps_its_log(tmp_path: Path) -> None:
+    """A failed stage stops the run, keeps its log, and leaves later stages not run."""
     executor = _executor({"lock": 3})
     assert checks.main(["--artifact-root", str(tmp_path)], stage_executor=executor) == 3
-    rerun = capsys.readouterr().err.splitlines()[-2]
-    assert rerun == (
-        'uv run python run_pre_release_checks.py --skip-stage "Release metadata consistency"'
-    )
     report = _report(tmp_path)
     stages = {stage["stage_id"]: stage for stage in report["stages"]}
     assert report["package_checks_passed"] is False
@@ -197,6 +198,39 @@ def test_failed_stage_stops_the_run_and_keeps_its_log(
     assert stages["lock"]["status"] == "failed"
     assert stages["artifacts"]["status"] == "not_run"
     assert (tmp_path / stages["lock"]["log_file"]).read_text(encoding="utf-8") == "lock output\n"
+
+
+def test_rerun_failed_starts_at_the_failed_stage_with_the_options_of_that_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--rerun-failed`` skips the stages that passed and keeps the environment root."""
+    parent = Path(
+        os.environ.get("DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT", tempfile.gettempdir())
+    ).resolve()
+    # A distinct short folder shows that the rerun takes the root of the failed run.
+    scratch = Path(tempfile.mkdtemp(prefix="rr-", dir=parent))
+    observed: list[Path] = []
+    execute_controlled = _executor()
+
+    def execute(
+        name: str, command: tuple[str, ...], environment: dict[str, str], *, log_file: Path
+    ) -> checks.StageResult:
+        """Record the private temporary folder, then run the controlled stage."""
+        observed.append(Path(environment["TEMP"]))
+        return execute_controlled(name, command, environment, log_file=log_file)
+
+    try:
+        failed = ["--artifact-root", str(tmp_path / "failed"), "--environment-root", str(scratch)]
+        assert checks.main(failed, stage_executor=_executor({"lock": 3})) == 3
+        assert "run_pre_release_checks.py --rerun-failed" in capsys.readouterr().err
+        rerun = ["--artifact-root", str(tmp_path / "rerun"), "--rerun-failed"]
+        assert checks.main(rerun, stage_executor=execute) == 0
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    stages = {stage["stage_id"]: stage for stage in _report(tmp_path / "rerun")["stages"]}
+    assert stages["metadata"]["status"] == "skipped"
+    assert stages["lock"]["status"] == "passed"
+    assert observed and all(folder.is_relative_to(scratch) for folder in observed)
 
 
 def test_run_with_every_stage_skipped_is_a_diagnostic_that_cannot_pass(tmp_path: Path) -> None:

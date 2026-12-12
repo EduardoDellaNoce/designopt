@@ -34,6 +34,14 @@ def _poll(worker: XRayWorker[None]) -> CheckedXRayResult[None]:
     return result
 
 
+def _await_entry(entered: threading.Event, worker: XRayWorker[None]) -> None:
+    """Wait until a fixture model signals entry; fail with the job result if the job ends first."""
+    while not entered.wait(0.005):
+        result = worker.poll()
+        if result is not None:
+            raise AssertionError(f"the job ended before its model was entered: {result!r}")
+
+
 def _accepted(samples: FloatArray) -> DesignEvaluation:
     """Return one accepted deficit column for each copied finite sample row."""
     return DesignEvaluation(-np.ones((samples.shape[0], 1)))
@@ -103,7 +111,7 @@ class NativeXRayJobBehavior(unittest.TestCase):
         worker: XRayWorker[None] = XRayWorker()
         try:
             worker.start("projections", session, registry, seed=19)
-            self.assertTrue(entered.wait())
+            _await_entry(entered, worker)
             self.assertTrue(worker.is_busy)
             progress = worker.progress
             assert progress is not None
@@ -252,7 +260,7 @@ class NativeXRayJobBehavior(unittest.TestCase):
         worker: XRayWorker[None] = XRayWorker()
         try:
             worker.start("projections", session, registry)
-            self.assertTrue(entered.wait())
+            _await_entry(entered, worker)
             worker.cancel()
             self.assertTrue(worker.is_busy)
             self.assertIsNone(worker.poll())

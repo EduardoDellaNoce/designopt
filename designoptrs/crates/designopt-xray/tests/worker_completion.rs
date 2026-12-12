@@ -40,6 +40,23 @@ fn await_completion(worker: &mut XRayWorker) -> JobCompletion {
     }
 }
 
+/// Wait until the fixture model signals entry; panic with the job result if the job ends first.
+///
+/// The wait has no time limit, but it ends with the job, so a job that fails before it calls the model fails
+/// the test instead of hanging it.
+fn await_entry(entered: &mpsc::Receiver<()>, worker: &mut XRayWorker) {
+    while entered.try_recv().is_err() {
+        if let Some(completion) = worker.poll_completion() {
+            // The fixture model blocks after entry, so a finished job never entered it.
+            panic!(
+                "the job ended before its model was entered: {:?}",
+                completion.result
+            );
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 /// Final rows and sampler evidence of a finished calculation survive in its completion.
 #[test]
 fn finished_work_keeps_final_counts() {
@@ -156,7 +173,7 @@ fn cancelled_work_keeps_returned_rows_and_sampler_counts() {
     worker
         .start(JobKind::Projections, &small_domain(), &registry, 0)
         .unwrap();
-    let started = receiver.recv();
+    await_entry(&receiver, &mut worker);
     worker.cancel();
     let incomplete = worker.poll_completion().is_none();
     let busy = worker.is_busy();
@@ -167,7 +184,6 @@ fn cancelled_work_keeps_returned_rows_and_sampler_counts() {
         condition.notify_all();
     }
     let completion = await_completion(&mut worker);
-    assert!(started.is_ok());
     assert!(incomplete && busy);
     assert!(matches!(completion.result, Err(XRayError::Cancelled)));
     let progress = completion.progress.unwrap();

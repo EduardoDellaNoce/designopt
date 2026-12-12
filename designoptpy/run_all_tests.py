@@ -17,8 +17,10 @@ that its body ran. A strict run also removes ambient pytest options and import r
 from the environment, so local settings cannot change what runs. A diagnostic run keeps
 them, for deliberate local selections, and is not qualification evidence.
 
-The run has no time limit. When tests fail, the runner prints the command that runs only the
-failed tests again, so a failure never needs a repeat of the full suite.
+The run has no time limit. Each run records its failed tests and its selection options in
+``.artifacts/last-failed-tests.json``. ``--rerun-failed`` runs only those tests again, so a
+failure never needs a repeat of the full suite. pytest reads the test list from a file
+(``@file``), so no shell quoting of test names is involved.
 
 The root ``conftest.py`` loads the skip policy and selects a noninteractive plotting
 backend. The run writes the duration of each test file and prints the slowest files. A
@@ -32,6 +34,7 @@ the Python stack of the test process to show where the time goes (see
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 import tempfile
@@ -44,9 +47,9 @@ from tooling.qualification import dated_artifact_root, qualification_environment
 PYTHON_ROOT = Path(__file__).resolve().parent
 # List of failed node identifiers that the pytest process writes in its private folder.
 FAILURES_FILE_NAME = "failed-tests.txt"
-# A rerun command names each failed test up to this count, and each failed test file above it,
-# so the command stays short enough for every shell.
-RERUN_NODE_LIMIT = 30
+# Failed tests and selection options of the last run, which ``--rerun-failed`` reads. Each run
+# replaces the file, so it always describes the run that finished last.
+LAST_FAILED_FILE = PYTHON_ROOT / ".artifacts" / "last-failed-tests.json"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -110,6 +113,14 @@ def _parser() -> argparse.ArgumentParser:
         "--fail-on-skips",
         action="store_true",
         help="Fail on skips or missing execution outcomes for selected tests.",
+    )
+    parser.add_argument(
+        "--rerun-failed",
+        action="store_true",
+        help=(
+            "Run only the tests that failed in the last run, with its --fail-on-skips and "
+            "--markers selection. It does not take test paths."
+        ),
     )
     return parser
 
@@ -268,32 +279,36 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
     return tuple(command)
 
 
-def rerun_command(options: argparse.Namespace, failed: Sequence[str]) -> str:
-    """Return the command that runs only the failed tests again, with the same selection options.
+def _load_last_failed(options: argparse.Namespace) -> list[str]:
+    """Apply the selection of the last run to ``options`` and return its failed node identifiers.
 
     Parameters
     ----------
     options : argparse.Namespace
-        Parsed options of the run. The command keeps ``--fail-on-skips`` and ``--markers``.
-    failed : sequence of str
-        pytest node identifiers of the failed tests, such as ``tests/test_a.py::test_b``.
+        Parsed options of a ``--rerun-failed`` run, changed in place: ``fail_on_skips`` and
+        ``markers`` take the values of the last run unless this run sets them.
 
     Returns
     -------
-    str
-        Command line to run from the ``designoptpy`` folder. Above ``RERUN_NODE_LIMIT``
-        failures it names each failed test file once instead of each test.
+    list of str
+        Failed node identifiers of the last run, with absolute file paths. Empty when the last
+        run had no failure.
+
+    Raises
+    ------
+    SystemExit
+        If test paths are also given, or if no run has recorded its failures yet.
     """
-    targets = list(failed)
-    if len(targets) > RERUN_NODE_LIMIT:
-        targets = list(dict.fromkeys(node.split("::", 1)[0] for node in targets))
-    words = ["uv run python run_all_tests.py"]
-    if options.fail_on_skips:
-        words.append("--fail-on-skips")
-    if options.markers is not None:
-        words.append(f'--markers "{options.markers}"')
-    words.extend(f'"{target}"' for target in targets)
-    return " ".join(words)
+    if options.test_paths:
+        _parser().error("--rerun-failed does not take test paths")
+    try:
+        record = json.loads(LAST_FAILED_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        _parser().error(f"no earlier run recorded its failed tests in {LAST_FAILED_FILE}")
+    options.fail_on_skips = options.fail_on_skips or bool(record["fail_on_skips"])
+    if options.markers is None:
+        options.markers = record["markers"]
+    return [str(node) for node in record["node_ids"]]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -322,6 +337,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
 
     options = _parser().parse_args(argv)
+    rerun = _load_last_failed(options) if options.rerun_failed else None
+    if rerun == []:
+        print("The last run had no failed tests.", flush=True)
+        return 0
     strict = options.fail_on_skips or os.environ.get("DESIGNOPTPY_QUALIFICATION") == "1"
     try:
         _select_outputs(options, strict)
@@ -333,6 +352,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"JUnit report: {options.junit_file.resolve()}", flush=True)
     with tempfile.TemporaryDirectory(prefix="designoptpy-pytest-") as storage:
         base_temp = Path(storage)
+        if rerun is not None:
+            # pytest reads one argument per line of an @file, so test names need no quoting.
+            selection = base_temp / "rerun-tests.txt"
+            selection.write_text("".join(f"{node}\n" for node in rerun), encoding="utf-8")
+            options.test_paths = [f"@{selection}"]
         command = _pytest_command(options, base_temp)
         environment = _pytest_environment(options, base_temp)
         print(
@@ -345,9 +369,20 @@ def main(argv: Sequence[str] | None = None) -> int:
             status = process.wait()
         failures = base_temp / FAILURES_FILE_NAME
         failed = failures.read_text("utf-8").splitlines() if failures.is_file() else []
-        if failed:
-            print(f"Run only the failed tests again:\n{rerun_command(options, failed)}", flush=True)
-        return status
+    record = {
+        "node_ids": failed,
+        "fail_on_skips": options.fail_on_skips,
+        "markers": options.markers,
+    }
+    LAST_FAILED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    LAST_FAILED_FILE.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    if failed:
+        print(
+            f"{len(failed)} failed. Run only them again: "
+            "uv run python run_all_tests.py --rerun-failed",
+            flush=True,
+        )
+    return status
 
 
 if __name__ == "__main__":

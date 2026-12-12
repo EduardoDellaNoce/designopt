@@ -7,7 +7,8 @@
 Without that option, the plugin records nothing. At the end of the session, the plugin
 writes one node identifier per line to ``PATH``: each test with a failed setup, call, or
 teardown phase, and each test file that failed to collect, in the order of the failures.
-An empty file means that nothing failed.
+Each identifier starts with an absolute file path, so it selects the same test from any
+working folder. An empty file means that nothing failed.
 """
 
 from __future__ import annotations
@@ -32,23 +33,27 @@ class FailedTests:
     ----------
     output : pathlib.Path
         Destination of the list. Its parent folder must exist.
+    root : pathlib.Path
+        Root folder of the session; pytest node identifiers are relative to it.
 
     Attributes
     ----------
     node_ids : dict of str to None
-        Failed node identifiers in the order of the first failure. A dictionary keeps the
-        order and drops repeated phases of one test.
+        Failed node identifiers with absolute file paths, in the order of the first failure.
+        A dictionary keeps the order and drops repeated phases of one test.
     """
 
-    def __init__(self, output: Path) -> None:
-        """Store the destination and start with no failure."""
+    def __init__(self, output: Path, root: Path) -> None:
+        """Store the destination and the session root, and start with no failure."""
         self.output = output
+        self.root = root
         self.node_ids: dict[str, None] = {}
 
     def _record(self, report: _Report) -> None:
         """Record the node identifier of a failed report."""
         if report.failed and report.nodeid:
-            self.node_ids[report.nodeid] = None
+            file, separator, rest = report.nodeid.partition("::")
+            self.node_ids[f"{self.root / file}{separator}{rest}"] = None
 
     def pytest_runtest_logreport(self, report: _Report) -> None:
         """Record a test whose setup, call, or teardown failed. A subtest report is ignored."""
@@ -92,4 +97,4 @@ def pytest_configure(config: pytest.Config) -> None:
     """
     output = config.getoption("--designoptpy-failures-file")
     if output is not None:
-        config.pluginmanager.register(FailedTests(output))
+        config.pluginmanager.register(FailedTests(output, config.rootpath))

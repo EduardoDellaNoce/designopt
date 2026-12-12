@@ -12,6 +12,7 @@ import pytest
 from xray_domains import (
     RadialDeficits,
     metadata_variables,
+    wait_for_entry,
     zero_measure_domain,
 )
 
@@ -180,7 +181,7 @@ def test_async_startup_uses_worker_and_exposes_cancel() -> None:
     domain.evaluator = evaluate
     controller = create_xray_gui(domain, show=False, synchronous_initial=False)
     try:
-        assert started.wait()
+        wait_for_entry(started, controller.job_service, controller.active_job)
         assert all(identifier != get_ident() for identifier in evaluator_thread)
         assert controller.window.buttons["cancel"].isEnabled()
         assert controller.cancel_background_job()
@@ -215,7 +216,7 @@ def test_session_accepts_a_new_controller_only_after_the_earlier_worker_returns(
     handle = first.active_job
     try:
         assert handle is not None
-        assert entered.wait()
+        wait_for_entry(entered, first.job_service, handle)
         with pytest.raises(RuntimeError, match="still runs"):
             create_xray_gui(domain, session, show=False)
         assert first.active_job == handle

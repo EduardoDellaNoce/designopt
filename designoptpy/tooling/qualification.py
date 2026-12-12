@@ -78,6 +78,8 @@ OUTPUT_CHUNK_BYTES = 65_536
 # so an unbounded wait could hang a finished run. A copy that does not reach the end leaves an
 # incomplete log and an infrastructure failure.
 OUTPUT_DRAIN_SECONDS = 10.0
+# Options of the last failed run, which ``--rerun-failed`` reads. A later failed run replaces it.
+LAST_FAILED_RUN_FILE = PYTHON_ROOT / ".artifacts" / "last-failed-pre-release.json"
 UNTRUSTED_STAGE_ENVIRONMENT_KEYS = frozenset(
     {
         "PYTHONHOME",
@@ -346,6 +348,15 @@ def _parser() -> argparse.ArgumentParser:
         help=(
             "Skip a stage by its printed name. Repeatable. Any skipped stage makes "
             "the report diagnostic rather than a passed package check."
+        ),
+    )
+    parser.add_argument(
+        "--rerun-failed",
+        action="store_true",
+        help=(
+            "Run again from the stage that failed last, without the stages that passed before "
+            "it, with the --release-support and --environment-root of that run. The run is "
+            "diagnostic."
         ),
     )
     parser.add_argument(
@@ -1193,6 +1204,8 @@ def main(
         for error in errors:
             print(error, file=sys.stderr)
         return int(bool(errors))
+    if options.rerun_failed:
+        _apply_failed_run(options)
 
     explicit_root = options.artifact_root is not None
     artifact_root = (
@@ -1289,12 +1302,11 @@ def _finish_run(run: GateRun, report_file: Path) -> int:
     return 0
 
 
-def rerun_command(options: argparse.Namespace, passed: Iterable[str]) -> str:
-    """Return the command that runs the pre-release checks again without the passed stages.
+def record_failed_run(options: argparse.Namespace, passed: Iterable[str]) -> None:
+    """Record the options that ``--rerun-failed`` needs to run again from a failed stage.
 
-    The command keeps ``--release-support`` and the earlier skips, and adds one
-    ``--skip-stage`` per passed stage. The run that it starts is diagnostic, because it skips
-    stages.
+    The record keeps ``--release-support``, ``--environment-root``, and the earlier skips, and
+    adds the stages that passed before the failed stage. A later failed run replaces it.
 
     Parameters
     ----------
@@ -1302,18 +1314,35 @@ def rerun_command(options: argparse.Namespace, passed: Iterable[str]) -> str:
         Parsed options of the run that failed.
     passed : iterable of str
         Printed names of the stages that passed or were skipped before the failed stage.
-
-    Returns
-    -------
-    str
-        Command line to run from the ``designoptpy`` folder.
     """
-    words = ["uv run python run_pre_release_checks.py"]
-    if options.release_support:
-        words.append("--release-support")
-    for name in dict.fromkeys((*options.skip_stage, *passed)):
-        words.append(f'--skip-stage "{name}"')
-    return " ".join(words)
+    root = options.environment_root
+    record = {
+        "release_support": bool(options.release_support),
+        "environment_root": None if root is None else str(root),
+        "skip_stage": list(dict.fromkeys((*options.skip_stage, *passed))),
+    }
+    LAST_FAILED_RUN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    LAST_FAILED_RUN_FILE.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
+def _apply_failed_run(options: argparse.Namespace) -> None:
+    """Apply the record of :func:`record_failed_run` to the options of a ``--rerun-failed`` run.
+
+    An explicit ``--environment-root`` of this run wins; skips of both runs add up.
+
+    Raises
+    ------
+    SystemExit
+        If no failed run has been recorded.
+    """
+    try:
+        record = json.loads(LAST_FAILED_RUN_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        _parser().error(f"no failed run is recorded in {LAST_FAILED_RUN_FILE}")
+    options.release_support = options.release_support or bool(record["release_support"])
+    if options.environment_root is None and record["environment_root"] is not None:
+        options.environment_root = Path(record["environment_root"])
+    options.skip_stage = list(dict.fromkeys((*record["skip_stage"], *options.skip_stage)))
 
 
 def _execute_gate(
@@ -1441,10 +1470,11 @@ def _execute_gate(
             status=stage_status(result),
         )
         if stages[index].status != "passed":
+            record_failed_run(options, (stage.name for stage in stages[:index]))
             message = (
                 f"Pre-release checks failed at '{definition.name}'.\n"
-                "Rerun from this stage without the stages that passed (a diagnostic run):\n"
-                + rerun_command(options, (stage.name for stage in stages[:index]))
+                "Run again from this stage without the stages that passed (a diagnostic run):\n"
+                "uv run python run_pre_release_checks.py --rerun-failed"
             )
             return outcome((result.return_code or 1, message))
         report(finished=False)
