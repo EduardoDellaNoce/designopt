@@ -675,6 +675,7 @@ def _draw_outlines(axes: Axes, ellipses: FloatArray, *, labeled: bool) -> None:
         darker_color,
         is_light_color,
         item_color,
+        text_color,
     )
 
     for index, row in enumerate(ellipses):
@@ -700,7 +701,8 @@ def _draw_outlines(axes: Axes, ellipses: FloatArray, *, labeled: bool) -> None:
                 float(row[0]),
                 float(row[1]),
                 f"{index + 1}",
-                color=edge,
+                # The number takes a shade of the outline with a 4.5:1 contrast on white.
+                color=text_color(edge),
                 ha="center",
                 va="center",
                 gid=f"product-label-{index}",

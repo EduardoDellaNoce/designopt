@@ -93,7 +93,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal
 
 from matplotlib import rcParams
-from matplotlib.colors import LinearSegmentedColormap, to_rgba
+from matplotlib.colors import LinearSegmentedColormap, to_hex, to_rgba
 
 from designoptpy.core.choices import parse_choice
 
@@ -629,6 +629,43 @@ def is_light_color(color: str) -> bool:
     """
     red, green, blue, _ = to_rgba(color)
     return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.6
+
+
+def text_color(color: str | tuple[float, float, float]) -> str:
+    """Return the shade of a color that text in it needs to stay readable on white.
+
+    Parameters
+    ----------
+    color : str or tuple of float
+        Matplotlib color: a name, a hex code, or red, green, and blue channels in ``[0, 1]``.
+
+    Returns
+    -------
+    str
+        ``#rrggbb`` hex color: ``color`` itself, or its channels scaled down in steps of 10 %
+        until the contrast ratio on white reaches 4.5:1. That is the ratio for normal-size
+        text in the Web Content Accessibility Guidelines (WCAG 2.1, criterion 1.4.3).
+
+    Notes
+    -----
+    Scaling keeps the hue, so the text still reads as the color of its mark. The channels
+    are rounded down to 8 bits, which keeps the ratio at or above 4.5.
+    """
+
+    def contrast_on_white(channels: list[float]) -> float:
+        """Return the WCAG contrast ratio of sRGB channels on white."""
+        linear = [
+            value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+            for value in channels
+        ]
+        luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        return 1.05 / (luminance + 0.05)
+
+    channels = list(to_rgba(color)[:3])
+    while contrast_on_white(channels) < 4.5:
+        channels = [0.9 * value for value in channels]
+    red, green, blue = (math.floor(255.0 * value) / 255.0 for value in channels)
+    return to_hex((red, green, blue))
 
 
 def figure_style(

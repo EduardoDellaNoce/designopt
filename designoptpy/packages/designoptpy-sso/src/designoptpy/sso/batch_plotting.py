@@ -82,6 +82,7 @@ interactive display.
 
 from __future__ import annotations
 
+import math
 import re
 import textwrap
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
@@ -109,7 +110,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 from matplotlib.path import Path as MplPath
 from matplotlib.text import Text
-from matplotlib.ticker import MaxNLocator
+from matplotlib.ticker import FuncFormatter, MaxNLocator, NullFormatter
 from matplotlib.transforms import (
     Bbox,
     BboxBase,
@@ -117,7 +118,7 @@ from matplotlib.transforms import (
     ScaledTranslation,
 )
 from matplotlib.typing import LineStyleType
-from numpy.typing import ArrayLike, NDArray
+from numpy.typing import ArrayLike
 
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import (
@@ -145,6 +146,7 @@ from designoptpy.core.plotting.style import (
     is_light_color,
     item_color,
     nearest_shape_size,
+    text_color,
     text_size,
 )
 
@@ -565,24 +567,13 @@ def _label_color(style: Mapping[str, Any]) -> str:
 
     A light run color keeps its marker face and gets a darker line (``_line_shade``). Text
     needs more contrast than a line, so it starts from a 0.6 shade of a light face, else from
-    the line color. The channels then shrink in steps of 10 % until the Web Content
-    Accessibility Guidelines (WCAG 2.1) contrast ratio on white reaches 4.5, the ratio for
-    small text: periwinkle ``#8888EE`` (3.1:1) becomes ``#6363AD``.
+    the line color. :func:`~designoptpy.core.plotting.style.text_color` then darkens it to a
+    4.5:1 contrast on white: periwinkle ``#8888EE`` (3.1:1) becomes ``#6363AD``.
     """
     # A style can hold a color name or an RGB tuple; to_hex accepts both.
     face = to_hex(style.get("markerfacecolor", style["color"]))
-    start = darker_color(face, 0.6) if is_light_color(face) else to_rgba(style["color"])[:3]
-    channels = np.array(start, dtype=np.float64)
-
-    def contrast_on_white(rgb: NDArray[np.float64]) -> float:
-        """Return the WCAG contrast ratio of an sRGB color on white."""
-        linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
-        return 1.05 / (float(linear @ np.array([0.2126, 0.7152, 0.0722])) + 0.05)
-
-    while contrast_on_white(channels) < 4.5:
-        channels = 0.9 * channels
-    # Rounding down to 8-bit channels keeps the ratio at or above 4.5.
-    return to_hex(tuple(np.floor(255.0 * channels) / 255.0))
+    red, green, blue, _ = to_rgba(style["color"])
+    return text_color(darker_color(face, 0.6) if is_light_color(face) else (red, green, blue))
 
 
 def _line_shade(color: str) -> str:
@@ -1401,6 +1392,9 @@ def _break_axes(strip: Axes, main: Axes, threshold: float, values: Sequence[np.n
     smallest = float(upper.min())
     if largest > 10.0 * smallest:
         _set_log_scale(strip)
+        # Values over a factor of ten apart put a labeled decade in the strip; labels at the
+        # minor ticks would crowd the short panel.
+        strip.yaxis.set_minor_formatter(NullFormatter())
         strip.set_ylim(max(smallest / 1.3, threshold + 0.5 * (smallest - threshold)), largest * 1.3)
     else:
         spread = largest - smallest if largest > smallest else 0.2 * smallest
@@ -1614,8 +1608,9 @@ def _end_labels(
     dpi = figure.dpi
     size = text_size("text")
     # One line of text plus the halo on both sides, so a halo never cuts into the next name;
-    # smaller text needs a smaller gap.
-    gap = 1.47 * size * dpi / 72.0
+    # smaller text needs a smaller gap. A superscript, such as the degree sign of a run with
+    # a last sample purity below 1, makes a line taller than the text size.
+    gap = 1.6 * size * dpi / 72.0
     offset = 7.0 * dpi / 72.0
     to_display = axis.transData
     ends = [to_display.transform((entry[0], entry[1])) for entry in kept]
@@ -5815,6 +5810,21 @@ def _comparison_final_figure(
         axes[0].margins(x=0.12)
         _minimum_span(axes[0], list(finite_measure), "x")
         if axes[0].get_xscale() == "linear":
+            largest_measure = float(np.max(np.abs(finite_measure)))
+            exponent = math.floor(math.log10(largest_measure)) if largest_measure > 0.0 else 0
+            if exponent < -2 or exponent > 3:
+                # The axis name carries the power of ten on its own line. Matplotlib would write
+                # it as an offset text at the axis end, on top of the two-line axis name.
+                scale = 10.0**-exponent
+                axes[0].xaxis.set_major_formatter(
+                    FuncFormatter(lambda value, _position: f"{value * scale:g}")
+                )
+                axes[0].set_xlabel(
+                    _panel_label(
+                        f"last normalized\nmeasure {normalized_label}\n"
+                        rf"($\times 10^{{{exponent}}}$)"
+                    )
+                )
             if _one_column():
                 _two_ticks(axes[0])
             else:

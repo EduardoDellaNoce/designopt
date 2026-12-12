@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the print widths and figure shapes of the shared figure style."""
+"""Check the print widths, figure shapes, and text colors of the shared figure style."""
 
 from __future__ import annotations
 
@@ -15,6 +15,7 @@ from designoptpy.core.plotting.style import (
     figure_size,
     figure_style,
     nearest_shape_size,
+    text_color,
     text_size,
 )
 
@@ -95,3 +96,12 @@ def test_nearest_shape_size_with_a_minimum_height_takes_a_shape_that_holds_it() 
     assert nearest_shape_size(6.4, 4.6, minimum_height=0.0) == pytest.approx((6.4, 6.4 / ISO_RATIO))
     assert nearest_shape_size(6.4, 3.2, minimum_height=3.2) == pytest.approx((6.4, 3.2))
     assert nearest_shape_size(6.4, 14.0, minimum_height=14.0) == (6.4, 14.0)
+
+
+def test_text_color_keeps_dark_colors_and_darkens_light_ones_to_text_contrast() -> None:
+    """A color with 4.5:1 contrast on white stays; a lighter one is scaled down until it has it."""
+    assert text_color("#4477aa") == "#4477aa"
+    assert text_color((0.0, 0.0, 0.0)) == "#000000"
+    # Cyan (1.8:1) and its 0.7 outline shade (3.7:1) keep their hue and reach at least 4.5:1.
+    assert text_color("#66ccee") == "#3c788c"
+    assert text_color("#478fa7") == "#397387"

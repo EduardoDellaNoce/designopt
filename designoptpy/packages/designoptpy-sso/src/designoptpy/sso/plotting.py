@@ -168,6 +168,7 @@ from designoptpy.core.plotting.style import (
     figure_size,
     figure_style,
     nearest_shape_size,
+    text_color,
     text_size,
 )
 from designoptpy.core.validation import is_binary_label_array, validate_integer
@@ -3586,32 +3587,6 @@ def _darker(color: str, factor: float = 0.7) -> tuple[float, float, float]:
     return (factor * red, factor * green, factor * blue)
 
 
-def _text_color(color: str) -> str:
-    """Return a shade of a color that text in it keeps a 4.5:1 contrast ratio on white.
-
-    Parameters
-    ----------
-    color : str
-        Matplotlib color.
-
-    Returns
-    -------
-    str
-        Hex color: ``color`` itself, or its channels scaled down in steps of 10 % until the
-        Web Content Accessibility Guidelines (WCAG) contrast ratio on white reaches 4.5.
-    """
-    channels = np.array(to_rgba(color)[:3])
-
-    def contrast_on_white(rgb: NDArray[np.float64]) -> float:
-        linear = np.where(rgb <= 0.04045, rgb / 12.92, ((rgb + 0.055) / 1.055) ** 2.4)
-        return 1.05 / (float(linear @ np.array([0.2126, 0.7152, 0.0722])) + 0.05)
-
-    while contrast_on_white(channels) < 4.5:
-        channels = 0.9 * channels
-    # Rounding down to 8-bit channels keeps the ratio at or above 4.5.
-    return to_hex(tuple(np.floor(255.0 * channels) / 255.0))
-
-
 def _three_digits(value: float) -> str:
     """Return a number with three significant digits, keeping trailing zeros.
 
@@ -6086,7 +6061,7 @@ def _metric_views(
                 placed_ends = []
             for value, label_value, item, end in placed_ends:
                 item_color = identity[int(item) % len(identity)]
-                text_color = _text_color(item_color)
+                label_color = text_color(item_color)
                 shift = (label_value - value) * points_per_unit
                 # The label sits right of the axes; a leader joins it to the last recorded
                 # value when it moved up or down or when that value lies before the last iteration.
@@ -6099,14 +6074,14 @@ def _metric_views(
                     ha="left",
                     va="center",
                     fontsize=text_size("text"),
-                    color=text_color,
+                    color=label_color,
                     annotation_clip=False,
                     # A moved label keeps a short leader to the end of its line, so its height
                     # does not suggest another value.
                     arrowprops=(
                         {
                             "arrowstyle": "-",
-                            "color": text_color,
+                            "color": label_color,
                             "linewidth": 0.6,
                             "shrinkA": 1.0,
                             "shrinkB": 0.0,

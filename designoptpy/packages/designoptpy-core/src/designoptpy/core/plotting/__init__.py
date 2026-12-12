@@ -106,6 +106,7 @@ if TYPE_CHECKING:
         item_color,
         nearest_shape_size,
         raster_dpi,
+        text_color,
         text_size,
     )
 
@@ -183,6 +184,7 @@ __all__: list[str] = [
     "set_figure_size",
     "sso_color",
     "style_axes",
+    "text_color",
     "text_size",
     "use_exact_decimal_ticks",
 ]
@@ -269,6 +271,7 @@ _SUBMODULE_EXPORTS: dict[str, tuple[str, ...]] = {
         "item_color",
         "nearest_shape_size",
         "raster_dpi",
+        "text_color",
         "text_size",
     ),
 }
