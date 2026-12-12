@@ -128,9 +128,10 @@ def _immutable_values_equal(left: object, right: object) -> bool:
     Returns
     -------
     bool
-        True if the values are equal. Arrays must have the same shape. NaN equals NaN at the same
-        place. Callable values are equal only if they are the same object. A comparison that
-        raises ``TypeError`` or ``ValueError`` gives False.
+        True if the values are equal. Arrays must have the same shape. A list never equals a
+        tuple, because a consumer such as Matplotlib ``markevery`` reads them differently. NaN
+        equals NaN at the same place. Callable values are equal only if they are the same object.
+        A comparison that raises ``TypeError`` or ``ValueError`` gives False.
 
     Notes
     -----
@@ -164,9 +165,13 @@ def _immutable_values_equal(left: object, right: object) -> bool:
         and not isinstance(left, (str, bytes, bytearray))
         and not isinstance(right, (str, bytes, bytearray))
     ):
-        return len(left) == len(right) and all(
-            _immutable_values_equal(left_item, right_item)
-            for left_item, right_item in zip(left, right, strict=True)
+        return (
+            isinstance(left, list) == isinstance(right, list)
+            and len(left) == len(right)
+            and all(
+                _immutable_values_equal(left_item, right_item)
+                for left_item, right_item in zip(left, right, strict=True)
+            )
         )
     if (
         isinstance(left, (float, np.floating))
