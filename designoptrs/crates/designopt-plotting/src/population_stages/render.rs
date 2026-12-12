@@ -570,11 +570,31 @@ fn stage_svg_at(
             .map(|line| text_offset(sizes.entry) + text_width(&sizes.markup(&line), sizes.entry))
             .fold(0.0, f64::max)
     };
-    // Width of the heading and stage legend of a panel.
-    let legend_width = |index: usize| {
+    // The lines of the stage heading of a panel. At `FigureColumn::Single`, a heading wider than
+    // its grid column breaks after its colon, such as "2. donor vectors:" above the formula.
+    let heading_lines = |index: usize| -> Vec<String> {
         let heading = data.panels[index].heading.as_deref().unwrap_or_default();
-        entries_width(index).max(text_width(&sizes.markup(heading), sizes.heading))
+        let room = (figure.column == FigureColumn::Single).then(|| f64::from(figure.width) - 24.0);
+        match (room, heading.split_once(": ")) {
+            (Some(room), Some((head, rest)))
+                if text_width(&sizes.markup(heading), sizes.heading) > room =>
+            {
+                vec![format!("{head}:"), rest.to_string()]
+            }
+            _ => vec![heading.to_string()],
+        }
     };
+    let heading_width = |index: usize| {
+        heading_lines(index)
+            .iter()
+            .map(|line| text_width(&sizes.markup(line), sizes.heading))
+            .fold(0.0, f64::max)
+    };
+    // Height of the heading lines after the first one.
+    let heading_extra =
+        |index: usize| (heading_lines(index).len() - 1) as f64 * NOTE_LINE_STEP * sizes.heading;
+    // Width of the heading and stage legend of a panel.
+    let legend_width = |index: usize| entries_width(index).max(heading_width(index));
     // Height of a legend entry of `lines` lines: one legend row and a note line per extra line.
     let entry_height =
         |lines: usize| sizes.legend_row + (lines.max(1) - 1) as f64 * NOTE_LINE_STEP * sizes.entry;
@@ -731,6 +751,7 @@ fn stage_svg_at(
     // panel row have one height, the height of the tallest.
     let legend_height = |index: usize| {
         sizes.legend_row
+            + heading_extra(index)
             + texts[index]
                 .iter()
                 .flatten()
@@ -786,19 +807,22 @@ fn stage_svg_at(
         };
         let center = x + body.axes_left + body.data_width / 2.0;
         let axes_left = fit(center, entries) - entries / 2.0;
-        if let Some(heading) = &panel.heading {
+        if panel.heading.is_some() {
             let top = band_top[r];
-            let heading_width = text_width(&sizes.markup(heading), sizes.heading);
-            write!(
-                legends,
-                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
-                fit(center, heading_width),
-                top + sizes.legend_row / 2.0 + sizes.heading * 0.35,
-                sizes.heading,
-                sizes.markup(heading)
-            )
-            .unwrap();
-            let mut entry_top = top + sizes.legend_row;
+            let x = fit(center, heading_width(index));
+            for (k, line) in heading_lines(index).iter().enumerate() {
+                write!(
+                    legends,
+                    "<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
+                    top + sizes.legend_row / 2.0
+                        + sizes.heading * 0.35
+                        + k as f64 * NOTE_LINE_STEP * sizes.heading,
+                    sizes.heading,
+                    sizes.markup(line)
+                )
+                .unwrap();
+            }
+            let mut entry_top = top + sizes.legend_row + heading_extra(index);
             for (i, (entry, text)) in panel.legend.iter().zip(&texts[index]).enumerate() {
                 let Some(text) = text else { continue };
                 let lines = entry_lines(text);

@@ -36,6 +36,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   A figure is rejected as too narrow only after its left margin is measured. Before, two-variable
   genetic-algorithm and differential-evolution views in the `GoldenLandscape` and
   `IsoLandscape` single-column shapes failed with "figure is too narrow".
+- At `FigureColumn::Single`, a stage heading wider than its grid column breaks after its colon,
+  such as "2. donor vectors:" above the formula, so the view keeps the column width.
 - PNG and GIF copies have no size cap. `FigureExporter::write_png` takes `scale: Option<f64>`
   and returns the raster size; `GifOptions::scale` (and `scale` of `write_gif` and
   `RotationGifOptions` in Python) is `None` by default. The default keeps 2 (PNG) or 1 (GIF)
