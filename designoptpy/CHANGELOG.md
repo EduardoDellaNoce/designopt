@@ -26,7 +26,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - A Box X-Ray combined export has at most the full print width (6.4 inches): its tiles are 2.0
   to 2.4 inches, and more tiles take more rows. The share table reaches below the last row when
   one tile is too short for it. A matrix export of more than three variables stays wider, with
-  2.0-inch tiles. The export chooses the tick values again for its tile size.
+  2.0-inch tiles. The export chooses the tick values again for its tile size. The combined
+  export has the size of its content instead of the next figure shape, so it has no blank band
+  between the tiles and the note.
+- `XRayRenderPolicy.export_dpi` defaults to None: an export then uses `raster_dpi` of the
+  combined figure (new `XRayRenderPolicy.export_resolution`). An explicit value is used exactly.
 - The point-optimization dashboard and the population stage views have the full print width
   (6.4 inches) instead of 7.6 to 9.2 inches, so their text has the size of the style table.
   More panels make a figure taller, up to sqrt(2) times its width. A one-column staged view

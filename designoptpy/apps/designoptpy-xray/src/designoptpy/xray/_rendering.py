@@ -12,7 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from math import ceil, isfinite
 
-from designoptpy.core.plotting.style import RASTER_DPI, SHAPE_RATIOS
+from designoptpy.core.plotting.style import SHAPE_RATIOS, raster_dpi
 
 
 def export_shape_size(width: float, height: float) -> tuple[float, float]:
@@ -50,10 +50,12 @@ class XRayRenderPolicy:
     ----------
     render_dpi : float, default=100.0
         Resolution of new canvases, in dots per inch (DPI). Positive and finite.
-    export_dpi : float, default=200.0
+    export_dpi : float or None, default=None
         Resolution of exported Portable Network Graphics (PNG) images, in DPI. Positive and
-        finite. The default is :data:`designoptpy.core.plotting.style.RASTER_DPI`, so the text
-        of an export has the screen size of the text of the other DesignOptPy figures.
+        finite; an export uses it exactly. None selects
+        :func:`designoptpy.core.plotting.style.raster_dpi` of the combined export
+        ``projections.png``, as for the other DesignOptPy figures; see
+        :meth:`export_resolution`.
     panel_inches : float, default=3.2
         Width and height of one square projection tile on the canvas of a hidden window, in
         inches. Positive and finite. A shown window sizes its canvas from the available space,
@@ -66,15 +68,39 @@ class XRayRenderPolicy:
     """
 
     render_dpi: float = 100.0
-    export_dpi: float = float(RASTER_DPI)
+    export_dpi: float | None = None
     panel_inches: float = 3.2
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""
         for name in ("render_dpi", "export_dpi", "panel_inches"):
             value = getattr(self, name)
+            if name == "export_dpi" and value is None:
+                continue
             if isinstance(value, bool) or not isfinite(value) or value <= 0:
                 raise ValueError(f"{name} must be a positive finite scalar")
+
+    def export_resolution(self, width: float, height: float) -> float:
+        """Return the resolution of an export whose combined figure has this size.
+
+        Parameters
+        ----------
+        width, height : float
+            Size of the combined export figure in inches. Positive and finite.
+
+        Returns
+        -------
+        float
+            ``export_dpi``, or the default raster resolution of the size when it is None.
+
+        Raises
+        ------
+        ValueError
+            If ``export_dpi`` is None and a size is not positive and finite.
+        """
+        if self.export_dpi is None:
+            return float(raster_dpi(width, height))
+        return self.export_dpi
 
     def plan(
         self,

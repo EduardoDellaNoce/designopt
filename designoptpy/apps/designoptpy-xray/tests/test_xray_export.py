@@ -230,19 +230,29 @@ def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path:
         controller.close()
 
 
+def test_default_export_resolution_keeps_the_shorter_side_in_range(tmp_path: Path) -> None:
+    """Without an export resolution, the combined export has a shorter side of 600-1000 pixels."""
+    controller = editing_controller(tmp_path)
+    try:
+        folder = controller.save(tmp_path / "export")
+        with Image.open(folder / "projections.png") as image:
+            assert 600 <= min(image.size) <= 1000
+    finally:
+        controller.close()
+
+
 def test_save_accepts_a_figure_width_just_below_a_whole_pixel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A save succeeds when the export width lies a rounding error below a whole pixel."""
     # One projection and a full legend tile: 2 * 4.02 inches at 200 DPI give 1607.9999999999998
-    # pixels. Matplotlib rounds a size within 1e-8 pixel below an integer up to 1608. The export
-    # is wider than the golden ratio, so its figure shape grows the height and keeps this width.
+    # pixels. Matplotlib rounds a size within 1e-8 pixel below an integer up to 1608.
     monkeypatch.setattr(gui, "_ALONE_TILE", 4.02)
     monkeypatch.setattr(gui, "_ROW_LEGEND_SHARE", 1.0)
     monkeypatch.setattr(gui, "_EXPORT_WIDTH", 2 * 4.02)
     controller = editing_controller(tmp_path)
+    controller.render_policy = XRayRenderPolicy(export_dpi=200.0)
     try:
-        assert controller.render_policy.export_dpi == 200
         folder = controller.save(tmp_path / "export")
         with Image.open(folder / "projections.png") as image:
             assert image.width == 1608
