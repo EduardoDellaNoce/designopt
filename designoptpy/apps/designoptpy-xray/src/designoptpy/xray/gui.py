@@ -3041,11 +3041,11 @@ class XRayController:
         rows: list[list[str]] = []
         for pair, projection in self.axes.items():
             inside, total = counts[pair]
-            texts = _class_share_texts(inside, total) if total else {}
+            # An absent class counts as an empty class, so its cell has the row's decimals.
+            every_class = {**{key: 0 for key, _, _ in classes}, **inside}
+            texts = _class_share_texts(every_class, total) if total else {}
             # The heading names the unit, so a cell holds the number alone.
-            shares = [
-                texts.get(key, "0 %").removesuffix(" %") if total else "" for key, _, _ in classes
-            ]
+            shares = [texts[key].removesuffix(" %") if total else "" for key, _, _ in classes]
             pair_name = f"{name(projection.get_xlabel())}, {name(projection.get_ylabel())}"
             rows.append([pair_name, f"{total:,}", *shares])
         box = "solution box" if self._single_box else "solid box"
@@ -8081,10 +8081,13 @@ def _class_share_texts(counts: Mapping[str, int], total: int) -> dict[str, str]:
             ):
                 break
         digits += 1
-    texts = {
-        key: "0 %" if unit == 0 else f"{unit / 10**digits:.{digits}f} %"
-        for key, unit in zip(keys, units, strict=True)
-    }
+
+    def text(unit: int) -> str:
+        # Integer digits, so that the texts add up exactly; a zero share keeps the row's decimals.
+        whole, fraction = divmod(unit, 10**digits)
+        return f"{whole}.{fraction:0{digits}d} %" if digits else f"{whole} %"
+
+    texts = {key: text(unit) for key, unit in zip(keys, units, strict=True)}
     if "infeasible" in counts:
         texts["infeasible"] = _share_text(counts["infeasible"], total)
     return texts
