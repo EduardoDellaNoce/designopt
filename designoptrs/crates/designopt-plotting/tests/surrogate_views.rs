@@ -583,6 +583,64 @@ fn low_panel_with_a_broken_title_renders() -> Result<()> {
     Ok(())
 }
 
+/// A grid higher than √2 reaches φ with taller panels, not with gaps between the rows.
+#[test]
+fn tall_grid_grows_its_panels_to_the_golden_portrait() -> Result<()> {
+    // Three measures of six folds in rows of five: six grid rows, 1285 x 1872 pixels at the
+    // natural panel height.
+    let truth = Array2::from_shape_fn((6, 3), |(row, _)| row as f64);
+    let predictions = &truth + 0.1;
+    let fit = (Array1::from_elem(3, 0.99), Array1::from_elem(3, 0.1));
+    let folds = vec![Some(metric_view(&fit)); 6];
+    let data = CrossValidationData {
+        true_measures: truth.view(),
+        predictions: predictions.view(),
+        fold_index: &[0, 1, 2, 3, 4, 5],
+        metrics: metric_view(&fit),
+        fold_metrics: &folds,
+    };
+    let options = CrossValidationPlotOptions {
+        panels: CrossValidationPanels::PerFold,
+        max_columns: 5,
+        panel_width: 320,
+        panel_height: 280,
+        ..Default::default()
+    };
+    let plot = cross_validation_svg(&data, &options)?;
+    let [width, height] = plot.size()?;
+    assert_eq!(
+        height,
+        (f64::from(width) * std::f64::consts::GOLDEN_RATIO).round() as u32
+    );
+    // The first panel of each grid row starts where the row above it ends.
+    let attribute = |panel: &str, name: &str| -> f64 {
+        let value = panel
+            .split(&format!(" {name}=\""))
+            .nth(1)
+            .expect("attribute");
+        value[..value.find('"').expect("closed")]
+            .parse()
+            .expect("number")
+    };
+    let rows: Vec<(f64, f64)> = panels(&plot.svg)
+        .into_iter()
+        .filter(|panel| panel.starts_with("0\""))
+        .map(|panel| (attribute(panel, "y"), attribute(panel, "height")))
+        .collect();
+    assert_eq!(rows.len(), 6);
+    for pair in rows.windows(2) {
+        assert!(
+            (pair[1].0 - (pair[0].0 + pair[0].1)).abs() < 1e-9,
+            "{rows:?}"
+        );
+    }
+    assert!(
+        rows[0].1 > 298.0,
+        "the panels grow from 298 pixels: {rows:?}"
+    );
+    Ok(())
+}
+
 /// The per-fold figure draws one panel per fold with its rows and metrics, and a pooled footer.
 #[test]
 fn per_fold_panels_match_the_reference_vector() -> Result<()> {
