@@ -173,15 +173,20 @@ def test_file_timing_sums_the_phase_durations_of_each_file(tmp_path: Path) -> No
     }
 
 
-def test_runner_returns_124_after_the_suite_deadline(tmp_path: Path) -> None:
-    """The runner stops a blocked suite at its deadline and returns status 124."""
+def test_failed_run_prints_the_command_that_reruns_only_the_failed_tests(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A failed run prints a rerun command that names the failed tests and no passed test."""
     suite = _suite(
         tmp_path / "suite",
-        {"test_block.py": "import threading\n\ndef test_block():\n    threading.Event().wait()\n"},
+        {"test_mixed.py": "def test_passes():\n    pass\n\ndef test_fails():\n    assert False\n"},
     )
-    arguments = [str(suite), "--timeout-seconds", "1", *_outputs(tmp_path)]
-    # The controlled test waits indefinitely, so only deadline handling can end the run.
-    assert run_all_tests.main(arguments) == 124
+    assert run_all_tests.main([str(suite), *_outputs(tmp_path)]) == 1
+    rerun = capsys.readouterr().out.split("Run only the failed tests again:\n", 1)[1]
+    command = rerun.splitlines()[0]
+    assert command.startswith("uv run python run_all_tests.py ")
+    assert "test_mixed.py::test_fails" in command
+    assert "test_passes" not in command
 
 
 def test_coverage_data_is_written_beside_the_xml_report(tmp_path: Path) -> None:

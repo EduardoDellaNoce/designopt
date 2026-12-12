@@ -4,6 +4,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The local check runners have no time limit. `run_all_tests.py` loses `--timeout-seconds` and
+  exit status 124, and the pre-release stages lose their deadlines and the `timed_out` status.
+  After failed tests, `run_all_tests.py` prints a command that runs only those tests again; after
+  a failed stage, `run_pre_release_checks.py` prints a command that runs again from that stage.
 - `ProgressStyleOptions.donor_vector` accepts a color as `c`. The faded donor of the
   differential-evolution recombination panel keeps the hue of a caller donor color.
 - The largest-violation panel of the constrained progress view keeps its zero level 4 % of the

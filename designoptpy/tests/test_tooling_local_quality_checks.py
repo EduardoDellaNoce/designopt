@@ -30,7 +30,6 @@ def test_quality_report_records_the_checker_outcome(tmp_path: Path, return_code:
         command: tuple[str, ...],
         environment: dict[str, str],
         *,
-        timeout_seconds: int,
         log_file: Path,
     ) -> StageResult:
         """Return the test's controlled checker status without launching a checker."""

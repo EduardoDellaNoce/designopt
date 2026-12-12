@@ -153,8 +153,8 @@ The runners read files directly, so they need no Git metadata and include uncomm
 | Package candidate | `run_pre_release_checks.py` | The built wheels and source archives install and work in isolation. |
 
 The behavior runner runs pytest in its own process tree and kills the whole tree at the end.
-No test process can then outlive the run. The default deadline is 1,800 seconds (`--timeout-seconds`).
-At the deadline the runner returns exit code `124`. The deadline bounds the run. It does not judge speed.
+No test process can then outlive the run. The run has no time limit.
+When tests fail, the runner prints a command that runs only the failed tests again.
 The runner also writes `test-timing.json` with the duration of each test file.
 `--sample-profile <path>` samples the Python stack to show where test time goes.
 `--coverage` measures statement and branch coverage without a pass threshold.
@@ -187,6 +187,7 @@ needs updated and qualified ranges in every consumer, the umbrella included.
    It builds wheels and source archives, installs them in isolation, runs smoke tests and the slow tests,
    and checks the metadata. `--release-support` adds security, the supported Python versions, and the
    dependency-range edges. A skipped stage (`--skip-stage`) makes the run diagnostic, and it cannot pass.
+   A failed stage stops the run, which then prints the command that runs again from that stage.
    `pre-release-report.json` in the artifact folder records each stage. Use `--environment-root <short-parent>`
    when Windows paths become too long.
 3. Push a tag `v<version>` from the qualified commit. The workflow `.github/workflows/release.yml` then builds every

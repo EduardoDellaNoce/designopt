@@ -43,14 +43,14 @@ def _kill(process_id: int) -> None:
     """Kill a process that this test started and a failed check left running."""
     if _alive(process_id):
         if sys.platform == "win32":
-            subprocess.run(["taskkill", "/PID", str(process_id), "/F"], check=False, timeout=10)
+            subprocess.run(["taskkill", "/PID", str(process_id), "/F"], check=False)
         else:
             os.kill(process_id, 9)
 
 
-@pytest.mark.parametrize("exit_path", ["exit", "timeout", "cancellation"])
+@pytest.mark.parametrize("exit_path", ["exit", "cancellation"])
 def test_owned_tree_is_killed_on_every_exit_path(tmp_path: Path, exit_path: str) -> None:
-    """Exit, timeout, and cancellation all kill the owned child and its grandchild."""
+    """Exit and cancellation both kill the owned child and its grandchild."""
     child = (
         "import subprocess,sys; "
         f"p=subprocess.Popen([sys.executable,'-c',{BLOCK!r}]); print(p.pid,flush=True)"
@@ -58,7 +58,6 @@ def test_owned_tree_is_killed_on_every_exit_path(tmp_path: Path, exit_path: str)
     )
     expected: AbstractContextManager[pytest.ExceptionInfo[BaseException] | None] = {
         "exit": nullcontext(),
-        "timeout": pytest.raises(subprocess.TimeoutExpired),
         "cancellation": pytest.raises(KeyboardInterrupt),
     }[exit_path]
     grandchild = 0
@@ -77,9 +76,7 @@ def test_owned_tree_is_killed_on_every_exit_path(tmp_path: Path, exit_path: str)
             grandchild = int(process.stdout.readline())
             assert _alive(grandchild)
             if exit_path == "exit":
-                assert process.wait(timeout=60) == 0
-            elif exit_path == "timeout":
-                process.wait(timeout=0.1)
+                assert process.wait() == 0
             else:
                 raise KeyboardInterrupt
         assert process.poll() is not None
@@ -98,8 +95,8 @@ def test_owned_tree_cleanup_spares_unowned_processes(tmp_path: Path) -> None:
         with owned_process(
             (sys.executable, "-c", "pass"), cwd=tmp_path, env=dict(os.environ)
         ) as process:
-            assert process.wait(timeout=60) == 0
+            assert process.wait() == 0
         assert independent.poll() is None
     finally:
         independent.kill()
-        independent.wait(timeout=10)
+        independent.wait()
