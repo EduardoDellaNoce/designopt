@@ -1191,10 +1191,12 @@ fn plain_scripts(text: &str, math: bool) -> String {
 /// The root `<title>` of a panel uses it when the panel has no title. Panels that hide a shared
 /// axis label pass the hidden name here, so the `<title>` names both axes.
 pub(crate) fn axes_name(y: &str, x: &str) -> String {
+    // A label with a line break reads as one line in the name.
+    let (y, x) = (y.replace('\n', " "), x.replace('\n', " "));
     match (y.trim().is_empty(), x.trim().is_empty()) {
         (false, false) => format!("{y} against {x}"),
-        (false, true) => y.to_string(),
-        (true, false) => x.to_string(),
+        (false, true) => y,
+        (true, false) => x,
         (true, true) => "Plot".into(),
     }
 }

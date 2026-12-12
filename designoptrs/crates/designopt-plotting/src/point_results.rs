@@ -4387,7 +4387,7 @@ fn scalarized_columns(rows: ArrayView2<'_, f64>) -> ScalarizedColumns {
 /// | first row, `k` panels | raw objective `i` against the iteration, in the item color, marker, and dash of column `i`; vertical label its name |
 /// | next rows, one panel per pair `i < j` | the recorded designs at `(f_i, f_j)` colored by their recorded scalar on the order ramp (dark navy edge), over a thin grey line in recorded order ("recorded order"), with the start (open circle) and final (open diamond) markers under the colored marker of their design; the note "final + n earlier records here" when n drawn earlier designs lie within one marker diameter of the final design on the page; the first pair panel has the legend; the first free cell of these rows shows the recorded scalar against the iteration in the same colors (a logarithmic axis with a logarithmic key) and carries the shared color key `"recorded {scalar_name}"`; without a free cell, the last pair panel carries the key |
 /// | next row, `k` panels | `f_i(final) - f_i` with a dotted zero line, label `"final minus current {name}"`; without a final value, no curve and the centered text "final value unavailable" |
-/// | last row, 2 panels | the normalized values of all objectives (range `[-0.05, 1.05]`, the note "each objective scaled to [0, 1] / over its recorded range" above the legend, label "normalized objective"), and `normalized[last] - normalized` with a dotted zero line for the columns with a final value (label "final minus current, normalized"); a line that covers an earlier line of its panel is dashed with open markers |
+/// | last row, 2 panels | the normalized values of all objectives (range `[-0.05, 1.05]`, the note "each objective scaled to [0, 1] / over its recorded range" above the legend, label "normalized objective"), and `normalized[last] - normalized` with a dotted zero line for the columns with a final value (label "final minus current, normalized" on two lines); a line that covers an earlier line of its panel is dashed with open markers |
 ///
 /// Masking: a display copy replaces each `+inf` (an unavailable value) with NaN, so every panel
 /// shows it as a gap and the projections leave it out. A design is drawn in a projection only
@@ -4711,11 +4711,13 @@ pub fn scalarized_objectives_svg(
         ..HistoryPanel::new(
             iterations,
             difference_curves,
-            "final minus current, normalized".into(),
+            "final minus current,\nnormalized".into(),
             scales,
         )
     };
-    // One left margin per grid column. A projection with one screen scale sets its own widths.
+    // One left margin for every panel, the widest that a panel needs, so every data area has one
+    // width; a two-line axis label widens it. A projection with one screen scale sets its own
+    // widths.
     let text = figure.text();
     let history_margin = |panel: &HistoryPanel<'_>| {
         let axes = panel.axes();
@@ -4723,46 +4725,39 @@ pub fn scalarized_objectives_svg(
             axes.y,
             axes.y_limits.is_some(),
             panel.scales.y,
-            true,
+            panel.y_label.lines().count(),
             text,
         )
     };
-    let mut margins = vec![0.0f64; grid_columns];
-    let mut widen = |column: usize, margin: f64| {
-        let column = column % grid_columns;
-        margins[column] = margins[column].max(margin);
-    };
-    for (i, panel) in raw.iter().chain(&differences).enumerate() {
-        widen(i % k, history_margin(panel));
+    let mut widest = 0.0f64;
+    let mut widen = |margin: f64| widest = widest.max(margin);
+    for panel in raw.iter().chain(&differences) {
+        widen(history_margin(panel));
     }
     let equal = style.equal_aspect == Some(true);
-    for (index, panel) in projections.iter().enumerate() {
+    for panel in &projections {
         if !equal || panel.scalar_history {
             let scale = if panel.scalar_history && log {
                 AxisScale::Log
             } else {
                 AxisScale::Linear
             };
-            widen(
-                index,
-                crate::frame::vertical_axis_margin(
-                    projection_ranges(panel).1,
-                    true,
-                    scale,
-                    true,
-                    text,
-                ),
-            );
+            widen(crate::frame::vertical_axis_margin(
+                projection_ranges(panel).1,
+                true,
+                scale,
+                1,
+                text,
+            ));
         }
     }
-    widen(0, history_margin(&normalized));
-    widen(1, history_margin(&normalized_differences));
-    let margin = |column: usize| Some(margins[column % grid_columns]);
+    widen(history_margin(&normalized));
+    widen(history_margin(&normalized_differences));
     let mut plots = Vec::with_capacity(4 * grid_columns + pair_rows * grid_columns);
     // One omission reason per record, over all panels.
     let mut records = vec![None; rows];
-    for (i, mut panel) in raw.into_iter().enumerate() {
-        panel.left_margin = margin(i);
+    for mut panel in raw {
+        panel.left_margin = Some(widest);
         plots.push(draw_history_panel(
             &panel,
             &history_figure(plots.len()),
@@ -4781,9 +4776,9 @@ pub fn scalarized_objectives_svg(
         ..projection_figure.clone()
     };
     let mut pair_top = None;
-    for (index, mut panel) in projections.into_iter().enumerate() {
+    for mut panel in projections {
         if !equal || panel.scalar_history {
-            panel.left_margin = margin(index);
+            panel.left_margin = Some(widest);
         }
         panel.top_band = pair_top;
         // A record without a finite scalar is already counted by the projections, so the scalar
@@ -4798,8 +4793,8 @@ pub fn scalarized_objectives_svg(
         plots.push(plot);
     }
     end_row(&mut plots);
-    for (i, mut panel) in differences.into_iter().enumerate() {
-        panel.left_margin = margin(i);
+    for mut panel in differences {
+        panel.left_margin = Some(widest);
         plots.push(draw_history_panel(
             &panel,
             &history_figure(plots.len()),
@@ -4808,7 +4803,7 @@ pub fn scalarized_objectives_svg(
         )?);
     }
     end_row(&mut plots);
-    normalized.left_margin = margin(0);
+    normalized.left_margin = Some(widest);
     let (plot, legend_top) = draw_history_panel_with_top(
         &normalized,
         &history_figure(plots.len()),
@@ -4819,7 +4814,7 @@ pub fn scalarized_objectives_svg(
     // The legend of the normalized panel names the curves of both panels; the neighbor takes
     // its band above the data, so the two data areas align.
     normalized_differences.top_band = Some(legend_top);
-    normalized_differences.left_margin = margin(1);
+    normalized_differences.left_margin = Some(widest);
     plots.push(draw_history_panel(
         &normalized_differences,
         &history_figure(plots.len()),
@@ -5113,7 +5108,7 @@ pub fn design_variable_summaries_svg(
                     axes.y,
                     axes.y_limits.is_some(),
                     scales.y,
-                    true,
+                    panel.y_label.lines().count(),
                     figure.text(),
                 )
             })
