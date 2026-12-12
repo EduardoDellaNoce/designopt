@@ -1258,7 +1258,12 @@ def test_stepwise_rejects_thresholds_and_models_outside_their_domains(
 def test_default_learner_factory_tunes_the_automatic_set() -> None:
     """The default tree factory runs 50 randomized trials over its automatic leaf-size range."""
     x = np.linspace(-1.0, 1.0, 20)[:, None]
-    model = regression_tree_surrogate().fit(x, x**2)
+    # Each tree fit draws its seed from the legacy global NumPy stream; restore the stream.
+    stream = np.random.get_state()
+    try:
+        model = regression_tree_surrogate().fit(x, x**2)
+    finally:
+        np.random.set_state(stream)
     search = model.fitted_models[0]
     candidates = search.cv_results_["params"]
     assert len(candidates) == 50

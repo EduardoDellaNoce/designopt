@@ -530,9 +530,9 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
         search_metric_figures=True,
         keep_figures=True,
     )
-    # Kept: the all-products solution-space, the cost, and the run-distribution figure per
-    # component. The per-product solution-space figures and the case figures are saved and
-    # released at once. The autouse fixture of conftest.py closes the kept figures.
+    # Kept: the all-products solution-space figure, the cost figure, and the run-distribution
+    # figure per component. The per-product solution-space figures and the case figures are
+    # saved and released at once. The autouse fixture of conftest.py closes the kept figures.
     assert len(kept) == 3 * len(COMPONENT_NAMES)
     assert set(plt.get_fignums()) - open_before == {figure.number for figure in kept}
     assert tiny_study.solution_spaces is not None

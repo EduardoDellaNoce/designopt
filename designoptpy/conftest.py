@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Configure every DesignOptPy pytest run: a headless plotting backend and the skip policy.
+"""Configure every DesignOptPy pytest run: a headless plotting backend and two test policies.
 
 Pytest reads this root file before it imports any test module.
 
@@ -12,6 +12,9 @@ Pytest reads this root file before it imports any test module.
    fail nondeterministically. Child processes that tests start inherit the setting.
 2. The plugin ``tooling.pytest_policy`` adds the strict skip policy (``--fail-on-skips``).
    Its module docstring defines the policy.
+3. The plugin ``tooling.pytest_state_guard`` fails a test that leaves global process state
+   changed, such as the current folder or an environment variable, and a run that writes
+   into the workspace source. Its module docstring lists the checked state.
 
 Figure cleanup is not here. Each component whose tests create pyplot figures closes them in
 its own ``tests/conftest.py``, because a component source distribution contains that file
@@ -22,4 +25,4 @@ import os
 
 os.environ["MPLBACKEND"] = "Agg"
 
-pytest_plugins = ("tooling.pytest_policy",)
+pytest_plugins = ("tooling.pytest_policy", "tooling.pytest_state_guard")

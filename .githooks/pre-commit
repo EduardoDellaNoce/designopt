@@ -1,0 +1,66 @@
+#!/bin/sh
+# Run the fast static checks of each implementation that the commit changes.
+#
+# Opt in once per clone: git config core.hooksPath .githooks
+# The path is relative, so each worktree runs its own copy of this file. Opt out with
+# git config --unset core.hooksPath. Skip one commit with git commit --no-verify.
+#
+# The checks read the working tree, not only the staged content. The full checks stay in
+# designoptpy/run_local_quality_checks.py and in the xtask static lane of designoptrs.
+set -eu
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+# git diff --quiet exits with 1 when the staged content of the folder differs.
+if ! git diff --cached --quiet -- designoptpy; then
+    python="$root/designoptpy/.venv/Scripts/python.exe"
+    [ -x "$python" ] || python="$root/designoptpy/.venv/bin/python"
+    if [ ! -x "$python" ]; then
+        echo "pre-commit: the DesignOptPy environment designoptpy/.venv is missing." >&2
+        echo "pre-commit: create it in designoptpy with: uv sync --locked --all-packages --group dev" >&2
+        exit 1
+    fi
+    echo "pre-commit: DesignOptPy Ruff and repository policy"
+    (
+        cd "$root/designoptpy"
+        "$python" -m ruff check --quiet .
+        "$python" -m ruff format --check --quiet .
+        # The policy prints its diagnostics as JSON; an empty list is "[]".
+        diagnostics=$("$python" -m tooling.repository_policy --root .) || {
+            printf '%s\n' "$diagnostics" >&2
+            exit 1
+        }
+    )
+fi
+
+if ! git diff --cached --quiet -- designoptrs; then
+    if ! command -v cargo >/dev/null 2>&1; then
+        echo "pre-commit: cargo is missing; DesignOptRs needs a Rust toolchain." >&2
+        exit 1
+    fi
+    echo "pre-commit: DesignOptRs format and repository policy"
+    artifacts="$root/.artifacts/$(date +%Y-%m-%d-%H-%M-%S)_pre-commit"
+    (
+        cd "$root/designoptrs"
+        # Check the format one package at a time: on Windows, cargo fmt --all passes every file
+        # on one command line, which exceeds the length limit of the workspace.
+        for folder in crates/*/ examples/; do
+            if ! git diff --cached --quiet -- "$folder"; then
+                package=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$folder/Cargo.toml" | head -n 1)
+                cargo fmt --package "$package" --check
+            fi
+        done
+        # The static lane of the xtask package runs the repository policy of the whole
+        # workspace, then format, Clippy, and documentation checks of xtask only. The shared
+        # target folder keeps the builds between commits; the result folder holds only reports.
+        status=0
+        cargo run --quiet --package xtask --target-dir target -- static --package xtask \
+            --lane development --target-dir target --artifacts "$artifacts" >/dev/null || status=$?
+        if [ "$status" -ne 0 ]; then
+            echo "pre-commit: xtask static failed; see $artifacts" >&2
+            exit "$status"
+        fi
+        rm -rf "$artifacts"
+    )
+fi

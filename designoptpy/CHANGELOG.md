@@ -4,6 +4,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `train_svm_classifier` and `svm_regression_surrogate` no longer advance the legacy global
+  NumPy stream (`numpy.random`). `two_class_options` defaults to
+  `random_state=SVC_RANDOM_STATE` (0); the one-class and the regression fits restore the
+  stream. Classifiers and regressors do not change. `search_workers` above 1 no longer needs an
+  explicit integer `random_state`.
 - Tall figures: `nearest_shape_size` keeps the nearest shape up to sqrt(2) widths; a figure
   above that takes the golden portrait (1.618 widths), and only a `minimum_height` above the
   golden portrait makes it taller. It no longer picks the 1:2 double portrait. The staged stage

@@ -177,7 +177,7 @@ def test_svm_search_selects_reproducible_hyperparameters_in_the_search_range() -
 
 
 def test_svm_search_workers_select_the_serial_pair_and_score() -> None:
-    """Search threads select the serial pair and score, and require an integer random_state."""
+    """Search threads select the serial pair and score, and reject a random_state of None."""
     designs = np.linspace(0.0, 1.0, 24)[:, None]
     # Overlapping label groups make trial scores differ, so the first maximum decides.
     # Every random draw of the search occurs before the trials.
@@ -191,7 +191,9 @@ def test_svm_search_workers_select_the_serial_pair_and_score() -> None:
         serial.search_score,
     )
     with pytest.raises(ValueError, match="integer random_state"):
-        train_svm_classifier(designs, labels, search_workers=2)
+        train_svm_classifier(
+            designs, labels, two_class_options={"random_state": None}, search_workers=2
+        )
 
 
 @pytest.mark.parametrize(

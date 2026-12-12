@@ -1967,7 +1967,8 @@ def svm_regression_surrogate(
         :attr:`SklearnRegressorSurrogate.search_interval`. 1 searches at every update. None
         searches in no update and refits the last best setting instead.
     **estimator_options : object
-        Options of ``SVR``. The default kernel is ``kernel="rbf"``.
+        Options of ``SVR``. The default kernel is ``kernel="rbf"``. The fit leaves the
+        legacy global NumPy stream (``numpy.random``) unchanged.
 
     Returns
     -------
@@ -1982,11 +1983,12 @@ def svm_regression_surrogate(
 
     from sklearn.pipeline import make_pipeline
     from sklearn.preprocessing import StandardScaler
-    from sklearn.svm import SVR
+
+    from designoptpy.surrogate._svr import StreamNeutralSVR
 
     options: dict[str, Any] = {"kernel": "rbf", **estimator_options}
     return _surrogate_with_optional_search(
-        make_pipeline(StandardScaler(), SVR(**options)),
+        make_pipeline(StandardScaler(), StreamNeutralSVR(**options)),
         "svm",
         parameter_space,
         search_method,
