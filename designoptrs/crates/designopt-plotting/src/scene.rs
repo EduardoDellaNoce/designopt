@@ -2896,6 +2896,9 @@ struct Part {
     cover: Cover,
     bounds: [f64; 4],
     depth: Depth,
+    /// Whether the part is a polygon too narrow to overlap any polygon part of the scene (see
+    /// [`too_thin`]). [`group_surfaces`] sets it.
+    needle: bool,
 }
 
 impl Part {
@@ -2916,6 +2919,7 @@ impl Part {
             cover,
             bounds,
             depth,
+            needle: false,
         }
     }
 }
@@ -2979,18 +2983,24 @@ struct Mark<'a> {
 /// mark and a unit that overlap, which is the size of the constraint set. Finding the pairs and
 /// the units costs, for each part, the faces listed in the grid cells under its box (see
 /// [`FaceBins`]). These shortcuts skip work and keep the paint order: two faces of one unit skip
-/// the overlap test; a unit and a mark with overlaps on both sides skip their other faces; and a
-/// face that agrees with the recorded order of its unit skips the search for a nearer face. Each
-/// round compares every unpainted mark
-/// with the earlier marks that still wait, so a surface with w waiting marks costs O(rounds × marks × w) mark overlap tests. Each
-/// surface repeats this for every mark placed before it, so many small overlapping surfaces cost
-/// time quadratic in their count.
+/// the overlap test; a unit and a mark with overlaps on both sides skip their other faces; a face
+/// that agrees with the recorded order of its unit skips the search for a nearer face; a needle,
+/// such as the seam of a face of rounding size, skips the overlap test (see [`too_thin`]); and a
+/// mark part and a face part whose depths lie within the reach of the mark over the whole box
+/// of their possible overlap skip it (see [`gaps_within`]). The last two are bounds that hold for
+/// the rounded results of [`overlap`], so they skip only tests that would order nothing. In a
+/// surface of sub-pixel faces, every face box meets every other, so the units and the pairs still
+/// cost time quadratic in the face count. Each round compares every unpainted mark with the
+/// earlier marks that still wait, so a surface with w waiting marks costs O(rounds × marks × w)
+/// mark overlap tests. Each surface repeats this for every mark placed before it, so many small
+/// overlapping surfaces cost time quadratic in their count.
 fn group_surfaces<'a>(
     canvas: &Canvas,
     draw: Vec<(f64, Primitive<'a>)>,
 ) -> Vec<(f64, Primitive<'a>)> {
     let unit = (canvas.x.high - canvas.x.low) / canvas.width;
     let min_area = MIN_OVERLAP * unit * unit;
+    let mut buffers = ClipBuffers::default();
     let (mut below, mut above) = (Vec::new(), Vec::new());
     // Every mark stays at its place in `marks`; `order` holds the paint order of their indices.
     let mut marks: Vec<Mark<'a>> = Vec::with_capacity(draw.len());
@@ -3020,6 +3030,25 @@ fn group_surfaces<'a>(
             }
         }
     }
+    // Mark the needles: polygon parts too narrow to overlap any polygon part in the box of all
+    // footprints. The overlap tests below skip them.
+    let scene_box = marks
+        .iter()
+        .map(|mark| mark.hull)
+        .chain(
+            surfaces
+                .iter()
+                .flat_map(|(_, faces)| faces.iter().map(|f| join_boxes(&f.2))),
+        )
+        .fold(EMPTY_BOX, |a, b| join_box(&a, &b));
+    let parts = marks.iter_mut().flat_map(|mark| mark.parts.iter_mut());
+    for part in parts.chain(
+        surfaces
+            .iter_mut()
+            .flat_map(|(_, faces)| faces.iter_mut().flat_map(|f| f.2.iter_mut())),
+    ) {
+        part.needle = too_thin(part, &scene_box, min_area);
+    }
     let mut order: Vec<usize> = (0..marks.len()).collect();
     // The faces are in paint order, so the last face of a surface is its nearest one.
     surfaces.sort_by(|a, b| a.1[a.1.len() - 1].0.total_cmp(&b.1[b.1.len() - 1].0));
@@ -3040,9 +3069,14 @@ fn group_surfaces<'a>(
         };
         // `met[g]` holds the last face compared with face `g`, so that each pair is tested once.
         let mut met = vec![usize::MAX; faces.len()];
-        for f in 0..faces.len() {
+        // A face of needles overlaps no other face.
+        let needles: Vec<bool> = faces
+            .iter()
+            .map(|(.., parts)| parts.iter().all(|p| p.needle))
+            .collect();
+        for f in (0..faces.len()).filter(|&f| !needles[f]) {
             for g in bins.listed(&boxes[f]) {
-                if g <= f || std::mem::replace(&mut met[g], f) == f {
+                if g <= f || needles[g] || std::mem::replace(&mut met[g], f) == f {
                     continue;
                 }
                 // Faces of one unit need no test: their overlap cannot change the units.
@@ -3052,7 +3086,9 @@ fn group_surfaces<'a>(
                 }
                 let overlapping = faces[f].2.iter().any(|a| {
                     faces[g].2.iter().any(|b| {
-                        boxes_meet(&a.bounds, &b.bounds) && overlap(a, b, min_area).is_some()
+                        boxes_meet(&a.bounds, &b.bounds)
+                            && !needle_pair(a, b)
+                            && overlap(a, b, min_area, &mut buffers).is_some()
                     })
                 });
                 if overlapping {
@@ -3078,6 +3114,7 @@ fn group_surfaces<'a>(
             let reach = reach(&mark.primitive) * unit;
             for part in mark.parts.iter().filter(|p| boxes_meet(&p.bounds, &hull)) {
                 visit += 1;
+                let clip_depths = clip_depths(part);
                 for f in bins.listed(&part.bounds) {
                     // A pair with overlaps on both sides has no order, and more overlaps keep it so.
                     if std::mem::replace(&mut seen[f], visit) == visit
@@ -3086,10 +3123,17 @@ fn group_surfaces<'a>(
                         continue;
                     }
                     for face_part in &faces[f].2 {
-                        if !boxes_meet(&part.bounds, &face_part.bounds) {
+                        // Two shortcuts skip pairs that the overlap test cannot order.
+                        if !boxes_meet(&part.bounds, &face_part.bounds)
+                            || needle_pair(part, face_part)
+                            || clip_depths
+                                .is_some_and(|depths| gaps_within(depths, face_part, reach))
+                        {
                             continue;
                         }
-                        let Some((center, corners)) = overlap(part, face_part, min_area) else {
+                        let Some((center, corners)) =
+                            overlap(part, face_part, min_area, &mut buffers)
+                        else {
                             continue;
                         };
                         // How far the face lies in front of the mark at each corner of the overlap.
@@ -3155,9 +3199,15 @@ fn group_surfaces<'a>(
                 if painted[k] {
                     continue;
                 }
-                let blocked = waiting
-                    .iter()
-                    .any(|&w| holds_back(&marks[order[w]], &marks[order[k]], unit, min_area));
+                let blocked = waiting.iter().any(|&w| {
+                    holds_back(
+                        &marks[order[w]],
+                        &marks[order[k]],
+                        unit,
+                        min_area,
+                        &mut buffers,
+                    )
+                });
                 if mark_waits[k] > 0 || blocked {
                     waiting.push(k);
                     continue;
@@ -3219,7 +3269,13 @@ fn group_surfaces<'a>(
 /// later mark overlaps a part of the waiting mark (see [`overlap`]) and does not lie wholly behind
 /// it there. Each mark is taken as deep as its screen reach (see [`reach`]); `unit` is the
 /// projected length of one pixel.
-fn holds_back(waiting: &Mark, later: &Mark, unit: f64, min_area: f64) -> bool {
+fn holds_back(
+    waiting: &Mark,
+    later: &Mark,
+    unit: f64,
+    min_area: f64,
+    buffers: &mut ClipBuffers,
+) -> bool {
     let reach = (reach(&waiting.primitive) + reach(&later.primitive)) * unit;
     let behind = |x: &Part, y: &Part, corners: &[[f64; 2]]| {
         corners
@@ -3231,8 +3287,9 @@ fn holds_back(waiting: &Mark, later: &Mark, unit: f64, min_area: f64) -> bool {
             boxes_meet(&x.bounds, &later.hull)
                 && later.parts.iter().any(|y| {
                     boxes_meet(&x.bounds, &y.bounds)
-                        && overlap(x, y, min_area)
-                            .is_some_and(|(_, corners)| !behind(x, y, &corners))
+                        && !needle_pair(x, y)
+                        && overlap(x, y, min_area, buffers)
+                            .is_some_and(|(_, corners)| !behind(x, y, corners))
                 })
         })
 }
@@ -3382,18 +3439,28 @@ fn segment_part(a: [f64; 3], b: [f64; 3], half: f64) -> Option<Part> {
 /// when its center lies closer to the polygon than its radius; both points are the point of the
 /// polygon nearest to the center. Two discs overlap when their centers lie closer than the sum of
 /// their radii; both points are the center of `a`.
-fn overlap(a: &Part, b: &Part, min_area: f64) -> Option<([f64; 2], Vec<[f64; 2]>)> {
+fn overlap<'b>(
+    a: &Part,
+    b: &Part,
+    min_area: f64,
+    buffers: &'b mut ClipBuffers,
+) -> Option<([f64; 2], &'b [[f64; 2]])> {
+    let point = |buffers: &'b mut ClipBuffers, p: [f64; 2]| {
+        buffers.kept.clear();
+        buffers.kept.push(p);
+        (p, buffers.kept.as_slice())
+    };
     match (&a.cover, &b.cover) {
         (Cover::Disc(c, r), Cover::Disc(d, s)) => {
-            ((c[0] - d[0]).hypot(c[1] - d[1]) < r + s).then(|| (*c, vec![*c]))
+            ((c[0] - d[0]).hypot(c[1] - d[1]) < r + s).then(|| point(buffers, *c))
         }
         (Cover::Disc(c, r), Cover::Polygon(corners))
         | (Cover::Polygon(corners), Cover::Disc(c, r)) => {
             let q = nearest_in_polygon(corners, *c);
-            ((q[0] - c[0]).hypot(q[1] - c[1]) < *r).then(|| (q, vec![q]))
+            ((q[0] - c[0]).hypot(q[1] - c[1]) < *r).then(|| point(buffers, q))
         }
         (Cover::Polygon(subject), Cover::Polygon(window)) => {
-            let common = clip(subject, window);
+            let common = clip(subject, window, buffers);
             let &origin = common.first()?;
             // Shoelace sums relative to the first corner, which keeps far coordinates accurate.
             let (mut twice_area, mut x, mut y) = (0.0, 0.0, 0.0);
@@ -3417,15 +3484,30 @@ fn overlap(a: &Part, b: &Part, min_area: f64) -> Option<([f64; 2], Vec<[f64; 2]>
     }
 }
 
+/// Two corner lists that [`clip`] reuses, so that the many overlap tests of the paint order do
+/// not allocate memory for each test.
+#[derive(Default)]
+struct ClipBuffers {
+    kept: Vec<[f64; 2]>,
+    input: Vec<[f64; 2]>,
+}
+
 /// Return the part of the convex polygon `subject` inside the counterclockwise convex polygon
 /// `window` (Sutherland-Hodgman clipping): the subject is cut by the half plane left of each
-/// window edge in turn. An empty result means no common area.
-fn clip(subject: &[[f64; 2]], window: &[[f64; 2]]) -> Vec<[f64; 2]> {
-    let mut kept = subject.to_vec();
+/// window edge in turn. An empty result means no common area. The result lives in `buffers`.
+fn clip<'b>(
+    subject: &[[f64; 2]],
+    window: &[[f64; 2]],
+    buffers: &'b mut ClipBuffers,
+) -> &'b [[f64; 2]] {
+    let ClipBuffers { kept, input } = buffers;
+    kept.clear();
+    kept.extend_from_slice(subject);
     for k in 0..window.len() {
         let (a, b) = (window[k], window[(k + 1) % window.len()]);
         let left = |p: [f64; 2]| (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]);
-        let input = std::mem::take(&mut kept);
+        std::mem::swap(kept, input);
+        kept.clear();
         for i in 0..input.len() {
             let (p, q) = (input[i], input[(i + 1) % input.len()]);
             let (sp, sq) = (left(p), left(q));
@@ -3442,6 +3524,144 @@ fn clip(subject: &[[f64; 2]], window: &[[f64; 2]]) -> Vec<[f64; 2]> {
         }
     }
     kept
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Turns off the shortcuts [`too_thin`] and [`gaps_within`], so that a test can compare the
+    /// paint order with the plain overlap tests.
+    static PLAIN_ORDER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Return whether one part is a needle (see [`too_thin`]) and the other a polygon, so that
+/// [`overlap`] finds no overlap of the two in either order.
+fn needle_pair(a: &Part, b: &Part) -> bool {
+    let polygon = |p: &Part| matches!(p.cover, Cover::Polygon(_));
+    (a.needle && polygon(b)) || (b.needle && polygon(a))
+}
+
+/// Return whether [`overlap`] finds no overlap of the four-corner polygon part `thin` with any
+/// polygon part of at most four corners inside the screen box `region`, in either order, because
+/// `thin` is too narrow to hold an area of `min_area`. The answer holds for the floating-point
+/// result of [`overlap`], not only for exact arithmetic. False means unknown.
+///
+/// A degenerate face, whose corners lie within a few rounding steps of each other, has three
+/// such needles as its footprint: seam rectangles of almost zero length.
+///
+/// Notes: edges `j` and `j + 2` of `thin` bound a strip. Every corner of a clip with `thin` as
+/// subject or window lies in this strip, widened by the rounding of the side tests and
+/// interpolations of [`clip`]. It also lies in `region`, widened as [`clip_corner_box`] shows.
+/// A closed polygon of `n` corners inside a convex set has a shoelace area of at most `n` times
+/// the area of the set. The rounding of the shoelace sum adds at most `n (n + 4) u d²`, for the
+/// diameter `d` of the widened region and the unit roundoff `u`. The bound has a margin of two
+/// on each rounding term and of one percent on the whole.
+fn too_thin(thin: &Part, region: &[f64; 4], min_area: f64) -> bool {
+    #[cfg(test)]
+    if PLAIN_ORDER.get() {
+        return false;
+    }
+    let Cover::Polygon(c) = &thin.cover else {
+        return false;
+    };
+    // Below this area, the bound could underflow.
+    if c.len() != 4 || min_area.is_nan() || min_area < 1e-200 {
+        return false;
+    }
+    let Some(b) = clip_corner_box(&join_box(region, &thin.bounds), 4) else {
+        return false;
+    };
+    let d = (b[1] - b[0]).hypot(b[3] - b[2]);
+    let m = b.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    // A clip of two polygons of at most four corners has at most 4 × 2⁴ corners.
+    let n = 64.0;
+    // How far the clip can move a corner across the line of an edge, divided by the edge length.
+    let drift = 32.0 * f64::EPSILON * (d + m);
+    let cross = |u: [f64; 2], v: [f64; 2]| u[0] * v[1] - u[1] * v[0];
+    let sub = |u: [f64; 2], v: [f64; 2]| [u[0] - v[0], u[1] - v[1]];
+    (0..2).any(|j| {
+        let (a, e) = (c[j], sub(c[j + 1], c[j]));
+        let (a2, e2) = (c[j + 2], sub(c[(j + 3) % 4], c[j + 2]));
+        let (length, length2) = (e[0].hypot(e[1]), e2[0].hypot(e2[1]));
+        if length.is_nan() || length <= 0.0 {
+            return false;
+        }
+        // The side-test values of the corners of `thin` that lie right of each edge line.
+        let right = c.iter().map(|&p| cross(e, sub(p, a))).fold(0.0, f64::min);
+        let right2 = c.iter().map(|&p| cross(e2, sub(p, a2))).fold(0.0, f64::min);
+        // The edges run almost opposite; `turn` bounds the length of `e + e2`.
+        let turn = (e[0] + e2[0]).hypot(e[1] + e2[1]) + 8.0 * f64::EPSILON * (length + length2);
+        let width =
+            (cross(e, sub(a2, a)).abs() - right - right2 + (length + length2) * drift + turn * d)
+                / length;
+        1.01 * (n * width * d + n * (n + 4.0) * f64::EPSILON * d * d) <= min_area
+    })
+}
+
+/// Return a box `[left, right, low, high]` that holds every corner that [`clip`] can compute for
+/// a subject inside the box `bounds` and a window of at most `steps` edges, or None for
+/// coordinates beyond 1e100, where the side tests of [`clip`] could overflow.
+///
+/// Notes: a clip step computes a new corner as `p + t (q - p)` with `t` in [0, 1]. Rounded, it
+/// lies at most `u |q - p|` outside the range of `p` and `q`, for the unit roundoff `u`. Each
+/// step therefore widens the box by `2 EPSILON` (four times `u`) times its width, and then by one
+/// representable number outward.
+fn clip_corner_box(bounds: &[f64; 4], steps: usize) -> Option<[f64; 4]> {
+    let mut b = *bounds;
+    for _ in 0..steps {
+        for axis in [0, 2] {
+            let slack = 2.0 * f64::EPSILON * (b[axis + 1] - b[axis]);
+            b[axis] = (b[axis] - slack).next_down();
+            b[axis + 1] = (b[axis + 1] + slack).next_up();
+        }
+    }
+    b.iter().all(|v| v.abs() <= 1e100).then_some(b)
+}
+
+/// Return the box that holds every corner of a clip of the polygon part `subject` by a footprint
+/// part (see [`clip_corner_box`]), and the range of the depth of `subject` over that box, or None
+/// for a disc or an unbounded depth. [`gaps_within`] uses it.
+fn clip_depths(subject: &Part) -> Option<([f64; 4], [f64; 2])> {
+    let Cover::Polygon(_) = subject.cover else {
+        return None;
+    };
+    // Footprint polygons have at most four corners.
+    let b = clip_corner_box(&subject.bounds, 4)?;
+    Some((b, depth_range(&subject.depth, &b)?))
+}
+
+/// Return the smallest and the largest value of [`Depth::at`] over the box `b`, or None when a
+/// value is not finite.
+///
+/// Notes: [`Depth::at`] chains rounded steps that are each monotone in x and in y, so its rounded
+/// value over a box lies between its values at the box corners.
+fn depth_range(depth: &Depth, b: &[f64; 4]) -> Option<[f64; 2]> {
+    let values = [[b[0], b[2]], [b[0], b[3]], [b[1], b[2]], [b[1], b[3]]].map(|p| depth.at(p));
+    values.iter().all(|v| v.is_finite()).then(|| {
+        values
+            .iter()
+            .fold([f64::INFINITY, f64::NEG_INFINITY], |r, &v| {
+                [r[0].min(v), r[1].max(v)]
+            })
+    })
+}
+
+/// Return whether the depth gap of the polygon part `window` over the subject of `clip_depths`
+/// (see [`clip_depths`]) lies within `[-reach, reach]` at every corner where [`group_surfaces`]
+/// compares their depths after [`overlap`]. The pair then has no order, whatever the overlap.
+/// The answer holds for the floating-point results. False means unknown.
+///
+/// Notes: the depth gap is the rounded difference of two depths, which is monotone in each
+/// depth, so its bounds follow from the depth ranges over the box of the clip corners.
+fn gaps_within((b, behind): ([f64; 4], [f64; 2]), window: &Part, reach: f64) -> bool {
+    #[cfg(test)]
+    if PLAIN_ORDER.get() {
+        return false;
+    }
+    let Cover::Polygon(_) = window.cover else {
+        return false;
+    };
+    depth_range(&window.depth, &b)
+        .is_some_and(|front| front[0] - behind[1] >= -reach && front[1] - behind[0] <= reach)
 }
 
 /// Return the point of a counterclockwise convex polygon nearest to `c`: `c` itself when it lies
@@ -3889,3 +4109,7 @@ fn transform([x, y, z]: [f64; 3], [ca, sa, ce, se]: [f64; 4]) -> [f64; 3] {
 #[cfg(test)]
 #[path = "../tests/private/scene_axis_name_room.rs"]
 mod scene_axis_name_room;
+
+#[cfg(test)]
+#[path = "../tests/private/paint_order_shortcuts.rs"]
+mod paint_order_shortcuts;
