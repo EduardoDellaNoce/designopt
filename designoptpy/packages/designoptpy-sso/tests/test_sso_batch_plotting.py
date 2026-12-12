@@ -436,6 +436,8 @@ def test_extreme_final_measure_keeps_the_comparison_views_drawable(
     assert all(low < point < high for line in axis.lines for point in line.get_xdata())
     assert all(low < text.xy[0] < high for text in axis.texts)
     assert 0.01 < high - low < 100.0 and np.all(np.isfinite(axis.get_xticks()))
+    labels = [label.get_text().lower() for label in axis.get_xticklabels()]
+    assert labels and not any("inf" in label or "nan" in label for label in labels)
 
 
 def test_comparison_of_runs_without_iterations_has_no_figures() -> None:
