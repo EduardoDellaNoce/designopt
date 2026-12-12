@@ -8,6 +8,7 @@ Exports write through staged files, so a failure keeps the prior output bytes.
 
 from __future__ import annotations
 
+import base64
 import gc
 import gzip
 import locale
@@ -28,6 +29,7 @@ from matplotlib.artist import Artist
 from matplotlib.backend_bases import RendererBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
 from matplotlib.text import Text
 from matplotlib.ticker import FixedLocator, ScalarFormatter
 from numpy.testing import assert_allclose
@@ -375,6 +377,20 @@ def test_default_resolution_corrects_its_measure_and_spares_vector_only_exports(
     save_figure(tiny, tmp_path / "tiny", formats=("svg",), pickle_file=False)
     save_print_figure(tiny, tmp_path / "printed", print_format=("svg",), pickle_file=False)
     save_print_figure(tiny, tmp_path / "editable", print_format=("pickle",))
+    # A later candidate box outside the domain (a 2-point "i" cropped without padding) also
+    # falls back, and the fallback is the figure DPI, not rcParams["savefig.dpi"].
+    with rc_context({"savefig.pad_inches": 0.0, "savefig.dpi": 4000}):
+        letter = Figure(figsize=(0.01, 0.03), dpi=72)
+        letter.text(0.5, 0.5, "i", fontsize=2)
+        save_figure(letter, tmp_path / "letter", formats=("svg",), crop=True, pickle_file=False)
+        save_print_figure(letter, tmp_path / "letter", print_format=("svg",), crop=True)
+        strip = Figure(figsize=(0.005, 1.0), dpi=1000)
+        strip.add_artist(Rectangle((0, 0), 1, 1, transform=strip.transFigure, rasterized=True))
+        save_figure(strip, tmp_path / "strip", formats=("svg",), pickle_file=False)
+    encoded = re.search(r"base64,([^\"]+)", (tmp_path / "strip.svg").read_text())
+    assert encoded is not None
+    with Image.open(BytesIO(base64.b64decode(encoded.group(1)))) as embedded:
+        assert embedded.size == (5, 1000)
 
 
 def test_figure_size_in_centimeters_converts_to_inches(figure: Figure) -> None:

@@ -1174,12 +1174,14 @@ def save_figure(
         for name in normalized
     )
     options = dict(savefig_options or {})
+    # A vector-only export can fall back to the figure DPI, which need not be whole.
+    saved_dpi: float | None = dpi
     if dpi is None and "dpi" not in options and any(name != "pickle" for name in normalized):
         bbox_inches = cast(
             "Bbox | str | None", options.get("bbox_inches", "tight" if crop else None)
         )
         vector_only = all(name in _VECTOR_FORMATS or name == "pickle" for name in normalized)
-        dpi = _default_raster_dpi(figure, bbox_inches, options, vector_only=vector_only)
+        saved_dpi = _default_raster_dpi(figure, bbox_inches, options, vector_only=vector_only)
     with staged_output_files(created) as staged:
         for format_name, temporary in zip(normalized, staged, strict=True):
             if format_name == "pickle" and figure_file is not None:
@@ -1187,7 +1189,7 @@ def save_figure(
                 continue
             merged: dict[str, object] = {
                 "format": format_name,
-                "dpi": dpi,
+                "dpi": saved_dpi,
                 "transparent": transparent,
                 "bbox_inches": "tight" if crop else None,
             }
@@ -1202,22 +1204,29 @@ def _default_raster_dpi(
     options: Mapping[str, Any],
     *,
     vector_only: bool = False,
-) -> int | None:
+) -> float:
     """Return :func:`~designoptpy.core.plotting.style.raster_dpi` of the region that is saved.
 
     Text extents depend on the resolution, so a tight box measured at one DPI can differ from
     the box saved at another. Each candidate DPI is checked against the box measured at that
     DPI, and the next candidate comes from that box. A few corrections reach the range; a
     cycle, or a range that no candidate reaches, keeps the candidate nearest to it. A
-    vector-only export holds at most rasterized elements: outside the domain of
-    ``raster_dpi`` it gets None (the figure DPI) instead of an error.
+    vector-only export holds at most rasterized elements: when the first or any later
+    measured region is outside the domain of ``raster_dpi``, it gets the figure DPI instead
+    of an error.
     """
-    try:
-        dpi = raster_dpi(*_saved_box_inches(figure, bbox_inches, options, figure.dpi))
-    except ValueError:
-        if vector_only:
-            return None
-        raise
+
+    def domain_dpi(width: float, height: float) -> int | None:
+        try:
+            return raster_dpi(width, height)
+        except ValueError:
+            if vector_only:
+                return None
+            raise
+
+    dpi = domain_dpi(*_saved_box_inches(figure, bbox_inches, options, figure.dpi))
+    if dpi is None:
+        return float(figure.dpi)
     if not isinstance(bbox_inches, str):
         return dpi
     smallest, largest = RASTER_SHORT_SIDE
@@ -1229,7 +1238,9 @@ def _default_raster_dpi(
         misses[dpi] = max(smallest - pixels, pixels - largest, 0)
         if not misses[dpi]:
             return dpi
-        following = raster_dpi(width, height)
+        following = domain_dpi(width, height)
+        if following is None:
+            return float(figure.dpi)
         if following == dpi:
             # The box at this DPI already asks for this DPI; a rounding error is left.
             following = dpi + 1 if pixels < smallest else dpi - 1
@@ -1576,7 +1587,7 @@ def save_print_figure(
     destination = Path(filename)
     destination.parent.mkdir(parents=True, exist_ok=True)
     # None waits for the printed size; see below.
-    dpi = round(figure.dpi) if resolution == 0 else resolution
+    dpi: float | None = round(figure.dpi) if resolution == 0 else resolution
     # These aliases change size or layout. Their canonical properties are saved instead.
     property_aliases = {
         "figwidth",

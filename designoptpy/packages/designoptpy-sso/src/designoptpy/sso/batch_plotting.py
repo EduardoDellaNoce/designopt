@@ -5761,20 +5761,30 @@ def _comparison_final_figure(
         ],
         dtype=float,
     )
-    # A linear measure axis below 10^-2 or above 10^3 is drawn in units of 10^exponent, and its
-    # name carries that power of ten on its own line. Matplotlib would write it as an offset
-    # text at the axis end, on top of the two-line axis name, and it widens any range below
-    # about 1e-287 to +-0.001. The decimal exponent of the shortest repr names 1e-320 as
-    # 10^-320, and a decimal shift of the exact value is representable for every float.
+    # A measure axis below 10^-2 or above 10^3 is drawn in units of 10^exponent, and its name
+    # carries that power of ten on its own line. Matplotlib would write it as an offset text
+    # at the axis end, on top of the two-line axis name, and it cannot scale a range of
+    # subnormal values: it widens a linear one below about 1e-287 to +-0.001. The decimal
+    # exponent of the shortest repr names 1e-320 as 10^-320. The shift changes only the
+    # exponent of the exact decimal value, so no decimal context rounds it.
     finite_measure = last_measure[np.isfinite(last_measure)]
     largest_measure = float(np.max(np.abs(finite_measure), initial=0.0))
     exponent = Decimal(repr(largest_measure)).adjusted() if largest_measure > 0.0 else 0
-    if (exponent < -2 or exponent > 3) and not _is_wide([finite_measure]):
-        drawn_measure = np.asarray(
-            [float(Decimal(float(value)).scaleb(-exponent)) for value in last_measure]
-        )
-    else:
-        exponent, drawn_measure = 0, last_measure
+
+    def shifted(value: float) -> float:
+        if not np.isfinite(value):
+            return value
+        sign, digits, power = Decimal(value).as_tuple()
+        return float(Decimal((sign, digits, int(power) - exponent)))
+
+    drawn_measure = last_measure
+    if exponent < -2 or exponent > 3:
+        drawn_measure = np.asarray([shifted(float(value)) for value in last_measure])
+        # A range over about 600 decades would shift a nonzero mark to zero; it is not shifted.
+        if np.any((drawn_measure == 0.0) & (last_measure != 0.0)):
+            drawn_measure = last_measure
+    if drawn_measure is last_measure:
+        exponent = 0
     for axis, values in zip(axes, (drawn_measure, purity, evaluations), strict=True):
         for row, (_, _, style) in enumerate(rows):
             if not np.isfinite(values[row]):
@@ -5824,14 +5834,14 @@ def _comparison_final_figure(
         _log_if_wide(axes[0], [finite_measure], "x")
         axes[0].margins(x=0.12)
         _minimum_span(axes[0], list(finite_measure), "x")
-        if axes[0].get_xscale() == "linear":
-            if exponent:
-                axes[0].set_xlabel(
-                    _panel_label(
-                        f"last normalized\nmeasure {normalized_label}\n"
-                        rf"($\times 10^{{{exponent}}}$)"
-                    )
+        if exponent:
+            axes[0].set_xlabel(
+                _panel_label(
+                    f"last normalized\nmeasure {normalized_label}\n"
+                    rf"($\times 10^{{{exponent}}}$)"
                 )
+            )
+        if axes[0].get_xscale() == "linear":
             if _one_column():
                 _two_ticks(axes[0])
             else:
