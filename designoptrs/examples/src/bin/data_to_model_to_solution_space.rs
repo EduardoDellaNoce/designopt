@@ -853,9 +853,13 @@ fn main() -> LessonResult<()> {
             "cross_validation_predictions.svg",
             &cross_validation_svg(
                 &held_out,
+                // Three compact panels per row fill the 640-pixel column width.
                 &CrossValidationPlotOptions {
                     panels: CrossValidationPanels::PerFold,
                     measure_names: Some(data.measure_names.clone()),
+                    max_columns: 3,
+                    panel_width: 213,
+                    panel_height: 232,
                     ..Default::default()
                 },
             )?,
@@ -885,6 +889,8 @@ fn main() -> LessonResult<()> {
                     interpolation_points: 100,
                     design_variable_names: Some(data.design_variable_names.clone()),
                     measure_names: Some(data.measure_names.clone()),
+                    // Three variable columns fill the 640-pixel column width.
+                    panel_width: 250,
                     ..Default::default()
                 },
             )?,
@@ -994,13 +1000,13 @@ fn main() -> LessonResult<()> {
                     ]
                 })
                 .collect();
-            // Square panels in one row below one legend; the notes below the panels name the model that labels
+            // Square panels in two columns below one legend; the notes below the panels name the model that labels
             // the samples, in the note style of the other figures.
             let columns = panels
                 .len()
                 .min(config.maximum_number_of_plots_per_row)
-                .clamp(1, 3);
-            let width = 1020;
+                .clamp(1, 2);
+            let width = 640;
             style.notes.push(format!(
                 "{} samples per panel, labeled by the fitted surrogate model; other variables sampled inside the solution box",
                 config.samples_per_pair

@@ -346,10 +346,10 @@ fn main() -> Result<()> {
             optimization_method: "Steepest descent".into(),
             ..GradientProgressOptions::default()
         };
-        // The two panels of the gradient view, each with its notes and legend, take 9.6 by 6
-        // inches, as in DesignOptPy: at 640 pixels the legends are as tall as the panels.
+        // The two panels of the gradient view, each with its notes and legend, share the column
+        // width; the height gives their data areas room below the legends.
         let gradient_plot = FigureOptions {
-            width: 960,
+            width: 640,
             height: 600,
             ..plot.clone()
         };
@@ -431,9 +431,9 @@ fn main() -> Result<()> {
             optimization_method: Some("Sequential quadratic programming (SQP)".into()),
             ..ConstraintProgressOptions::default()
         };
-        // Two panels of 4.8 inches: the figure takes 9.6 by 6.8 inches, as in DesignOptPy.
+        // Two panels of 3.2 inches share the 6.4-inch column width.
         let constraint_plot = FigureOptions {
-            width: 480,
+            width: 320,
             height: 340,
             ..plot.clone()
         };
@@ -484,11 +484,11 @@ fn main() -> Result<()> {
                     scalar_objectives: &scalars,
                 },
                 &ScalarizedObjectivePlotOptions::default(),
-                // Smaller panels: the grid has four rows of two panels, so the figure keeps a
-                // readable text size at page width.
+                // Smaller panels: the grid has four rows of two panels in the column width, and
+                // the figure keeps within the portrait shape (height at most √2 times the width).
                 &FigureOptions {
                     width: 320,
-                    height: 320,
+                    height: 220,
                     ..plot
                 },
             )?,

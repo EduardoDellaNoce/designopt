@@ -81,10 +81,10 @@ pub const ARCHIVE_FOLDER: &str = "Files";
 /// drawing keeps its scale inside the frame.
 pub const PANEL_SIZE: [u32; 2] = [640, 453];
 
-/// Panel size in pixels, `[width, height]`, of the point-optimization dashboard: 460 x 325, the
-/// 4.6-inch ISO cell (√2) of the DesignOptPy dashboard, so a 2 by 2 dashboard is 9.2 inches wide in
-/// both implementations and keeps its text size when it is placed on a page.
-pub const DASHBOARD_PANEL_SIZE: [u32; 2] = [460, 325];
+/// Panel size in pixels, `[width, height]`, of the point-optimization dashboard: 320 x 320, so a 2 by 2
+/// dashboard fills the 6.4-inch column width and keeps the text size of the size table when it is placed on a
+/// page. A square cell leaves the contour and 3D panels room below their legends.
+pub const DASHBOARD_PANEL_SIZE: [u32; 2] = [320, 320];
 
 /// Return the height of a view that goes below a grid title inside a frame, so the titled figure keeps the frame size.
 ///

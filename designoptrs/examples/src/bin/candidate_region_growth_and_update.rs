@@ -940,7 +940,7 @@ struct Stage<'a> {
 /// stage before is a dashed darker blue outline without fill, keyed "previous stage". Acceptable samples
 /// are green circles, not acceptable samples red crosses, in the marker of their class. The legend names the region
 /// once as "candidate region", because the same figure shows fitted, grown, trimmed, and updated regions and the panel
-/// titles name the stage, and it names only the sample classes that the figure draws. The figure is 1020 pixels wide, and its height is the
+/// titles name the stage, and it names only the sample classes that the figure draws. The figure is 640 pixels wide, and its height is the
 /// nearest figure shape (`evolution_grid_height`). Errors: the errors of `region_slice` and of
 /// `EvolutionPanel::grid_svg`.
 fn stage_figure(
@@ -1021,7 +1021,7 @@ fn stage_figure(
         notes: vec![note.to_owned()],
     };
     let columns = stages.len().clamp(1, 3);
-    let width = 1020;
+    let width = 640;
     let height = evolution_grid_height(&panels[0], &legend, panels.len(), columns, width)?;
     EvolutionPanel::grid_svg(
         &panels,
@@ -1174,28 +1174,28 @@ fn draw_update(lessons: &[UpdateLesson]) -> Result<SvgPlot> {
             classes: label_classes(&item.labels),
             region: None,
             previous: None,
-            title: format!("{method}: first batch"),
+            title: format!("{method}:\nbatch 1"),
         });
         stages.push(Stage {
             points,
             classes: label_classes(&item.labels),
             region: Some((&item.candidate, RegionState::Trimmed)),
             previous: None,
-            title: format!("{method}: fitted to the first batch"),
+            title: format!("{method}:\nfitted to batch 1"),
         });
         stages.push(Stage {
             points: columns_of(&item.new_samples, &[0, 1]),
             classes: label_classes(&item.new_labels),
             region: Some((&item.updated_candidate, RegionState::Trimmed)),
             previous: None,
-            title: format!("{method}: updated with the second batch"),
+            title: format!("{method}:\nupdated with batch 2"),
         });
     }
     stage_figure(
         &stages,
         ["$x_{1}$", "$x_{2}$"],
         [0.0, 1.0],
-        "acceptable: distance from (0.5, 0.5) in [0.15, 0.3] (first batch), [0.15, 0.25] (second batch)",
+        "acceptable: distance from (0.5, 0.5) in [0.15, 0.3] (batch 1), [0.15, 0.25] (batch 2)",
         Vec::new(),
     )
 }
