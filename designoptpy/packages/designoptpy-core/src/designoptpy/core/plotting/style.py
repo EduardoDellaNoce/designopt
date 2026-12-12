@@ -80,8 +80,7 @@ shape. Size limits keep a figure and its caption on one page and on one screen.
 
 The save functions of :mod:`designoptpy.core.plotting.figures` save the whole canvas by
 default, so the saved image has the figure shape too. They write raster images (PNG, JPEG, or
-TIFF) at :data:`RASTER_DPI`; :func:`~designoptpy.core.plotting.figures.save_figure` lowers the
-resolution of an image whose long side would exceed :data:`RASTER_MAX_SIDE`. Vector files (PDF,
+TIFF) at the resolution of :func:`raster_dpi` unless the caller gives one. Vector files (PDF,
 SVG, and EPS) have no resolution. Animation frames and GIF rotations keep their own resolution
 settings.
 """
@@ -142,22 +141,59 @@ SHAPE_RATIOS: Final[Mapping[FigureShape, float]] = MappingProxyType(
 """Width / height of each :data:`FigureShape`, from the widest to the tallest."""
 
 RASTER_DPI: Final[int] = 200
-"""Resolution of the saved raster images in dots (pixels) per inch (DPI) of figure size.
+"""Preferred resolution of saved raster images in dots (pixels) per inch (DPI) of figure size.
 
-At 200 DPI a full-width figure (6.4 inches) is 1280 pixels wide and a single-column figure
-(3.4 inches) 680 pixels wide. Text, lines, and markers have sizes in points (1/72 inch), so the
-resolution changes only the sharpness of a saved image, not its layout. Tradeoff: in one
-measurement, a 200-DPI PNG file had about 2.3 times the bytes of a 100-DPI file and took about
-80 ms more to write.
+At 200 DPI a full-width figure (6.4 inches) is 1280 pixels wide. Text, lines, and markers have
+sizes in points (1/72 inch), so the resolution changes only the sharpness of a saved image, not
+its layout. :func:`raster_dpi` uses another resolution for a figure whose image at this one
+would be too small or too large.
 """
 
-RASTER_MAX_SIDE: Final[int] = 1920
-"""Largest long side of a saved raster image in pixels, so an image fits a common screen.
+RASTER_SHORT_SIDE: Final[tuple[int, int]] = (600, 1000)
+"""Smallest and largest shorter side, in pixels, of a raster image at the default resolution.
 
-:func:`~designoptpy.core.plotting.figures.save_figure` lowers the resolution of a figure whose
-image at :data:`RASTER_DPI` would be larger. Tradeoff: such an image has fewer pixels per inch
-than a smaller figure, so thin lines and small text are coarser when zoomed.
+Six hundred pixels keep 8-point text sharp on a screen; one thousand pixels keep a tall or wide
+figure at a file size and a draw time like those of a full-width figure.
 """
+
+
+def raster_dpi(width: float, height: float) -> int:
+    """Return the default resolution of a raster image of a figure size.
+
+    The shorter side of the image falls in :data:`RASTER_SHORT_SIDE`. :data:`RASTER_DPI` is
+    used when it gives such an image. Otherwise the result is the whole DPI that puts the
+    shorter side at the nearest bound: a small figure, such as a single-column one, gets a
+    higher resolution, and a large figure a lower one. No limit applies to the longer side.
+
+    Parameters
+    ----------
+    width, height : float
+        Size in inches of the saved region, positive and finite.
+
+    Returns
+    -------
+    int
+        Positive resolution in dots per inch (DPI). A figure of 6.4 by 3.955 inches gets 200
+        (1280 by 791 pixels); one of 3.4 by 2.101 inches gets 286 (972 by 600 pixels); one of
+        9.6 by 9.6 inches gets 104 (998 by 998 pixels).
+
+    Raises
+    ------
+    ValueError
+        If ``width`` or ``height`` is not positive and finite.
+    """
+    if not (math.isfinite(width) and math.isfinite(height) and width > 0.0 and height > 0.0):
+        raise ValueError("width and height must be positive and finite")
+    shorter = min(width, height)
+    smallest, largest = RASTER_SHORT_SIDE
+    # Agg truncates a side of L inches to floor(L * DPI) pixels, so the lower bound rounds the
+    # DPI up and the upper bound rounds it down.
+    if shorter * RASTER_DPI < smallest:
+        return math.ceil(smallest / shorter)
+    if shorter * RASTER_DPI > largest:
+        return max(1, math.floor(largest / shorter))
+    return RASTER_DPI
+
 
 PORTRAIT_HEIGHT_LIMIT: Final[float] = 8.5
 """Largest height in inches of a portrait figure, so that a figure and its caption fit a page."""

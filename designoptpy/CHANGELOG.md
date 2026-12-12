@@ -4,6 +4,15 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `save_figure` and `save_print_figure` no longer cap the long side of a raster image
+  (`RASTER_MAX_SIDE` and the option `max_raster_side` are removed). An explicit `dpi` or
+  `resolution` is used exactly. The default resolution is the new `raster_dpi`: `RASTER_DPI`
+  (200) when it gives an image whose shorter side is 600 to 1000 pixels (`RASTER_SHORT_SIDE`),
+  otherwise the DPI that puts the shorter side at the nearest bound. A single-column figure
+  therefore gets a sharper image, and a large figure a smaller file.
+- The truss-case figures of `truss_analysis_cases.py` have the full print width (6.4 inches
+  square) and a one-column legend, so their text has the size of the style table. The 3-D
+  panels take the tick step of their longest side, and every axis writes the fewest decimals.
 - `ProgressStyleOptions.donor_vector` accepts a color as `c`. The faded donor of the
   differential-evolution recombination panel keeps the hue of a caller donor color.
 - The largest-violation panel of the constrained progress view keeps its zero level 4 % of the

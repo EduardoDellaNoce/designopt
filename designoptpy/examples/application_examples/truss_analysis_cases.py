@@ -309,8 +309,8 @@ def run(
             from matplotlib.layout_engine import ConstrainedLayoutEngine
             from matplotlib.transforms import blended_transform_factory
 
-            from designoptpy.core.plotting.figures import save_figure
-            from designoptpy.core.plotting.style import figure_style
+            from designoptpy.core.plotting.figures import save_figure, use_exact_decimal_ticks
+            from designoptpy.core.plotting.style import COLUMN_LAYOUTS, figure_style
 
             # plt.ioff() keeps an interactive session from showing a figure before the show
             # step. figure_style() gives the figures the font and sizes of the library views.
@@ -319,12 +319,11 @@ def run(
                     for case in cases:
                         spatial = case.model.node_positions.shape[1] == 3
                         # A 2 x 2 grid: the three panels and, in the fourth cell, the legend of
-                        # the deformation panel. The figures have the DesignOptRs sizes: a
-                        # planar figure is square for the tall planar trusses, and a spatial
-                        # figure has the sqrt(2):1 landscape shape, because the 3-D boxes are
-                        # flat. The width of 9.6 inches gives the two-column legend room in the
-                        # fourth cell.
-                        size = (9.6, 9.6 / np.sqrt(2.0)) if spatial else (9.6, 9.6)
+                        # the deformation panel. The figure is a square of the full print
+                        # width: the tall planar trusses need the height, and a lower figure
+                        # leaves the 3-D axis labels no room between the rows.
+                        width = COLUMN_LAYOUTS["full"].width
+                        size = (width, width)
                         figure = plt.figure(figsize=size)
                         figures.append(figure)
                         if spatial:
@@ -345,21 +344,20 @@ def run(
                             for row, column in ((0, 0), (0, 1), (1, 0))
                         ]
                         handles, labels = _draw_case(panels, case, deformation_scale)
+                        # The labels of one axis share the fewest decimals that write each
+                        # tick exactly: "0, 2.5, 5", not "0.0, 2.5, 5.0".
+                        use_exact_decimal_ticks(figure)
                         key = figure.add_subplot(grid[1, 1])
                         key.set_axis_off()
-                        # Rows of two, so each pair (undeformed and deformed, tension and
-                        # compression) reads as one row, as in DesignOptRs. Matplotlib fills a
-                        # legend column by column, so the row order is transposed.
-                        order = [*range(0, len(handles), 2), *range(1, len(handles), 2)]
-                        # The legend holds the keys of all three panels, so it is centered in
-                        # the fourth cell of the figure (x = 0.75 of the width), as in
-                        # DesignOptRs. The key axes align with the panel above them, which a
-                        # color key narrows, so their center lies left of the cell center.
+                        # One column, so the longest entry fits the cell at the full print
+                        # width. The legend holds the keys of all three panels, so it is
+                        # centered in the fourth cell of the figure (x = 0.75 of the width).
+                        # The key axes align with the panel above them, which a color key
+                        # narrows, so their center lies left of the cell center.
                         legend = key.legend(
-                            [handles[index] for index in order],
-                            [labels[index] for index in order],
+                            handles,
+                            labels,
                             loc="center",
-                            ncols=2,
                             bbox_to_anchor=(0.75, 0.5),
                             bbox_transform=blended_transform_factory(
                                 figure.transFigure, key.transAxes
@@ -568,12 +566,10 @@ def _draw_case(
             axes.set_box_aspect(shared[:, 1] - shared[:, 0], zoom=0.9)
             # Few ticks: the orthographic view foreshortens the depth axis, and dense tick
             # labels there would overlap. The box is drawn to scale, so the three axes share
-            # one step, as in DesignOptRs: the finest step of about three ticks per axis.
-            step = min(
-                float(np.diff(tick_locator(3).tick_values(*limits)[:2])[0])
-                for limits in shared
-                if limits[1] > limits[0]
-            )
+            # one step: the round step of at most three intervals along the longest side. A
+            # finer step of a short side would crowd the labels of the longest side.
+            longest = shared[np.argmax(shared[:, 1] - shared[:, 0])]
+            step = float(np.diff(tick_locator(3).tick_values(*longest)[:2])[0])
             for axis in (axes.xaxis, axes.yaxis, axes.zaxis):
                 axis.set_major_locator(MultipleLocator(step))
         else:
