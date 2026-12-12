@@ -66,7 +66,7 @@ def differential_evolution_gif() -> None:
         result,
         stage="differential_evolution",
         animate=True,
-        animation_options=AnimationOptions(frames_per_second=1.5, dpi=70),
+        animation_options=AnimationOptions(frames_per_second=1.5),
     )
     save_gif(controller, MEDIA / "differential_evolution.gif")
 
@@ -83,7 +83,7 @@ def quasi_newton_gif() -> None:
         result,
         optimization_method="Quasi-Newton (BFGS)",
         animate=True,
-        animation_options=AnimationOptions(frames_per_second=3.0, dpi=70),
+        animation_options=AnimationOptions(frames_per_second=3.0),
     )
     save_gif(controller, MEDIA / "quasi_newton.gif")
 

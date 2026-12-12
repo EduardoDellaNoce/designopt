@@ -250,6 +250,21 @@ def test_pause_between_frames_paces_only_interactive_steps(
     assert waits == [pytest.approx(0.25), pytest.approx(0.25)]
 
 
+def test_default_frame_resolution_keeps_the_shorter_side_in_range(tmp_path: Path) -> None:
+    """Without a DPI, a saved frame has a shorter side of 600 to 1000 pixels."""
+    figure, axis = plt.subplots(figsize=(3.4, 2.1))
+    (line,) = axis.plot([0, 1], [0, 1])
+    plot_create_gif_video_slider(
+        figure,
+        1,
+        lambda frame: [line],
+        animation_options=AnimationOptions(individual_frames_path=tmp_path),
+    )
+    plt.close(figure)
+    with Image.open(tmp_path / "frame_0000.png") as saved:
+        assert 600 <= min(saved.size) <= 1000
+
+
 def test_native_frame_dpi_override_has_one_effective_value(tmp_path: Path) -> None:
     """A native still-frame dots per inch (DPI) save option overrides the typed DPI once."""
     figure, axis = plt.subplots(figsize=(2, 1))
