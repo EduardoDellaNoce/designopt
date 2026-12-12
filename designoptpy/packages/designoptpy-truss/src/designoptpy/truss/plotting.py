@@ -3145,7 +3145,8 @@ def _make_hollow(
     entries white. The segments of one element are consecutive, so an element drawn later covers
     the outline and the core of an earlier one together. Per-element widths, alphas, and explicit
     ``colors`` cycle over the elements, as Matplotlib cycles them, and then follow each segment
-    to its element; an explicit color list gives each core white.
+    to its element. With explicit ``colors``, each core is white with the alpha of its element
+    color.
     """
     count = len(segments)
 
@@ -3164,11 +3165,19 @@ def _make_hollow(
     collection.set_array(np.ma.masked_array(response[element], mask=core))
     collection.set_cmap(collection.get_cmap().with_extremes(bad="white"))
     if alpha is not None and np.ndim(alpha) > 0:
+        if colors is not None:
+            # Matplotlib applies a new alpha array to the current colors at once, and the element
+            # colors do not fit the segment alphas. "none" fits any alpha array; the segment
+            # colors are set below.
+            collection.set_color("none")
         alphas = per_element(np.asarray(alpha, dtype=np.float64))
         collection.set_alpha(alphas[element].tolist())
     if colors is not None:
-        rgba = per_element(to_rgba_array(cast(Any, colors)))[element]
-        rgba[core] = to_rgba_array("white")[0]
+        rgba = to_rgba_array(cast(Any, colors))
+        # No colors draw nothing, as in Matplotlib, so there is nothing to expand.
+        if len(rgba):
+            rgba = per_element(rgba)[element]
+            rgba[core, :3] = 1.0
         collection.set_color([(r, g, b, a) for r, g, b, a in rgba.tolist()])
 
 

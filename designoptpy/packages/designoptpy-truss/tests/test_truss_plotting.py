@@ -356,20 +356,25 @@ def test_hollow_lines_keep_per_element_colors_alphas_and_cyclic_widths(figure: F
     members = [[0, 1], [1, 2], [2, 3]]
     response = [-1.0, 1.0, 1.0]
     options = {"marker": "none", "show_colorbar": False}
-    colored = plot_truss_element_response(
-        axes, nodes, members, response, colors=["blue", "green", "red"], **options
-    )
-    faded = plot_truss_element_response(
-        axes, nodes, members, response, alpha=[0.2, 0.4, 0.6], **options
-    )
-    cycled = plot_truss_element_response(
-        axes, nodes, members, response, linewidths=[1.0, 2.0], **options
-    )
+
+    def plot(**extra: object) -> LineCollection | Line3DCollection:
+        return plot_truss_element_response(axes, nodes, members, response, **options, **extra)
+
+    alphas = [0.2, 0.4, 0.6]
+    colored = plot(colors=["blue", "green", "red"], alpha=alphas)
+    faded = plot(alpha=alphas)
+    translucent = plot(colors=[(0.0, 0.0, 1.0, 0.2)])
+    uncolored = [plot(colors="none"), plot(colors=[])]
+    cycled = plot(linewidths=[1.0, 2.0])
     figure.canvas.draw()
 
     # The segments are the outline and core of element 0, then elements 1 and 2.
-    assert_allclose(colored.get_edgecolor(), to_rgba_array(["blue", "white", "green", "red"]))
-    assert_allclose(faded.get_edgecolor()[:, 3], [0.2, 0.2, 0.4, 0.6])
+    segment_alphas = [0.2, 0.2, 0.4, 0.6]
+    expected = to_rgba_array(["blue", "white", "green", "red"], alpha=segment_alphas)
+    assert_allclose(colored.get_edgecolor(), expected)
+    assert_allclose(faded.get_edgecolor()[:, 3], segment_alphas)
+    assert_allclose(translucent.get_edgecolor()[1], [1.0, 1.0, 1.0, 0.2])
+    assert all(collection.get_edgecolor().size == 0 for collection in uncolored)
     assert_allclose(cycled.get_linewidths(), [HOLLOW_WIDTH_FACTOR, HOLLOW_CORE_FACTOR, 2.0, 1.0])
 
 
