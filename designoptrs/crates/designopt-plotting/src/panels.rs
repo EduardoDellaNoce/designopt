@@ -291,9 +291,9 @@ const INNER_MARGIN: f64 = 12.0;
 /// Right margin in pixels of a matrix panel: the right margin of a frame without a color key.
 const RIGHT_MARGIN: f64 = 24.0;
 
-/// Smallest data-area width of a matrix panel in pixels: an inner panel is then at least 240
-/// pixels wide, the smallest figure width.
-const MIN_DATA_WIDTH: f64 = 240.0 - INNER_MARGIN - RIGHT_MARGIN;
+/// Smallest data-area width of a matrix panel in pixels: three matrix columns then fit the
+/// 640-pixel full column width with the tick-label gutter of the first column.
+const MIN_DATA_WIDTH: f64 = 120.0;
 
 /// Width of the empty track between the design-variable block and the measure block of a square
 /// matrix, as a share of a data-area width (the share of the DesignOptPy matrix).
@@ -363,7 +363,7 @@ pub struct MatrixLayout {
 /// - `layout`: the drawn pairs and the number of trailing measure columns ([`MatrixLayout`]).
 /// - `figure`: `width` and `height` set the minimum size of the whole matrix, and `title` its
 ///   title. Only the first column holds vertical tick labels; the inner columns keep a narrow
-///   margin. Each data area is at least 204 pixels wide. The text bands follow the text sizes of
+///   margin. Each data area is at least 120 pixels wide. The text bands follow the text sizes of
 ///   `figure`.
 /// - `axes`: `x_limits` and `y_limits` replace the automatic range of every horizontal and every
 ///   vertical variable. `equal_aspect == Some(false)` keeps separate ranges for one unit. The
