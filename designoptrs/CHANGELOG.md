@@ -80,6 +80,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   follow the same rule. Before, these heights stopped at √2 times the width (rows smaller than
   their content) or took the 2:1 portrait height. The evolution grid `Component0/Iterations` of
   `tutorial_09_component_solution_space` is 640 x 1036 pixels (was 640 x 905).
+- A cross-validation figure higher than √2 times its width is φ times as high: its rows move
+  apart, or up to 8 pixels each together. The per-fold example figures are 639 x 1034 pixels
+  (were 639 x 1044).
 - A figure of the SSO frame with a fixed height, such as an evolution grid, reaches that height
   also when its panel titles wrap in the smaller panels. Before, it could be up to one title line
   per row higher.

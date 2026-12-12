@@ -11,8 +11,8 @@ use crate::frame::{
 };
 use crate::panels::{COUNT_LINE_GAP, count_lines, nest, write_count_lines};
 use crate::style::{
-    AXIS, BACKGROUND, BLUE, FONT_FAMILY, FigureShape, GOLDEN_RATIO, MUTED_TEXT, NEUTRAL_COLOR,
-    SPINE_PIXELS, TEXT, nearest_shape_height,
+    AXIS, BACKGROUND, BLUE, FONT_FAMILY, FigureShape, GOLDEN_RATIO, ISO_RATIO, MUTED_TEXT,
+    NEUTRAL_COLOR, SPINE_PIXELS, TEXT, nearest_shape_height,
 };
 use crate::{
     AxesOptions, Axis, Canvas, Decor, DesignOptError, FigureOptions, FigureText, Result, SvgPlot,
@@ -145,6 +145,10 @@ const NOTE_LINE: f64 = 18.0;
 const INNER_LEFT: f64 = 16.0;
 /// Right margin of every panel, as `Canvas::new` lays it out without a color key.
 const RIGHT_MARGIN: f64 = 24.0;
+/// Largest distance in pixels by which a cross-validation row moves up toward the row above it to
+/// reach the golden portrait height. The bottom of the axis-label band and the top of the title
+/// band leave about 35 empty pixels between two rows.
+const MAX_ROW_SHIFT: f64 = 8.0;
 /// Approximate tick count of both axes of every panel.
 const TICKS: usize = 5;
 
@@ -1855,6 +1859,10 @@ fn held_out_marker(count: usize, text: FigureText) -> (f64, f64) {
 ///   values of `fold_index`; the panel of fold `k` shows the rows with `fold_index == k`. Folds run
 ///   left to right, at most `max_columns` per row, and each measure starts a new row.
 ///
+/// A figure higher than `√2` times its width takes the standard height of
+/// [`FigureShape`]: its grid rows move apart, or up to 8 pixels each together, so that the figure is
+/// `φ` times as high as wide. A figure that needs more keeps its height.
+///
 /// Each panel plots the predicted against the observed values on a square data area with one
 /// screen scale. All panels of one measure share one range: the finite observed and predicted
 /// values, padded by 5 % of their span (5 % of `max(|value|, 1)` for a constant value). With
@@ -2339,29 +2347,7 @@ pub fn cross_validation_svg(
         stacks.push((cell.row, cell.column, stack));
     }
 
-    // 6. Place the stacks: one row height for each grid row, one width for every column.
-    let grid_rows = stacks.iter().map(|(row, _, _)| row + 1).max().unwrap_or(0);
-    let mut row_heights = vec![0.0_f64; grid_rows];
-    for (row, _, stack) in &stacks {
-        let height = stack
-            .iter()
-            .map(|cell| cell.top + f64::from(cell.height))
-            .fold(0.0, f64::max);
-        row_heights[*row] = row_heights[*row].max(height);
-    }
-    let mut grid = Vec::new();
-    for (row, column, stack) in stacks {
-        let top: f64 = row_heights[..row].iter().sum();
-        for cell in stack {
-            grid.push(GridCell {
-                left: column as f64 * f64::from(cell_width),
-                top: top + cell.top,
-                ..cell
-            });
-        }
-    }
-
-    // 7. The legend above the panels, the residual note and the count note under them.
+    // 6. The legend above the panels, the residual note and the count note under them.
     let mut legend = vec![LegendEntry {
         text: format!(
             "held-out prediction ({}, {})",
@@ -2412,24 +2398,74 @@ pub fn cross_validation_svg(
     if residuals {
         footer.push("error = held-out prediction − observation".into());
     }
-    let svg = compose_figure(ComposedFigure {
-        name: "Cross-validation predictions",
-        text,
-        title: String::new(),
-        header_notes: Vec::new(),
-        legend,
-        legend_marker: Some((radius, opacity)),
-        definitions: String::new(),
-        cells: grid,
-        footer_notes: footer,
-        // The count note appears only when a row was omitted, so a complete figure carries no
-        // implementation counts.
-        count_note: if skipped > 0 {
-            count_note(items, plotted, skipped)
-        } else {
-            String::new()
-        },
-    });
+    // 7. Place the stacks: one row height for each grid row, one width for every column. Each row
+    // above the last moves up by `shift` pixels and loses that much of the empty bottom of its
+    // axis-label band; a negative `shift` moves the rows apart.
+    let grid_rows = stacks.iter().map(|(row, _, _)| row + 1).max().unwrap_or(0);
+    let mut row_heights = vec![0.0_f64; grid_rows];
+    for (row, _, stack) in &stacks {
+        let height = stack
+            .iter()
+            .map(|cell| cell.top + f64::from(cell.height))
+            .fold(0.0, f64::max);
+        row_heights[*row] = row_heights[*row].max(height);
+    }
+    let place = |shift: f64| -> Vec<GridCell> {
+        let mut grid = Vec::new();
+        for (row, column, stack) in &stacks {
+            let top = row_heights[..*row].iter().sum::<f64>() - *row as f64 * shift;
+            let bottom = if row + 1 < grid_rows {
+                row_heights[*row] - shift.max(0.0)
+            } else {
+                row_heights[*row]
+            };
+            for cell in stack {
+                grid.push(GridCell {
+                    content: cell.content.clone(),
+                    left: *column as f64 * f64::from(cell_width),
+                    top: top + cell.top,
+                    width: cell.width,
+                    height: cell.height.min((bottom - cell.top).floor() as u32),
+                });
+            }
+        }
+        grid
+    };
+    let count = if skipped > 0 {
+        count_note(items, plotted, skipped)
+    } else {
+        String::new()
+    };
+    let compose = |cells: Vec<GridCell>| {
+        compose_figure(ComposedFigure {
+            name: "Cross-validation predictions",
+            text,
+            title: String::new(),
+            header_notes: Vec::new(),
+            legend: legend.clone(),
+            legend_marker: Some((radius, opacity)),
+            definitions: String::new(),
+            cells,
+            footer_notes: footer.clone(),
+            // The count note appears only when a row was omitted, so a complete figure carries
+            // no implementation counts.
+            count_note: count.clone(),
+        })
+    };
+    let mut svg = compose(place(0.0));
+    // A figure higher than the ISO portrait shape takes the standard height of `FigureShape`: the
+    // rows move together or apart, because a square data area cannot grow without widening
+    // the figure. Rows move together by at most `MAX_ROW_SHIFT` pixels each.
+    let root = &svg[..svg.find('>').expect("a composed figure has a root")];
+    let size = |name: &str| crate::panels::dimension(root, name);
+    let [width, height] = [size("width")?, size("height")?];
+    if grid_rows > 1 && f64::from(height) > ISO_RATIO * f64::from(width) + 0.5 {
+        let target = f64::from(nearest_shape_height(width, f64::from(height)));
+        let shift = (f64::from(height) - target) / (grid_rows - 1) as f64;
+        if shift <= MAX_ROW_SHIFT {
+            svg = compose(place(shift));
+        }
+    }
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
         plotted,
