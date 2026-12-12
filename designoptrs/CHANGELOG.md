@@ -13,9 +13,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   line, or a ring), and `SceneSymbol::HollowLine` ("hollow-line") keys hollow members.
 - The name of the z axis of a 3D scene reads upward along its edge, as in DesignOptPy, 6 pixels
   from its tick labels.
-- 3D scenes order a dense translucent surface faster when its faces are smaller than their seam
-  stroke, for example a small region in a design-space frame. The paint order skips overlap tests
-  that cannot change it, so it is the same as before.
+- 3D scenes order dense translucent surfaces somewhat faster. The paint order skips overlap tests
+  and nearer-face searches that cannot change it, so the order is the same as before.
 - A projection with the legend beside the plot places its plot at the top, under the title,
   when the legend column is taller than the plot. Before, the plot was centered on the legend.
 - SVG, PNG, and GIF files save on Windows when their path has more than 260 characters.

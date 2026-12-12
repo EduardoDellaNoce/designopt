@@ -2979,10 +2979,9 @@ struct Mark<'a> {
 /// mark and a unit that overlap, which is the size of the constraint set. Finding the pairs and
 /// the units costs, for each part, the faces listed in the grid cells under its box (see
 /// [`FaceBins`]). These shortcuts skip work and keep the paint order: two faces of one unit skip
-/// the overlap test; a unit and a mark with overlaps on both sides skip their other faces; a face
-/// that agrees with the recorded order of its unit skips the search for a nearer face; and a part
-/// that misses the disc around a face smaller than its seam stroke skips the exact tests with the
-/// three parts of that face (see [`small_face_disc`]). Each round compares every unpainted mark
+/// the overlap test; a unit and a mark with overlaps on both sides skip their other faces; and a
+/// face that agrees with the recorded order of its unit skips the search for a nearer face. Each
+/// round compares every unpainted mark
 /// with the earlier marks that still wait, so a surface with w waiting marks costs O(rounds × marks × w) mark overlap tests. Each
 /// surface repeats this for every mark placed before it, so many small overlapping surfaces cost
 /// time quadratic in their count.
@@ -3028,13 +3027,6 @@ fn group_surfaces<'a>(
         let points: Vec<[[f64; 3]; 3]> = faces.iter().map(|(_, face, _)| face.points).collect();
         let boxes: Vec<[f64; 4]> = faces.iter().map(|(.., parts)| join_boxes(parts)).collect();
         let bins = FaceBins::new(&boxes);
-        // The broad phase: a face smaller than its seam stroke lies inside its disc, so a part
-        // that misses the disc cannot overlap the face. Larger faces have no disc.
-        let discs: Vec<Option<([f64; 2], f64)>> = faces
-            .iter()
-            .map(|(_, face, _)| small_face_disc(face, unit))
-            .collect();
-        let apart = |part: &Part, f: usize| discs[f].is_some_and(|d| !meets_disc(part, d));
         // Two faces whose footprints overlap on screen join one unit (a union-find forest). The
         // faces of a unit are placed together, so that inside their group the nearest face
         // covers the others and the surface keeps one layer.
@@ -3059,10 +3051,9 @@ fn group_surfaces<'a>(
                     continue;
                 }
                 let overlapping = faces[f].2.iter().any(|a| {
-                    !apart(a, g)
-                        && faces[g].2.iter().any(|b| {
-                            boxes_meet(&a.bounds, &b.bounds) && overlap(a, b, min_area).is_some()
-                        })
+                    faces[g].2.iter().any(|b| {
+                        boxes_meet(&a.bounds, &b.bounds) && overlap(a, b, min_area).is_some()
+                    })
                 });
                 if overlapping {
                     root[a] = b;
@@ -3091,7 +3082,6 @@ fn group_surfaces<'a>(
                     // A pair with overlaps on both sides has no order, and more overlaps keep it so.
                     if std::mem::replace(&mut seen[f], visit) == visit
                         || pairs.get(&(units[f], k)) == Some(&None)
-                        || apart(part, f)
                     {
                         continue;
                     }
@@ -3342,62 +3332,17 @@ fn footprint(primitive: &Primitive, unit: f64) -> Vec<Part> {
         Primitive::Triangle(p, ..) => face(p, SEAM_WIDTH, &mut parts),
         Primitive::Surface(faces, ..) => {
             for f in faces {
-                face(&f.points, seam_width(f), &mut parts);
+                let seam = if f.closed {
+                    CULLED_SEAM_WIDTH
+                } else {
+                    SEAM_WIDTH
+                };
+                face(&f.points, seam, &mut parts);
             }
         }
         Primitive::Label(..) => {}
     }
     parts
-}
-
-/// Return the seam width of a surface face, in pixels: closed surfaces take the wider seam, because
-/// their back faces are culled.
-fn seam_width(face: &SurfaceFace) -> f64 {
-    if face.closed {
-        CULLED_SEAM_WIDTH
-    } else {
-        SEAM_WIDTH
-    }
-}
-
-/// Return a disc that holds the whole footprint of a face whose edges are all shorter than its
-/// seam width (see [`footprint`]), as its center and radius in projected units, or None for a
-/// larger face. `unit` is the projected length of one pixel.
-///
-/// Such a face is three stroke segments, so a broad-phase test against one disc saves up to three
-/// exact tests. Each point of the face lies within the farthest corner of its centroid, and each
-/// point of its stroke within half the seam width of the face. A relative margin of 1e-9 keeps
-/// rounding from leaving a stroke corner outside the disc.
-fn small_face_disc(face: &SurfaceFace, unit: f64) -> Option<([f64; 2], f64)> {
-    let p = &face.points;
-    let seam = seam_width(face) * unit;
-    let longest = (0..3)
-        .map(|k| (p[(k + 1) % 3][0] - p[k][0]).hypot(p[(k + 1) % 3][1] - p[k][1]))
-        .fold(0.0, f64::max);
-    if longest >= seam {
-        return None;
-    }
-    let center = [
-        (p[0][0] + p[1][0] + p[2][0]) / 3.0,
-        (p[0][1] + p[1][1] + p[2][1]) / 3.0,
-    ];
-    let corner = p
-        .iter()
-        .map(|v| (v[0] - center[0]).hypot(v[1] - center[1]))
-        .fold(0.0, f64::max);
-    Some((center, (corner + seam / 2.0) * (1.0 + 1e-9)))
-}
-
-/// Return whether a footprint part can overlap a disc (`center`, `radius`): false only when no
-/// overlap of positive area is possible (see [`overlap`]).
-fn meets_disc(part: &Part, (center, radius): ([f64; 2], f64)) -> bool {
-    match &part.cover {
-        Cover::Disc(c, r) => (c[0] - center[0]).hypot(c[1] - center[1]) < r + radius,
-        Cover::Polygon(corners) => {
-            let q = nearest_in_polygon(corners, center);
-            (q[0] - center[0]).hypot(q[1] - center[1]) < radius
-        }
-    }
 }
 
 /// Return the stroke rectangle of the projected segment from `a` to `b` with half width `half`,
