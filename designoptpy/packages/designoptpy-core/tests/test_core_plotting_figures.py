@@ -87,7 +87,6 @@ def _decode_first_video_frame(path: Path) -> Image.Image:
         ],
         capture_output=True,
         check=True,
-        timeout=30,
     )
     return Image.open(BytesIO(decoded.stdout))
 

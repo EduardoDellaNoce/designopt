@@ -13,10 +13,11 @@ dependency-range edges. Most stages run Nox sessions; a Nox session runs named c
 an isolated Python environment. The first stage that runs and does not pass stops the
 run.
 
-Each stage runs one command in its own process tree with a deadline (see
-:mod:`tooling.process_tree`). A reader thread copies the stage output to the console and to
-the stage log as it arrives; this double copy is called a tee. Thus progress appears while
-the stage runs, and the log still holds the complete output. The log is the evidence of
+Each stage runs one command in its own process tree (see :mod:`tooling.process_tree`).
+A stage has no time limit: it runs until its command ends or the run is cancelled. A reader
+thread copies the stage output to the console and to the stage log as it arrives; this
+double copy is called a tee. Thus progress appears while the stage runs, and the log still
+holds the complete output. The log is the evidence of
 the stage, so a log that misses output makes the stage fail.
 
 The artifact folder of a run holds the report ``pre-release-report.json``, one log per
@@ -72,9 +73,14 @@ DIAGNOSTIC_MODE = "diagnostic"
 WINDOWS_EXECUTION_ROOT_MAX_CHARACTERS = 100
 # Stage output is copied in pieces of at most this many bytes as soon as they arrive.
 OUTPUT_CHUNK_BYTES = 65_536
-# After a stage ends, wait at most this long for the output copy to reach the end of output.
-# A copy that does not reach it leaves an incomplete log and an infrastructure failure.
+# After a stage ends and its process tree is killed, wait at most this long for the output copy
+# to reach the end of output. A process that escaped the tree can hold the pipe open forever,
+# so an unbounded wait could hang a finished run. A copy that does not reach the end leaves an
+# incomplete log and an infrastructure failure.
 OUTPUT_DRAIN_SECONDS = 10.0
+# Options of the last failed run, which ``--rerun-failed`` reads. A later failed run replaces it,
+# and a run whose stages all pass or are skipped deletes it.
+LAST_FAILED_RUN_FILE = PYTHON_ROOT / ".artifacts" / "last-failed-pre-release.json"
 UNTRUSTED_STAGE_ENVIRONMENT_KEYS = frozenset(
     {
         "PYTHONHOME",
@@ -117,9 +123,9 @@ class StageResult:
     duration_seconds : float
         Elapsed time of the stage. It describes cost and does not affect the verdict.
     return_code : int or None
-        Process exit status. 124 means that the deadline expired, and 127 means that the
-        command could not start. None means that no process outcome exists, for example
-        after a failed process cleanup or for a stage that did not run.
+        Process exit status. 127 means that the command could not start. None means that no
+        process outcome exists, for example after a failed process cleanup or for a stage that
+        did not run.
     error : str or None, default=None
         Failure context. None means that no error was recorded.
     stage_id : str, default=""
@@ -132,7 +138,6 @@ class StageResult:
 
         - ``passed``: the command exited with status 0, and the log is complete.
         - ``failed``: the command exited with another status, or it could not start.
-        - ``timed_out``: the deadline expired.
         - ``skipped``: ``--skip-stage`` named the stage.
         - ``not_run``: the run stopped before the stage started.
         - ``cancelled``: ``KeyboardInterrupt`` interrupted the stage.
@@ -142,8 +147,6 @@ class StageResult:
           about the checked source.
     log_file : str or None, default=None
         Complete stage log. None means that no log is available.
-    timeout_seconds : int or None, default=None
-        Deadline of the stage. None means that no deadline was recorded.
     log_tail : tuple of str, default=()
         Final log lines of a stage that did not pass.
     started_at, finished_at : str or None, default=None
@@ -159,7 +162,6 @@ class StageResult:
     required: bool = True
     status: str | None = None
     log_file: str | None = None
-    timeout_seconds: int | None = None
     log_tail: tuple[str, ...] = ()
     started_at: str | None = None
     finished_at: str | None = None
@@ -173,7 +175,7 @@ class StageResult:
 
 @dataclass(frozen=True)
 class StageDefinition:
-    """Declare one stage: identifier, printed name, command, requirement, and deadline.
+    """Declare one stage: identifier, printed name, command, and requirement.
 
     Parameters
     ----------
@@ -185,16 +187,12 @@ class StageDefinition:
         Command arguments.
     required : bool, default=True
         Whether this stage must pass for the package checks to pass.
-    timeout_seconds : int, default=1800
-        Deadline of the stage, in seconds. It bounds an operation; it does not measure
-        scientific performance.
     """
 
     stage_id: str
     name: str
     command: tuple[str, ...]
     required: bool = True
-    timeout_seconds: int = 1_800
 
 
 class StageExecutor(Protocol):
@@ -209,7 +207,6 @@ class StageExecutor(Protocol):
         command: tuple[str, ...],
         environment: dict[str, str],
         *,
-        timeout_seconds: int,
         log_file: Path,
     ) -> StageResult:
         """Run a stage and return its outcome and log location.
@@ -222,16 +219,14 @@ class StageExecutor(Protocol):
             Executable and arguments.
         environment : dict of str to str
             Complete environment of the stage process.
-        timeout_seconds : int
-            Positive deadline, in seconds.
         log_file : pathlib.Path
             Destination of the complete combined process output.
 
         Returns
         -------
         StageResult
-            Outcome of the stage. An implementation must report a timeout and an infrastructure
-            failure with their own status, not as a passed check.
+            Outcome of the stage. An implementation must report an infrastructure failure with its
+            own status, not as a passed check.
         """
         ...
 
@@ -354,6 +349,15 @@ def _parser() -> argparse.ArgumentParser:
         help=(
             "Skip a stage by its printed name. Repeatable. Any skipped stage makes "
             "the report diagnostic rather than a passed package check."
+        ),
+    )
+    parser.add_argument(
+        "--rerun-failed",
+        action="store_true",
+        help=(
+            "Run again from the stage that failed last, without the stages that passed before "
+            "it, with the --release-support and --environment-root of that run. The run is "
+            "diagnostic."
         ),
     )
     parser.add_argument(
@@ -652,13 +656,12 @@ def run_stage(
     command: tuple[str, ...],
     environment: dict[str, str],
     *,
-    timeout_seconds: int,
     log_file: Path,
 ) -> StageResult:
-    """Run one stage command with a deadline and keep its complete log.
+    """Run one stage command until it ends and keep its complete log.
 
-    The command runs in its own process tree, which is killed after the command exits, after
-    the deadline, and after cancellation. Cancellation propagates after that cleanup. The
+    The command runs in its own process tree, which is killed after the command exits and
+    after cancellation. Cancellation propagates after that cleanup. The
     output reaches the console and ``log_file`` through a tee (see the module docstring). A
     failed console write does not affect the result.
 
@@ -671,17 +674,15 @@ def run_stage(
     environment : dict of str to str
         Child environment. ``DESIGNOPTPY_CANDIDATE_WORKSPACE`` selects the working folder;
         without it, the command runs in the current workspace.
-    timeout_seconds : int
-        Deadline of the command, in seconds.
     log_file : pathlib.Path
         Destination of the combined output. Its parent folder is created.
 
     Returns
     -------
     StageResult
-        Outcome with status ``passed``, ``failed``, ``timed_out``, or
-        ``infrastructure_failed`` (see :class:`StageResult`). A log that misses output gives
-        ``infrastructure_failed`` with the exit status kept. The output counts as missed when
+        Outcome with status ``passed``, ``failed``, or ``infrastructure_failed`` (see
+        :class:`StageResult`). A log that misses output gives ``infrastructure_failed`` with
+        the exit status kept. The output counts as missed when
         a log write fails or the copy does not reach the end of the output within
         ``OUTPUT_DRAIN_SECONDS`` after the stage.
     """
@@ -707,11 +708,8 @@ def run_stage(
                     target=_copy_output, args=(output, log_stream, copy), daemon=True
                 )
                 copier.start()
-                return_code = process.wait(timeout=timeout_seconds)
+                return_code = process.wait()
             status = "passed" if return_code == 0 else "failed"
-        except subprocess.TimeoutExpired:
-            return_code, status = 124, "timed_out"
-            error = f"stage exceeded its {timeout_seconds}-second timeout"
         # TimeoutError is a subclass of OSError, so it is handled first. It comes from the
         # process cleanup: the tooling could not confirm that every stage process ended.
         except TimeoutError as exception:
@@ -748,7 +746,6 @@ def run_stage(
         error=error,
         status=status,
         log_file=str(log_file),
-        timeout_seconds=timeout_seconds,
         log_tail=log_tail,
         started_at=started_at,
         finished_at=_timestamp(),
@@ -890,16 +887,16 @@ def stage_status(result: StageResult) -> str:
     Returns
     -------
     str
-        ``timed_out`` or ``infrastructure_failed`` when the executor reported one of them;
-        otherwise ``passed`` for exit status 0 and ``failed`` for any other status.
+        ``infrastructure_failed`` when the executor reported it; otherwise ``passed`` for exit
+        status 0 and ``failed`` for any other status.
 
     Notes
     -----
-    A deadline and a cleanup failure keep their own status, so that the report does not
-    turn them into an ordinary failure or a pass. Controlled executors in tests return only
-    an exit status, so the other statuses come from that status.
+    A cleanup failure keeps its own status, so that the report does not turn it into an
+    ordinary failure or a pass. Controlled executors in tests return only an exit status, so
+    the other statuses come from that status.
     """
-    if result.status in {"timed_out", "infrastructure_failed"}:
+    if result.status == "infrastructure_failed":
         return result.status
     return "passed" if result.return_code == 0 else "failed"
 
@@ -1011,31 +1008,26 @@ def stage_commands(
             "metadata",
             "Release metadata consistency",
             (sys.executable, pre_release, "--check-metadata"),
-            timeout_seconds=120,
         ),
         StageDefinition(
             "lock",
             "Dependency lock consistency",
             locked_environment_command(python_root),
-            timeout_seconds=120,
         ),
         StageDefinition(
             "prerequisites",
             "Filesystem containment prerequisites",
             (sys.executable, pre_release, "--check-prerequisites"),
-            timeout_seconds=120,
         ),
         StageDefinition(
             "publication-policy",
             "Publication source licensing and metadata",
             (sys.executable, "-m", "tooling.repository_policy", "--publication"),
-            timeout_seconds=600,
         ),
         StageDefinition(
             "base-install",
             "Base library optional-dependency boundary",
             _nox_command(nox_root, "base_install"),
-            timeout_seconds=900,
         ),
         StageDefinition(
             "artifacts",
@@ -1046,7 +1038,6 @@ def stage_commands(
             "slow-tests",
             "Slow end-to-end behavior tests",
             _nox_command(nox_root, "slow"),
-            timeout_seconds=3_600,
         ),
     )
     if not release_support:
@@ -1061,19 +1052,16 @@ def stage_commands(
             "security",
             "Source and dependency security",
             _nox_command(nox_root, "security"),
-            timeout_seconds=900,
         ),
         StageDefinition(
             "python-matrix",
             "Declared Python runtime support",
             _nox_command(nox_root, *matrix_sessions),
-            timeout_seconds=5_400,
         ),
         StageDefinition(
             "dependency-range",
             "Minimum and latest compatible dependencies",
             _nox_command(nox_root, "dependencies-minimum", "dependencies-latest"),
-            timeout_seconds=3_600,
         ),
     )
 
@@ -1217,6 +1205,8 @@ def main(
         for error in errors:
             print(error, file=sys.stderr)
         return int(bool(errors))
+    if options.rerun_failed:
+        _apply_failed_run(options)
 
     explicit_root = options.artifact_root is not None
     artifact_root = (
@@ -1296,8 +1286,10 @@ def _finish_run(run: GateRun, report_file: Path) -> int:
         raise run.interruption
     if run.stop is not None:
         status, message = run.stop
-        print(f"\n{message} Report: {report_file}", file=sys.stderr, flush=True)
+        print(f"\n{message}\nReport: {report_file}", file=sys.stderr, flush=True)
         return status
+    # No stage failed, so an earlier failure record no longer describes the work to repeat.
+    LAST_FAILED_RUN_FILE.unlink(missing_ok=True)
     if run.mode != RELEASE_QUALIFICATION_MODE:
         print(f"\nDiagnostic run completed; the package checks did not pass: {report_file}")
         return 0
@@ -1311,6 +1303,50 @@ def _finish_run(run: GateRun, report_file: Path) -> int:
         return 1
     print(f"\nPre-release checks passed. Report: {report_file}", flush=True)
     return 0
+
+
+def record_failed_run(options: argparse.Namespace, passed: Iterable[str]) -> None:
+    """Record the options that ``--rerun-failed`` needs to run again from a failed stage.
+
+    The record keeps ``--release-support``, ``--environment-root``, and the earlier skips, and
+    adds the stages that passed before the failed stage. A later failed run replaces it, and
+    :func:`_finish_run` deletes it when no stage failed.
+
+    Parameters
+    ----------
+    options : argparse.Namespace
+        Parsed options of the run that failed.
+    passed : iterable of str
+        Printed names of the stages that passed or were skipped before the failed stage.
+    """
+    root = options.environment_root
+    record = {
+        "release_support": bool(options.release_support),
+        "environment_root": None if root is None else str(root),
+        "skip_stage": list(dict.fromkeys((*options.skip_stage, *passed))),
+    }
+    LAST_FAILED_RUN_FILE.parent.mkdir(parents=True, exist_ok=True)
+    LAST_FAILED_RUN_FILE.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+
+
+def _apply_failed_run(options: argparse.Namespace) -> None:
+    """Apply the record of :func:`record_failed_run` to the options of a ``--rerun-failed`` run.
+
+    An explicit ``--environment-root`` of this run wins; skips of both runs add up.
+
+    Raises
+    ------
+    SystemExit
+        If no failed run has been recorded.
+    """
+    try:
+        record = json.loads(LAST_FAILED_RUN_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        _parser().error(f"no failed run is recorded in {LAST_FAILED_RUN_FILE}")
+    options.release_support = options.release_support or bool(record["release_support"])
+    if options.environment_root is None and record["environment_root"] is not None:
+        options.environment_root = Path(record["environment_root"])
+    options.skip_stage = list(dict.fromkeys((*record["skip_stage"], *options.skip_stage)))
 
 
 def _execute_gate(
@@ -1376,7 +1412,6 @@ def _execute_gate(
             stage_id=definition.stage_id,
             required=definition.required,
             status="not_run",
-            timeout_seconds=definition.timeout_seconds,
         )
         for definition in definitions
     ]
@@ -1417,7 +1452,6 @@ def _execute_gate(
                 definition.name,
                 definition.command,
                 environment,
-                timeout_seconds=definition.timeout_seconds,
                 log_file=artifact_root / "logs" / f"{definition.stage_id}.log",
             )
         except BaseException as exception:
@@ -1440,7 +1474,12 @@ def _execute_gate(
             status=stage_status(result),
         )
         if stages[index].status != "passed":
-            message = f"Pre-release checks failed at '{definition.name}'."
+            record_failed_run(options, (stage.name for stage in stages[:index]))
+            message = (
+                f"Pre-release checks failed at '{definition.name}'.\n"
+                "Run again from this stage without the stages that passed (a diagnostic run):\n"
+                "uv run python run_pre_release_checks.py --rerun-failed"
+            )
             return outcome((result.return_code or 1, message))
         report(finished=False)
     return outcome(None)

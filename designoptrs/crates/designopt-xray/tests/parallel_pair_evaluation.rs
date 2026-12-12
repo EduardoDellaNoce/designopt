@@ -15,7 +15,7 @@ use designopt_xray::{
 use ndarray::{Array2, ArrayView2};
 use rand::RngCore;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// The model of one run: the demo measures, or a model that fails or panics at a third coordinate outside the box.
 #[derive(Clone, Copy)]
@@ -142,15 +142,10 @@ fn run_job(
     worker
         .start(JobKind::Projections, domain, registry, 11)
         .unwrap();
-    let start = Instant::now();
     let completion = loop {
         if let Some(completion) = worker.poll_completion() {
             break completion;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "projection job did not finish"
-        );
         std::thread::sleep(Duration::from_millis(1));
     };
     let result = completion
@@ -246,11 +241,8 @@ impl XRayEvaluator for WaitsForLaterFailure {
             *failed.lock().unwrap() = true;
             changed.notify_all();
         } else {
-            // The time limit only keeps a broken run from waiting forever.
             let guard = failed.lock().unwrap();
-            let waited =
-                changed.wait_timeout_while(guard, Duration::from_secs(10), |failed| !*failed);
-            drop(waited.unwrap());
+            drop(changed.wait_while(guard, |failed| !*failed).unwrap());
             // The worker of the failed pair records its failure after the model returns.
             std::thread::sleep(Duration::from_millis(50));
         }

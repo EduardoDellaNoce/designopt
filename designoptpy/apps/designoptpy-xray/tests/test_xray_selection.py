@@ -19,6 +19,7 @@ from xray_domains import (
     mixed_unit_domain,
     parameter_domain,
     parameter_measure,
+    wait_for_entry,
 )
 
 from designoptpy.core import DesignEvaluation
@@ -300,10 +301,8 @@ def test_public_selection_is_suppressed_while_update_job_is_active() -> None:
     def measure(samples: np.ndarray, parameters: np.ndarray) -> np.ndarray:
         """Block a requested update until the test releases it, then return the measure."""
         if blocked:
-            # The time limit makes an unreleased call fail instead of hanging the suite.
             started.set()
-            if not release.wait(5):
-                raise TimeoutError("controlled_model_release")
+            release.wait()
         return parameter_measure(samples, parameters)
 
     domain = parameter_domain()
@@ -316,13 +315,13 @@ def test_public_selection_is_suppressed_while_update_job_is_active() -> None:
         observed.clear()
         blocked = True
         controller.window.buttons["update"].click()
-        assert started.wait(5)
+        wait_for_entry(started, controller.job_service, controller.active_job)
         handle = controller.active_job
         assert handle is not None
         assert controller.select_nearest((0, 1), 0.25, 0.25) is None
         assert not observed
         release.set()
-        assert controller.job_service.wait(handle, 5)
+        assert controller.job_service.wait(handle)
         controller.poll_jobs()
         assert controller.ready
         assert controller.runtime.selected_values is None

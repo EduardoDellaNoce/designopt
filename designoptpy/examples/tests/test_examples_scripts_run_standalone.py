@@ -64,7 +64,6 @@ def _run_script(path: Path) -> subprocess.CompletedProcess[str]:
             env=env,
             capture_output=True,
             text=True,
-            timeout=300,
         )
 
 

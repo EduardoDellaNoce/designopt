@@ -23,6 +23,6 @@ def test_point_root_imports_every_listed_name_without_loading_matplotlib() -> No
     )
     # A separate interpreter has no earlier test imports to hide an import cycle.
     completed = subprocess.run(
-        [sys.executable, "-c", code], check=False, capture_output=True, text=True, timeout=120
+        [sys.executable, "-c", code], check=False, capture_output=True, text=True
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr

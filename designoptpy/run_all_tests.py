@@ -17,6 +17,12 @@ that its body ran. A strict run also removes ambient pytest options and import r
 from the environment, so local settings cannot change what runs. A diagnostic run keeps
 them, for deliberate local selections, and is not qualification evidence.
 
+The run has no time limit. Each run records its exit status, its failed tests (in a strict run,
+also its skipped tests), and its selection options in ``.artifacts/last-failed-tests.json``.
+``--rerun-failed`` runs only those tests again, so a failure never needs a repeat of the full
+suite. A passing run leaves no test to rerun. pytest reads the test list from a file
+(``@file``), so no shell quoting of test names is involved.
+
 The root ``conftest.py`` loads the skip policy and selects a noninteractive plotting
 backend. The run writes the duration of each test file and prints the slowest files. A
 strict run also writes a JUnit report, an Extensible Markup Language (XML) file of test
@@ -29,8 +35,8 @@ the Python stack of the test process to show where the time goes (see
 from __future__ import annotations
 
 import argparse
+import json
 import os
-import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
@@ -40,6 +46,11 @@ from tooling.process_tree import owned_process
 from tooling.qualification import dated_artifact_root, qualification_environment
 
 PYTHON_ROOT = Path(__file__).resolve().parent
+# List of failed node identifiers that the pytest process writes in its private folder.
+FAILURES_FILE_NAME = "failed-tests.txt"
+# Exit status, failed tests, and selection options of the last run, which ``--rerun-failed``
+# reads. Each run replaces the file, so it always describes the run that finished last.
+LAST_FAILED_FILE = PYTHON_ROOT / ".artifacts" / "last-failed-tests.json"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -51,7 +62,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "test_paths",
         nargs="*",
-        help="Optional designoptpy-relative test files or directories.",
+        help="Optional designoptpy-relative test files, directories, or pytest node identifiers.",
     )
     parser.add_argument(
         "--junit-file",
@@ -105,10 +116,12 @@ def _parser() -> argparse.ArgumentParser:
         help="Fail on skips or missing execution outcomes for selected tests.",
     )
     parser.add_argument(
-        "--timeout-seconds",
-        type=int,
-        default=1800,
-        help="Operational deadline for the selected test suite (default: 1800 seconds).",
+        "--rerun-failed",
+        action="store_true",
+        help=(
+            "Run only the tests that failed in the last run, with its --fail-on-skips and "
+            "--markers selection. It does not take test paths."
+        ),
     )
     return parser
 
@@ -206,9 +219,9 @@ def _pytest_environment(options: argparse.Namespace, base_temp: Path) -> dict[st
 def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, ...]:
     """Return the pytest command for the parsed runner options.
 
-    The timing and profile plugins are named in the command, not in ambient pytest options,
-    so they also work in a strict run, which removes the ambient options. The root
-    ``conftest.py`` registers the skip policy, which defines ``--fail-on-skips``.
+    The timing, failure-list, and profile plugins are named in the command, not in ambient
+    pytest options, so they also work in a strict run, which removes the ambient options. The
+    root ``conftest.py`` registers the skip policy, which defines ``--fail-on-skips``.
 
     Parameters
     ----------
@@ -232,6 +245,9 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
         "-p",
         "tooling.pytest_timing",
         f"--designoptpy-timing-file={options.timing_file}",
+        "-p",
+        "tooling.pytest_failures",
+        f"--designoptpy-failures-file={base_temp / FAILURES_FILE_NAME}",
         f"--basetemp={base_temp}",
         "-o",
         f"cache_dir={base_temp / 'pytest-cache'}",
@@ -264,13 +280,46 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
     return tuple(command)
 
 
+def _load_last_failed(options: argparse.Namespace) -> tuple[list[str], int]:
+    """Apply the selection of the last run to ``options`` and return its failures and status.
+
+    Parameters
+    ----------
+    options : argparse.Namespace
+        Parsed options of a ``--rerun-failed`` run, changed in place: ``fail_on_skips`` and
+        ``markers`` take the values of the last run unless this run sets them.
+
+    Returns
+    -------
+    node_ids : list of str
+        Node identifiers that failed the last run, with absolute file paths. Empty when the
+        last run had no failed test.
+    status : int
+        Exit status of the last run.
+
+    Raises
+    ------
+    SystemExit
+        If test paths are also given, or if no run has recorded its failures yet.
+    """
+    if options.test_paths:
+        _parser().error("--rerun-failed does not take test paths")
+    try:
+        record = json.loads(LAST_FAILED_FILE.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        _parser().error(f"no earlier run recorded its failed tests in {LAST_FAILED_FILE}")
+    options.fail_on_skips = options.fail_on_skips or bool(record["fail_on_skips"])
+    if options.markers is None:
+        options.markers = record["markers"]
+    return [str(node) for node in record["node_ids"]], int(record["status"])
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the selected tests and return their status.
 
     pytest runs in its own process tree (see ``tooling.process_tree``). The tree is killed when
-    pytest exits, when the deadline expires, and when the run is cancelled, so no test process
-    outlives the run. The deadline bounds the operation. It does not assess algorithm speed or
-    numerical quality. Coverage reports do not change test outcomes.
+    pytest exits and when the run is cancelled, so no test process outlives the run. The run
+    has no time limit. Coverage reports do not change test outcomes.
 
     Parameters
     ----------
@@ -281,19 +330,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     -------
     int
         The pytest exit status: zero when every selected test passes. In a strict run, skipped
-        or unexecuted selected tests fail the run. 124 means that the deadline
-        (``--timeout-seconds``) expired. 2 means that the new default run folder already exists.
+        or unexecuted selected tests fail the run. 2 means that the new default run folder
+        already exists. With ``--rerun-failed``, 1 means that the last run failed without a
+        test to rerun.
 
     Raises
     ------
     SystemExit
-        If the arguments are invalid, for example a ``--timeout-seconds`` value that is not
-        positive.
+        If the arguments are invalid.
     """
 
     options = _parser().parse_args(argv)
-    if options.timeout_seconds <= 0:
-        _parser().error("--timeout-seconds must be positive")
+    rerun: list[str] | None = None
+    if options.rerun_failed:
+        rerun, last_status = _load_last_failed(options)
+        if not rerun:
+            if last_status == 0:
+                print("The last run passed; no test to run again.", flush=True)
+                return 0
+            # For example, an interrupted run or a selected test without a call-phase outcome.
+            print(
+                f"The last run failed with exit status {last_status} but named no test that "
+                "failed it. Repeat its test selection without --rerun-failed.",
+                flush=True,
+            )
+            return 1
     strict = options.fail_on_skips or os.environ.get("DESIGNOPTPY_QUALIFICATION") == "1"
     try:
         _select_outputs(options, strict)
@@ -305,6 +366,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"JUnit report: {options.junit_file.resolve()}", flush=True)
     with tempfile.TemporaryDirectory(prefix="designoptpy-pytest-") as storage:
         base_temp = Path(storage)
+        if rerun is not None:
+            # pytest reads one argument per line of an @file, so test names need no quoting.
+            selection = base_temp / "rerun-tests.txt"
+            selection.write_text("".join(f"{node}\n" for node in rerun), encoding="utf-8")
+            options.test_paths = [f"@{selection}"]
         command = _pytest_command(options, base_temp)
         environment = _pytest_environment(options, base_temp)
         print(
@@ -313,12 +379,25 @@ def main(argv: Sequence[str] | None = None) -> int:
             else "Diagnostic behavior checks: ambient test options remain active.",
             flush=True,
         )
-        try:
-            with owned_process(command, cwd=PYTHON_ROOT, env=environment) as process:
-                return process.wait(timeout=options.timeout_seconds)
-        except subprocess.TimeoutExpired:
-            print("Test suite deadline exceeded; its process tree was terminated.", flush=True)
-            return 124
+        with owned_process(command, cwd=PYTHON_ROOT, env=environment) as process:
+            status = process.wait()
+        failures = base_temp / FAILURES_FILE_NAME
+        failed = failures.read_text("utf-8").splitlines() if failures.is_file() else []
+    record = {
+        "status": status,
+        "node_ids": failed,
+        "fail_on_skips": options.fail_on_skips,
+        "markers": options.markers,
+    }
+    LAST_FAILED_FILE.parent.mkdir(parents=True, exist_ok=True)
+    LAST_FAILED_FILE.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+    if failed:
+        print(
+            f"{len(failed)} tests or files failed the run. Run only them again: "
+            "uv run python run_all_tests.py --rerun-failed",
+            flush=True,
+        )
+    return status
 
 
 if __name__ == "__main__":

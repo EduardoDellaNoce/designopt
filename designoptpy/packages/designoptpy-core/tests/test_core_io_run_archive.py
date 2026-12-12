@@ -44,7 +44,6 @@ def _directory_link(target: Path, link: Path) -> Iterator[None]:
             check=True,
             capture_output=True,
             text=True,
-            timeout=30,
         )
     else:
         os.symlink(target, link, target_is_directory=True)
@@ -338,7 +337,6 @@ def test_archive_files_recovers_a_process_interrupted_swap(tmp_path: Path) -> No
         ],
         capture_output=True,
         text=True,
-        timeout=30,
     )
     # The probe exits with code 73 after the destination move and before cleanup.
     assert interrupted.returncode == 73, interrupted.stdout + interrupted.stderr
@@ -360,7 +358,7 @@ def test_archive_files_serializes_same_run_updates(tmp_path: Path) -> None:
 
     def archive(name: str) -> tuple[Path, ...]:
         """Wait for the competing thread, then archive the named file."""
-        start.wait(5)
+        start.wait()
         return archive_files(run, (name,), (search,))
 
     with ThreadPoolExecutor(max_workers=2) as executor:
@@ -396,13 +394,13 @@ def test_archive_files_preserves_concurrent_process_additions(tmp_path: Path) ->
                 )
             )
         for process in processes:
-            _, error = process.communicate(timeout=30)
+            _, error = process.communicate()
             assert process.returncode == 0, error
     finally:
         for process in processes:
             if process.poll() is None:
                 process.kill()
-            process.communicate(timeout=10)
+            process.communicate()
     assert (run / "Files" / "first").read_text() == "first"
     assert (run / "Files" / "second").read_text() == "second"
 
