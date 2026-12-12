@@ -315,7 +315,12 @@ fn long_axis_name_beside_the_box_stays_inside_a_square_view() {
 #[test]
 fn square_view_laid_out_again_keeps_its_requested_size() {
     let reference = assignment_view(["x", "y", "z"]);
-    let svg = assignment_view(LONGER_NAMES);
+    // The vertical name reads along its edge, so a long x name makes the view need more room.
+    let svg = assignment_view([
+        "Diameter of all four propellers [inch]",
+        LONGER_NAMES[1],
+        LONGER_NAMES[2],
+    ]);
     assert!(
         box_width(&svg) < box_width(&reference) - 1.0,
         "the view is not laid out again: its box is {:.2} pixels wide, the reference box {:.2}",

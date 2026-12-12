@@ -299,14 +299,12 @@ pub struct TrussStructureOptions {
     pub show_axes: bool,
     /// Draw a legend of the drawn groups above the data area. Default: `false`.
     pub show_legend: bool,
-    /// Keys appended to the legend: `(text, color, pattern)`. `Some(pattern)` draws a 3-pixel line
-    /// with that pattern; `None` draws an open ring in `color`, the zero-response mark of
-    /// [`crate::TrussPlotOptions::mark_zero`]. They name the styles of response panels that share
-    /// the figure, such as the tension and compression lines of
-    /// [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) panels.
-    /// Each text is at most 4096 bytes without a character that XML forbids. Used only with
-    /// `show_legend` or `legend_only`. Default: empty.
-    pub extra_legend: Vec<(String, [u8; 3], Option<LinePattern>)>,
+    /// Keys appended to the legend: `(text, color, symbol)`. They name the styles of response
+    /// panels that share the figure, such as the tension and compression lines of
+    /// [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) panels. Each text is at most 4096
+    /// bytes without a character that XML forbids. Used only with `show_legend` or `legend_only`.
+    /// Default: empty.
+    pub extra_legend: Vec<(String, [u8; 3], TrussKeySymbol)>,
     /// Draw only the legend, centered in the figure, without trusses, axes, or count note: the
     /// key cell of a figure grid whose other panels draw the trusses. The rows hold two entries
     /// each, so related keys (such as tension and compression) share a row when they are passed
@@ -799,6 +797,19 @@ fn validate_layers(layers: &[TrussRegionLayer], base: ArrayView2<'_, f64>) -> Re
     Ok(())
 }
 
+/// The symbol of a key of [`TrussStructureOptions::extra_legend`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrussKeySymbol {
+    /// A 3-pixel line with the pattern.
+    Line(LinePattern),
+    /// A hollow line of 3-pixel solid width, the compression members of
+    /// [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) with
+    /// [`CompressionStyle::Hollow`](crate::CompressionStyle::Hollow).
+    HollowLine,
+    /// An open ring, the zero-response mark of [`crate::TrussPlotOptions::mark_zero`].
+    Ring,
+}
+
 /// Return the twelve edges of a 3D box `[lower, upper]`: for each of the eight corners, the edges
 /// toward the corners that differ in one coordinate from lower to upper.
 fn box_edges_3d(lower: &[f64], upper: &[f64]) -> Vec<[[f64; 3]; 2]> {
@@ -833,7 +844,7 @@ fn wall_patch(camera: Option<&Camera3d>) -> Handle {
 
 /// Map one plain-text legend entry of the structure figure ([`LegendText::Plain`]) to a scene
 /// legend entry, for [`truss_structure_scene`]: a line key keeps its color and becomes a solid, dashed, or dotted
-/// line by its dash; the wall patch becomes a surface in `PHASE_COLOR`; the load arrow and a box
+/// line by its dash, a hollow key a hollow line; the wall patch becomes a surface in `PHASE_COLOR`; the load arrow and a box
 /// outline become a line. A support key has no scene symbol and gives `None` (the scene holds no supports).
 fn scene_legend_entry(entry: &LegendEntry) -> Option<SceneLegendEntry> {
     let (color, symbol) = match &entry.handle {
@@ -848,6 +859,7 @@ fn scene_legend_entry(entry: &LegendEntry) -> Option<SceneLegendEntry> {
             },
         ),
         Handle::Line { color, .. } => (*color, SceneSymbol::Line),
+        Handle::HollowLine { color, .. } => (*color, SceneSymbol::HollowLine),
         Handle::Patch { .. } => (PHASE_COLOR, SceneSymbol::Surface),
         Handle::Arrow { color } | Handle::Outline { color, .. } => (*color, SceneSymbol::Line),
         _ => return None,
@@ -1539,18 +1551,22 @@ fn legend_entries(
         style
             .extra_legend
             .iter()
-            .map(|(text, color, pattern)| LegendEntry {
+            .map(|(text, color, symbol)| LegendEntry {
                 text: match form {
                     LegendText::Markup => escape(text),
                     LegendText::Plain => text.clone(),
                 },
-                handle: match pattern {
-                    Some(pattern) => Handle::PatternLine {
+                handle: match symbol {
+                    TrussKeySymbol::Line(pattern) => Handle::PatternLine {
                         color: *color,
                         width: 3.0,
                         dash: pattern.dash_array(3.0),
                     },
-                    None => Handle::OpenMarker {
+                    TrussKeySymbol::HollowLine => Handle::HollowLine {
+                        color: *color,
+                        width: 3.0,
+                    },
+                    TrussKeySymbol::Ring => Handle::OpenMarker {
                         color: *color,
                         shape: Shape::Circle,
                         width: 1.2,

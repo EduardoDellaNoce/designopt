@@ -4,6 +4,19 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `truss_diagnostic_svg` draws compression members hollow by default, also in 3D scenes: an
+  outline in the member color around a white core. `TrussPlotOptions::compression_style`
+  (`CompressionStyle`: hollow, dashed, or solid; Python key `compression_style`) replaces
+  `negative_linestyle`. The sign keys read "tension" and "compression". `truss_svg` also draws
+  negative members hollow, and its sign keys drop the "(solid)" and "(dashed)" suffixes.
+  `TrussStructureOptions::extra_legend` takes a `TrussKeySymbol` (a patterned line, a hollow
+  line, or a ring), and `SceneSymbol::HollowLine` ("hollow-line") keys hollow members.
+- The name of the z axis of a 3D scene reads upward along its edge, as in DesignOptPy, 6 pixels
+  from its tick labels.
+- 3D scenes order dense translucent surfaces somewhat faster. The paint order skips overlap tests
+  and nearer-face searches that cannot change it, so the order is the same as before.
+- A projection with the legend beside the plot places its plot at the top, under the title,
+  when the legend column is taller than the plot. Before, the plot was centered on the legend.
 - SVG, PNG, and GIF files save on Windows when their path has more than 260 characters.
   Before, the save failed with "failed to persist temporary file", for example at the last
   figure of `tutorial_07_batch_analysis` below a long `--output` folder. The new

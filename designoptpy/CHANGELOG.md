@@ -96,6 +96,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   and use whole-number count ticks. An assignment figure has its legend below the axes, with
   long group names on two lines, and a two-line title. The 3-D views take at most four ticks
   per axis.
+- `plot_truss_element_response` draws compression bars hollow by default: an outline in the bar
+  color around a white core. The option `compression_style` ("hollow", "dashed", or "solid")
+  replaces `negative_linestyle`. The sign key reads "tension" and "compression", and the new
+  `member_line_key` draws these line styles in a shared legend. The joint markers lie above the
+  lines.
 - The local check runners have no time limit. `run_all_tests.py` loses `--timeout-seconds` and
   exit status 124, and the pre-release stages lose their deadlines and the `timed_out` status.
   `--rerun-failed` repeats only what failed in the last run: the failed tests (and, in a strict

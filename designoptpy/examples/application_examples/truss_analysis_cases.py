@@ -54,7 +54,7 @@ import math
 from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Final, Literal
+from typing import TYPE_CHECKING, Final
 
 import numpy as np
 
@@ -460,7 +460,7 @@ def _draw_case(
     The first panel draws the undeformed truss as the dotted grey reference and the magnified
     deformed truss as the solid result, with the supports and loads. The two response panels
     draw the undeformed truss colored by the response; a signed response uses the signed color
-    scale, and compression bars are dashed. Open circles above the bars mark the zero-force bars
+    scale, and compression bars are hollow. Open circles above the bars mark the zero-force bars
     in the stress panel, and the key lists "zero force" only when such a bar exists. The
     geometric strain is shown in units of 10^-6 (microstrain), so its scale needs no separate
     power of ten.
@@ -477,6 +477,7 @@ def _draw_case(
         ZERO_MARKER_SIZE,
         ZERO_RESPONSE_TOLERANCE,
         load_legend_key,
+        member_line_key,
         plot_truss_deformation,
         plot_truss_element_response,
         plot_truss_supports_and_loads,
@@ -596,15 +597,10 @@ def _draw_case(
     if np.any(model.node_forces):
         handles.append(load_legend_key())
         labels.append("applied load")
-    sign_entries: tuple[tuple[float, Literal["-", "--"], str], ...] = (
-        (1.0, "-", "tension (solid)"),
-        (0.0, "--", "compression (dashed)"),
-    )
-    for fraction, style, label in sign_entries:
-        handles.append(
-            Line2D([], [], color=SIGNED_COLORMAP(fraction), linestyle=style, linewidth=2.0)
-        )
-        labels.append(label)
+    handles.append(member_line_key(SIGNED_COLORMAP(1.0)))
+    labels.append("tension")
+    handles.append(member_line_key(SIGNED_COLORMAP(0.0), style="hollow"))
+    labels.append("compression")
     # The zero-force entry appears only when a bar carries no force, with the circle of the
     # stress panel (ZERO_RESPONSE_TOLERANCE decides, as in that panel).
     stresses = np.abs(case.result.stress)

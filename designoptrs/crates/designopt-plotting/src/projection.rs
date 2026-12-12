@@ -534,7 +534,7 @@ pub fn projection_svg(
             }
         }
     }
-    let mut spec = FigureSpec {
+    let spec = FigureSpec {
         width: f64::from(figure.width),
         title: figure.title.clone(),
         legend,
@@ -551,20 +551,6 @@ pub fn projection_svg(
             ..FrameOptions::default()
         },
     };
-    if style.legend_beside {
-        // The frame grows the row toward the fixed height in one proportional step from the
-        // natural height. A legend column taller than the panel sets that natural height, so the
-        // step would see less free height than the panel has. The row therefore starts at least
-        // as tall as the legend column; then the panel sets the natural height and fills the
-        // figure. The bands of the row do not depend on its height, so two layouts measure them.
-        let mut free = spec.clone();
-        free.fixed_height = None;
-        let natural = crate::sso_frame::total_height(&free);
-        let tall = f64::from(figure.height);
-        free.rows[0].height = tall;
-        let bands = crate::sso_frame::total_height(&free) - tall;
-        spec.rows[0].height = spec.rows[0].height.max(natural - bands);
-    }
     crate::sso_frame::render(&spec)
 }
 
