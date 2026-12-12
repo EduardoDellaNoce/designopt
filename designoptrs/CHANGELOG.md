@@ -22,6 +22,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   value and is written exactly; only the limits of the renderer and the file format give an
   error. `png_fitting_scale`, the 1920-pixel width cap of the example runs, and the 16384-pixel
   and 16,777,216-pixel raster caps are removed. The example `PNG:` line gives the pixel size.
+- In PNG and GIF copies, the minus, plus, and equals signs of a label with a white halo draw as
+  dark as other signs. Before, they drew light gray (issue 157).
 - A static population stage view moves the ring names of a role into the legend entry of that
   role when one of them has no free position, such as "competing members 1, 2" or "candidates
   1, 2 of the highlighted couple", so no name covers a mark or a link.

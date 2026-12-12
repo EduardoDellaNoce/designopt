@@ -359,11 +359,14 @@ const SIGN_STROKE: f64 = 0.027;
 /// The PNG and GIF exports rasterize this copy; the SVG files keep the plain text, which a browser
 /// draws with its own font rendering. Each such character of a `<text>` element moves into a
 /// `tspan` with a stroke of [`SIGN_STROKE`] em in the fill color that the character inherits, so
-/// the text keeps one character per sign. Text with a stroke of its own (such as a halo or a sign
-/// that the pass already wrapped) and text whose fill is not a plain color stay unchanged.
-/// `<title>`, `<desc>`, `<style>`, and `<script>` text is not drawn and stays unchanged.
+/// the text keeps one character per sign. A label with a halo (a stroke painted first,
+/// `paint-order="stroke"`) first splits into its halo and its fill ([`split_halos`]), so its signs
+/// take the heavier rule too. Other text with a stroke of its own (such as a sign that the pass
+/// already wrapped) and text whose fill is not a plain color stay unchanged. `<title>`, `<desc>`,
+/// `<style>`, and `<script>` text is not drawn and stays unchanged.
 #[cfg(any(feature = "figure-export", feature = "gif-export"))]
 pub(crate) fn weight_signs(svg: String) -> String {
+    let svg = split_halos(&svg);
     /// Paint state of one open element: (fill, fill opacity, has a stroke, inside text, hidden).
     type State<'a> = (Option<&'a str>, Option<&'a str>, bool, bool, bool);
     let mut out = String::with_capacity(svg.len() + svg.len() / 16);
@@ -432,6 +435,64 @@ pub(crate) fn weight_signs(svg: String) -> String {
         rest = &rest[end..];
     }
     out
+}
+
+/// Return `svg` with each `<text>` element that paints a stroke first (`paint-order="stroke"`, a
+/// halo) written as two elements: the halo alone (`fill="none"`), then the text alone
+/// (`stroke="none"`).
+///
+/// The pair draws as the one element does: every stroke under every fill. The text alone has no
+/// stroke of its own, so [`weight_signs`] can give its signs a stroke in the fill color; inside the
+/// halo element, that stroke would replace the halo of the sign.
+#[cfg(any(feature = "figure-export", feature = "gif-export"))]
+fn split_halos(svg: &str) -> String {
+    let mut out = String::with_capacity(svg.len() + svg.len() / 8);
+    let mut rest = svg;
+    while let Some(start) = rest.find("<text ") {
+        out.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let tag_end = rest.find('>').map_or(rest.len(), |e| e + 1);
+        let tag = &rest[..tag_end];
+        let halo = !tag.ends_with("/>")
+            && attribute(tag, "paint-order").is_some_and(|order| order.starts_with("stroke"))
+            && attribute(tag, "stroke").is_some_and(|stroke| stroke != "none");
+        // Text elements do not nest, so the first end tag closes this one.
+        let end = rest.find("</text>").map(|e| e + "</text>".len());
+        match end {
+            Some(end) if halo => {
+                let body = &rest[tag_end..end];
+                out.push_str(&with_attribute(tag, "fill", "none"));
+                out.push_str(body);
+                out.push_str(&with_attribute(tag, "stroke", "none"));
+                out.push_str(body);
+                rest = &rest[end..];
+            }
+            _ => {
+                out.push_str(tag);
+                rest = &rest[tag_end..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Return the XML start tag `tag` with the attribute `name` set to `value`: replaced when the tag
+/// has it, added before the closing `>` otherwise.
+#[cfg(any(feature = "figure-export", feature = "gif-export"))]
+fn with_attribute(tag: &str, name: &str, value: &str) -> String {
+    let key = format!(" {name}=\"");
+    match tag.find(&key) {
+        Some(at) => {
+            let start = at + key.len();
+            let length = tag[start..].find('"').unwrap_or(0);
+            format!("{}{value}{}", &tag[..start], &tag[start + length..])
+        }
+        None => {
+            let close = tag.len() - 1;
+            format!("{} {name}=\"{value}\"{}", &tag[..close], &tag[close..])
+        }
+    }
 }
 
 /// Return the advance width of `character` in em: its glyph advance in the Roman or Italic face
