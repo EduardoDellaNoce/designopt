@@ -137,7 +137,24 @@ def test_dense_projection_key_lists_the_class_shares_inside_the_box() -> None:
 
 
 def test_box_performance_shares_round_together_to_100_percent() -> None:
-    """Performance shares that round to 101 % one by one add up to 100 %."""
+    """Performance shares add up to 100 %, each nonzero and within one shown unit of its share."""
+    for counts in (
+        {"good": 2980, **{f"r{i}": 1 for i in range(20)}},
+        {"good": 2998, "r1": 1, "r2": 1},
+        {f"r{i}": 1 for i in range(101)},
+    ):
+        total = sum(counts.values())
+        texts = {
+            key: text.removesuffix(" %")
+            for key, text in gui._class_share_texts(counts, total).items()
+        }
+        unit = 10.0 ** -len(texts["r1"].partition(".")[2])
+        shares = {key: float(text) for key, text in texts.items()}
+        assert round(sum(shares.values()), 9) == 100.0
+        assert all(
+            shares[key] > 0 and abs(shares[key] - 100 * counts[key] / total) < unit
+            for key in counts
+        )
     texts = gui._class_share_texts(
         {"good": 336, "xray-requirement-1": 329, "xray-requirement-2": 337, "infeasible": 1}, 1002
     )

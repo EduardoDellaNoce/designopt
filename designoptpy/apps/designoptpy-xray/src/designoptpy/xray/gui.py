@@ -2942,8 +2942,10 @@ class XRayController:
             ``k``, and ``"rejected"`` (model rejected); their counts add up to the number of
             samples. ``"infeasible"`` counts the physically infeasible samples of every class.
             A class other than ``"good"`` has an entry only with at least one sample. The key and
-            the table round the performance shares together (largest-remainder method), so they
-            add up to exactly 100 %; see :func:`_class_share_texts`.
+            the table round the performance shares together (largest-remainder method, at the
+            coarsest precision that gives each class with samples at least one unit and keeps
+            each text within one unit), so they add up to exactly 100 %; see
+            :func:`_class_share_texts`.
 
         Notes
         -----
@@ -8054,26 +8056,33 @@ def _class_share_texts(counts: Mapping[str, int], total: int) -> dict[str, str]:
     Each share rounded on its own can add up to 101 %, as 336, 329, and 337 of 1,002 give 34, 33,
     and 34 %. The performance shares are therefore rounded together with the largest-remainder
     method: each class gets the whole units of its exact share, and the units left go to the
-    largest remainders. As in :func:`_share_text`, a class with samples gets at least one unit, so
-    only an empty or a complete class reads 0 or 100 %. The unit is 1 %, or 0.1 % when a class
-    share is in (0, 0.5) or (99.5, 100) percent.
+    largest remainders. All shares use one precision, the coarsest of 1 %, 0.1 %, 0.01 %, ...
+    at which each class with samples gets at least one unit and each text is within one unit of
+    its exact share. So, as in :func:`_share_text`, only an empty or a complete class reads 0 or
+    100 %.
     """
     keys = [key for key in counts if key != "infeasible"]
-    exact = [100.0 * counts[key] / total for key in keys]
-    fine = any(0.0 < share < 0.5 or 99.5 < share < 100.0 for share in exact)
-    steps = 1000 if fine else 100
-    quotas = [counts[key] * steps / total for key in keys]
-    units = [
-        max(floor(quota), 1) if counts[key] else 0 for key, quota in zip(keys, quotas, strict=True)
-    ]
-    # A class raised to its minimum unit has a negative remainder, so it gets no further unit.
-    by_remainder = sorted(range(len(keys)), key=lambda i: quotas[i] - units[i], reverse=True)
-    for i in by_remainder[: max(steps - sum(units), 0)]:
-        units[i] += 1
-    while sum(units) > steps:  # the minimum units took more than the units left
-        units[units.index(max(units))] -= 1
+    digits = 0
+    while True:
+        steps = 100 * 10**digits
+        # Units of each class, and the remainder in units of 1 / total, in exact integers.
+        units = [max(counts[key] * steps // total, 1 if counts[key] else 0) for key in keys]
+        remainders = [
+            counts[key] * steps - unit * total for key, unit in zip(keys, units, strict=True)
+        ]
+        left = steps - sum(units)
+        if left >= 0:
+            # A class raised to its minimum unit has a negative remainder: it gets no more.
+            for i in sorted(range(len(keys)), key=lambda i: remainders[i], reverse=True)[:left]:
+                units[i] += 1
+            if all(
+                abs(unit * total - counts[key] * steps) < total
+                for key, unit in zip(keys, units, strict=True)
+            ):
+                break
+        digits += 1
     texts = {
-        key: "0 %" if unit == 0 else f"{unit / 10.0:.1f} %" if fine else f"{unit} %"
+        key: "0 %" if unit == 0 else f"{unit / 10**digits:.{digits}f} %"
         for key, unit in zip(keys, units, strict=True)
     }
     if "infeasible" in counts:
