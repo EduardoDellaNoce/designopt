@@ -25,8 +25,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   `plot_classifier_slices`, and `plot_top_down_learning_history`. More panels make a figure
   taller, up to sqrt(2) times its width; a cross-validation grid of many rows grows taller, so
   its panels keep a readable height. The default `max_columns` of
-  `plot_cross_validation_predictions` is 3 instead of 5, and a panel under 2.5 inches breaks its
-  title after the fold metrics.
+  `plot_cross_validation_predictions` is 3 instead of 5. A panel under 2.5 inches breaks its
+  title after the fold metrics, puts the fold or measure on its own line when the title is too
+  wide, and can take ticks in steps of 4 instead of crowding six labels.
 - A Box X-Ray combined export has at most the full print width (6.4 inches): its tiles are 2.0
   to 2.4 inches, and more tiles take more rows. The share table reaches below the last row when
   one tile is too short for it. A matrix export of more than three variables stays wider, with

@@ -421,7 +421,7 @@ def test_infinite_total_evaluations_keep_the_comparison_views_drawable() -> None
 
 def test_subnormal_final_measure_keeps_the_comparison_views_drawable() -> None:
     """A finite normalized measure of 1e-309 draws its power of ten without an overflow."""
-    _, box, component = _metric_fixture()
+    _, box, _component = _metric_fixture()
     tiny = replace(box, normalized_measure=np.full(np.shape(box.normalized_measure), 1e-309))
     figures = plot_sso_comparison_box_component_metrics((tiny,), ())
     final = figures[-1]

@@ -1182,13 +1182,15 @@ def plot_cross_validation_predictions(
                 # A square box with equal limits gives both axes the same scale, and the
                 # residual panel below keeps the same width.
                 axis.set_box_aspect(1.0)
-                # Four intervals at most keep narrow panels readable; at least three ticks
-                # keep a wide range from showing only two.
+                # At least three ticks keep a wide range from showing only two. A step of 4
+                # gives such a range three ticks, such as 0, 4, 8, where steps of 2 would
+                # crowd six labels into a narrow panel.
+                steps = [1.0, 2.0, 4.0, 5.0, 10.0]
                 axis.xaxis.set_major_locator(
-                    MaxNLocator(nbins=tick_intervals, steps=_TICK_STEPS, min_n_ticks=3)
+                    MaxNLocator(nbins=tick_intervals, steps=steps, min_n_ticks=3)
                 )
                 axis.yaxis.set_major_locator(
-                    MaxNLocator(nbins=tick_intervals, steps=_TICK_STEPS, min_n_ticks=3)
+                    MaxNLocator(nbins=tick_intervals, steps=steps, min_n_ticks=3)
                 )
                 # The metrics sit above the panel, so they never cover a point: the pooled
                 # metrics, or those of the panel's own fold.
@@ -1203,7 +1205,13 @@ def plot_cross_validation_predictions(
                     # its top.
                     title = f"{name}: {fit}" if fold is None else f"{title}: {fit}"
                 if title:
-                    axis.set_title(title, fontsize=text_size("panel_title"), color=NEUTRAL_COLOR)
+                    text = axis.set_title(
+                        title, fontsize=text_size("panel_title"), color=NEUTRAL_COLOR
+                    )
+                    # A long fit such as R^2 = 1 - 9.18e-4 would run into the next panel's title,
+                    # so the fold or measure then takes a line of its own.
+                    if narrow and text.get_window_extent().width / figure.dpi > 0.9 * panel_width:
+                        text.set_text(title.replace(": ", "\n", 1))
                 if left:
                     axis.set_ylabel(f"predicted {name}")
                 if residual_axis is None:
