@@ -64,7 +64,32 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   and tutorials 3, 4, 6, and 8. Their tick labels share the fewest decimals. The trimming-method
   schematics write their legends at the base text size.
 - The README animations `differential_evolution.gif` and `quasi_newton.gif` show the full-width
-  figures.
+  figures at the default resolution (shorter side 600 to 1000 pixels); each file is under 2 MB.
+- `AnimationOptions.dpi` defaults to None: a saved animation or frame then uses `raster_dpi` of
+  the figure size (new `AnimationController.resolution`). An explicit value is used exactly.
+- An animation with a frame slider keeps its footer line above the slider in every frame.
+- New `text_color` in `designoptpy.core.plotting`: a shade of a color with at least a 4.5:1
+  contrast on white, for text that names a colored mark. The batch figures, the SSO views, and
+  `product_family_ellipses.py` use it; the ellipse product numbers now meet 4.5:1.
+- The logarithmic strip of a broken axis in a batch figure shows no minor tick labels, so they
+  no longer overlap the major labels. The final-measure comparison writes the power of ten
+  of very small or very large measures in the axis name. The run names at the line ends keep
+  more space between them, so superscripts do not overlap.
+- The example legends have the base text size instead of `"small"`:
+  `candidate_space_geometry.py`, `compensation_evaluation_order.py`,
+  `growth_rate_update_factors.py`, `partial_commonality_score.py`, `trimming_slack.py`, and
+  `point_lessons.py`. The trimming-order numbers of `candidate_space_geometry.py` move to the
+  free side of a design near the left edge.
+- `performance_score_contour.py` labels five contour levels with exact values in a dark shade of
+  each line color. `truss_bar_property_solution_spaces.py` writes its axes in mm and GPa, so
+  the tick labels are short. The 3-D panels of `bead_slide_solution_spaces.py` keep the axis
+  names clear of the tick labels, and the 2-D panels write the fewest decimals.
+- The quadrotor product-family figures (`uav_product_family_figures.py`) have the full print
+  width (6.4 inches) and the base text size. The solution spaces take two tile columns, so more
+  products add rows, up to sqrt(2) times the width. The run distributions stack their panels
+  and use whole-number count ticks. An assignment figure has its legend below the axes, with
+  long group names on two lines, and a two-line title. The 3-D views take at most four ticks
+  per axis.
 - `ProgressStyleOptions.donor_vector` accepts a color as `c`. The faded donor of the
   differential-evolution recombination panel keeps the hue of a caller donor color.
 - The largest-violation panel of the constrained progress view keeps its zero level 4 % of the
