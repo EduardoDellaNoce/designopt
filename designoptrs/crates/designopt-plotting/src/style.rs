@@ -279,18 +279,17 @@ const PORTRAIT_HEIGHT_CAP: u32 = 850;
 ///   fills a square region, so a wider frame leaves empty sides.
 ///
 /// A figure whose natural height follows its content (a height per panel row) takes a standard
-/// height ([`nearest_shape_height`]), and its rows fill it:
+/// height ([`nearest_shape_height`]), and its rows grow or shrink to fill it:
 ///
-/// - Up to `√2 * width`, the height of the shape nearest to the natural height.
+/// - Up to `√2 * width`, the height of the shape nearest to the natural height. This shape can be
+///   lower than the natural height.
 /// - Above `√2 * width`, the content needs a taller figure than the ISO portrait shape. The figure
-///   then takes the next standard portrait shape, `φ * width` (the golden portrait ratio), and its
-///   rows grow or shrink to fill it. A figure never takes a height between `√2 * width` and
-///   `φ * width`.
-/// - A figure is higher than `φ * width` only when its rows would fall below their smallest
-///   legible height at `φ * width`. It then keeps the height that these rows need. Such content
-///   is, for example, a single-column view of four stage panels with their legends. A view whose
-///   spacing is fixed, such as the cross-validation grid, closes its spacing a little to fit
-///   `φ * width` when it is up to about 5 % higher.
+///   then takes the golden portrait height `φ * width`. A figure never takes a height between
+///   `√2 * width` and `φ * width`.
+/// - The smallest heights of the rows always win: a row never shrinks below its smallest height,
+///   so such a figure is higher than its shape. A single-column view of four stage panels with
+///   their legends is an example. A view whose rows have no smaller size, such as the
+///   cross-validation grid, shrinks them to `φ * width` only when it is up to about 5 % higher.
 ///
 /// The views choose these shapes as defaults; they are not the only allowed sizes. Any other size
 /// is fine when the caller asks for it, or when the content needs it, such as a drawing to scale
@@ -440,10 +439,11 @@ pub(crate) fn fitted_columns(width: u32, columns: usize) -> usize {
 /// `natural_height` pixels: the rule of [`FigureShape`] for content-driven heights.
 ///
 /// A figure whose natural height follows its content (a height per panel row, per bar, or per
-/// legend line) takes this height instead, and its rows fill it. Up to `√2 * width`, the nearest
-/// ratio is the nearest on a logarithmic scale, so 10 % too wide and 10 % too high count the same.
-/// The width stays, so the text keeps its size relative to the figure. The caller keeps its rows at
-/// their smallest heights, which can make the figure higher than `φ * width`. Inputs: `width`
+/// legend line) takes this height instead, and its rows fill it. Up to `√2 * width`, the ratio is
+/// the nearest on a logarithmic scale, so 10 % too wide and 10 % too high count the same; the
+/// result can be lower than `natural_height`. Above `√2 * width`, the result is `φ * width`. The
+/// width stays, so the text keeps its size relative to the figure. The caller keeps its rows at
+/// their smallest heights, which can make the figure higher than the result. Inputs: `width`
 /// positive; `natural_height` positive and finite. Output: `width / ratio` for a shape ratio of
 /// 2, φ, √2, 1, 1/√2, or 1/φ, rounded to the nearest pixel.
 pub fn nearest_shape_height(width: u32, natural_height: f64) -> u32 {
