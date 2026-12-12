@@ -4,6 +4,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- A projection with the legend beside the plot places its plot at the top, under the title,
+  when the legend column is taller than the plot. Before, the plot was centered on the legend.
 - `objective_progress_svg` counts every drawn population of the static view against
   `figure.max_points`. Before, it counted only the largest population.
 - A full-width population stage view of two or more grid columns takes the DesignOptPy width,
