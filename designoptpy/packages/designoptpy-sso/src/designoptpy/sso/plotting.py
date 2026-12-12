@@ -3297,7 +3297,7 @@ def _time_unit(longest: float) -> tuple[float, str]:
         seconds otherwise.
     """
     if np.isfinite(longest) and 0.0 < longest < 1e-3:
-        return 1e6, r"$\mu$s"
+        return 1e6, "μs"
     if np.isfinite(longest) and 0.0 < longest < 1.0:
         return 1000.0, "ms"
     if np.isfinite(longest) and longest >= 120.0:

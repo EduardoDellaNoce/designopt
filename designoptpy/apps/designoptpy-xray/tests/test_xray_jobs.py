@@ -12,6 +12,7 @@ from threading import Event, Thread
 
 import numpy as np
 import pytest
+from xray_domains import wait_for_entry
 
 from designoptpy.core import DesignEvaluation, DesignEvaluator
 from designoptpy.sso import BoxSsoOptions, LeannessPolicy
@@ -60,8 +61,7 @@ class _BlockingEvaluator(_DeficitEvaluator):
         self.calls += 1
         if self.calls > self.block_after:
             self.started.set()
-            if not self.release.wait(5):
-                raise TimeoutError("blocking evaluator was not released")
+            self.release.wait()
         try:
             return super().evaluate(samples)
         finally:
@@ -120,11 +120,11 @@ def test_projection_job_stops_at_its_first_check_after_the_deadline() -> None:
     service = XRayJobService(clock=clock)
     try:
         handle = service.submit_projection_evaluation(session, number_samples=2)
-        assert evaluator.started.wait(5)
+        wait_for_entry(evaluator.started, service, handle)
         # The first pair passes the 30 s deadline, so the check after it ends the 3-pair job.
         clock.now = 30.0
         evaluator.release.set()
-        assert service.wait(handle, 5)
+        assert service.wait(handle)
         events = service.poll_events()
         timeout = next(event for event in events if isinstance(event, XRayJobTimedOut))
         assert timeout.handle == handle
@@ -133,7 +133,7 @@ def test_projection_job_stops_at_its_first_check_after_the_deadline() -> None:
         assert session.projections == ()
         assert not service.is_running()
         later = service.submit_projection_evaluation(session, number_samples=2)
-        assert service.wait(later, 5)
+        assert service.wait(later)
         assert any(isinstance(event, XRayJobCompleted) for event in service.poll_events())
     finally:
         evaluator.release.set()
@@ -148,14 +148,14 @@ def test_default_shutdown_does_not_wait_for_a_worker_past_its_deadline() -> None
     service = XRayJobService(clock=clock)
     try:
         handle = service.submit_projection_evaluation(session, number_samples=2)
-        assert evaluator.started.wait(5)
+        wait_for_entry(evaluator.started, service, handle)
         clock.now = 31.0
         service.shutdown()
         assert service.is_running(handle)
         with pytest.raises(RuntimeError, match="shut down"):
             service.submit_projection_evaluation(session, number_samples=2)
         evaluator.release.set()
-        assert service.wait(handle, 5)
+        assert service.wait(handle)
         assert any(isinstance(event, XRayJobCancelled) for event in service.poll_events())
         assert session.projections == ()
     finally:
@@ -173,7 +173,7 @@ def test_projection_job_delivers_progress_without_exposing_partial_results() -> 
             number_samples=4,
             rng=np.random.default_rng(4),
         )
-        assert service.wait(handle, 5)
+        assert service.wait(handle)
         assert session.projections == ()
         events = service.poll_events()
         progress = [event for event in events if isinstance(event, XRayJobProgress)]
@@ -198,10 +198,10 @@ def test_projection_job_cancellation_is_terminal_and_transactional() -> None:
     service = XRayJobService()
     try:
         handle = service.submit_projection_evaluation(session, number_samples=3)
-        assert evaluator.started.wait(5)
+        wait_for_entry(evaluator.started, service, handle)
         assert service.cancel(handle)
         evaluator.release.set()
-        assert service.wait(handle, 5)
+        assert service.wait(handle)
         events = service.poll_events()
         assert any(isinstance(event, XRayJobCancelled) for event in events)
         assert not any(isinstance(event, XRayJobCompleted) for event in events)
@@ -225,10 +225,10 @@ def test_optimization_cancellation_stops_before_the_next_batch_and_hides_the_pro
     )
     try:
         handle = service.submit_optimization(session, options=options)
-        assert evaluator.started.wait(5)
+        wait_for_entry(evaluator.started, service, handle)
         assert service.cancel(handle)
         evaluator.release.set()
-        assert service.wait(handle, 10)
+        assert service.wait(handle)
         events = service.poll_events()
         assert any(isinstance(event, XRayJobCancelled) for event in events)
         assert not any(isinstance(event, XRayJobCompleted) for event in events)
@@ -247,7 +247,7 @@ def test_projection_failure_is_handed_off_without_committing_results() -> None:
     service = XRayJobService()
     try:
         failed = service.submit_projection_evaluation(session, number_samples=2)
-        assert service.wait(failed, 5)
+        assert service.wait(failed)
         failure = next(event for event in service.poll_events() if isinstance(event, XRayJobFailed))
         assert failure.error is evaluator.error
         assert not session.projections
@@ -272,7 +272,7 @@ def test_optimization_proposal_is_handed_off_without_live_commitment() -> None:
             options=options,
             rng=np.random.default_rng(8),
         )
-        assert service.wait(optimized, 10)
+        assert service.wait(optimized)
         completion = next(
             event for event in service.poll_events() if isinstance(event, XRayJobCompleted)
         )
@@ -297,12 +297,12 @@ def test_shutdown_cancels_active_work_joins_worker_and_closes_service() -> None:
     shutdown: Thread | None = None
     try:
         handle = service.submit_projection_evaluation(session, number_samples=2)
-        assert evaluator.started.wait(5)
+        wait_for_entry(evaluator.started, service, handle)
         shutdown = Thread(target=service.shutdown)
         shutdown.start()
-        assert service.wait_for_cancellation(handle, 5)
+        assert service.wait_for_cancellation(handle)
         evaluator.release.set()
-        shutdown.join(5)
+        shutdown.join()
         assert not shutdown.is_alive()
         assert service.wait(handle, 0)
         assert any(isinstance(event, XRayJobCancelled) for event in service.poll_events())
@@ -311,7 +311,7 @@ def test_shutdown_cancels_active_work_joins_worker_and_closes_service() -> None:
     finally:
         evaluator.release.set()
         if shutdown is not None:
-            shutdown.join(5)
+            shutdown.join()
         service.shutdown()
 
 
@@ -322,7 +322,7 @@ def test_export_job_reports_its_published_folder_after_a_cancel_request(tmp_path
     def write(progress: Callable[[int, int], None]) -> Path:
         """Wait for the release, then write one file and return its folder."""
         started.set()
-        assert release.wait(5)
+        assert release.wait()
         (tmp_path / "file.txt").write_text("written", encoding="utf-8")
         progress(1, 1)
         return tmp_path
@@ -331,15 +331,15 @@ def test_export_job_reports_its_published_folder_after_a_cancel_request(tmp_path
     shutdown: Thread | None = None
     try:
         handle = service.submit_export(write, 1)
-        assert started.wait(5)
+        wait_for_entry(started, service, handle)
         assert not service.cancel(handle)
         assert not service.runs_model()
         shutdown = Thread(target=service.shutdown)
         shutdown.start()
         # Shutdown records a cancellation request before it waits for the export.
-        assert service.wait_for_cancellation(handle, 5)
+        assert service.wait_for_cancellation(handle)
         release.set()
-        shutdown.join(5)
+        shutdown.join()
         assert not shutdown.is_alive()
         assert service.wait(handle, 0)
         events = service.poll_events()
@@ -348,7 +348,7 @@ def test_export_job_reports_its_published_folder_after_a_cancel_request(tmp_path
     finally:
         release.set()
         if shutdown is not None:
-            shutdown.join(5)
+            shutdown.join()
         service.shutdown()
 
 
@@ -368,9 +368,9 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
         controller.window.buttons["update"].click()
         handle = controller.active_job
         assert handle is not None
-        assert evaluator.started.wait(5)
+        wait_for_entry(evaluator.started, controller.job_service, handle)
         evaluator.release.set()
-        assert controller.job_service.wait(handle, 5)
+        assert controller.job_service.wait(handle)
         for projection, samples in zip(session.projections, prior, strict=True):
             np.testing.assert_allclose(projection.samples, samples, atol=1e-12)
         assert session.projection_result is prior_result
@@ -395,7 +395,7 @@ def test_controller_commits_worker_result_only_during_owner_thread_poll() -> Non
 
         thread = Thread(target=_wrong_thread_poll)
         thread.start()
-        thread.join(5)
+        thread.join()
         assert len(errors) == 1
         assert isinstance(errors[0], RuntimeError)
     finally:
@@ -412,7 +412,7 @@ def test_public_model_work_waits_for_the_active_background_job() -> None:
         controller.window.buttons["update"].click()
         handle = controller.active_job
         assert handle is not None
-        assert evaluator.started.wait(5)
+        wait_for_entry(evaluator.started, controller.job_service, handle)
         box, revision = session.domain.solution_box.as_array(), session.domain.revision
         for request in (
             partial(controller.set_solution_box, 0, -0.1, 0.1),
@@ -426,7 +426,7 @@ def test_public_model_work_waits_for_the_active_background_job() -> None:
         assert session.domain.revision == revision
         assert session.domain.quantities_of_interest[0].active
         evaluator.release.set()
-        assert controller.job_service.wait(handle, 5)
+        assert controller.job_service.wait(handle)
         controller.poll_jobs()
         assert controller.ready
         controller.set_solution_box(0, -0.1, 0.1)
@@ -452,13 +452,13 @@ def test_controller_optimization_handoff_chains_a_projection_job() -> None:
         controller.window.buttons["optimize"].click()
         optimization_handle = controller.active_job
         assert optimization_handle is not None
-        assert controller.job_service.wait(optimization_handle, 10)
+        assert controller.job_service.wait(optimization_handle)
         controller.poll_jobs()
         assert session.optimization is not None
         projection_handle = controller.active_job
         assert projection_handle is not None
         assert projection_handle != optimization_handle
-        assert controller.job_service.wait(projection_handle, 5)
+        assert controller.job_service.wait(projection_handle)
         controller.poll_jobs()
         assert controller.active_job is None
         assert session.projections
@@ -476,19 +476,19 @@ def test_controller_close_cancels_and_joins_its_active_worker() -> None:
         controller.window.buttons["update"].click()
         handle = controller.active_job
         assert handle is not None
-        assert evaluator.started.wait(5)
+        wait_for_entry(evaluator.started, controller.job_service, handle)
         cancellation_observed = Event()
 
         def _release_after_cancel() -> None:
             """Release the model after close requests cancellation."""
-            if controller.job_service.wait_for_cancellation(handle, 5):
+            if controller.job_service.wait_for_cancellation(handle):
                 cancellation_observed.set()
             evaluator.release.set()
 
         release = Thread(target=_release_after_cancel)
         release.start()
         controller.close()
-        release.join(5)
+        release.join()
         assert not release.is_alive()
         assert cancellation_observed.is_set()
         assert controller.job_service.wait(handle, 0)
@@ -497,7 +497,7 @@ def test_controller_close_cancels_and_joins_its_active_worker() -> None:
     finally:
         evaluator.release.set()
         if release is not None:
-            release.join(5)
+            release.join()
         controller.close()
 
 
@@ -518,7 +518,7 @@ def test_synchronous_and_background_startup_draw_the_same_samples_from_one_seed(
     try:
         handle = background.active_job
         assert handle is not None
-        assert background.job_service.wait(handle, 5)
+        assert background.job_service.wait(handle)
         background.poll_jobs()
         assert background.runtime.projections
         np.testing.assert_array_equal(
@@ -551,7 +551,7 @@ def test_sync_and_worker_results_share_numerical_and_commit_behavior(operation: 
             handle = service.submit_optimization(
                 queued, options=options, rng=np.random.default_rng(17)
             )
-        assert service.wait(handle, 10)
+        assert service.wait(handle)
         completed = next(
             event for event in service.poll_events() if isinstance(event, XRayJobCompleted)
         )

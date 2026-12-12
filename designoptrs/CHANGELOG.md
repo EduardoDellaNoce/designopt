@@ -4,6 +4,23 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- SVG, PNG, and GIF files save on Windows when their path has more than 260 characters.
+  Before, the save failed with "failed to persist temporary file", for example at the last
+  figure of `tutorial_07_batch_analysis` below a long `--output` folder. The new
+  `designopt_core::extended_length_path` gives the Windows extended-length form of a path.
+- A single lowercase Greek letter in a math span, such as `$α$` in "step size $α$", is a variable
+  in TeX math italic: the markup writes its mathematical italic letter (U+1D6FC for α), and the
+  bundled font `DesignOpt Math Italic`, a subset of Latin Modern Math, draws it. The text italic
+  α of CMU Serif would read as the letter a. Capital Greek letters stay upright, as in TeX.
+  `SvgPlot::with_embedded_font` embeds the used letters.
+- `SvgPlot::with_embedded_font` puts its `<defs>` after the root `<title>`, so the accessible name
+  stays the first child and `SvgPlot::with_description` also works on a figure with embedded fonts.
+- The Python package exposes `surrogate_validation_svg`, the identity and residual views side by
+  side with one statistics note, and `SvgPlot.with_description`, which adds an accessible name and
+  description to a figure.
+- `PointResultPlotOptions::show_surface` is an `Option<bool>`. `None`, the new default, draws
+  the objective surface in a full-width figure only, as in DesignOptPy: in one column the surface
+  box is small, and the contour panel shows the same landscape. `Some(true)` keeps the surface.
 - `objective_progress_svg` counts every drawn population of the static view against
   `figure.max_points`. Before, it counted only the largest population.
 - A full-width population stage view of two or more grid columns takes the DesignOptPy width,
@@ -291,8 +308,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   the italic correction of its last letter and the TeX script space, and an italic letter after a
   slash keeps the bearing of a math italic face. "$V_j/V_{j,ds}$" has even gaps around the slash;
   the slash touched the subscript before.
-- Greek letters in math spans are upright. The italic α of the bundled Computer Modern face has
-  the shape of the letter "a", so "$α d$" read as "ad".
 - Tick labels of one axis share one decimal count, the fewest that write every tick exactly, and
   a whole number has none: "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75".
   The fixed ticks of the SSO views follow the same rule: "0, 0.5, 1" on the sample purity and

@@ -97,6 +97,8 @@ Unless the user explicitly says otherwise, do not read files in `.agent-docs` yo
   `.artifacts` is disposable scratch space. Anything in it can be deleted at any time.
   Delete your folder when the task ends. Copy results that matter to the report folder in `.agent-docs`.
 - Keep behavior tests, static checks, and package qualification separate.
+- Do not set time limits on QA commands, test runs, or waits in tests.
+  After a failure, rerun only the failed tests or stage, not the full suite.
 - Ordinary source checks must work without Git metadata.
 - Calculate current source inventories and dependency relationships automatically. 
   Do not require unrelated manual inventory updates for changes.

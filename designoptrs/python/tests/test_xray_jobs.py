@@ -28,14 +28,18 @@ def _session(evaluator_id: str) -> XRaySession[None]:
 
 
 def _poll(worker: XRayWorker[None]) -> CheckedXRayResult[None]:
-    """Yield the GIL while waiting up to five seconds for one complete checked native result or failure."""
-    deadline = time.monotonic() + 5.0
-    while time.monotonic() < deadline:
+    """Yield the GIL while waiting for one complete checked native result or failure."""
+    while (result := worker.poll()) is None:
+        time.sleep(0.005)
+    return result
+
+
+def _await_entry(entered: threading.Event, worker: XRayWorker[None]) -> None:
+    """Wait until a fixture model signals entry; fail with the job result if the job ends first."""
+    while not entered.wait(0.005):
         result = worker.poll()
         if result is not None:
-            return result
-        time.sleep(0.005)
-    raise AssertionError("the native XRay worker did not complete within the focused fixture allowance")
+            raise AssertionError(f"the job ended before its model was entered: {result!r}")
 
 
 def _accepted(samples: FloatArray) -> DesignEvaluation:
@@ -90,8 +94,7 @@ class NativeXRayJobBehavior(unittest.TestCase):
             offset = snapshot.inputs["offset"]
             assert isinstance(offset, float)
             entered.set()
-            if not release.wait(3.0):
-                raise TimeoutError("the test factory gate was not released")
+            release.wait()
 
             def evaluate(samples: FloatArray) -> XRayEvaluation[None]:
                 """Retain a copy, then mutate the callback argument to test native array isolation."""
@@ -108,7 +111,7 @@ class NativeXRayJobBehavior(unittest.TestCase):
         worker: XRayWorker[None] = XRayWorker()
         try:
             worker.start("projections", session, registry, seed=19)
-            self.assertTrue(entered.wait(3.0))
+            _await_entry(entered, worker)
             self.assertTrue(worker.is_busy)
             progress = worker.progress
             assert progress is not None
@@ -248,8 +251,7 @@ class NativeXRayJobBehavior(unittest.TestCase):
             def evaluate(samples: FloatArray) -> DesignEvaluation:
                 """Wait without holding the GIL, then return ordinary accepted rows."""
                 entered.set()
-                if not release.wait(3.0):
-                    raise TimeoutError("the test evaluator gate was not released")
+                release.wait()
                 return _accepted(samples)
             return evaluate
 
@@ -258,7 +260,7 @@ class NativeXRayJobBehavior(unittest.TestCase):
         worker: XRayWorker[None] = XRayWorker()
         try:
             worker.start("projections", session, registry)
-            self.assertTrue(entered.wait(3.0))
+            _await_entry(entered, worker)
             worker.cancel()
             self.assertTrue(worker.is_busy)
             self.assertIsNone(worker.poll())

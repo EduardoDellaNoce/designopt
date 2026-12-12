@@ -89,10 +89,12 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal
 
-from matplotlib import rcParams
+from matplotlib import font_manager, rcParams
 from matplotlib.colors import LinearSegmentedColormap, to_hex, to_rgba
 
 from designoptpy.core.choices import parse_choice
@@ -703,10 +705,13 @@ def figure_style(
     this font (``cmr10``) and renders mathematical text with its own TeX-like engine
     (mathtext), so no LaTeX installation is needed. ``cmr10`` has no minus-sign glyph, so
     tick labels are rendered as mathematical text, which draws the minus sign from the math
-    font. ``cmr10`` also lacks the micro sign and the en dash: write ``$-$`` and ``$\\mu$``
-    as mathematical text, and a hyphen or "to" in plain text. The font is named directly, not
-    through the generic ``serif`` family, because a figure resolves a generic family again
-    each time it draws, also outside this context.
+    font. ``cmr10`` also lacks the en dash: write ``$-$`` as mathematical text, and a hyphen or
+    "to" in plain text. The micro prefix of a unit, as in "μs", comes upright from the bundled
+    fallback font ``DesignOpt Text Fallback``, a subset of CMU Serif Roman (Computer Modern
+    Unicode) under the SIL Open Font License 1.1. Write it as the Greek small letter mu (U+03BC):
+    ``cmr10`` maps the micro sign (U+00B5) to another glyph. The fonts are named directly, not
+    through the generic ``serif`` family, because a figure resolves a generic family again each
+    time it draws, also outside this context.
 
     The legend metrics are the compact :data:`LEGEND_SPACING`.
 
@@ -715,13 +720,14 @@ def figure_style(
     """
     layout = column_layout(column)
     scale = layout.scale
+    _register_fallback_font()
 
     def size(category: TextCategory) -> float:
         """Return the size in points of one text category at this print width."""
         return TEXT_SIZE_FACTORS[category] * font_size * scale
 
     settings: dict[RcKeyType, object] = {
-        "font.family": "cmr10",
+        "font.family": ["cmr10", FALLBACK_FONT_FAMILY],
         "mathtext.fontset": "cm",
         "axes.formatter.use_mathtext": True,
         "axes.unicode_minus": False,
@@ -757,6 +763,20 @@ def figure_style(
         "figure.constrained_layout.h_pad": 0.1,
     }
     return settings
+
+
+# Family of the bundled font that supplies the characters that cmr10 lacks; see figure_style.
+FALLBACK_FONT_FAMILY: Final = "DesignOpt Text Fallback"
+
+
+@cache
+def _register_fallback_font() -> None:
+    """Add the bundled fallback font to the Matplotlib font list, once per process."""
+    # Matplotlib reads the file again when it draws, so the path must stay valid: a package
+    # resource extracted to a temporary file would not.
+    font_manager.fontManager.addfont(
+        Path(__file__).parent / "_fonts" / "DesignOptTextFallback-Regular.ttf"
+    )
 
 
 def text_size(category: str) -> float:

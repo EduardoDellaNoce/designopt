@@ -546,11 +546,12 @@ pub enum TextInterpreter {
     ///
     /// A span between two dollar signs is mathematics, as in a Matplotlib label: `$V_{box}$`
     /// draws V in italics with an upright subscript "box". Inside a span, `_x` or `_{...}` is a
-    /// subscript and `^x` or `^{...}` a superscript; a single Latin letter is an italic variable,
-    /// a Greek letter stays upright, a run of two or more letters is an upright word (`after`,
-    /// `ds`), and a hyphen is a minus sign. The italic α of the bundled Computer Modern face
-    /// reads as the letter "a", so Greek letters keep the upright glyph.
-    /// `\mathrm{...}` keeps its letters upright, and `\ ` and `\,` are a space. Outside the
+    /// subscript and `^x` or `^{...}` a superscript; a single letter is an italic variable, a run
+    /// of two or more letters is an upright word (`after`, `ds`), and a hyphen is a minus sign.
+    /// A single lowercase Greek letter, as in `$α$`, becomes its mathematical italic letter
+    /// (`𝛼`, U+1D6FC), the TeX math italic of the bundled Latin Modern Math subset: the text
+    /// italic α of CMU Serif reads as the letter "a". A capital Greek letter stays upright, as
+    /// in TeX. `\mathrm{...}` keeps its letters upright, and `\ ` and `\,` are a space. Outside the
     /// spans, a power such as "^3" or "^-2" is a superscript, so "m^3" or "m s^-2" read as typeset
     /// units (m³, m s⁻²); a "^" without digits stays. `\$` is a literal dollar sign that does not
     /// open or close a span. An unpaired dollar sign and other TeX commands stay literal text.
@@ -896,14 +897,7 @@ impl SvgPlot {
     /// replacement fails.
     pub fn write(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
         let path = path.as_ref();
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| std::path::Path::new("."));
-        // A sibling uses the same filesystem. Creating it never creates a missing parent directory.
-        let mut temporary = tempfile::Builder::new()
-            .prefix(".designopt-svg-")
-            .tempfile_in(parent)
+        let mut temporary = staged_sibling(path, ".designopt-svg-")
             .map_err(|error| DesignOptError::Io(format!("stage SVG plot: {error}")))?;
         temporary
             .write_all(self.svg.as_bytes())
@@ -939,7 +933,7 @@ impl SvgPlot {
     /// viewer shows the figure in CMU Serif.
     ///
     /// A figure names its fonts only ([`style::FONT_FAMILY`]), so a viewer without CMU Serif shows
-    /// a fallback font. The copy adds a `<defs>` element after the root start tag with one
+    /// a fallback font. The copy adds a `<defs>` element after the root `<title>` with one
     /// `@font-face` rule per used face (Roman, Italic): an OpenType font with only the used glyphs,
     /// as a base64 `data:` URL. The counts and all other text stay the same. A typical figure grows
     /// by about 20 to 40 kB. A character that CMU Serif lacks keeps its fallback font, and bold
@@ -1022,9 +1016,30 @@ impl SvgPlot {
     }
 }
 
+/// Create an empty temporary sibling of `path` whose file name starts with `prefix`.
+///
+/// A sibling uses the same filesystem, so [`persist_staged`] can rename it onto `path`. The sibling is created in
+/// the extended-length form of the parent folder (see [`designopt_core::extended_length_path`]), so the rename
+/// also works on Windows when a path has more than 260 characters. Creating the sibling never creates a missing
+/// parent folder; a `path` without a parent folder has the current folder as its parent. Errors: the error of
+/// [`designopt_core::extended_length_path`] or of the file creation.
+pub(crate) fn staged_sibling(
+    path: &std::path::Path,
+    prefix: &str,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempfile_in(designopt_core::extended_length_path(parent)?)
+}
+
 /// Persist a complete temporary file at `path`, and retry a rename that Windows refuses for a short time.
 ///
-/// Inputs: a temporary sibling of `path` that holds the complete bytes, and the destination path. An existing
+/// Inputs: a temporary sibling of `path` from [`staged_sibling`] that holds the complete bytes, and the
+/// destination path. The rename uses the extended-length form of `path`, as the sibling does. An existing
 /// file at `path` is replaced. Output: `Ok(())` after the rename. Errors: the `tempfile::PersistError` of the
 /// last `NamedTempFile::persist` attempt, so the error text is the text of one `persist` call; dropping the
 /// error removes the temporary file. The retry rule is the one of [`designopt_core::retry_staged_rename`]: on
@@ -1033,13 +1048,23 @@ pub(crate) fn persist_staged(
     temporary: tempfile::NamedTempFile,
     path: &std::path::Path,
 ) -> std::result::Result<(), tempfile::PersistError> {
+    // `tempfile` passes the destination to Windows unchanged, so it needs the extended-length form.
+    let path = match designopt_core::extended_length_path(path) {
+        Ok(path) => path,
+        Err(error) => {
+            return Err(tempfile::PersistError {
+                error,
+                file: temporary,
+            });
+        }
+    };
     // A failed persist returns the temporary file, so the next attempt can repeat the rename.
     let mut staged = Some(temporary);
     designopt_core::retry_staged_rename(|| {
         let file = staged
             .take()
             .expect("each failed attempt returns the temporary file");
-        file.persist(path).map(|_| ()).map_err(|failure| {
+        file.persist(&path).map(|_| ()).map_err(|failure| {
             staged = Some(failure.file);
             failure.error
         })
@@ -1498,7 +1523,9 @@ fn math_span(math: &str, upright: bool) -> String {
         if c.is_alphabetic() {
             let run = chars[i..].iter().take_while(|d| d.is_alphabetic()).count();
             let word: String = chars[i..i + run].iter().collect();
-            if run == 1 && !upright && italic_letter(chars[i]) {
+            if let Some(letter) = fonts::math_italic(c).filter(|_| run == 1 && !upright) {
+                out.push(letter);
+            } else if run == 1 && !upright && italic_letter(chars[i]) {
                 if i > 0 && chars[i - 1] == '/' {
                     let kern = fonts::italic_extra_bearing(chars[i]);
                     if kern > 0.0 {

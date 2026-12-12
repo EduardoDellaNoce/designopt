@@ -273,6 +273,22 @@ impl PySvgPlot {
             inner: self.inner.with_embedded_font().map_err(native_error)?,
         })
     }
+    /// Return a copy with an accessible name and description that state what the figure shows.
+    ///
+    /// A figure names itself from its title or axis labels, which state the topic but not the result. A
+    /// non-empty `title` replaces the name, the root `<title>`. A non-empty `description` becomes a `<desc>`
+    /// element that a screen reader reads with the name. Both are plain text on one line. The drawing and the
+    /// counts stay the same. Raises `ValueError` for a line break or a character that XML 1.0 forbids, for a
+    /// figure that already has a description, and for a text that is not a generated SVG document.
+    #[pyo3(signature = (title="", description=""))]
+    fn with_description(&self, title: &str, description: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: self
+                .inner
+                .with_description(title, description)
+                .map_err(native_error)?,
+        })
+    }
 }
 
 /// Draw a scatter plot of two-column point rows, with optional Boolean labels.
@@ -915,6 +931,51 @@ fn py_surrogate_residual(
         .map_err(native_error)?,
     })
 }
+/// Return the two entries of an optional pair of option mappings; None gives two None entries.
+fn option_pair<'py>(
+    entries: Option<Vec<Option<Bound<'py, PyDict>>>>,
+    name: &str,
+) -> PyResult<[Option<Bound<'py, PyDict>>; 2]> {
+    entries
+        .unwrap_or_else(|| vec![None, None])
+        .try_into()
+        .map_err(|_| PyValueError::new_err(format!("{name} must hold two entries")))
+}
+/// Draw the identity view and the residual view of a surrogate side by side, under `title`.
+///
+/// The statistics of the `surrogate_svg` note appear once, below both panels. The standard deviations are
+/// drawn in the residual view only. `panels` holds the figure options of the left and the right panel, with
+/// their panel titles, and `axes` their axes options; each is None or a sequence of two entries, and a None
+/// entry keeps the defaults. The unit of the note is that of the left vertical-axis label.
+#[pyfunction(name="surrogate_validation_svg",signature=(observed,predicted,*,standard_deviation=None,title="",panels=None,axes=None))]
+fn py_surrogate_validation(
+    observed: RealArray1,
+    predicted: RealArray1,
+    standard_deviation: Option<RealArray1>,
+    title: &str,
+    panels: Option<Vec<Option<Bound<'_, PyDict>>>>,
+    axes: Option<Vec<Option<Bound<'_, PyDict>>>>,
+) -> PyResult<PySvgPlot> {
+    let deviations = standard_deviation.map(|values| values.0.to_vec());
+    let [left, right] = option_pair(panels, "panels")?;
+    let panels = [
+        figure_options(left.as_ref())?,
+        figure_options(right.as_ref())?,
+    ];
+    let [left, right] = option_pair(axes, "axes")?;
+    let axes = [axes_options(left.as_ref())?, axes_options(right.as_ref())?];
+    Ok(PySvgPlot {
+        inner: surrogate_validation_svg(
+            &observed.0.to_vec(),
+            &predicted.0.to_vec(),
+            deviations.as_deref(),
+            title,
+            [&panels[0], &panels[1]],
+            [&axes[0], &axes[1]],
+        )
+        .map_err(native_error)?,
+    })
+}
 /// Draw the coverage calibration curve of Gaussian predictions: observed against nominal coverage.
 #[pyfunction(name="surrogate_calibration_svg",signature=(observed,predicted,standard_deviation,*,figure=None))]
 fn py_surrogate_calibration(
@@ -983,6 +1044,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_population, module)?)?;
     module.add_function(wrap_pyfunction!(py_surrogate, module)?)?;
     module.add_function(wrap_pyfunction!(py_surrogate_residual, module)?)?;
+    module.add_function(wrap_pyfunction!(py_surrogate_validation, module)?)?;
     module.add_function(wrap_pyfunction!(py_surrogate_calibration, module)?)?;
     module.add_function(wrap_pyfunction!(py_box_history, module)?)?;
     module.add_function(wrap_pyfunction!(py_component_boxes, module)?)?;

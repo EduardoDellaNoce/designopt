@@ -3,6 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_plotting::style::{FigureColumn, FigureShape};
 use designopt_plotting::{
     ContourLevels, DesignHistoryData, DesignOptError, DesignVariableSummaryPlotOptions,
     FigureOptions, HistoryRenderer, LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions,
@@ -109,6 +110,45 @@ fn two_variable_dashboard_draws_history_contour_and_surface_panels() {
     let result =
         point_optimization_results_svg(&data, &explicit, &FigureOptions::default()).unwrap();
     assert!(!result.figure.svg.contains("quantiles"));
+}
+
+/// A single-column dashboard omits the surface by default and draws it on request.
+#[test]
+fn single_column_dashboard_draws_the_surface_only_on_request() {
+    let iterations = [0.0, 1.0];
+    let designs = array![[0.8, 0.6], [0.1, 0.0]];
+    let (x, y) = ([-1.0, 0.0, 1.0], [-1.0, 0.0, 1.0]);
+    let field = quadratic(&x, &y);
+    let data = PointResultData {
+        history: PointHistoryData {
+            iterations: &iterations,
+            designs: designs.view(),
+            objective_values: &[1.0, 0.01],
+            lower_bounds: &[-1.0, -1.0],
+            upper_bounds: &[1.0, 1.0],
+            feasible: None,
+        },
+        landscape: Some(LandscapeData {
+            x: &x,
+            y: &y,
+            objective: Some(field.view()),
+            inequality: Vec::new(),
+            equality: Vec::new(),
+        }),
+        gradient: None,
+    };
+    let single = FigureOptions::with_shape(FigureShape::GoldenLandscape, FigureColumn::Single);
+    let panels = |show_surface: Option<bool>| {
+        let style = PointResultPlotOptions {
+            show_surface,
+            ..PointResultPlotOptions::default()
+        };
+        point_optimization_results_svg(&data, &style, &single)
+            .unwrap()
+            .panels
+    };
+    assert!(!panels(None).contains(&ResultPanel::Surface));
+    assert!(panels(Some(true)).contains(&ResultPanel::Surface));
 }
 
 /// A three-variable dashboard has the two history panels only.
@@ -484,7 +524,7 @@ fn visibility_switches_hide_supplied_data() {
 
     let constraints_only = PointResultPlotOptions {
         show_contour: false,
-        show_surface: false,
+        show_surface: Some(false),
         ..PointResultPlotOptions::default()
     };
     let result =

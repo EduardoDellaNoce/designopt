@@ -54,7 +54,6 @@ def _run_policy(root: Path, source: str, arguments: tuple[str, ...], *, qualific
         env=environment,
         text=True,
         capture_output=True,
-        timeout=60,
         check=False,
     )
     return result.returncode
