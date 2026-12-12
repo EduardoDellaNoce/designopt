@@ -26,10 +26,11 @@
 /// same widths, or one of the Times-like faces, which are narrower, so text keeps inside its
 /// room. They come before the generic `serif`, which is often the wider DejaVu Serif on Linux.
 /// The second name, DesignOpt Nabla, is the one-glyph face of the nabla "∇", which CMU Serif
-/// lacks; an SVG with the embedded font carries it.
-pub const FONT_FAMILY: &str = "'CMU Serif', 'DesignOpt Nabla', 'Latin Modern Roman', \
-     'Computer Modern', 'Liberation Serif', 'Nimbus Roman', 'TeX Gyre Termes', 'Times New Roman', \
-     serif";
+/// lacks, and the third, DesignOpt Math Italic, the face of the Greek variables; an SVG with the
+/// embedded font carries both.
+pub const FONT_FAMILY: &str = "'CMU Serif', 'DesignOpt Nabla', 'DesignOpt Math Italic', \
+     'Latin Modern Roman', 'Computer Modern', 'Liberation Serif', 'Nimbus Roman', \
+     'TeX Gyre Termes', 'Times New Roman', serif";
 
 /// Pixels per printed inch of every figure: 640 pixels print 6.4 inches wide.
 ///

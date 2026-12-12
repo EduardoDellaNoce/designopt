@@ -1553,6 +1553,10 @@ class SvgPlot:
         """Return a copy whose SVG embeds the CMU Serif glyphs that its text uses."""
         ...
 
+    def with_description(self, title: str='', description: str='') -> SvgPlot:
+        """Return a copy with an accessible name and description that state what the figure shows."""
+        ...
+
 @final
 class ContourData:
     """Contour segments of sampled level sets."""
@@ -3214,6 +3218,10 @@ def surrogate_svg(observed: ArrayLike, predicted: ArrayLike, *, standard_deviati
 
 def surrogate_residual_svg(observed: ArrayLike, predicted: ArrayLike, *, standard_deviation: ArrayLike | None=None, figure: FigureOptions | None=None, axes: AxesOptions | None=None) -> SvgPlot:
     """Draw the residual (prediction minus observation) against the observation, with optional deviations."""
+def surrogate_validation_svg(observed: ArrayLike, predicted: ArrayLike, *, standard_deviation: ArrayLike | None=None, title: str='', panels: Sequence[FigureOptions | None] | None=None, axes: Sequence[AxesOptions | None] | None=None) -> SvgPlot:
+    """Draw the identity view and the residual view of a surrogate side by side, under `title`."""
+    ...
+
 def surrogate_calibration_svg(observed: ArrayLike, predicted: ArrayLike, standard_deviation: ArrayLike, *, figure: FigureOptions | None=None) -> SvgPlot:
     """Draw the coverage calibration curve of Gaussian predictions: observed against nominal coverage."""
     ...

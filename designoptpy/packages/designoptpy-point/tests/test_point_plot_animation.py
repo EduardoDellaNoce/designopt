@@ -275,7 +275,7 @@ def test_plot_options_own_nested_configuration_and_survive_pickle() -> None:
     mapping["dashes"][0] = 5
     mapping["array"][0] = 6
     restored = pickle.loads(pickle.dumps(options))
-    assert restored.line_options["dashes"] == (1, 2)
+    assert restored.line_options["dashes"] == [1, 2]
     np.testing.assert_allclose(restored.line_options["array"], [3.0], atol=1e-12)
     assert options == restored
 

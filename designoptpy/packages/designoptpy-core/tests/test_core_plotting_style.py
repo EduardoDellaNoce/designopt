@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import warnings
+
 import matplotlib.pyplot as plt
 import pytest
 
@@ -44,6 +46,18 @@ def test_titles_are_never_smaller_than_axis_labels() -> None:
             assert text_size("panel_title") >= text_size("axis_label") > text_size("tick")
             assert text_size("figure_title") > text_size("panel_title")
             assert text_size("note") == settings["legend.fontsize"]
+
+
+def test_micro_prefix_draws_from_the_fallback_font_without_a_missing_glyph() -> None:
+    """Plain text "\u03bcs" draws in the figure style without a missing-glyph warning."""
+    with warnings.catch_warnings(), plt.rc_context(figure_style()):
+        warnings.simplefilter("error")
+        figure = plt.figure()
+        try:
+            figure.text(0.5, 0.5, "time (\u03bcs)")
+            figure.canvas.draw()
+        finally:
+            plt.close(figure)
 
 
 @pytest.mark.parametrize("column", ["full", "single"])
