@@ -45,7 +45,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   lines, as in DesignOptPy.
 - The example figures are at most 640 pixels (6.4 inches) wide: more panels make a figure taller,
   not wider. This applies to the dashboards, the truss cases, the progress views, the SSO grids,
-  the surrogate views, and the cross-validation views.
+  the surrogate views, the cross-validation views, and the Pareto archive view.
+- The objective panel of `pareto_archive_svg` writes its note on three lines: "objective space;",
+  "archive: non-dominated set found,", and "not a certified Pareto front", as in DesignOptPy.
 - A static population stage view moves the ring names of a role into the legend entry of that
   role when one of them has no free position, such as "competing members 1, 2" or "candidates
   1, 2 of the highlighted couple", so no name covers a mark or a link.

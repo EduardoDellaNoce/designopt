@@ -3908,7 +3908,8 @@ pub fn pareto_archive_svg(
         items: "designs",
         // The composed figure writes one count note for all panels.
         count_note: crate::frame::CountNote::InFigure,
-        note: "objective space; archive: non-dominated set found,\nnot a certified Pareto front"
+        // Three lines, as in DesignOptPy: the note fits a 320-pixel panel without a break.
+        note: "objective space;\narchive: non-dominated set found,\nnot a certified Pareto front"
             .into(),
         axis_scales: true,
         ..Decor::default()

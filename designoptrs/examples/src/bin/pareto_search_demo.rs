@@ -196,10 +196,11 @@ fn main() -> Result<()> {
                 upper_bounds: &[2.0, 2.0],
             },
             &ParetoArchivePlotOptions::default(),
-            // The objective and design panels stand side by side; square panels make a 2:1 view.
+            // The objective and design panels stand side by side: two square panels of half the
+            // column width make a 2:1 view as wide as the column.
             &FigureOptions {
-                width: PANEL_SIZE[0],
-                height: PANEL_SIZE[0],
+                width: PANEL_SIZE[0] / 2,
+                height: PANEL_SIZE[0] / 2,
                 ..FigureOptions::default()
             },
         )?;
