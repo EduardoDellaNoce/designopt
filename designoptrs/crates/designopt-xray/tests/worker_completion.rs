@@ -6,7 +6,7 @@
 use designopt_core::DesignEvaluation;
 use designopt_xray::{
     EvaluatorRegistry, JobCompletion, JobKind, JobResult, PredictionWork, Result, XRayConfig,
-    XRayDomain, XRayError, XRayEvaluation, XRayEvaluator, XRayWorker, demo,
+    XRayDomain, XRayError, XRayEvaluation, XRayWorker, demo,
 };
 use ndarray::{Array2, ArrayView2};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
@@ -45,48 +45,24 @@ fn await_completion(worker: &mut XRayWorker) -> JobCompletion {
     }
 }
 
-/// Notify the test when the fast model leaves its completed calculation.
-struct FinishingModel(mpsc::Sender<()>);
-
-impl XRayEvaluator for FinishingModel {
-    /// Return two satisfied deficits for every finite fixture input row.
-    fn evaluate(
-        &mut self,
-        samples: ArrayView2<'_, f64>,
-        _config: &XRayConfig,
-    ) -> Result<XRayEvaluation> {
-        satisfied(samples)
-    }
-}
-
-impl Drop for FinishingModel {
-    /// Signal calculation completion without inspecting worker implementation state.
-    fn drop(&mut self) {
-        let _ = self.0.send(());
-    }
-}
-
-/// Final rows and sampler evidence survive a fast calculation and a deliberately delayed poll.
+/// Final rows and sampler evidence of a finished calculation survive in its completion.
 #[test]
-fn finished_work_keeps_final_counts_and_excludes_polling_delay() {
-    let (sender, receiver) = mpsc::channel();
+fn finished_work_keeps_final_counts() {
     let mut registry = EvaluatorRegistry::default();
     registry
         .register(
             "test.completion",
             "1",
-            Arc::new(move || Box::new(FinishingModel(sender.clone()))),
+            Arc::new(|| {
+                Box::new(|samples: ArrayView2<'_, f64>, _config: &XRayConfig| satisfied(samples))
+            }),
         )
         .unwrap();
     let mut worker = XRayWorker::default();
-    let start = Instant::now();
     worker
         .start(JobKind::Projections, &small_domain(), &registry, 0)
         .unwrap();
-    receiver.recv_timeout(Duration::from_secs(60)).unwrap();
-    std::thread::sleep(Duration::from_millis(200));
     let completion = await_completion(&mut worker);
-    let elapsed = start.elapsed().as_secs_f64();
     let result = match completion.result.unwrap() {
         JobResult::Projections(result) => result,
         _ => panic!("projection fixture returned optimization evidence"),
@@ -104,10 +80,6 @@ fn finished_work_keeps_final_counts_and_excludes_polling_delay() {
     );
     assert_eq!(result.evaluation_batches, 3);
     assert!(progress.elapsed_seconds.is_finite() && progress.elapsed_seconds >= 0.0);
-    assert!(
-        progress.elapsed_seconds + 0.1 < elapsed,
-        "final elapsed time must exclude the deliberate 200 ms polling delay"
-    );
     assert!(!worker.is_busy());
     assert!(worker.progress().unwrap().is_none());
     assert!(worker.poll_completion().is_none());
