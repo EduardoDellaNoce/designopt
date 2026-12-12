@@ -534,7 +534,10 @@ pub fn isosurface_scene(data: &IsosurfaceData, opacity: f64) -> Result<Scene3d> 
 /// another surface) is compared with each face that it overlaps on screen, by an exact test of
 /// their convex footprints (a marker is a disc, a segment the rectangle of its stroke). The mark is
 /// painted after the face when it lies in front of the face plane over the whole overlap, and
-/// before the face when it lies behind it. A mark that crosses the plane has no one correct order.
+/// before the face when it lies behind it. A face whose edges are all shorter than its seam stroke
+/// is a disc that holds the face and its stroke, and it counts with the whole depth range of its
+/// corners: a mark is ordered with it only when it lies in front of or behind that whole range.
+/// A mark that crosses the plane, or that range, has no one correct order.
 /// Faces of the surface that overlap each other stay in one group. Without split faces, no paint
 /// order is right for every scene: overlaps can form a depth cycle, and one mark of a cycle is then
 /// painted too early. Each written face strokes its edges with a thin seam in its own color, which
@@ -2868,11 +2871,14 @@ enum FaceOrder {
 const MIN_OVERLAP: f64 = 0.01;
 
 /// The depth of a footprint part over the screen: the depth `at[2]` at the screen point
-/// `[at[0], at[1]]`, and the change of depth per projected unit along x and y.
+/// `[at[0], at[1]]`, and the change of depth per projected unit along x and y. A part that stands
+/// for a range of depths has a nonzero `spread`: its depth can lie up to `spread` on either side
+/// of [`Depth::at`], so a comparison must clear the spread to order the part.
 #[derive(Clone, Copy)]
 struct Depth {
     at: [f64; 3],
     slope: [f64; 2],
+    spread: f64,
 }
 
 impl Depth {
@@ -2953,11 +2959,12 @@ struct Mark<'a> {
 /// The faces of a surface whose footprints overlap join one unit, which is placed as a whole: in
 /// its group, the nearest face covers the faces behind it, so the surface keeps one layer. A mark
 /// is compared with each face that it overlaps, unless a nearer face of the surface hides that
-/// face at the center of the overlap. The face is painted before a mark that lies in front of it
-/// over the whole overlap, and after a mark that lies behind it. A mark that crosses the face, as
-/// a ball as deep as its screen reach, has no order with it, and a mark that lies in front of one
-/// face of a unit and behind another has no order with the unit. The placement is then a
-/// topological sort in rounds:
+/// face at the center of the overlap (at its own center for a face smaller than its stroke, see
+/// [`footprint`]). The face is painted before a mark that lies in front of it over the whole
+/// overlap, and after a mark that lies behind it. A mark that crosses the face, as a ball as deep
+/// as its screen reach, or that lies within the depth range of a small face, has no order with
+/// it, and a mark that lies in front of one face of a unit and behind another has no order with
+/// the unit. The placement is then a topological sort in rounds:
 ///
 /// 1. Paint, in order, each mark that waits for no face and that no earlier waiting mark holds
 ///    back. A waiting mark holds back a later mark that overlaps it and does not lie wholly behind
@@ -2980,11 +2987,11 @@ struct Mark<'a> {
 /// the units costs, for each part, the faces listed in the grid cells under its box (see
 /// [`FaceBins`]). Two faces of one unit skip the overlap test, and a face that agrees with the
 /// recorded order of its unit skips the search for a nearer face. A face smaller than its seam
-/// stroke is a disc (see [`footprint`]), so a dense surface of such faces joins few units. Each
-/// round compares every unpainted mark with the earlier marks that still wait, so a surface with
-/// w waiting marks costs O(rounds × marks × w) mark overlap tests. Each surface repeats this for
-/// every mark placed before it, so many small overlapping surfaces cost time quadratic in their
-/// count.
+/// stroke is a disc that holds its stroke (see [`footprint`]), so a dense surface of such faces
+/// joins few units. Each round compares every unpainted mark with the earlier marks that still
+/// wait, so a surface with w waiting marks costs O(rounds × marks × w) mark overlap tests. Each
+/// surface repeats this for every mark placed before it, so many small overlapping surfaces cost
+/// time quadratic in their count.
 fn group_surfaces<'a>(
     canvas: &Canvas,
     draw: Vec<(f64, Primitive<'a>)>,
@@ -3098,21 +3105,30 @@ fn group_surfaces<'a>(
                                 .iter()
                                 .map(|&p| face_part.depth.at(p) - part.depth.at(p))
                         };
-                        let side = if gaps().all(|gap| gap < -reach) {
+                        let clear = reach + face_part.depth.spread + part.depth.spread;
+                        let side = if gaps().all(|gap| gap < -clear) {
                             FaceOrder::Before
-                        } else if gaps().all(|gap| gap > reach) {
+                        } else if gaps().all(|gap| gap > clear) {
                             FaceOrder::After
                         } else {
                             continue;
                         };
                         // A face that agrees with the recorded order cannot change it. A face that
                         // a nearer face of the surface hides at the overlap is not compared; the
-                        // nearer face is.
+                        // nearer face is. A face with a depth range is smaller than its stroke, so
+                        // it is tested where it lies, at its center, not at the overlap.
                         let key = (units[f], k);
+                        let at = if face_part.depth.spread > 0.0 {
+                            [face_part.depth.at[0], face_part.depth.at[1]]
+                        } else {
+                            center
+                        };
                         if pairs.get(&key) == Some(&Some(side))
                             || bins
-                                .nearest_over(&points, center[0], center[1])
-                                .is_some_and(|(_, d)| d > face_part.depth.at(center) + unit)
+                                .nearest_over(&points, at[0], at[1])
+                                .is_some_and(|(_, d)| {
+                                    d > face_part.depth.at(at) + face_part.depth.spread + unit
+                                })
                         {
                             continue;
                         }
@@ -3222,9 +3238,10 @@ fn group_surfaces<'a>(
 fn holds_back(waiting: &Mark, later: &Mark, unit: f64, min_area: f64) -> bool {
     let reach = (reach(&waiting.primitive) + reach(&later.primitive)) * unit;
     let behind = |x: &Part, y: &Part, corners: &[[f64; 2]]| {
+        let clear = reach + x.depth.spread + y.depth.spread;
         corners
             .iter()
-            .all(|&p| x.depth.at(p) - y.depth.at(p) > reach)
+            .all(|&p| x.depth.at(p) - y.depth.at(p) > clear)
     };
     boxes_meet(&waiting.hull, &later.hull)
         && waiting.parts.iter().any(|x| {
@@ -3268,13 +3285,15 @@ fn join_boxes(parts: &[Part]) -> [f64; 4] {
 /// the depth of its plane. Its seam stroke is left out, so faces that share an edge do not
 /// overlap. A face narrower than its seam stroke, such as a face seen edge-on, paints mostly its
 /// stroke: it is its three edges, as segments of the seam width. A face whose edges are all
-/// shorter than the seam width paints about the round join of its stroke: it is the disc of the
-/// seam width at its centroid, at the depth of the centroid. A label has no footprint.
+/// shorter than the seam width is one disc around its centroid that holds the face and its stroke
+/// (round joins), at the middle of the depth range of its corners, with half that range as its
+/// [`Depth::spread`]. A label has no footprint.
 fn footprint(primitive: &Primitive, unit: f64) -> Vec<Part> {
     let disc = |p: &[f64; 3]| {
         let flat = Depth {
             at: *p,
             slope: [0.0, 0.0],
+            spread: 0.0,
         };
         vec![Part::new(
             Cover::Disc([p[0], p[1]], (reach(primitive) - 1.0) * unit),
@@ -3286,15 +3305,24 @@ fn footprint(primitive: &Primitive, unit: f64) -> Vec<Part> {
         let longest = (0..3)
             .map(|k| (p[(k + 1) % 3][0] - p[k][0]).hypot(p[(k + 1) % 3][1] - p[k][1]))
             .fold(0.0, f64::max);
-        // The round joins of the seam stroke paint a disc around each corner, so a face shorter
-        // than its stroke is wide paints about one disc of the stroke.
+        // A face shorter than its stroke is wide paints little more than its stroke. It is one
+        // disc that holds the triangle and the stroke, with the depth range of its corners, so
+        // it is ordered only against a mark that lies wholly in front of or behind that range.
         if longest < seam * unit {
             let center = |c: usize| (p[0][c] + p[1][c] + p[2][c]) / 3.0;
+            let (x, y) = (center(0), center(1));
+            let corner = p
+                .iter()
+                .map(|v| (v[0] - x).hypot(v[1] - y))
+                .fold(0.0, f64::max);
+            let near = p.iter().map(|v| v[2]).fold(f64::NEG_INFINITY, f64::max);
+            let far = p.iter().map(|v| v[2]).fold(f64::INFINITY, f64::min);
             parts.push(Part::new(
-                Cover::Disc([center(0), center(1)], seam / 2.0 * unit),
+                Cover::Disc([x, y], corner + seam / 2.0 * unit),
                 Depth {
-                    at: [center(0), center(1), center(2)],
+                    at: [x, y, (near + far) / 2.0],
                     slope: [0.0, 0.0],
+                    spread: (near - far) / 2.0,
                 },
             ));
             return;
@@ -3317,7 +3345,11 @@ fn footprint(primitive: &Primitive, unit: f64) -> Vec<Part> {
         };
         parts.push(Part::new(
             Cover::Polygon(corners.iter().map(|v| [v[0], v[1]]).collect()),
-            Depth { at: p[0], slope },
+            Depth {
+                at: p[0],
+                slope,
+                spread: 0.0,
+            },
         ));
     };
     let mut parts = Vec::new();
@@ -3338,6 +3370,7 @@ fn footprint(primitive: &Primitive, unit: f64) -> Vec<Part> {
                         Depth {
                             at: [mean(0), mean(1), mean(2)],
                             slope: [0.0, 0.0],
+                            spread: 0.0,
                         },
                     ));
                 }
@@ -3382,6 +3415,7 @@ fn segment_part(a: [f64; 3], b: [f64; 3], half: f64) -> Option<Part> {
         Depth {
             at: a,
             slope: [dx * rise, dy * rise],
+            spread: 0.0,
         },
     ))
 }

@@ -585,3 +585,52 @@ fn compression_members_hollow_or_dashed_in_3d() {
         .count();
     assert_eq!((dashed, members.len()), (1, 2), "{members:?}");
 }
+
+/// A closed face smaller than its seam stroke is painted after a thin segment that it covers, also
+/// when the depth of the face center lies behind the segment.
+#[test]
+fn small_face_in_front_of_a_segment_is_painted_after_it() {
+    // From above, the depth is z, and these limits draw about 2.74 pixels per unit, so the face
+    // is about 0.7 by 0.1 pixels. It falls from z = 20 to z = -10; at the segment, x = 0.15 k,
+    // it lies at z = 13.6, in front of the segment at z = 5, while its center lies at z = 0.
+    let k = 0.365;
+    let scene = Scene3d {
+        triangles: vec![Triangle3d {
+            points: [
+                [0.0, 0.0, 20.0],
+                [0.7 * k, 0.0, -10.0],
+                [0.7 * k, 0.1 * k, -10.0],
+            ],
+            color: BLUE,
+            opacity: 0.5,
+            closed_surface: true,
+        }],
+        lines: vec![Line3d {
+            points: [[0.15 * k, -20.0, 5.0], [0.15 * k, 20.0, 5.0]],
+            color: NEUTRAL_COLOR,
+            width: 0.1,
+            pattern: LinePattern::Solid,
+            opacity: 1.0,
+            layer: LineLayer::Data,
+        }],
+        axis_limits: Some([[-50.0, 50.0]; 3]),
+        ..Scene3d::default()
+    };
+    let camera = Camera3d {
+        azimuth: 0.0,
+        elevation: 90.0,
+        ..Camera3d::default()
+    };
+    let svg = scene3d_svg(
+        &scene,
+        &camera,
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap()
+    .svg;
+    let data = &svg[svg.find("<g clip-path=\"url(#data)\">").unwrap()..];
+    let segment = data.find("stroke-width=\"0.1\"").expect("the segment");
+    let face = data.find("<g opacity=\"0.500\"").expect("the face");
+    assert!(segment < face, "the face is painted before the segment");
+}

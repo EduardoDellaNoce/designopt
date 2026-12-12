@@ -15,8 +15,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   from its tick labels.
 - 3D scenes order a dense translucent surface of sub-pixel faces about 40 times faster, for
   example a small region in a design-space frame. The paint order takes a face whose edges are
-  all shorter than its seam stroke as the disc of that stroke, which can change the order of
-  such a face against a mark.
+  all shorter than its seam stroke as a disc that holds the face and its stroke, with the whole
+  depth range of its corners. Such a face is ordered only against a mark that lies in front of or
+  behind that whole range.
 - A projection with the legend beside the plot places its plot at the top, under the title,
   when the legend column is taller than the plot. Before, the plot was centered on the legend.
 - `objective_progress_svg` counts every drawn population of the static view against
