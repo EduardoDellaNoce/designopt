@@ -4,6 +4,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- SVG, PNG, and GIF files save on Windows when their path has more than 260 characters.
+  Before, the save failed with "failed to persist temporary file", for example at the last
+  figure of `tutorial_07_batch_analysis` below a long `--output` folder. The new
+  `designopt_core::extended_length_path` gives the Windows extended-length form of a path.
 - `objective_progress_svg` counts every drawn population of the static view against
   `figure.max_points`. Before, it counted only the largest population.
 - A full-width population stage view of two or more grid columns takes the DesignOptPy width,

@@ -896,14 +896,7 @@ impl SvgPlot {
     /// replacement fails.
     pub fn write(&self, path: impl AsRef<std::path::Path>) -> Result<()> {
         let path = path.as_ref();
-        let parent = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| std::path::Path::new("."));
-        // A sibling uses the same filesystem. Creating it never creates a missing parent directory.
-        let mut temporary = tempfile::Builder::new()
-            .prefix(".designopt-svg-")
-            .tempfile_in(parent)
+        let mut temporary = staged_sibling(path, ".designopt-svg-")
             .map_err(|error| DesignOptError::Io(format!("stage SVG plot: {error}")))?;
         temporary
             .write_all(self.svg.as_bytes())
@@ -1022,9 +1015,30 @@ impl SvgPlot {
     }
 }
 
+/// Create an empty temporary sibling of `path` whose file name starts with `prefix`.
+///
+/// A sibling uses the same filesystem, so [`persist_staged`] can rename it onto `path`. The sibling is created in
+/// the extended-length form of the parent folder (see [`designopt_core::extended_length_path`]), so the rename
+/// also works on Windows when a path has more than 260 characters. Creating the sibling never creates a missing
+/// parent folder; a `path` without a parent folder has the current folder as its parent. Errors: the error of
+/// [`designopt_core::extended_length_path`] or of the file creation.
+pub(crate) fn staged_sibling(
+    path: &std::path::Path,
+    prefix: &str,
+) -> std::io::Result<tempfile::NamedTempFile> {
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| std::path::Path::new("."));
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempfile_in(designopt_core::extended_length_path(parent)?)
+}
+
 /// Persist a complete temporary file at `path`, and retry a rename that Windows refuses for a short time.
 ///
-/// Inputs: a temporary sibling of `path` that holds the complete bytes, and the destination path. An existing
+/// Inputs: a temporary sibling of `path` from [`staged_sibling`] that holds the complete bytes, and the
+/// destination path. The rename uses the extended-length form of `path`, as the sibling does. An existing
 /// file at `path` is replaced. Output: `Ok(())` after the rename. Errors: the `tempfile::PersistError` of the
 /// last `NamedTempFile::persist` attempt, so the error text is the text of one `persist` call; dropping the
 /// error removes the temporary file. The retry rule is the one of [`designopt_core::retry_staged_rename`]: on
@@ -1033,13 +1047,23 @@ pub(crate) fn persist_staged(
     temporary: tempfile::NamedTempFile,
     path: &std::path::Path,
 ) -> std::result::Result<(), tempfile::PersistError> {
+    // `tempfile` passes the destination to Windows unchanged, so it needs the extended-length form.
+    let path = match designopt_core::extended_length_path(path) {
+        Ok(path) => path,
+        Err(error) => {
+            return Err(tempfile::PersistError {
+                error,
+                file: temporary,
+            });
+        }
+    };
     // A failed persist returns the temporary file, so the next attempt can repeat the rename.
     let mut staged = Some(temporary);
     designopt_core::retry_staged_rename(|| {
         let file = staged
             .take()
             .expect("each failed attempt returns the temporary file");
-        file.persist(path).map(|_| ()).map_err(|failure| {
+        file.persist(&path).map(|_| ()).map_err(|failure| {
             staged = Some(failure.file);
             failure.error
         })
