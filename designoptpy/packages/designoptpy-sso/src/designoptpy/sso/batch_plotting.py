@@ -5853,7 +5853,7 @@ def _comparison_final_figure(
     axes[2].set_xlim(0.0, 1.12 * largest if largest > 0.0 else 1.0)
     _thousands_axis(axes[2], largest, _panel_label("total evaluations"))
     # Exact end values for lookup, as in the batch final-value view.
-    _write_row_values(axes[0], last_measure, positions, _fixed_decimals(last_measure))
+    _write_row_values(axes[0], drawn_measure, positions, _fixed_decimals(last_measure))
     _write_row_values(axes[1], purity, positions, [f"{float(value):.3f}" for value in purity])
     _write_row_values(
         axes[2],

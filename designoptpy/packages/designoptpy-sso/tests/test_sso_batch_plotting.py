@@ -434,6 +434,7 @@ def test_extreme_final_measure_keeps_the_comparison_views_drawable(
     assert f"10^{{{power}}}" in axis.get_xlabel()
     low, high = axis.get_xlim()
     assert all(low < point < high for line in axis.lines for point in line.get_xdata())
+    assert all(low < text.xy[0] < high for text in axis.texts)
     assert 0.01 < high - low < 100.0 and np.all(np.isfinite(axis.get_xticks()))
 
 
