@@ -586,51 +586,69 @@ fn compression_members_hollow_or_dashed_in_3d() {
     assert_eq!((dashed, members.len()), (1, 2), "{members:?}");
 }
 
-/// A closed face smaller than its seam stroke is painted after a thin segment that it covers, also
-/// when the depth of the face center lies behind the segment.
+/// A face smaller than its seam stroke is ordered with a thin segment by their depths where they
+/// overlap, not by the depth range of the face or by a face that covers only its center.
 #[test]
-fn small_face_in_front_of_a_segment_is_painted_after_it() {
-    // From above, the depth is z, and these limits draw about 2.74 pixels per unit, so the face
-    // is about 0.7 by 0.1 pixels. It falls from z = 20 to z = -10; at the segment, x = 0.15 k,
-    // it lies at z = 13.6, in front of the segment at z = 5, while its center lies at z = 0.
+fn small_face_is_ordered_with_a_segment_where_they_overlap() {
+    // From above, the depth is z, and these limits draw about 2.74 pixels per unit, so the small
+    // face is about 0.7 by 0.1 pixels. The segment crosses it at x = 0.15 k. Each case gives the
+    // z of the small face corners, the z of the segment, an optional extra face, and whether the
+    // small face lies in front of the segment where they overlap.
     let k = 0.365;
-    let scene = Scene3d {
-        triangles: vec![Triangle3d {
+    let cover = Triangle3d {
+        points: [[0.15, -20.0, 20.0], [20.0, 0.0, 20.0], [0.15, 20.0, 20.0]],
+        color: BLUE,
+        opacity: 0.5,
+        closed_surface: false,
+    };
+    let cases = [
+        // The face center lies behind the segment, the overlap in front of it.
+        ([20.0, -10.0, -10.0], 5.0, None, true),
+        // The same with z negated: the overlap lies behind the segment.
+        ([-20.0, 10.0, 10.0], -5.0, None, false),
+        // A nearer face of the same surface covers the small face center but not the segment.
+        ([-10.0, -11.0, -11.0], 0.0, Some(cover), false),
+    ];
+    for (z, line_z, extra, in_front) in cases {
+        let small = Triangle3d {
             points: [
-                [0.0, 0.0, 20.0],
-                [0.7 * k, 0.0, -10.0],
-                [0.7 * k, 0.1 * k, -10.0],
+                [0.0, 0.0, z[0]],
+                [0.7 * k, 0.0, z[1]],
+                [0.7 * k, 0.1 * k, z[2]],
             ],
             color: BLUE,
             opacity: 0.5,
             closed_surface: true,
-        }],
-        lines: vec![Line3d {
-            points: [[0.15 * k, -20.0, 5.0], [0.15 * k, 20.0, 5.0]],
-            color: NEUTRAL_COLOR,
-            width: 0.1,
-            pattern: LinePattern::Solid,
-            opacity: 1.0,
-            layer: LineLayer::Data,
-        }],
-        axis_limits: Some([[-50.0, 50.0]; 3]),
-        ..Scene3d::default()
-    };
-    let camera = Camera3d {
-        azimuth: 0.0,
-        elevation: 90.0,
-        ..Camera3d::default()
-    };
-    let svg = scene3d_svg(
-        &scene,
-        &camera,
-        &FigureOptions::default(),
-        &AxesOptions::default(),
-    )
-    .unwrap()
-    .svg;
-    let data = &svg[svg.find("<g clip-path=\"url(#data)\">").unwrap()..];
-    let segment = data.find("stroke-width=\"0.1\"").expect("the segment");
-    let face = data.find("<g opacity=\"0.500\"").expect("the face");
-    assert!(segment < face, "the face is painted before the segment");
+        };
+        let scene = Scene3d {
+            triangles: std::iter::once(small).chain(extra).collect(),
+            lines: vec![Line3d {
+                points: [[0.15 * k, -20.0, line_z], [0.15 * k, 20.0, line_z]],
+                color: NEUTRAL_COLOR,
+                width: 0.1,
+                pattern: LinePattern::Solid,
+                opacity: 1.0,
+                layer: LineLayer::Data,
+            }],
+            axis_limits: Some([[-50.0, 50.0]; 3]),
+            ..Scene3d::default()
+        };
+        let camera = Camera3d {
+            azimuth: 0.0,
+            elevation: 90.0,
+            ..Camera3d::default()
+        };
+        let svg = scene3d_svg(
+            &scene,
+            &camera,
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap()
+        .svg;
+        let data = &svg[svg.find("<g clip-path=\"url(#data)\">").unwrap()..];
+        let segment = data.find("stroke-width=\"0.1\"").expect("the segment");
+        let face = data.find("<g opacity=\"0.500\"").expect("the face");
+        assert_eq!(segment < face, in_front, "small face corners at z = {z:?}");
+    }
 }
