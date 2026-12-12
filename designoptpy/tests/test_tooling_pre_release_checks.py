@@ -12,6 +12,7 @@ import errno
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,12 @@ def test_default_run_folder_uses_hidden_output_root(tmp_path: Path, lane: str) -
     assert folder.name.endswith(f"_{lane}")
 
 
+@pytest.fixture(autouse=True)
+def _private_failed_run_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the failed-run record of each gate call out of the repository ``.artifacts`` folder."""
+    monkeypatch.setattr(checks, "LAST_FAILED_RUN_FILE", tmp_path / "last-failed-pre-release.json")
+
+
 def _executor(return_codes: dict[str, int] | None = None, *, archives: bool = True) -> Executor:
     """Return a stage executor that writes a log and returns a controlled status.
 
@@ -54,7 +61,6 @@ def _executor(return_codes: dict[str, int] | None = None, *, archives: bool = Tr
         command: tuple[str, ...],
         environment: dict[str, str],
         *,
-        timeout_seconds: int,
         log_file: Path,
     ) -> checks.StageResult:
         """Write a controlled stage log, optionally write archives, and return the status."""
@@ -98,8 +104,8 @@ def test_stage_result_without_a_status_derives_it_from_the_exit_status_and_error
     assert checks.StageResult("stage", command, 0.0, 1).status == "failed"
     assert checks.StageResult("stage", command, 0.0, None).status == "failed"
     assert checks.StageResult("stage", command, 0.0, 0, error="log incomplete").status == "failed"
-    explicit = checks.StageResult("stage", command, 0.0, 124, status="timed_out")
-    assert explicit.status == "timed_out"
+    explicit = checks.StageResult("stage", command, 0.0, None, status="cancelled")
+    assert explicit.status == "cancelled"
 
 
 def test_passing_stages_with_a_complete_archive_set_pass_the_package_checks(
@@ -194,6 +200,56 @@ def test_failed_stage_stops_the_run_and_keeps_its_log(tmp_path: Path) -> None:
     assert (tmp_path / stages["lock"]["log_file"]).read_text(encoding="utf-8") == "lock output\n"
 
 
+def test_rerun_failed_starts_at_the_failed_stage_with_the_options_of_that_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--rerun-failed`` skips the stages that passed and keeps the environment root."""
+    parent = Path(
+        os.environ.get("DESIGNOPTPY_QUALIFICATION_STORAGE_PARENT", tempfile.gettempdir())
+    ).resolve()
+    # A distinct short folder shows that the rerun takes the root of the failed run.
+    scratch = Path(tempfile.mkdtemp(prefix="rr-", dir=parent))
+    observed: list[Path] = []
+    execute_controlled = _executor()
+
+    def execute(
+        name: str, command: tuple[str, ...], environment: dict[str, str], *, log_file: Path
+    ) -> checks.StageResult:
+        """Record the private temporary folder, then run the controlled stage."""
+        observed.append(Path(environment["TEMP"]))
+        return execute_controlled(name, command, environment, log_file=log_file)
+
+    try:
+        failed = ["--artifact-root", str(tmp_path / "failed"), "--environment-root", str(scratch)]
+        assert checks.main(failed, stage_executor=_executor({"lock": 3})) == 3
+        assert "run_pre_release_checks.py --rerun-failed" in capsys.readouterr().err
+        rerun = ["--artifact-root", str(tmp_path / "rerun"), "--rerun-failed"]
+        assert checks.main(rerun, stage_executor=execute) == 0
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+    stages = {stage["stage_id"]: stage for stage in _report(tmp_path / "rerun")["stages"]}
+    assert stages["metadata"]["status"] == "skipped"
+    assert stages["lock"]["status"] == "passed"
+    assert observed and all(folder.is_relative_to(scratch) for folder in observed)
+
+
+def test_passing_run_deletes_the_record_of_an_earlier_failed_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After a failed run, a passing run leaves ``--rerun-failed`` no stale stage to repeat."""
+    failed = ["--artifact-root", str(tmp_path / "failed")]
+    assert checks.main(failed, stage_executor=_executor({"lock": 3})) == 3
+    assert (
+        checks.main(["--artifact-root", str(tmp_path / "passed")], stage_executor=_executor()) == 0
+    )
+    capsys.readouterr()
+    rerun = ["--artifact-root", str(tmp_path / "rerun"), "--rerun-failed"]
+    with pytest.raises(SystemExit):
+        checks.main(rerun, stage_executor=_executor())
+    assert "no failed run is recorded" in capsys.readouterr().err
+    assert not (tmp_path / "rerun").exists()
+
+
 def test_run_with_every_stage_skipped_is_a_diagnostic_that_cannot_pass(tmp_path: Path) -> None:
     """A run with every stage skipped is a diagnostic that does not pass the package checks."""
     arguments = ["--artifact-root", str(tmp_path)]
@@ -248,25 +304,6 @@ def test_interrupted_stage_is_recorded_before_the_exception_propagates(
     assert report["stages"][0]["status"] == status
 
 
-def test_stage_deadline_returns_124_and_keeps_the_output_on_console_and_in_log(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """A stage past its deadline returns 124 and keeps its output on the console and in the log."""
-    command = (
-        sys.executable,
-        "-c",
-        "import threading; print('started', flush=True); threading.Event().wait()",
-    )
-    log_file = tmp_path / "logs" / "blocked.log"
-    result = checks.run_stage(
-        "Blocked stage", command, dict(os.environ), timeout_seconds=1, log_file=log_file
-    )
-    assert result.status == "timed_out"
-    assert result.return_code == 124
-    assert "started" in log_file.read_text(encoding="utf-8")
-    assert "started" in capsys.readouterr().out
-
-
 def test_stage_whose_output_cannot_be_logged_is_an_infrastructure_failure(tmp_path: Path) -> None:
     """A stage whose log write fails is an infrastructure failure, even if the command passes."""
 
@@ -297,7 +334,6 @@ def test_stage_whose_output_cannot_be_logged_is_an_infrastructure_failure(tmp_pa
         "Unsaved output",
         (sys.executable, "-c", "print('evidence')"),
         dict(os.environ),
-        timeout_seconds=60,
         log_file=LogOnFullDevice(tmp_path / "logs" / "unsaved.log"),
     )
     # The log is the evidence of a stage, so a passing command without it cannot pass.
@@ -313,7 +349,6 @@ def test_command_that_cannot_start_returns_127(tmp_path: Path) -> None:
         "Missing command",
         ("designoptpy-command-that-does-not-exist",),
         dict(os.environ),
-        timeout_seconds=60,
         log_file=tmp_path / "logs" / "missing.log",
     )
     assert result.status == "failed"
@@ -339,7 +374,6 @@ def test_process_cleanup_timeout_is_an_infrastructure_failure(
         "Clean exit",
         (sys.executable, "-c", "pass"),
         dict(os.environ),
-        timeout_seconds=60,
         log_file=tmp_path / "logs" / "clean.log",
     )
     # The command started, so the later TimeoutError cannot mean a missing executable.
@@ -361,7 +395,6 @@ def test_stages_run_with_private_storage_outside_the_artifact_folder(tmp_path: P
         command: tuple[str, ...],
         environment: dict[str, str],
         *,
-        timeout_seconds: int,
         log_file: Path,
     ) -> checks.StageResult:
         """Check that TEMP, TMP, and TMPDIR name one private folder, then run the stage."""
@@ -371,9 +404,7 @@ def test_stages_run_with_private_storage_outside_the_artifact_folder(tmp_path: P
         assert temporary.is_relative_to(scratch)
         assert not temporary.is_relative_to(artifacts)
         assert environment["TMPDIR"] == environment["TMP"] == environment["TEMP"]
-        return execute_controlled(
-            name, command, environment, timeout_seconds=timeout_seconds, log_file=log_file
-        )
+        return execute_controlled(name, command, environment, log_file=log_file)
 
     arguments = ["--artifact-root", str(artifacts), "--environment-root", str(scratch)]
     assert checks.main(arguments, stage_executor=execute) == 0

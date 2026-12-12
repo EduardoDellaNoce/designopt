@@ -72,7 +72,7 @@ def test_background_result_rejects_a_subsequent_declared_model_edit() -> None:
     service = XRayJobService()
     try:
         handle = service.submit_projection_evaluation(session, rng=np.random.default_rng(7))
-        assert service.wait(handle, 5)
+        assert service.wait(handle)
         completed = [
             event for event in service.poll_events() if isinstance(event, XRayJobCompleted)
         ]

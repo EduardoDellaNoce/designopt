@@ -26,6 +26,6 @@ def test_surrogate_root_imports_every_listed_name_without_loading_matplotlib() -
         "'importing designoptpy.surrogate loaded matplotlib'"
     )
     completed = subprocess.run(
-        [sys.executable, "-c", code], check=False, capture_output=True, text=True, timeout=120
+        [sys.executable, "-c", code], check=False, capture_output=True, text=True
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr

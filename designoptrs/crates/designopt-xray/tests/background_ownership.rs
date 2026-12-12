@@ -9,7 +9,24 @@ use designopt_xray::{
 };
 use ndarray::{Array2, ArrayView2};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+/// Wait until the fixture model signals entry; panic with the job result if the job ends first.
+///
+/// The wait has no time limit, but it ends with the job, so a job that fails before it calls the model fails
+/// the test instead of hanging it.
+fn await_entry(entered: &mpsc::Receiver<()>, worker: &mut XRayWorker) {
+    while entered.try_recv().is_err() {
+        if let Some(completion) = worker.poll_completion() {
+            // The fixture model blocks after entry, so a finished job never entered it.
+            panic!(
+                "the job ended before its model was entered: {:?}",
+                completion.result
+            );
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
 
 /// A cancellation request does not release model ownership until the running call actually returns.
 #[test]
@@ -50,7 +67,7 @@ fn cancelling_blocked_model_preserves_worker_ownership_until_return() {
     worker
         .start(JobKind::Projections, &domain, &registry, 0)
         .unwrap();
-    let started = started_receiver.recv_timeout(Duration::from_secs(3));
+    await_entry(&started_receiver, &mut worker);
     // Always release our own blocked model before any assertion can unwind this test.
     let second_start = worker.start(JobKind::Projections, &domain, &registry, 1);
     worker.cancel();
@@ -61,18 +78,12 @@ fn cancelling_blocked_model_preserves_worker_ownership_until_return() {
         *lock.lock().unwrap() = true;
         condition.notify_all();
     }
-    let start = Instant::now();
     let answer = loop {
         if let Some(answer) = worker.poll() {
             break answer;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(3),
-            "native X-Ray worker did not return after its model gate opened"
-        );
         std::thread::sleep(Duration::from_millis(1));
     };
-    assert!(started.is_ok());
     assert!(second_start.is_err());
     assert!(busy);
     assert!(incomplete);

@@ -6,15 +6,17 @@
 Each domain has literal bounds, two or three variables, and a few samples per projection, so a
 controller starts quickly without a display. Raw-measure domains return physical quantities
 that the domain converts with its requirement limits. RadialDeficits returns already-normalized
-deficits instead.
+deficits instead. ``wait_for_entry`` waits for a blocking fixture model of a background job.
 """
 
 from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+from threading import Event
 
 import numpy as np
+import pytest
 from matplotlib.backend_bases import MouseEvent
 from PySide6.QtGui import QTextDocumentFragment
 from PySide6.QtWidgets import QLineEdit
@@ -29,6 +31,7 @@ from designoptpy.sso.xray import (
     XRaySession,
 )
 from designoptpy.xray import XRayController, create_xray_gui
+from designoptpy.xray._jobs import XRayJobHandle, XRayJobService
 
 
 class RadialDeficits:
@@ -426,3 +429,15 @@ def press_mouse_sequence(
     canvas.callbacks.process(
         "button_release_event", MouseEvent("button_release_event", canvas, x, y, button=1)
     )
+
+
+def wait_for_entry(entered: Event, service: XRayJobService, handle: XRayJobHandle | None) -> None:
+    """Wait until a fixture model sets ``entered``; fail if the job ends before that.
+
+    The wait has no time limit, but it ends with the job: a job that fails before it calls the
+    model fails the test with its final events instead of hanging it.
+    """
+    assert handle is not None, "no background job is running"
+    while not entered.wait(0.01):
+        if service.wait(handle, 0) and not entered.is_set():
+            pytest.fail(f"the job ended before its model was entered: {service.poll_events()}")

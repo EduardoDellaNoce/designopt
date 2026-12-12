@@ -37,3 +37,25 @@ fn svg_publication_preserves_failed_destinations_and_removes_temporary_files() {
     assert_eq!(fs::read(&destination).unwrap(), plot.svg.as_bytes());
     assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 2);
 }
+
+/// An SVG path past the 260-character Windows limit is written and then replaced (issue #158).
+#[test]
+fn svg_publication_accepts_a_path_longer_than_260_characters() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut parent = folder.path().to_path_buf();
+    while parent.as_os_str().len() < 300 {
+        parent.push("folder-name-that-makes-the-path-long");
+    }
+    fs::create_dir_all(&parent).unwrap();
+    let destination = parent.join("plot.svg");
+    let plot = SvgPlot {
+        svg: "<svg xmlns=\"http://www.w3.org/2000/svg\"/>".into(),
+        plotted: 0,
+        skipped: 0,
+        hidden_back_faces: 0,
+    };
+    plot.write(&destination).unwrap();
+    plot.write(&destination).unwrap();
+    assert_eq!(fs::read(&destination).unwrap(), plot.svg.as_bytes());
+    assert_eq!(fs::read_dir(&parent).unwrap().count(), 1);
+}

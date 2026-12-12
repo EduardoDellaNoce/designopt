@@ -66,8 +66,7 @@ def quality_commands() -> tuple[StageDefinition, ...]:
     Returns
     -------
     tuple of tooling.qualification.StageDefinition
-        One definition per check, with its command and deadline. The function does not run
-        them.
+        One definition per check, with its command. The function does not run them.
     """
 
     console = Path(sys.executable).with_name(
@@ -152,7 +151,6 @@ def main(
                     definition.name,
                     definition.command,
                     environment,
-                    timeout_seconds=definition.timeout_seconds,
                     log_file=artifact_root / "logs" / f"{definition.stage_id}.log",
                 )
                 status = stage_status(result)

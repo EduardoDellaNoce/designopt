@@ -22,6 +22,7 @@ from xray_domains import (
     editing_controller,
     finish_field_edit,
     metadata_variables,
+    wait_for_entry,
 )
 
 from designoptpy.core import DesignEvaluation
@@ -53,7 +54,7 @@ def _finish(controller: XRayController) -> None:
         handle = controller.active_job
         if handle is None:
             return
-        assert controller.job_service.wait(handle, 5)
+        assert controller.job_service.wait(handle)
         controller.poll_jobs()
     assert controller.active_job is None
 
@@ -505,7 +506,7 @@ def test_save_button_keeps_the_evidence_of_the_click_after_a_declared_model_edit
     ) -> None:
         """Wait until the test releases the write, then write the files."""
         started.set()
-        assert released.wait(5)
+        assert released.wait()
         write_files(staging, export, progress)
 
     monkeypatch.setattr(gui, "_write_export_files", held_write)
@@ -520,7 +521,7 @@ def test_save_button_keeps_the_evidence_of_the_click_after_a_declared_model_edit
     controller = create_xray_gui(domain, runtime, show=False, rng=np.random.default_rng(4))
     try:
         controller.window.buttons["save"].click()
-        assert started.wait(5)
+        wait_for_entry(started, controller.job_service, controller.active_job)
         # Without clone_configuration, the session copy of the save shares this model.
         model.coefficient = 2.0
         released.set()
