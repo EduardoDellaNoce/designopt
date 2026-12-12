@@ -749,7 +749,9 @@ def plot_point_optimization_results(
         if column == "single":
             # A history row of SINGLE_ROW_HEIGHT holds its legend, axis, and labels at the
             # single-column text size. The height follows the rows, up to the page height, and
-            # takes a figure shape when one is high enough.
+            # takes the tall-figure shape of nearest_shape_size. With a surface panel the rows
+            # need about 2.4 widths, clearly more than the golden portrait, so the figure keeps
+            # the height of its rows.
             width = COLUMN_LAYOUTS["single"].width
             natural = min(SINGLE_ROW_HEIGHT * sum(row_heights), PORTRAIT_HEIGHT_LIMIT)
             size = nearest_shape_size(width, natural, minimum_height=natural)

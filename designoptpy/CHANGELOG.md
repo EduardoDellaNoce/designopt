@@ -4,6 +4,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Tall figures: `nearest_shape_size` gives a figure that needs more height than the golden
+  portrait (1.618 widths) that shape when it needs at most 5 % more, and its own height when it
+  needs clearly more. It no longer picks the 1:2 double portrait for a natural height. The
+  staged stage views, their animations, and the portrait Box X-Ray exports take their height
+  from it, so a full-width staged view is 6.4 by 10.36 inches.
 - `save_figure` and `save_print_figure` no longer cap the long side of a raster image
   (`RASTER_MAX_SIDE` and the option `max_raster_side` are removed). An explicit `dpi` or
   `resolution` is used exactly. The default resolution is the new `raster_dpi`: `RASTER_DPI`
@@ -26,8 +31,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The surrogate views have the full print width: `plot_cross_validation_predictions`,
   `plot_data_scatter_full`, `plot_surrogate_sections`, the measure-variable scatter matrix,
   `plot_classifier_slices`, and `plot_top_down_learning_history`. More panels make a figure
-  taller, up to sqrt(2) times its width; a cross-validation grid of many rows grows taller, so
-  its panels keep a readable height. The default `max_columns` of
+  taller, up to sqrt(2) times its width; a cross-validation grid of many rows takes a tall
+  shape, so its panels keep a readable height. The default `max_columns` of
   `plot_cross_validation_predictions` is 3 instead of 5. A panel under 2.5 inches breaks its
   title after the fold metrics, puts the fold or measure on its own line when the title is too
   wide, and can take ticks in steps of 4 instead of crowding six labels.
@@ -35,15 +40,16 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   to 2.4 inches, and more tiles take more rows. The share table reaches below the last row when
   one tile is too short for it. A matrix export of more than three variables stays wider, with
   2.0-inch tiles. The export chooses the tick values again for its tile size. The combined
-  export has the size of its content instead of the next figure shape, so it has no blank band
-  between the tiles and the note.
+  export has the size of its content, and a portrait export the next tall-figure shape whose
+  added height goes to the rows, so it has no blank band between the tiles and the note.
 - `XRayRenderPolicy.export_dpi` defaults to None: an export then uses `raster_dpi` of the
   combined figure (new `XRayRenderPolicy.export_resolution`). An explicit value is used exactly.
 - The point-optimization dashboard and the population stage views have the full print width
   (6.4 inches) instead of 7.6 to 9.2 inches, so their text has the size of the style table.
   More panels make a figure taller, up to sqrt(2) times its width. A staged view (genetic
-  algorithm, differential evolution) keeps the height of its four legends and panels, so its
-  panels stay about 2.5 inches wide at full width; its animation also grows by its slider band.
+  algorithm, differential evolution) takes the tall-figure shape of its four legends and panels
+  (the golden portrait at full width), so its panels stay about 2.5 inches wide; its animation
+  also grows by its slider band.
   The stage legends break long entries to fit their panel width, and a row of four stage panels
   takes the short stage names. The surface panel of the dashboard has a smaller box, three tick
   intervals per axis, a three-line view note, and a vertical z-axis name.

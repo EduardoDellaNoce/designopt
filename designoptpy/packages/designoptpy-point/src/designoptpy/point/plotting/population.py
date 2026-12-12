@@ -65,6 +65,7 @@ from designoptpy.core.plotting.style import (
     FigureColumn,
     figure_size,
     item_color,
+    nearest_shape_size,
     text_size,
 )
 from designoptpy.point.results import PopulationIteration, PopulationOptimizationResult
@@ -436,9 +437,10 @@ def _stage_slider(
     The frames keep one figure size, so a full-width figure takes the notes that the footnote
     gained after the figure was made and a title of ``TITLE_LINES`` lines. The slider takes a
     band of ``bottom + height + 0.04`` of the figure height below the panels. A figure that
-    keeps the height of its content (one column, or a staged figure) grows to
-    ``height / (1 - band)``, so the panels keep the height of the static figure and the room
-    that their names and counts were placed for.
+    keeps the height of its content (one column, or a staged figure) grows to the tall-figure
+    shape of ``height / (1 - band)`` (:func:`~designoptpy.core.plotting.style.nearest_shape_size`),
+    so the panels keep about the height of the static figure and the room that their names and
+    counts were placed for.
     """
     options = AnimationOptions() if animation_options is None else animation_options
     limited = True
@@ -457,7 +459,10 @@ def _stage_slider(
         return options
     band = slider.bottom + slider.height + 0.04
     if band < 1.0:
-        figure.set_figheight(figure.get_figheight() / (1.0 - band))
+        grown = figure.get_figheight() / (1.0 - band)
+        figure.set_figheight(
+            nearest_shape_size(figure.get_figwidth(), grown, minimum_height=grown)[1]
+        )
     return options
 
 

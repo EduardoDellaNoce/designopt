@@ -392,12 +392,21 @@ def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
 def nearest_shape_size(
     width: float, height: float, *, minimum_height: float = 0.0
 ) -> tuple[float, float]:
-    """Return ``width`` and the height of the shape whose side ratio is nearest to the given size.
+    """Return ``width`` and the height of the figure shape for a natural figure size.
 
     A figure whose natural height follows its content (a height per panel row, per bar, or per
     legend line) passes that size and takes the result instead. Its panels then fill the shape.
-    The nearest ratio is the nearest on a logarithmic scale, so 10 % too wide and 10 % too high
-    count the same. The width stays, so the text keeps its size relative to the print width.
+    The width stays, so the text keeps its size relative to the print width.
+
+    Up to the golden portrait, the result is the shape of :data:`SHAPE_RATIOS` nearest to the
+    natural size, among the shapes at least ``minimum_height`` high. The nearest ratio is the
+    nearest on a logarithmic scale, so 10 % too wide and 10 % too high count the same. A figure
+    that needs more height than the golden portrait (``GOLDEN_RATIO`` widths) is a tall figure:
+
+    - up to 5 % more, it takes the golden portrait height, and its layout tightens to fit;
+    - more than that, it keeps the height that it needs. Its content, such as a long grid of
+      panels with a minimum readable size, does not fit a standard shape, and a taller shape
+      would only add empty space.
 
     Parameters
     ----------
@@ -405,15 +414,15 @@ def nearest_shape_size(
         Natural figure size in inches, positive and finite.
     minimum_height : float, default=0.0
         Height in inches below which the content does not fit, finite and not negative. Only
-        shapes at least this high are candidates. Pass ``height`` to get the lowest shape that
-        holds a figure that has already grown to fit its content.
+        shapes at least this high are candidates. Pass ``height`` to get the next shape up from
+        a figure that has already grown to fit its content.
 
     Returns
     -------
     tuple of (float, float)
-        ``(width, width / ratio)`` for the candidate ratio of :data:`SHAPE_RATIOS` nearest to
-        ``width / height``. If no shape is ``minimum_height`` high, ``(width, minimum_height)``:
-        that figure is taller than 1:2 and has no allowed shape.
+        ``(width, width / ratio)`` for the chosen ratio of :data:`SHAPE_RATIOS`, or
+        ``(width, max(height, minimum_height))`` for a figure more than 5 % taller than the
+        golden portrait.
 
     Raises
     ------
@@ -425,14 +434,18 @@ def nearest_shape_size(
         raise ValueError("width and height must be positive and finite")
     if not (math.isfinite(minimum_height) and minimum_height >= 0.0):
         raise ValueError("minimum_height must be finite and not negative")
+    needed = max(height, minimum_height)
+    golden = GOLDEN_RATIO * width
+    if needed > golden * (1.0 + 1e-9):
+        return (width, golden if needed <= 1.05 * golden else needed)
     # The difference of logarithms, because width / height can overflow or underflow.
     natural = math.log(width) - math.log(height)
-    # A relative margin, so that a height already on a shape counts as that shape.
+    # A relative margin, so that a height already on a shape counts as that shape. The golden
+    # portrait is always a candidate, and it is nearer than the double portrait to any natural
+    # height up to its own.
     candidates = [
         ratio for ratio in SHAPE_RATIOS.values() if width / ratio >= minimum_height * (1.0 - 1e-9)
     ]
-    if not candidates:
-        return (width, minimum_height)
     ratio = min(candidates, key=lambda value: abs(math.log(value) - natural))
     return (width, width / ratio)
 
