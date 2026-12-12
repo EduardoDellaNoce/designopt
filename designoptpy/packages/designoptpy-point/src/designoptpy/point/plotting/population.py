@@ -48,7 +48,7 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
-from matplotlib.ticker import ScalarFormatter
+from matplotlib.ticker import Locator, MultipleLocator, ScalarFormatter
 from matplotlib.transforms import Bbox
 
 from designoptpy.core.choices import parse_choice
@@ -59,6 +59,7 @@ from designoptpy.core.plotting.figures import (
     tick_locator,
 )
 from designoptpy.core.plotting.style import (
+    COLUMN_LAYOUTS,
     NEUTRAL_COLOR,
     NOTE_LINE_SPACING,
     FigureColumn,
@@ -1387,8 +1388,9 @@ def _current_next_panels(
         axes = (axis,)
     else:
         # A square figure: the matrix is square, and the title and legend take the band that
-        # the tick labels leave free at the left.
-        side = 2.6 * matrix_size + 1.0
+        # the tick labels leave free at the left. It has at most the full print width, so
+        # more variables make the panels smaller.
+        side = min(2.6 * matrix_size + 1.0, COLUMN_LAYOUTS["full"].width)
         figure, axes_array = plt.subplots(
             matrix_size,
             matrix_size,
@@ -1470,6 +1472,21 @@ def _current_next_panels(
             axis.tick_params(labelbottom=bottom, labelleft=left)
         if use_design_space_as_axis_limits:
             _set_design_axis_limits(axis, result, across, up)
+            if matrix_size >= 4:
+                # Panels of about 1.4 inches keep their tick labels apart with at most three
+                # intervals; equal scaling keeps one tick step on both axes.
+                if axis.get_aspect() == 1.0:
+                    span = max(np.ptp(axis.get_xlim()), np.ptp(axis.get_ylim()))
+                    ticks = tick_locator(3).tick_values(0.0, span)
+                    step = float(ticks[1] - ticks[0]) if len(ticks) > 1 else span
+                    locators: tuple[Locator, Locator] = (
+                        MultipleLocator(step),
+                        MultipleLocator(step),
+                    )
+                else:
+                    locators = (tick_locator(3), tick_locator(3))
+                axis.xaxis.set_major_locator(locators[0])
+                axis.yaxis.set_major_locator(locators[1])
         else:
             assert observed is not None
             axis.update_datalim(observed[:, [across, up]])

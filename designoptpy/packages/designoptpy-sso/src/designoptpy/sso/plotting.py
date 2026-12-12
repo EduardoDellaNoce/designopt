@@ -8515,8 +8515,8 @@ def _same_drawing(first: object, second: object) -> bool:
 
 
 _EVOLUTION_FRAMES: dict[int, tuple[tuple[float, float], tuple[float, float, float, float]]] = {
-    1: ((7.8, 4.9), (3.0, 0.65, 4.55, 3.05)),
-    2: ((6.6, 6.6), (1.25, 0.75, 4.2, 4.2)),
+    1: ((6.4, 4.9), (3.0, 0.65, 3.15, 3.05)),
+    2: ((6.4, 6.6), (1.15, 0.75, 4.2, 4.2)),
 }
 """Figure size and axes rectangle (left, bottom, width, height), in inches, of a separate
 evolution figure with one or two coordinates and a legend: the same in every figure."""
@@ -8661,8 +8661,9 @@ def _draw_evolution_slices(
         panel.set_xlabel(labels[shown[0]])
         panel.set_ylabel(labels[shown[1]])
         panel.set_box_aspect(1.0)
+        # At most three tick intervals keep the labels of neighboring slice panels apart.
         for coordinate_axis in (panel.xaxis, panel.yaxis):
-            coordinate_axis.set_major_locator(tick_locator(4))
+            coordinate_axis.set_major_locator(tick_locator(3))
         panel.grid(visible=True, alpha=0.25)
         # A center within rounding noise of zero (a symmetric region) is written as 0.
         written = 0.0 if abs(center) <= 1e-9 * max(1.0, 20.0 * half) else center
@@ -9046,18 +9047,20 @@ def plot_component_evolution(
                             slice_axes = []
                         else:
                             figure = plt.figure(
-                                # About the text width of a report page: the cube, the
-                                # legend beside it, and a row of three slices below.
+                                # The full print width: the cube, the legend beside it,
+                                # and a row of three slices below. The slice row is low
+                                # enough that its square panels leave room for the tick
+                                # labels between them.
                                 figsize=(
-                                    8.0 if legend_right or sliced else 5.0,
-                                    4.4 + (3.0 if sliced else 0.0),
+                                    6.4 if legend_right or sliced else 5.0,
+                                    3.8 + (2.7 if sliced else 0.0),
                                 )
                             )
                     if count == 3:
                         with plt.rc_context(figure_style()):
                             # With slices, a second row of three square panels lies below.
                             outer = figure.add_gridspec(
-                                2 if sliced else 1, 1, height_ratios=(4.4, 3.0) if sliced else None
+                                2 if sliced else 1, 1, height_ratios=(3.8, 2.7) if sliced else None
                             )
                             if legend_right:
                                 grid = outer[0].subgridspec(1, 2, width_ratios=(1.0, 1.0))

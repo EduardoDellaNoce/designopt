@@ -395,9 +395,9 @@ class _PairKey(_OverlayKey):
 _LEGEND_RESERVE: WeakKeyDictionary[Figure, float] = WeakKeyDictionary()
 
 
-# A map or a volume view of one round: a square figure with the two-column legend above the
-# plot, the layout of the classifier views. Seven inches hold the two legend columns.
-_PROGRESS_FIGURE_SIZE = (7.0, 7.0)
+# A map or a volume view of one round: a square figure of the full print width with the
+# two-column legend above the plot, the layout of the classifier views.
+_PROGRESS_FIGURE_SIZE = (COLUMN_LAYOUTS["full"].width,) * 2
 
 
 def _slice_figure_size(
