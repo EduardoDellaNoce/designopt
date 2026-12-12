@@ -4,6 +4,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- A single lowercase Greek letter in a math span, such as `$α$` in "step size $α$", is a variable
+  in TeX math italic: the markup writes its mathematical italic letter (U+1D6FC for α), and the
+  bundled font `DesignOpt Math Italic`, a subset of Latin Modern Math, draws it. The text italic
+  α of CMU Serif would read as the letter a. Capital Greek letters stay upright, as in TeX.
+  `SvgPlot::with_embedded_font` embeds the used letters.
 - The Python package exposes `surrogate_validation_svg`, the identity and residual views side by
   side with one statistics note, and `SvgPlot.with_description`, which adds an accessible name and
   description to a figure.
@@ -297,8 +302,6 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   the italic correction of its last letter and the TeX script space, and an italic letter after a
   slash keeps the bearing of a math italic face. "$V_j/V_{j,ds}$" has even gaps around the slash;
   the slash touched the subscript before.
-- Greek letters in math spans are upright. The italic α of the bundled Computer Modern face has
-  the shape of the letter "a", so "$α d$" read as "ad".
 - Tick labels of one axis share one decimal count, the fewest that write every tick exactly, and
   a whole number has none: "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75".
   The fixed ticks of the SSO views follow the same rule: "0, 0.5, 1" on the sample purity and
