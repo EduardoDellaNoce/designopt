@@ -189,8 +189,8 @@ fn panel_record<'py>(py: Python<'py>, panel: ResultPanel) -> PyResult<Bound<'py,
 /// residual grids of the same shape. The optional `gradient` mapping adds a schematic arrow: `origin` and
 /// `gradient` (two finite values each) and an optional legend `label` (default empty, no legend entry).
 ///
-/// `style` keys: `design_variable_names`, `scalar_name`, `show_contour`, `show_surface`,
-/// `show_surface_scatter`, `show_constraints`, `contour_levels` (an integer count from 1 to 64 at value
+/// `style` keys: `design_variable_names`, `scalar_name`, `show_contour`, `show_surface` (None, the
+/// default, draws the surface in a full-width figure only), `show_surface_scatter`, `show_constraints`, `contour_levels` (an integer count from 1 to 64 at value
 /// quantiles, or strictly increasing finite levels), `use_design_space_as_axis_limits`, `line_type`,
 /// `subplot_structure`, `gradient_arrow_scale`, `make_individual_design_variable_plots`,
 /// `make_normalized_design_variable_plots`, `pairwise_projections`, `selected_pairs`, and

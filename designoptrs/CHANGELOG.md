@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `PointResultPlotOptions::show_surface` is an `Option<bool>`. `None`, the new default, draws
+  the objective surface in a full-width figure only, as in DesignOptPy: in one column the surface
+  box is small, and the contour panel shows the same landscape. `Some(true)` keeps the surface.
 - `objective_progress_svg` counts every drawn population of the static view against
   `figure.max_points`. Before, it counted only the largest population.
 - A full-width population stage view of two or more grid columns takes the DesignOptPy width,

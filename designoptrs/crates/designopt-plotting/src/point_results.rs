@@ -185,8 +185,10 @@ pub struct PointResultPlotOptions {
     pub scalar_name: String,
     /// Draw the objective field and contour lines of a two-variable result (default true).
     pub show_contour: bool,
-    /// Draw the objective surface of a two-variable result (default true).
-    pub show_surface: bool,
+    /// Draw the objective surface of a two-variable result: `Some(true)` draws it, `Some(false)`
+    /// omits it, and `None` (default) draws it in a full-width figure only. In one column the
+    /// surface box would be small, and the contour panel shows the same landscape.
+    pub show_surface: Option<bool>,
     /// Draw the recorded designs at their recorded values on the surface (default false).
     pub show_surface_scatter: bool,
     /// Draw the constraint boundaries and the infeasible region of the landscape residual matrices
@@ -232,7 +234,7 @@ pub struct PointResultPlotOptions {
 }
 
 impl Default for PointResultPlotOptions {
-    /// Return contour and surface on, ten quantile levels, bounds as design limits, the `line`
+    /// Return the contour on, the surface of a full-width figure, ten quantile levels, bounds as design limits, the `line`
     /// renderer, a two-column grid, an arrow scale of 0.25, no pairwise panels, automatic
     /// history ticks, and the equal-scale rule of each panel.
     fn default() -> Self {
@@ -240,7 +242,7 @@ impl Default for PointResultPlotOptions {
             design_variable_names: Vec::new(),
             scalar_name: "objective".into(),
             show_contour: true,
-            show_surface: true,
+            show_surface: None,
             show_surface_scatter: false,
             show_constraints: true,
             contour_levels: ContourLevels::default(),
@@ -336,7 +338,7 @@ pub struct PointResultFigure {
 /// | `Individual(i)`, `IndividualError(i)` | `make_individual_design_variable_plots`, per column | the values (vertical range from the display limits with `use_design_space_as_axis_limits`) and `x[last] - x` with a dotted zero line; all difference panels share one vertical range |
 /// | `Pairwise([i, j])` | `pairwise_projections`, per pair of `selected_pairs` (default every `[i, j]` with `i < j`) | the recorded path in coordinates `i` (across) and `j` (up) with start and final markers, and every design with a finite recorded scalar colored by that scalar on the order ramp, with a color key `"recorded {scalar_name}"` per panel; the first pairwise panel has the legend |
 /// | `Contour` | two columns and (`show_contour` or drawn constraints) | light objective field and contour lines with a banded color key, hatched infeasible region, constraint boundaries, gradient arrow, and design path with start (open circle) and final (open diamond) markers |
-/// | `Surface` | two columns and `show_surface` | the objective surface over the landscape grid, optionally with the recorded designs at their recorded values |
+/// | `Surface` | two columns and `show_surface` (default: a full-width figure) | the objective surface over the landscape grid, optionally with the recorded designs at their recorded values |
 ///
 /// Layout: two columns (`Grid`), one row (`Horizontal`), or one column (`Vertical`). Each panel
 /// takes the width of `figure`. A grid of several rows keeps the height of `figure` per row on
@@ -906,13 +908,16 @@ impl DashboardPlan {
             .landscape
             .as_ref()
             .is_some_and(|landscape| landscape.objective.is_some());
-        if n == 2 && (style.show_contour || style.show_surface) && !has_objective {
+        let show_surface = style
+            .show_surface
+            .unwrap_or(figure.column == FigureColumn::Full);
+        if n == 2 && (style.show_contour || show_surface) && !has_objective {
             return Err(invalid(
-                "the contour and surface panels need landscape objective values; set show_contour and show_surface to false to omit them",
+                "the contour and surface panels need landscape objective values; set show_contour to false and show_surface to Some(false) to omit them",
             ));
         }
         let contour = n == 2 && (style.show_contour || constraints_drawn);
-        let surface = n == 2 && style.show_surface;
+        let surface = n == 2 && show_surface;
         if let Some(arrow) = &data.gradient {
             if !contour {
                 return Err(invalid("a gradient arrow needs the contour panel"));
