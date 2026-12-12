@@ -550,12 +550,12 @@ def _draw_solution_spaces(
         # layout area (rect, in figure fractions) stops (1 - text scale) * 25 points short of
         # the right edge; the default size has no margin. The axis names below a tile also lie
         # outside the layout, so a larger row gap (h_pad, in inches) keeps them off the next
-        # title.
+        # title. The gap does not scale with the text, as the label offset does not.
         margin = max(0.0, 1.0 - _text_scale(options)) * 25.0 / 72.0
         figure.set_layout_engine(
             "constrained",
             rect=(0.0, 0.0, 1.0 - margin / figure.get_figwidth(), 1.0),
-            h_pad=0.2 * _text_scale(options),
+            h_pad=0.2,
         )
     else:
         use_exact_decimal_ticks(figure)
