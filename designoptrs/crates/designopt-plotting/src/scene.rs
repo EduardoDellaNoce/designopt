@@ -2052,18 +2052,21 @@ const NAME_LINE_STEP: f64 = 1.2;
 /// The form in which [`draw_box_axes`] writes the axis names of a scene box. A view whose text
 /// does not fit beside the box tries the forms in this order; each needs less width than the one
 /// before.
+///
+/// In every form, the name of the z axis turns to read upward along its edge when the edge runs
+/// mostly vertically on the screen, as in DesignOptPy and as the label of a vertical 2D axis. It
+/// is on one line, and its width on the screen is one label size instead of its length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NameForm {
-    /// Each name on one horizontal line (the first layout).
+    /// Each other name on one horizontal line (the first layout).
     OneLine,
-    /// Each name that contains a space on two horizontal lines, broken at the space that keeps
-    /// the wider line narrowest (see [`two_line_name`]); the second line sits
+    /// Each other name that contains a space on two horizontal lines, broken at the space that
+    /// keeps the wider line narrowest (see [`two_line_name`]); the second line sits
     /// [`NAME_LINE_STEP`] label sizes below the first, and a power-of-ten factor ends it. Other
     /// names keep one line.
     TwoLines,
-    /// As `TwoLines`, but the name of an axis that runs mostly vertically on the screen turns to
-    /// read upward along its edge, on one line, as the label of a vertical 2D axis does. Its
-    /// width on the screen is then one label size instead of its length.
+    /// As `TwoLines`, but the name of every axis that runs mostly vertically on the screen turns
+    /// as the z name does.
     TwoLinesTurned,
 }
 
@@ -2544,7 +2547,8 @@ fn draw_box_axes(
         } else {
             beside
         };
-        let turned = names == NameForm::TwoLinesTurned && !chosen.horizontal;
+        // The z name turns in every form (see `NameForm`).
+        let turned = !chosen.horizontal && (i == 2 || names == NameForm::TwoLinesTurned);
         // The lines of the name, the anchor point of its first line, and its outward direction.
         let (lines, x, y, direction) = if turned {
             // A turned name reads upward along its edge, as the label of a vertical 2D axis: it
