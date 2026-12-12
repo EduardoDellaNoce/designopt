@@ -1858,15 +1858,15 @@ fn held_out_marker(count: usize, text: FigureText) -> (f64, f64) {
 ///   values of `fold_index`; the panel of fold `k` shows the rows with `fold_index == k`. Folds run
 ///   left to right, at most `max_columns` per row, and each measure starts a new row.
 ///
-/// A figure higher than `√2` times its width takes the standard height of [`FigureShape`], `φ`
-/// times its width: the comparison data areas of every grid row grow by an equal share of the
-/// missing height. A figure up to 5 % higher shrinks them by an equal share; a higher one keeps
-/// its height. Such a data area is not square: its longer side shows a wider range around the
-/// center of the shared range, so both axes keep one screen scale.
-///
-/// Each panel plots the predicted against the observed values on a square data area with one
-/// screen scale. All panels of one measure share one range: the finite observed and predicted
-/// values, padded by 5 % of their span (5 % of `max(|value|, 1)` for a constant value). With
+/// Each panel plots the predicted against the observed values with one screen scale on both
+/// axes. All panels of one measure share one base range: the finite observed and predicted
+/// values, padded by 5 % of their span (5 % of `max(|value|, 1)` for a constant value). The data
+/// area is square, and both axes show the base range. A figure higher than `√2` times its width
+/// takes the standard height of [`FigureShape`], `φ` times its width: the comparison data areas
+/// of every grid row grow by an equal whole-pixel share of the missing height, or shrink when
+/// the figure is up to 5 % higher. The longer side of such a data area shows a wider range around
+/// the center of the base range. A figure more than 5 % higher than `φ` times its width keeps its
+/// height, and so does a figure whose widened range would not be finite. With
 /// `show_metrics`, the panel title holds `R² = <value>, RMSE = <value>` with three significant
 /// digits, after `<name>: ` (`Pooled`) or `fold <k + 1>: ` (`PerFold`). In a grid of four or more
 /// columns, the RMSE takes a second title line. A title wider than its panel also breaks, and
@@ -2166,11 +2166,13 @@ pub fn cross_validation_svg(
                 .collect();
             let axis = ranges[measure].unwrap_or(unit);
             let high = side + extra[cell.row];
-            let span = axis.high - axis.low;
-            let (x_axis, y_axis) = if high >= side {
-                (axis, axis.around_center(span * high / side))
+            // Step 7 draws a changed height only when every widened range is finite.
+            let (x_axis, y_axis) = if high > side {
+                (axis, widened(axis, high / side).unwrap_or(axis))
+            } else if high < side {
+                (widened(axis, side / high).unwrap_or(axis), axis)
             } else {
-                (axis.around_center(span * side / high), axis)
+                (axis, axis)
             };
             let fit = |metrics: Option<&RegressionMetricsView<'_>>| {
                 let fit = fit_text(metrics.map(|m| (m.r_squared[measure], m.rmse[measure])));
@@ -2479,8 +2481,19 @@ pub fn cross_validation_svg(
             let extra: Vec<f64> = (0..grid_rows)
                 .map(|row| share + f64::from(u8::from((row as f64) < rest)))
                 .collect();
-            stacks = draw_stacks(&extra)?.0;
-            svg = compose(place(&stacks));
+            // A range whose widened ends are not finite cannot fill a changed data area at one
+            // screen scale; the figure then keeps its natural height.
+            let factor = extra
+                .iter()
+                .map(|&e| ((side + e) / side).max(side / (side + e)))
+                .fold(1.0, f64::max);
+            let finite = ranges
+                .iter()
+                .all(|range| widened(range.unwrap_or(unit), factor).is_some());
+            if finite {
+                stacks = draw_stacks(&extra)?.0;
+                svg = compose(place(&stacks));
+            }
         }
     }
     Ok(SvgPlot {
@@ -2489,6 +2502,18 @@ pub fn cross_validation_svg(
         skipped,
         hidden_back_faces: 0,
     })
+}
+
+/// Return `axis` widened by `factor` (at least 1) around its midpoint, or `None` when a widened
+/// end is not finite.
+///
+/// The midpoint and the half span use halves of the ends, so no intermediate value overflows for a
+/// finite range whose widened ends are finite, such as a range near `1e307`.
+fn widened(axis: Axis, factor: f64) -> Option<Axis> {
+    let center = 0.5 * axis.low + 0.5 * axis.high;
+    let half = (0.5 * axis.high - 0.5 * axis.low) * factor;
+    let (low, high) = (center - half, center + half);
+    (low.is_finite() && high.is_finite()).then_some(Axis { low, high })
 }
 
 /// Return the fit text of a cross-validation panel title: `R² = <value>, RMSE = <value>` with
