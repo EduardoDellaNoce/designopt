@@ -290,7 +290,7 @@ fn truss_scene_legend_writes_numbers_and_caller_text_once() {
         extra_legend: vec![(
             "tension & compression".into(),
             PURPLE,
-            Some(LinePattern::Dashed),
+            TrussKeySymbol::Line(LinePattern::Dashed),
         )],
         ..TrussStructureOptions::default()
     };

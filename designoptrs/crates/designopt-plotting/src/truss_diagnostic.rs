@@ -4,7 +4,10 @@
 //! Truss diagram of supplied geometry and finite-element results; the theory is on [`truss_diagnostic_svg`].
 
 use crate::diagnostic::label_check;
-use crate::frame::{Colorbar, Handle, LegendEntry, line_color, number, scalar_key};
+use crate::frame::{
+    Colorbar, HOLLOW_CORE_FACTOR, HOLLOW_WIDTH_FACTOR, Handle, LegendEntry, line_color, number,
+    scalar_key,
+};
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex};
 use crate::{
@@ -31,8 +34,45 @@ fn member_note(members: usize, unavailable: usize) -> String {
 }
 
 /// Share of the largest finite response magnitude up to which a response counts as zero: rounding
-/// noise of a zero-force member, which gets no sign pattern.
+/// noise of a zero-force member, which gets no compression cue.
 const ZERO_RESPONSE_TOLERANCE: f64 = 1e-6;
+
+/// Line style of the members with a negative response, which is compression for axial forces
+/// with tension positive ([`TrussPlotOptions::compression_style`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CompressionStyle {
+    /// An outline in the member color around a white core. The line is 2.5 times as wide as the
+    /// solid line of the same member, and its core 1.05 times. This is the default.
+    #[default]
+    Hollow,
+    /// Dashes three line widths long, two widths apart, as [`LinePattern::Dashed`].
+    Dashed,
+    /// A solid line, as for the other members: no cue.
+    Solid,
+}
+
+impl CompressionStyle {
+    /// Return the interface name of the style: `"hollow"`, `"dashed"`, or `"solid"`.
+    /// [`CompressionStyle::from_name`] reads the name back.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hollow => "hollow",
+            Self::Dashed => "dashed",
+            Self::Solid => "solid",
+        }
+    }
+
+    /// Return the style that `name` selects under the choice-name rule of
+    /// [`designopt_core::choice_names`], or `None` for another name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match designopt_core::choice!(name, ["hollow", "dashed", "solid"]) {
+            Some("hollow") => Some(Self::Hollow),
+            Some("dashed") => Some(Self::Dashed),
+            Some("solid") => Some(Self::Solid),
+            _ => None,
+        }
+    }
+}
 
 /// Borrowed geometry and supplied results of a truss diagram.
 pub struct TrussData<'a> {
@@ -178,13 +218,16 @@ pub struct TrussPlotOptions {
     /// Text style of the member numbers, in 2D and in 3D. Used only with `show_bar_numbers`.
     /// Default: [`TrussTextStyle::default()`].
     pub bar_number_options: TrussTextStyle,
-    /// Stroke pattern of the displayed members with a negative response; for axial forces with
-    /// tension positive, compression is dashed. The pattern is a second cue for the sign, because
-    /// both ends of the diverging map are dark and look alike in grayscale. A response within 1e-6
-    /// times the largest finite magnitude counts as zero and keeps the pattern of the displayed
-    /// layer. An explicit `linestyle` of the displayed layer replaces this choice. `None` keeps
-    /// one pattern for every member. Default: `Some(LinePattern::Dashed)`.
-    pub negative_linestyle: Option<LinePattern>,
+    /// Line style of the displayed members with a negative response, which is compression for
+    /// axial forces with tension positive. The style is a second cue for the sign, because both
+    /// ends of the diverging map are dark and look alike in grayscale. A hollow member is 2.5
+    /// times as wide as a solid member of the same area, so compare widths only between members
+    /// of one sign; the area keys show solid widths. In a 3D scene, the outline and the core of a
+    /// hollow member are one primitive of the depth sort. A response within 1e-6 times the
+    /// largest finite magnitude counts as zero and keeps the pattern of the displayed layer. An
+    /// explicit `linestyle` of the displayed layer replaces this choice. Default:
+    /// [`CompressionStyle::Hollow`].
+    pub compression_style: CompressionStyle,
     /// Draw an open circle with a dark grey outline at the midpoint of each displayed member
     /// whose response counts as zero (within 1e-6 times the largest finite magnitude), such as a
     /// zero-force bar: white inside on 2D axes, and a ring without fill in a 3D scene, so it hides
@@ -192,10 +235,10 @@ pub struct TrussPlotOptions {
     /// response look alike; the circle marks the zeros. Use it for forces and stresses, not for a
     /// quantity whose small values matter, such as the geometric strain. Default: `false`.
     pub mark_zero: bool,
-    /// Add two legend keys that name the line patterns of the signs: "positive" (solid) and
-    /// "negative" (`negative_linestyle`), in the end colors of the color key. They are drawn only
-    /// when some member takes `negative_linestyle`. Set `false` when a shared figure
-    /// key names the patterns. Default: `true`.
+    /// Add two legend keys that name the line styles of the signs: "tension" (solid) and
+    /// "compression" (`compression_style`), in the end colors of the color key. They are drawn
+    /// only when some member has the compression cue. Set `false` when a shared figure key names
+    /// the styles. Default: `true`.
     pub sign_key: bool,
     /// Response ranges `(low, high)` and labels of color keys whose room the figure keeps right of
     /// the truss without drawing them. The room is that of the widest of these keys and the drawn
@@ -241,7 +284,7 @@ impl Default for TrussPlotOptions {
             undeformed_options: TrussLineStyle::default(),
             deformed_options: TrussLineStyle::default(),
             bar_number_options: TrussTextStyle::default(),
-            negative_linestyle: Some(LinePattern::Dashed),
+            compression_style: CompressionStyle::Hollow,
             mark_zero: false,
             sign_key: true,
             key_room: Vec::new(),
@@ -269,20 +312,20 @@ impl Default for TrussPlotOptions {
 /// defaults are area-scaled widths and solid lines for the displayed truss, in `BLUE` without
 /// displacements and in `NEUTRAL_COLOR` with them (blue would read as a negative response), and
 /// `PHASE_COLOR`, 0.75 times the widest displayed member, and dotted lines for the reference;
-/// dotted, because dashes mark negative responses (compression). [`TrussLineStyle`] fields
+/// dotted, because dashes can mark compression. [`TrussLineStyle`] fields
 /// replace these defaults. With responses, a member with a finite response keeps its response
 /// color, so a style color applies only to the reference. A member without a finite response is
 /// a dotted grey line: 1.2 pixels in 2D, and 2.2 pixels in 3D, where it sorts with the data so
-/// other members do not hide it. On 2D axes, members with a negative response are dashed by
-/// default ([`TrussPlotOptions::negative_linestyle`]); the dashes of a member grow with its width
-/// (dash three widths, gap two widths, square ends), so wide members keep visible gaps.
+/// other members do not hide it. Members with a negative response are hollow by default
+/// ([`TrussPlotOptions::compression_style`]). Dashes of a member grow with its width (dash three
+/// widths, gap two widths, square ends), so wide members keep visible gaps.
 ///
 /// # Legend and counts
 ///
 /// With displacements, the legend names the reference ("undeformed") and the displayed truss
 /// ("deformed, displacement × s"). These keys copy the effective styles; the key of the displayed
-/// truss is 3 pixels wide when no width is set. On 2D axes, "positive" and "negative" keys name
-/// the sign patterns (see [`TrussPlotOptions::sign_key`]). With unequal areas and no explicit width of the displayed truss, two keys
+/// truss is 3 pixels wide when no width is set. "tension" and "compression" keys name the sign
+/// styles (see [`TrussPlotOptions::sign_key`]). With unequal areas and no explicit width of the displayed truss, two keys
 /// show the widths of the smallest and the largest area. A "response unavailable (k)" key counts
 /// the members without a finite response. In the returned [`SvgPlot`], `plotted` counts the
 /// members with a finite response (every member without responses), and `skipped` counts the
@@ -472,8 +515,8 @@ pub fn truss_diagnostic_svg(
     );
     let reference_pattern = undeformed_style.linestyle.unwrap_or(LinePattern::Dotted);
     let displayed_pattern = displayed.linestyle.unwrap_or(LinePattern::Solid);
-    // Pattern of each displayed member: negative responses beyond the zero tolerance
-    // take `negative_linestyle`, unless the displayed layer sets its own pattern.
+    // Negative responses beyond the zero tolerance take `compression_style`, unless the displayed
+    // layer sets its own pattern.
     let zero_limit = ZERO_RESPONSE_TOLERANCE
         * data
             .element_response
@@ -481,9 +524,20 @@ pub fn truss_diagnostic_svg(
             .iter()
             .filter(|v| v.is_finite())
             .fold(0.0_f64, |largest, v| largest.max(v.abs()));
-    let member_pattern = |response: f64| match style.negative_linestyle {
-        Some(pattern) if displayed.linestyle.is_none() && response < -zero_limit => pattern,
-        _ => displayed_pattern,
+    let compressed = |response: f64| {
+        displayed.linestyle.is_none()
+            && style.compression_style != CompressionStyle::Solid
+            && response < -zero_limit
+    };
+    let hollow =
+        |response: f64| compressed(response) && style.compression_style == CompressionStyle::Hollow;
+    // Pattern of each displayed member; a hollow member draws its own look.
+    let member_pattern = |response: f64| {
+        if compressed(response) && style.compression_style == CompressionStyle::Dashed {
+            LinePattern::Dashed
+        } else {
+            displayed_pattern
+        }
     };
     // An explicit width replaces the area-scaled widths of the displayed truss.
     let member_width = |i: usize| displayed.linewidth.unwrap_or_else(|| width_of(i));
@@ -581,26 +635,32 @@ pub fn truss_diagnostic_svg(
             },
         });
     }
-    // Sign keys: negative members take `negative_linestyle`.
+    // Sign keys: compressed members take `compression_style`.
     let plane = data.node_positions.ncols() == 2 && style.camera.is_none();
-    let negative_drawn = data.element_response.is_some()
-        && displayed.linestyle.is_none()
-        && (0..data.connectivity.len()).any(|i| response_of(i) < -zero_limit);
-    if let (true, true, Some(pattern)) = (style.sign_key, negative_drawn, style.negative_linestyle)
-    {
-        for (text, fraction, dash) in [
-            ("positive", 1.0, displayed_pattern.dash_array(3.0)),
-            ("negative", 0.0, pattern.dash_array(3.0)),
-        ] {
-            legend.push(LegendEntry {
-                text: text.into(),
-                handle: Handle::PatternLine {
-                    color: map.color(fraction),
-                    width: 3.0,
-                    dash,
-                },
-            });
-        }
+    let cue_drawn = data.element_response.is_some()
+        && (0..data.connectivity.len()).any(|i| compressed(response_of(i)));
+    if style.sign_key && cue_drawn {
+        legend.push(LegendEntry {
+            text: "tension".into(),
+            handle: Handle::PatternLine {
+                color: map.color(1.0),
+                width: 3.0,
+                dash: displayed_pattern.dash_array(3.0),
+            },
+        });
+        let (color, width) = (map.color(0.0), 3.0);
+        legend.push(LegendEntry {
+            text: "compression".into(),
+            handle: if style.compression_style == CompressionStyle::Hollow {
+                Handle::HollowLine { color, width }
+            } else {
+                Handle::PatternLine {
+                    color,
+                    width,
+                    dash: LinePattern::Dashed.dash_array(width),
+                }
+            },
+        });
     }
     let zero_of = |i: usize| response_of(i).abs() <= zero_limit;
     let mut note = String::new();
@@ -672,16 +732,32 @@ pub fn truss_diagnostic_svg(
                 } else {
                     color_of(i)
                 };
-                write!(
-                    canvas.svg,
-                    "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{:.2}\"{}><title>member {}: {}</title></path>",
-                    hex(color),
-                    member_width(i),
-                    member_pattern(response_of(i)).stroke(member_width(i)),
+                let width = member_width(i);
+                let title = format!(
+                    "<title>member {}: {}</title>",
                     i + 1,
                     crate::field::number_text(response_of(i))
-                )
-                .unwrap();
+                );
+                if hollow(response_of(i)) {
+                    // A hollow member: the outline, then the white core over it, both with flat
+                    // ends, as in a 3D scene; the node markers cover the ends.
+                    write!(
+                        canvas.svg,
+                        "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{:.2}\" stroke-linecap=\"butt\">{title}</path><path d=\"{path}\" stroke=\"#ffffff\" stroke-width=\"{:.2}\" stroke-linecap=\"butt\"/>",
+                        hex(color),
+                        HOLLOW_WIDTH_FACTOR * width,
+                        HOLLOW_CORE_FACTOR * width,
+                    )
+                    .unwrap();
+                } else {
+                    write!(
+                        canvas.svg,
+                        "<path d=\"{path}\" stroke=\"{}\" stroke-width=\"{width:.2}\"{}>{title}</path>",
+                        hex(color),
+                        member_pattern(response_of(i)).stroke(width),
+                    )
+                    .unwrap();
+                }
             } else {
                 write!(
                     canvas.svg,
@@ -752,6 +828,8 @@ pub fn truss_diagnostic_svg(
         axis_limits: style.scene_limits,
         ..Scene3d::default()
     };
+    // One entry per scene line: whether it is a hollow member (see `SceneRenderExtras`).
+    let mut hollow_lines = Vec::new();
     for (i, &[a, b]) in data.connectivity.iter().enumerate() {
         if data.node_displacements.is_some() {
             scene.lines.push(Line3d {
@@ -762,6 +840,7 @@ pub fn truss_diagnostic_svg(
                 opacity: 1.0,
                 layer: LineLayer::ReferenceShape,
             });
+            hollow_lines.push(false);
         }
         // Every drawn member gets its number, also a member without a response, as in 2D.
         if style.show_bar_numbers {
@@ -781,6 +860,7 @@ pub fn truss_diagnostic_svg(
                 opacity: 1.0,
                 layer: LineLayer::Data,
             });
+            hollow_lines.push(false);
             continue;
         }
         if style.mark_zero && data.element_response.is_some() && zero_of(i) {
@@ -797,6 +877,7 @@ pub fn truss_diagnostic_svg(
                     opacity: 1.0,
                     layer: LineLayer::Data,
                 });
+                hollow_lines.push(false);
             }
             scene.points.push(Point3d {
                 position: middle,
@@ -808,7 +889,7 @@ pub fn truss_diagnostic_svg(
             });
             continue;
         }
-        // A compression member is a dashed data line: it sorts by depth with the others.
+        // A compression member is a data line: it sorts by depth with the others.
         scene.lines.push(Line3d {
             points: [deformed[a], deformed[b]],
             color: color_of(i),
@@ -817,6 +898,7 @@ pub fn truss_diagnostic_svg(
             opacity: 1.0,
             layer: LineLayer::Data,
         });
+        hollow_lines.push(hollow(response_of(i)));
     }
     if style.node_markers {
         // Nodes are at least as wide as the members, so they stay visible at member ends.
@@ -852,6 +934,7 @@ pub fn truss_diagnostic_svg(
             // figure height and stays about as long as the drawn truss, as the DesignOptPy key
             // (`shrink=0.6`) does.
             key_max_height: KEY_SHARE_3D * f64::from(figure.height),
+            hollow_lines,
             ..SceneRenderExtras::default()
         },
     )?;

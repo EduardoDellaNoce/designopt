@@ -11,8 +11,8 @@ from typing import cast
 import numpy as np
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.collections import PathCollection
-from matplotlib.colors import ListedColormap
+from matplotlib.collections import LineCollection, PathCollection
+from matplotlib.colors import ListedColormap, to_rgba_array
 from matplotlib.figure import Figure
 from matplotlib.patches import FancyArrowPatch
 from mpl_toolkits.mplot3d import proj3d
@@ -22,6 +22,8 @@ from numpy.testing import assert_allclose
 
 from designoptpy.truss.plotting import (
     COLORBAR_MINIMUM_LENGTH,
+    HOLLOW_CORE_FACTOR,
+    HOLLOW_WIDTH_FACTOR,
     load_legend_key,
     plot_truss_deformation,
     plot_truss_element_response,
@@ -209,7 +211,7 @@ def test_truss_plotters_return_owned_artists(figure: Figure) -> None:
 
 
 def test_element_response_maps_three_dimensional_colors_and_widths(figure: Figure) -> None:
-    """3-D response plots keep geometry, area widths, color limits, and a colorbar."""
+    """3-D response plots keep geometry, area widths, hollow compression, and a colorbar."""
     axes = figure.add_subplot(projection="3d")
     positions = np.array([[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 1.0, 2.0]])
     connectivity = np.array([[0, 1], [1, 2]])
@@ -228,15 +230,21 @@ def test_element_response_maps_three_dimensional_colors_and_widths(figure: Figur
     )
 
     assert isinstance(collection, Line3DCollection)
+    # The compressed element is an outline segment and a white core segment.
+    compressed = [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0]]
     _assert_projected_geometry(
         figure,
         cast(Axes3D, axes),
         cast(Line3DCollection, collection),
-        np.array([[[0.0, 0.0, 0.0], [1.0, 0.0, 1.0]], [[1.0, 0.0, 1.0], [1.0, 1.0, 2.0]]]),
+        np.array([compressed, compressed, [[1.0, 0.0, 1.0], [1.0, 1.0, 2.0]]]),
     )
-    assert_allclose(collection.get_linewidths(), [1.0, 3.0])
-    assert_allclose(collection.get_array(), [-1.0, 1.0], rtol=1e-12, atol=1e-12)
-    assert_allclose(collection.get_colors()[:, :3], [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]])
+    assert_allclose(collection.get_linewidths(), [HOLLOW_WIDTH_FACTOR, HOLLOW_CORE_FACTOR, 3.0])
+    values = cast(np.ma.MaskedArray, collection.get_array())
+    assert np.ma.getmaskarray(values).tolist() == [False, True, False]
+    assert_allclose(values.compressed(), [-1.0, 1.0], rtol=1e-12, atol=1e-12)
+    assert_allclose(
+        collection.get_colors()[:, :3], [[0.0, 0.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0, 0.0]]
+    )
     assert_allclose(collection.get_clim(), [-1.0, 1.0])
     assert collection.colorbar is not None
     assert collection.colorbar.ax in figure.axes
@@ -285,7 +293,7 @@ def test_origin_based_width_scaling_is_proportional_to_cross_section_area(figure
 
 
 def test_response_color_scales_include_zero_and_mark_the_sign(figure: Figure) -> None:
-    """Response color limits include zero, and dashes and labels mark the sign."""
+    """Response color limits include zero, and hollow lines, dashes, and labels mark the sign."""
     axes = figure.subplots()
     nodes = [[0.0, 0.0], [1.0, 0.0], [2.0, 0.0]]
     signed = plot_truss_element_response(
@@ -306,15 +314,26 @@ def test_response_color_scales_include_zero_and_mark_the_sign(figure: Figure) ->
     for collection, small_then_large in ((one_sign, [1.0, 3.0]), (compression, [-1.0, -3.0])):
         small, large = collection.to_rgba(np.array(small_then_large))
         assert np.sum(large[:3]) < np.sum(small[:3])
-    # Dashes and signed labels keep the sign readable when grayscale printing loses color.
-    negative_dashes, positive_dashes = (dashes for _, dashes in signed.get_linestyles())
-    assert negative_dashes is not None
-    assert positive_dashes is None
+
+    # Hollow lines and signed labels keep the sign readable when grayscale printing loses color:
+    # a compressed element is a wide outline followed by a narrower white core.
+    def cores(collection: LineCollection) -> list[bool]:
+        return np.ma.getmaskarray(collection.get_array()).tolist()
+
+    assert cores(signed) == [False, True, False]
+    assert_allclose(
+        signed.get_linewidths(), [2.0 * HOLLOW_WIDTH_FACTOR, 2.0 * HOLLOW_CORE_FACTOR, 2.0]
+    )
+    assert_allclose(signed.to_rgba(signed.get_array())[1], [1.0, 1.0, 1.0, 1.0])
     assert [text.get_text() for text in axes.texts] == ["$-1.00$", "$+3.00$"]
     assert all(text.get_rotation() == 0.0 for text in axes.texts)
-    # Compression is dashed also without tension, and a signed quantity of one sign can keep
+    dashed = plot_truss_element_response(
+        axes, nodes, [[0, 1], [1, 2]], [-1.0, 3.0], show_colorbar=False, compression_style="dashed"
+    )
+    assert [dashes is None for _, dashes in dashed.get_linestyles()] == [False, True]
+    # Compression is hollow also without tension, and a signed quantity of one sign can keep
     # the diverging scale, whose zero is the neutral center.
-    assert all(dashes is not None for _, dashes in compression.get_linestyles())
+    assert cores(compression) == [False, True, False, True]
     signed_compression = plot_truss_element_response(
         axes, nodes, [[0, 1], [1, 2]], [-1.0, -3.0], show_colorbar=False, signed_scale=True
     )
@@ -327,7 +346,48 @@ def test_response_color_scales_include_zero_and_mark_the_sign(figure: Figure) ->
         [10.0, -0.2, -1e-12],
         show_colorbar=False,
     )
-    assert [dashes is None for _, dashes in threshold.get_linestyles()] == [True, False, True]
+    assert cores(threshold) == [False, False, True, False]
+
+
+def test_hollow_lines_keep_per_element_colors_alphas_and_cyclic_widths(figure: Figure) -> None:
+    """Hollow lines map per-element colors and alphas to their elements and cycle short widths."""
+    axes = figure.subplots()
+    nodes = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+    members = [[0, 1], [1, 2], [2, 3]]
+    response = [-1.0, 1.0, 1.0]
+    options = {"marker": "none", "show_colorbar": False}
+
+    def plot(**extra: object) -> LineCollection | Line3DCollection:
+        return plot_truss_element_response(axes, nodes, members, response, **options, **extra)
+
+    alphas = [0.2, 0.4, 0.6]
+    colored = plot(colors=["blue", "green", "red"], alpha=alphas)
+    faded = plot(alpha=alphas)
+    translucent = plot(colors=[(0.0, 0.0, 1.0, 0.2)])
+    mapped = plot(cmap=ListedColormap([(0.0, 0.0, 1.0, 0.2), (1.0, 0.0, 0.0, 0.2)]))
+    # In 3D, the default endpoint markers take the alpha of their element.
+    spatial = plot_truss_element_response(
+        figure.add_subplot(projection="3d"),
+        [[*node, 0.0] for node in nodes],
+        members,
+        response,
+        alpha=alphas,
+        show_colorbar=False,
+    )
+    uncolored = [plot(colors="none"), plot(colors=[])]
+    cycled = plot(linewidths=[1.0, 2.0])
+    figure.canvas.draw()
+
+    # The segments are the outline and core of element 0, then elements 1 and 2.
+    segment_alphas = [0.2, 0.2, 0.4, 0.6]
+    expected = to_rgba_array(["blue", "white", "green", "red"], alpha=segment_alphas)
+    assert_allclose(colored.get_edgecolor(), expected)
+    assert_allclose(faded.get_edgecolor()[:, 3], segment_alphas)
+    assert_allclose(translucent.get_edgecolor()[1], [1.0, 1.0, 1.0, 0.2])
+    assert_allclose(mapped.get_edgecolor()[1], [1.0, 1.0, 1.0, 0.2])
+    assert_allclose(spatial.get_edgecolor()[:, 3], segment_alphas)
+    assert all(collection.get_edgecolor().size == 0 for collection in uncolored)
+    assert_allclose(cycled.get_linewidths(), [HOLLOW_WIDTH_FACTOR, HOLLOW_CORE_FACTOR, 2.0, 1.0])
 
 
 def test_invalid_plot_inputs_raise_clear_errors(figure: Figure) -> None:
