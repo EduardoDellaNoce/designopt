@@ -48,11 +48,12 @@ fn figure_data_matches_the_designoptpy_reference_vector() {
     // Exact `serde_json::Value` equality holds, because the parser has `float_roundtrip`.
     assert_eq!(data.to_json(), value);
     assert_eq!(UavFigureData::from_json(&data.to_json()).unwrap(), data);
-    // Two summary figures for each of the five components.
+    // Seven summary figures for each of the five components: the solution spaces of all products and of each of
+    // the five products, and the cost.
     assert_eq!(
         count_figures(&data, FigureSelection::default()),
         FigureCount {
-            summary: 10,
+            summary: 35,
             case: 0
         }
     );

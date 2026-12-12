@@ -89,6 +89,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   the surrogate views, the cross-validation views, and the Pareto archive view. The `columns`
   of `ComponentEvolutionOptions` is a maximum: a series takes at most the columns of 240 pixels
   that fit the column width (two).
+- Examples: each UAV component has one solution space figure of all products
+  (`component-<k>-<name>/solution-spaces-all-products`) and one per product
+  (`solution-spaces-product-<p>`), in place of one grid of tiles. A 3D scene fills a 640 x 640
+  square and a 2D view a 640 x 453 figure, so each view has the full width.
 - The objective panel of `pareto_archive_svg` writes its note on three lines: "objective space;",
   "archive: non-dominated set found,", and "not a certified Pareto front", as in DesignOptPy.
 - A static population stage view moves the ring names of a role into the legend entry of that
