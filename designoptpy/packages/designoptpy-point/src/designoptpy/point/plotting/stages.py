@@ -75,6 +75,7 @@ from designoptpy.core.plotting.figures import wrap_note
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     COLUMN_LAYOUTS,
+    GOLDEN_RATIO,
     GOOD_COLOR,
     ISO_RATIO,
     NEUTRAL_COLOR,
@@ -314,7 +315,8 @@ def _stage_height(width: float, needed: float, limited: bool) -> float:
     widths the panels shrink under the legends, to about 1.2 inches at full width and to strips
     at one column, so the figure takes the tall-figure shape of its content
     (:func:`~designoptpy.core.plotting.style.nearest_shape_size`): the golden portrait at full
-    width, and the height of its content at one column.
+    width, and the height of its content at one column. Content up to 5 % above the golden
+    portrait (a three-line title) tightens to it: the panels give up that height.
 
     Parameters
     ----------
@@ -332,6 +334,8 @@ def _stage_height(width: float, needed: float, limited: bool) -> float:
     """
     if limited:
         return min(needed, ISO_RATIO * width)
+    if needed <= 1.05 * GOLDEN_RATIO * width:
+        needed = min(needed, GOLDEN_RATIO * width)
     return nearest_shape_size(width, needed, minimum_height=needed)[1]
 
 

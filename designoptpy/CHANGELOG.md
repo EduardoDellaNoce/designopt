@@ -4,11 +4,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
-- Tall figures: `nearest_shape_size` gives a figure that needs more height than the golden
-  portrait (1.618 widths) that shape when it needs at most 5 % more, and its own height when it
-  needs clearly more. It no longer picks the 1:2 double portrait for a natural height. The
-  staged stage views, their animations, and the portrait Box X-Ray exports take their height
-  from it, so a full-width staged view is 6.4 by 10.36 inches.
+- Tall figures: `nearest_shape_size` keeps the nearest shape up to sqrt(2) widths; a figure
+  above that takes the golden portrait (1.618 widths), and only a `minimum_height` above the
+  golden portrait makes it taller. It no longer picks the 1:2 double portrait. The staged stage
+  views, their animations, and the portrait Box X-Ray exports take their height from it; a
+  full-width staged view is 6.4 by 10.36 inches, and one up to 5 % taller tightens to it.
 - `save_figure` and `save_print_figure` no longer cap the long side of a raster image
   (`RASTER_MAX_SIDE` and the option `max_raster_side` are removed). An explicit `dpi` or
   `resolution` is used exactly. The default resolution is the new `raster_dpi`: `RASTER_DPI`
