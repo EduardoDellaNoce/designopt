@@ -2409,21 +2409,34 @@ fn fit_text(metrics: Option<(f64, f64)>) -> String {
     format!("{fit}, RMSE = {}", significant(rmse))
 }
 
-/// Return a value with three significant digits and its trailing zeros, such as `0.900` or `3.40`.
+/// Return a value with three significant digits and its trailing zeros, such as `0.900`, `3.40`,
+/// or `1.50×10^−5`.
 ///
-/// Values from 0.001 to below 100000 are written in fixed notation; others, zero, and nonfinite
-/// values as [`number`] writes them. A fixed number keeps its zeros, so the metrics of all panels
-/// have the same precision, as in the Python view.
+/// The value is rounded first, and the rounded value decides the form, as in [`number`]: from
+/// 0.001 to below 100000 it is written in fixed notation, otherwise as a power. Zero reads `0`
+/// and a nonfinite value `unavailable`. The text is plain, because the captions convert it as
+/// label text, which writes the power with a superscript. Every number keeps its zeros, so the
+/// metrics of all panels have the same precision, as in the Python view.
 fn significant(value: f64) -> String {
     if !value.is_finite() || value == 0.0 {
-        return number(value);
+        return crate::field::number_text(value);
     }
-    let exponent = value.abs().log10().floor() as i32;
-    if !(-3..5).contains(&exponent) {
-        return number(value);
+    let scientific = format!("{value:.2e}");
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .expect("Rust exponent formatting always writes an exponent");
+    let exponent: i32 = exponent
+        .parse()
+        .expect("Rust exponent formatting writes a decimal integer exponent");
+    if (-3..5).contains(&exponent) {
+        let decimals = (2 - exponent).max(0) as usize;
+        return format!("{value:.decimals$}").replace('-', "−");
     }
-    let decimals = (2 - exponent).max(0) as usize;
-    format!("{value:.decimals$}").replace('-', "−")
+    format!(
+        "{}×10^{}",
+        mantissa.replace('-', "−"),
+        crate::frame::signed(f64::from(exponent), 0)
+    )
 }
 
 /// Return whether one row and measure of a cross-validation figure draws its comparison marker and

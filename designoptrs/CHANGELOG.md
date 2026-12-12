@@ -28,6 +28,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   no longer shares its cell with the key.
 - The local-view note of the gradient progress view writes a norm or step length in power form
   as a power ("4.6×10⁻⁵"). Before, it showed the escaped superscript markup as text.
+- The metric captions of the cross-validation view (`cross_validation_svg`) write a metric in
+  power form as a power with three significant digits ("RMSE = 1.50×10⁻⁵"), as DesignOptPy does.
+  Before, they showed the escaped superscript markup as text.
 - The scalarized-objectives view gives every panel one data width; the grid column of the shared
   key is wider by the key. The final-design stack note takes one line when it fits. The
   normalized panel note reads "each objective scaled to [0, 1] over its recorded range".
