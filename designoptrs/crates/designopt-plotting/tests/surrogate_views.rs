@@ -561,6 +561,28 @@ fn three_digits(value: f64) -> String {
     text.replace('-', "\u{2212}")
 }
 
+/// A low pooled panel whose metrics title breaks keeps its data area and grows by the title line.
+#[test]
+fn low_panel_with_a_broken_title_renders() -> Result<()> {
+    let truth = array![[0.0], [1.0], [2.0]];
+    let predictions = array![[0.1], [1.1], [2.1]];
+    let pooled = (array![0.985], array![0.1]);
+    let data = CrossValidationData {
+        true_measures: truth.view(),
+        predictions: predictions.view(),
+        fold_index: &[0, 1, 2],
+        metrics: metric_view(&pooled),
+        fold_metrics: &[],
+    };
+    let options = CrossValidationPlotOptions {
+        panel_height: 200,
+        ..Default::default()
+    };
+    let plot = cross_validation_svg(&data, &options)?;
+    assert!(plain(&plot.svg).contains("RMSE = 0.100"));
+    Ok(())
+}
+
 /// The per-fold figure draws one panel per fold with its rows and metrics, and a pooled footer.
 #[test]
 fn per_fold_panels_match_the_reference_vector() -> Result<()> {

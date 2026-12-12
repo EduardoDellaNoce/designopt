@@ -52,8 +52,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   per row higher.
 - A scatter-matrix data area can be 120 pixels wide (was 204), so three matrix columns fit the
   640-pixel full column width.
-- A metrics title of `cross_validation_svg` that is wider than its panel breaks after R². Before,
-  only rows of four or more panels broke it, and a narrow panel cut the title.
+- A metrics title of `cross_validation_svg` that is wider than its panel breaks after R², and
+  the panel grows by that line, so its data area keeps its size. Before, only rows of four or
+  more panels broke it, and a narrow panel cut the title.
 - A vertical-axis label of the point-result views can have a line break; its lines stack toward
   the tick labels. The scalarized-objectives view writes "final minus current, normalized" on two
   lines, as in DesignOptPy.

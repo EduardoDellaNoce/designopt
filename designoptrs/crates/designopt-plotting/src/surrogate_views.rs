@@ -1859,7 +1859,8 @@ fn held_out_marker(count: usize, text: FigureText) -> (f64, f64) {
 /// values, padded by 5 % of their span (5 % of `max(|value|, 1)` for a constant value). With
 /// `show_metrics`, the panel title holds `R² = <value>, RMSE = <value>` with three significant
 /// digits, after `<name>: ` (`Pooled`) or `fold <k + 1>: ` (`PerFold`). In a grid of four or more
-/// columns, the RMSE takes a second title line. `R² = 1 − <gap>` is written for
+/// columns, the RMSE takes a second title line. A title wider than its panel also breaks, and
+/// the panel grows by that line, so its data area keeps its size. `R² = 1 − <gap>` is written for
 /// `0.995 <= R² < 1`, so the digits of a near-perfect fit stay visible. A nonfinite value or a
 /// `None` fold record reads `unavailable`. Without `show_metrics`, a `PerFold` panel title is
 /// `fold <k + 1>`, and a `Pooled` panel has none. With `PerFold` and `show_metrics`, a note line
@@ -2107,10 +2108,18 @@ pub fn cross_validation_svg(
             })
             .fold(0.0, f64::max)
     };
-    let two_line = options.show_metrics
-        && (grid_columns >= 4 || widest_title() > data_side(top_band(1.0)) + 2.0 * RIGHT_MARGIN);
+    let one_line_side = data_side(top_band(1.0));
+    let too_wide = options.show_metrics && widest_title() > one_line_side + 2.0 * RIGHT_MARGIN;
+    let two_line = options.show_metrics && (grid_columns >= 4 || too_wide);
     let top_band = top_band(if two_line { 2.0 } else { 1.0 });
-    let side = data_side(top_band);
+    // A title that breaks because it is too wide keeps the data area of one title line, and the
+    // panel grows by the second line: in a low panel, a smaller square could fall below the
+    // smallest data area.
+    let side = if two_line && too_wide {
+        one_line_side
+    } else {
+        data_side(top_band)
+    };
     let residual_height = (side / 2.0).max(60.0).floor();
     let cell_width = (gutter + side + RIGHT_MARGIN).max(0.0) as u32;
     let (radius, opacity) = held_out_marker(rows, text);
