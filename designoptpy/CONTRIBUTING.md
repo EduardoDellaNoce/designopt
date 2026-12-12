@@ -155,6 +155,7 @@ The runners read files directly, so they need no Git metadata and include uncomm
 The behavior runner runs pytest in its own process tree and kills the whole tree at the end.
 No test process can then outlive the run. The run has no time limit.
 `--rerun-failed` runs only the tests that failed in the last run, with the same selection options.
+In a strict run, a skipped test fails the run, so it is rerun too.
 The runner also writes `test-timing.json` with the duration of each test file.
 `--sample-profile <path>` samples the Python stack to show where test time goes.
 `--coverage` measures statement and branch coverage without a pass threshold.

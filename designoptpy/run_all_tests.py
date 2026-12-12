@@ -17,9 +17,10 @@ that its body ran. A strict run also removes ambient pytest options and import r
 from the environment, so local settings cannot change what runs. A diagnostic run keeps
 them, for deliberate local selections, and is not qualification evidence.
 
-The run has no time limit. Each run records its failed tests and its selection options in
-``.artifacts/last-failed-tests.json``. ``--rerun-failed`` runs only those tests again, so a
-failure never needs a repeat of the full suite. pytest reads the test list from a file
+The run has no time limit. Each run records its exit status, its failed tests (in a strict run,
+also its skipped tests), and its selection options in ``.artifacts/last-failed-tests.json``.
+``--rerun-failed`` runs only those tests again, so a failure never needs a repeat of the full
+suite. A passing run leaves no test to rerun. pytest reads the test list from a file
 (``@file``), so no shell quoting of test names is involved.
 
 The root ``conftest.py`` loads the skip policy and selects a noninteractive plotting
@@ -47,8 +48,8 @@ from tooling.qualification import dated_artifact_root, qualification_environment
 PYTHON_ROOT = Path(__file__).resolve().parent
 # List of failed node identifiers that the pytest process writes in its private folder.
 FAILURES_FILE_NAME = "failed-tests.txt"
-# Failed tests and selection options of the last run, which ``--rerun-failed`` reads. Each run
-# replaces the file, so it always describes the run that finished last.
+# Exit status, failed tests, and selection options of the last run, which ``--rerun-failed``
+# reads. Each run replaces the file, so it always describes the run that finished last.
 LAST_FAILED_FILE = PYTHON_ROOT / ".artifacts" / "last-failed-tests.json"
 
 
@@ -279,8 +280,8 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
     return tuple(command)
 
 
-def _load_last_failed(options: argparse.Namespace) -> list[str]:
-    """Apply the selection of the last run to ``options`` and return its failed node identifiers.
+def _load_last_failed(options: argparse.Namespace) -> tuple[list[str], int]:
+    """Apply the selection of the last run to ``options`` and return its failures and status.
 
     Parameters
     ----------
@@ -290,9 +291,11 @@ def _load_last_failed(options: argparse.Namespace) -> list[str]:
 
     Returns
     -------
-    list of str
-        Failed node identifiers of the last run, with absolute file paths. Empty when the last
-        run had no failure.
+    node_ids : list of str
+        Node identifiers that failed the last run, with absolute file paths. Empty when the
+        last run had no failed test.
+    status : int
+        Exit status of the last run.
 
     Raises
     ------
@@ -308,7 +311,7 @@ def _load_last_failed(options: argparse.Namespace) -> list[str]:
     options.fail_on_skips = options.fail_on_skips or bool(record["fail_on_skips"])
     if options.markers is None:
         options.markers = record["markers"]
-    return [str(node) for node in record["node_ids"]]
+    return [str(node) for node in record["node_ids"]], int(record["status"])
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -328,7 +331,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     int
         The pytest exit status: zero when every selected test passes. In a strict run, skipped
         or unexecuted selected tests fail the run. 2 means that the new default run folder
-        already exists.
+        already exists. With ``--rerun-failed``, 1 means that the last run failed without a
+        test to rerun.
 
     Raises
     ------
@@ -337,10 +341,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
 
     options = _parser().parse_args(argv)
-    rerun = _load_last_failed(options) if options.rerun_failed else None
-    if rerun == []:
-        print("The last run had no failed tests.", flush=True)
-        return 0
+    rerun: list[str] | None = None
+    if options.rerun_failed:
+        rerun, last_status = _load_last_failed(options)
+        if not rerun:
+            if last_status == 0:
+                print("The last run passed; no test to run again.", flush=True)
+                return 0
+            # For example, an interrupted run or a selected test without a call-phase outcome.
+            print(
+                f"The last run failed with exit status {last_status} but named no test that "
+                "failed it. Repeat its test selection without --rerun-failed.",
+                flush=True,
+            )
+            return 1
     strict = options.fail_on_skips or os.environ.get("DESIGNOPTPY_QUALIFICATION") == "1"
     try:
         _select_outputs(options, strict)
@@ -370,6 +384,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         failures = base_temp / FAILURES_FILE_NAME
         failed = failures.read_text("utf-8").splitlines() if failures.is_file() else []
     record = {
+        "status": status,
         "node_ids": failed,
         "fail_on_skips": options.fail_on_skips,
         "markers": options.markers,
@@ -378,7 +393,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     LAST_FAILED_FILE.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
     if failed:
         print(
-            f"{len(failed)} failed. Run only them again: "
+            f"{len(failed)} tests or files failed the run. Run only them again: "
             "uv run python run_all_tests.py --rerun-failed",
             flush=True,
         )

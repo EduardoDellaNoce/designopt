@@ -233,6 +233,23 @@ def test_rerun_failed_starts_at_the_failed_stage_with_the_options_of_that_run(
     assert observed and all(folder.is_relative_to(scratch) for folder in observed)
 
 
+def test_passing_run_deletes_the_record_of_an_earlier_failed_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """After a failed run, a passing run leaves ``--rerun-failed`` no stale stage to repeat."""
+    failed = ["--artifact-root", str(tmp_path / "failed")]
+    assert checks.main(failed, stage_executor=_executor({"lock": 3})) == 3
+    assert (
+        checks.main(["--artifact-root", str(tmp_path / "passed")], stage_executor=_executor()) == 0
+    )
+    capsys.readouterr()
+    rerun = ["--artifact-root", str(tmp_path / "rerun"), "--rerun-failed"]
+    with pytest.raises(SystemExit):
+        checks.main(rerun, stage_executor=_executor())
+    assert "no failed run is recorded" in capsys.readouterr().err
+    assert not (tmp_path / "rerun").exists()
+
+
 def test_run_with_every_stage_skipped_is_a_diagnostic_that_cannot_pass(tmp_path: Path) -> None:
     """A run with every stage skipped is a diagnostic that does not pass the package checks."""
     arguments = ["--artifact-root", str(tmp_path)]

@@ -203,6 +203,40 @@ def test_rerun_failed_runs_only_the_failed_tests_of_the_last_run(
     assert "test_fails[a &quot;b&quot; $(c)]" in report
 
 
+def test_rerun_failed_repeats_strict_skips_and_nothing_after_a_passing_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A strict run reruns its skipped test, and a later passing run leaves nothing to rerun."""
+    suite = _suite(
+        tmp_path / "suite",
+        {
+            "test_skip.py": (
+                "import pytest\n\n"
+                "def test_passes():\n    pass\n\n"
+                "def test_skips():\n    pytest.skip('unavailable')\n"
+            )
+        },
+    )
+    strict = [str(suite), "--fail-on-skips"]
+    assert run_all_tests.main([*strict, *_outputs(tmp_path / "strict")]) == 1
+    assert run_all_tests.main(["--rerun-failed", *_outputs(tmp_path / "rerun")]) == 1
+    report = (tmp_path / "rerun" / "junit.xml").read_text(encoding="utf-8")
+    assert report.count("<testcase ") == 1
+    assert 'name="test_skips"' in report
+    passing = [str(suite / "test_skip.py::test_passes"), *_outputs(tmp_path / "passing")]
+    assert run_all_tests.main(passing) == 0
+    capsys.readouterr()
+    assert run_all_tests.main(["--rerun-failed"]) == 0
+    assert "The last run passed" in capsys.readouterr().out
+
+
+def test_rerun_of_a_failed_run_without_failed_tests_fails(tmp_path: Path) -> None:
+    """A failed run that names no failed test cannot give a successful ``--rerun-failed``."""
+    record = {"status": 2, "node_ids": [], "fail_on_skips": False, "markers": None}
+    run_all_tests.LAST_FAILED_FILE.write_text(json.dumps(record), encoding="utf-8")
+    assert run_all_tests.main(["--rerun-failed"]) == 1
+
+
 def test_coverage_data_is_written_beside_the_xml_report(tmp_path: Path) -> None:
     """A coverage run writes its raw data beside the XML report, not into the workspace."""
     suite = _suite(

@@ -78,7 +78,8 @@ OUTPUT_CHUNK_BYTES = 65_536
 # so an unbounded wait could hang a finished run. A copy that does not reach the end leaves an
 # incomplete log and an infrastructure failure.
 OUTPUT_DRAIN_SECONDS = 10.0
-# Options of the last failed run, which ``--rerun-failed`` reads. A later failed run replaces it.
+# Options of the last failed run, which ``--rerun-failed`` reads. A later failed run replaces it,
+# and a run whose stages all pass or are skipped deletes it.
 LAST_FAILED_RUN_FILE = PYTHON_ROOT / ".artifacts" / "last-failed-pre-release.json"
 UNTRUSTED_STAGE_ENVIRONMENT_KEYS = frozenset(
     {
@@ -1287,6 +1288,8 @@ def _finish_run(run: GateRun, report_file: Path) -> int:
         status, message = run.stop
         print(f"\n{message}\nReport: {report_file}", file=sys.stderr, flush=True)
         return status
+    # No stage failed, so an earlier failure record no longer describes the work to repeat.
+    LAST_FAILED_RUN_FILE.unlink(missing_ok=True)
     if run.mode != RELEASE_QUALIFICATION_MODE:
         print(f"\nDiagnostic run completed; the package checks did not pass: {report_file}")
         return 0
@@ -1306,7 +1309,8 @@ def record_failed_run(options: argparse.Namespace, passed: Iterable[str]) -> Non
     """Record the options that ``--rerun-failed`` needs to run again from a failed stage.
 
     The record keeps ``--release-support``, ``--environment-root``, and the earlier skips, and
-    adds the stages that passed before the failed stage. A later failed run replaces it.
+    adds the stages that passed before the failed stage. A later failed run replaces it, and
+    :func:`_finish_run` deletes it when no stage failed.
 
     Parameters
     ----------
