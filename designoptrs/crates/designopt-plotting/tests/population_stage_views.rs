@@ -542,54 +542,53 @@ fn static_view_zooms_a_converged_population_and_frames_keep_the_bounds() {
     assert_eq!(sizes[0], sizes[1]);
 }
 
-/// A stack count without a free position in a static view moves to a footnote line (issue 156).
+/// A stack count without a free position in a static view moves to a footnote line (issue 156),
+/// also when it shares its label with a ring name.
 #[test]
 fn crowded_stack_count_moves_to_a_footnote() {
-    // A 15 x 15 grid of members covers every panel, and 30 more members stack near the center.
-    let mut rows: Vec<[f64; 2]> = (0..225)
-        .map(|k| {
-            let step = |i: usize| -1.0 + 2.0 * i as f64 / 14.0;
-            [step(k % 15), step(k / 15)]
-        })
-        .collect();
-    rows.extend(std::iter::repeat_n([0.02, 0.03], 30));
-    let n = rows.len();
-    let population = Array2::from_shape_fn((n, 2), |(r, c)| rows[r][c]);
-    let record = OwnedRecord {
-        stage: PopulationStage::DifferentialEvolution,
-        iteration: 1,
-        starting: population.clone(),
-        first: population.clone(),
-        second: population.clone(),
-        third: Array2::zeros((0, 0)),
-        global: None,
-        donors: (0..n)
-            .map(|i| [(i + 1) % n, (i + 2) % n, (i + 3) % n])
-            .collect(),
-        parents: Vec::new(),
-        masks: [vec![false; n], Vec::new(), Vec::new()],
-    };
-    let (lower, upper) = (Array1::from_elem(2, -1.0), Array1::from_elem(2, 1.0));
-    let history = PopulationStageHistory {
-        lower: lower.view(),
-        upper: upper.view(),
-        initial_population: None,
-        final_population: None,
-        records: vec![record.view()],
-    };
-    let data = population_stage_data(&history, None, None, &named(2)).unwrap();
-    let counted = data
-        .panels
-        .iter()
-        .filter(|p| p.stack_note.is_some())
-        .count();
-    assert!(counted > 0, "the fixture has no stack");
-    let svg = population_stage_svg(&history, None, None, &named(2), &FigureOptions::default())
-        .unwrap()
-        .svg;
-    let moved = svg.matches(">stack at (").count();
-    assert!(moved > 0, "no stack count moved to a footnote");
-    assert_eq!(moved + svg.matches("class=\"stack-note\"").count(), counted);
+    // An n x n grid of members covers every panel, and more members stack at one point: near the
+    // center, or at member 0, the highlighted target, where the count joins the ring name.
+    for (n, extra, at) in [(15, 30, [0.02, 0.03]), (25, 100, [-1.0, -1.0])] {
+        let mut rows: Vec<[f64; 2]> = (0..n * n)
+            .map(|k| {
+                let step = |i: usize| -1.0 + 2.0 * i as f64 / (n - 1) as f64;
+                [step(k % n), step(k / n)]
+            })
+            .collect();
+        rows.extend(std::iter::repeat_n(at, extra));
+        let n = rows.len();
+        let population = Array2::from_shape_fn((n, 2), |(r, c)| rows[r][c]);
+        let record = OwnedRecord {
+            stage: PopulationStage::DifferentialEvolution,
+            iteration: 1,
+            starting: population.clone(),
+            first: population.clone(),
+            second: population.clone(),
+            third: Array2::zeros((0, 0)),
+            global: None,
+            donors: (0..n)
+                .map(|i| [(i + 1) % n, (i + 2) % n, (i + 3) % n])
+                .collect(),
+            parents: Vec::new(),
+            masks: [vec![false; n], Vec::new(), Vec::new()],
+        };
+        let (lower, upper) = (Array1::from_elem(2, -1.0), Array1::from_elem(2, 1.0));
+        let history = history_of(&lower, &upper, vec![record.view()]);
+        let data = population_stage_data(&history, None, None, &named(2)).unwrap();
+        let counted = data
+            .panels
+            .iter()
+            .filter(|p| p.stack_note.is_some())
+            .count();
+        assert!(counted > 0, "the fixture has no stack");
+        let svg = population_stage_svg(&history, None, None, &named(2), &FigureOptions::default())
+            .unwrap()
+            .svg;
+        let moved = svg.matches(">stack at (").count();
+        assert!(moved > 0, "{n} members: no stack count moved to a footnote");
+        let drawn = svg.matches("class=\"stack-note\"").count() + svg.matches(" here<").count();
+        assert_eq!(moved + drawn, counted, "{n} members");
+    }
 }
 
 /// A grid of square panels that is taller than its shape fits its columns to the panels and

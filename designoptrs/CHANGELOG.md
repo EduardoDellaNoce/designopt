@@ -25,8 +25,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   width that their axes need; other panels lose height. Before, a full-width view of two or more
   columns was 760 pixels wide, and a view of one screen scale could be taller.
 - A static population stage view moves a stack count ("n ... here") without a free position
-  into a footnote line, `stack at (x1, x2) = (a, b): counts`. Before, the count could cover
-  marks or be lost (issue 156).
+  into a footnote line, `stack at (x1, x2) = (a, b): counts`. A count that shares its label
+  with a ring name leaves that label when the label has no free position. Before, the count
+  could cover marks or be lost (issue 156).
 - PNG and GIF copies have no size cap. `FigureExporter::write_png` takes `scale: Option<f64>`
   and returns the raster size; `GifOptions::scale` (and `scale` of `write_gif` and
   `RotationGifOptions` in Python) is `None` by default. The default keeps 2 (PNG) or 1 (GIF)

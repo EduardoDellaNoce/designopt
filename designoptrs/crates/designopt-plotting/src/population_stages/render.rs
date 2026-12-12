@@ -2298,6 +2298,8 @@ fn draw_panel(
     let mut labels: Vec<Label> = Vec::new();
     // The ring names of each label with their roles; empty for a stack count.
     let mut label_names: Vec<Vec<(RingRole, String)>> = Vec::new();
+    // The forms and names of the label that carries the stack count, without the count.
+    let mut joined_alone = None;
     for (index, (point_data, names, role)) in named.iter().enumerate() {
         let parts: Vec<&str> = names.iter().map(|(name, _)| name.as_str()).collect();
         let mut own: Vec<(RingRole, String)> = names
@@ -2323,6 +2325,7 @@ fn draw_panel(
             forms = vec![vec![name.clone()], vec!["r1, donor:".to_string(), step]];
         }
         if joined == Some(index) {
+            joined_alone = Some((forms.clone(), own.clone()));
             forms = forms
                 .iter()
                 .flat_map(|form| {
@@ -2355,6 +2358,20 @@ fn draw_panel(
         labels.len() - 1
     });
     let (mut spots, _) = place_labels(&labels, font, area, &obstacles);
+    // In a static view, a ring name that carries the stack count and has no free position drops
+    // the count: the name is placed again alone, as any other ring name, and the count goes to a
+    // footnote line (below).
+    let mut detached = false;
+    if !view.animated
+        && let (Some(j), Some((forms, own))) = (joined, joined_alone)
+        && !spots[j].free
+    {
+        labels[j].widths = forms.iter().map(|form| width_of(form)).collect();
+        labels[j].forms = forms;
+        label_names[j] = own;
+        detached = true;
+        spots = place_labels(&labels, font, area, &obstacles).0;
+    }
     // In a static view, a ring name without a free position would cover a mark or a link. The
     // stage legend entry of its ring role carries it instead, and the other labels are placed
     // again without it. The shared legend of particle swarm takes no names.
@@ -2406,12 +2423,13 @@ fn draw_panel(
     // placed again without it.
     let mut moved_stack = None;
     if !view.animated
-        && let (Some(k), Some(note)) = (stack_label, stack_note)
-        && !spots[k].free
+        && let Some(note) = stack_note
+        && (detached || stack_label.is_some_and(|k| !spots[k].free))
     {
-        labels.remove(k);
-        stack_label = None;
-        spots = place_labels(&labels, font, area, &obstacles).0;
+        if let Some(k) = stack_label.take() {
+            labels.remove(k);
+            spots = place_labels(&labels, font, area, &obstacles).0;
+        }
         let plain = |value: f64| signed(value).trim_start_matches('+').to_string();
         moved_stack = Some(format!(
             "stack at ({}, {}) = ({}, {}): {}",
