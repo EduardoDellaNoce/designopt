@@ -128,11 +128,25 @@ def test_dense_projection_key_lists_the_class_shares_inside_the_box() -> None:
         _, labels = controller._projection_key_entries((0, 1))
         heading = labels.index(f"Inside the solid box: {total:,} samples")
         shares = [label.replace("\n", " ") for label in labels[heading + 1 :]]
-        assert shares[0] == f"Good: {gui._share_text(good, total)}"
-        assert shares[1].endswith(f": {gui._share_text(total - good, total)}")
+        texts = gui._class_share_texts({"good": good, "xray-requirement-1": total - good}, total)
+        assert shares[0] == f"Good: {texts['good']}"
+        assert shares[1].endswith(f": {texts['xray-requirement-1']}")
         assert "the legend lists the share of each class" in controller._sampling_note((0, 1))
     finally:
         controller.close()
+
+
+def test_box_performance_shares_round_together_to_100_percent() -> None:
+    """Performance shares that round to 101 % one by one add up to 100 %."""
+    texts = gui._class_share_texts(
+        {"good": 336, "xray-requirement-1": 329, "xray-requirement-2": 337, "infeasible": 1}, 1002
+    )
+    assert texts == {
+        "good": "33 %",
+        "xray-requirement-1": "33 %",
+        "xray-requirement-2": "34 %",
+        "infeasible": "0.1 %",
+    }
 
 
 def test_dense_box_shares_count_a_sample_with_two_marks_once() -> None:
@@ -191,12 +205,13 @@ def test_dense_combined_export_tables_performance_shares_and_infeasible_share_ap
             assert table is not None
             texts = [text.get_text() for text in table.texts]
             row = texts.index("x, y")
+            shares = gui._class_share_texts(
+                {"good": good, "xray-requirement-1": total - good, "infeasible": infeasible}, total
+            )
             # Good, the violated requirement, and then the physically infeasible column.
             assert texts[row + 1 : row + 5] == [
                 f"{total:,}",
-                gui._share_text(good, total).removesuffix(" %"),
-                gui._share_text(total - good, total).removesuffix(" %"),
-                gui._share_text(infeasible, total).removesuffix(" %"),
+                *(shares[key].removesuffix(" %") for key in shares),
             ]
             assert "the table lists the share of each class" in controller._sampling_note()
             # The full box stroke lies above the marks, as in a dense single image.

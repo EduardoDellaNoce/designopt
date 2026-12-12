@@ -2849,9 +2849,10 @@ class XRayController:
             kept_handles.append(blank)
             kept_labels.append(f"Inside the {name}: {total:,} {noun}{'' if total == 1 else 's'}")
             physical = _box_counts(self._panel(pair))[2]
+            texts = _class_share_texts(inside, total) if total else {}
             for key, handle, text in _share_classes(handles, labels, inside, physical):
                 if total:
-                    share = _share_text(inside.get(key, 0), total)
+                    share = texts[key]
                     kept_handles.append(blank if handle is None else handle)
                     kept_labels.append(
                         wrap_text_to_limit(f"{text}:\x00{share}", _LEGEND_CHARACTERS).replace(
@@ -2940,7 +2941,9 @@ class XRayController:
             present), the identifier ``f"{_REQUIREMENT_GID}{k}"`` of each violated requirement
             ``k``, and ``"rejected"`` (model rejected); their counts add up to the number of
             samples. ``"infeasible"`` counts the physically infeasible samples of every class.
-            A class other than ``"good"`` has an entry only with at least one sample.
+            A class other than ``"good"`` has an entry only with at least one sample. The key and
+            the table round the performance shares together (largest-remainder method), so they
+            add up to exactly 100 %; see :func:`_class_share_texts`.
 
         Notes
         -----
@@ -3036,10 +3039,10 @@ class XRayController:
         rows: list[list[str]] = []
         for pair, projection in self.axes.items():
             inside, total = counts[pair]
+            texts = _class_share_texts(inside, total) if total else {}
             # The heading names the unit, so a cell holds the number alone.
             shares = [
-                _share_text(inside.get(key, 0), total).removesuffix(" %") if total else ""
-                for key, _, _ in classes
+                texts.get(key, "0 %").removesuffix(" %") if total else "" for key, _, _ in classes
             ]
             pair_name = f"{name(projection.get_xlabel())}, {name(projection.get_ylabel())}"
             rows.append([pair_name, f"{total:,}", *shares])
@@ -8027,6 +8030,55 @@ def _share_text(part: int, whole: int) -> str:
     if share >= 99.5:
         return f"{min(floor(share * 10.0) / 10.0, 99.9):.1f} %"
     return f"{share:.0f} %"
+
+
+def _class_share_texts(counts: Mapping[str, int], total: int) -> dict[str, str]:
+    """Return the percent text of each class share inside a box, as the key and the table show it.
+
+    Parameters
+    ----------
+    counts : Mapping[str, int]
+        Samples per class, as :meth:`XRayController._inside_counts` gives. The counts of the
+        performance classes (every key except ``"infeasible"``) add up to ``total``.
+    total : int
+        Samples inside the box, ``total > 0``.
+
+    Returns
+    -------
+    dict[str, str]
+        Text such as ``25 %`` per key of ``counts``. The performance shares add up to exactly
+        100 %. The ``"infeasible"`` share is :func:`_share_text`.
+
+    Notes
+    -----
+    Each share rounded on its own can add up to 101 %, as 336, 329, and 337 of 1,002 give 34, 33,
+    and 34 %. The performance shares are therefore rounded together with the largest-remainder
+    method: each class gets the whole units of its exact share, and the units left go to the
+    largest remainders. As in :func:`_share_text`, a class with samples gets at least one unit, so
+    only an empty or a complete class reads 0 or 100 %. The unit is 1 %, or 0.1 % when a class
+    share is in (0, 0.5) or (99.5, 100) percent.
+    """
+    keys = [key for key in counts if key != "infeasible"]
+    exact = [100.0 * counts[key] / total for key in keys]
+    fine = any(0.0 < share < 0.5 or 99.5 < share < 100.0 for share in exact)
+    steps = 1000 if fine else 100
+    quotas = [counts[key] * steps / total for key in keys]
+    units = [
+        max(floor(quota), 1) if counts[key] else 0 for key, quota in zip(keys, quotas, strict=True)
+    ]
+    # A class raised to its minimum unit has a negative remainder, so it gets no further unit.
+    by_remainder = sorted(range(len(keys)), key=lambda i: quotas[i] - units[i], reverse=True)
+    for i in by_remainder[: max(steps - sum(units), 0)]:
+        units[i] += 1
+    while sum(units) > steps:  # the minimum units took more than the units left
+        units[units.index(max(units))] -= 1
+    texts = {
+        key: "0 %" if unit == 0 else f"{unit / 10.0:.1f} %" if fine else f"{unit} %"
+        for key, unit in zip(keys, units, strict=True)
+    }
+    if "infeasible" in counts:
+        texts["infeasible"] = _share_text(counts["infeasible"], total)
+    return texts
 
 
 def _share_classes(
