@@ -1172,7 +1172,7 @@ def save_figure(
         bbox_inches = cast(
             "Bbox | str | None", options.get("bbox_inches", "tight" if crop else None)
         )
-        dpi = raster_dpi(*_saved_box_inches(figure, bbox_inches, options))
+        dpi = _default_raster_dpi(figure, bbox_inches, options)
     with staged_output_files(created) as staged:
         for format_name, temporary in zip(normalized, staged, strict=True):
             if format_name == "pickle" and figure_file is not None:
@@ -1189,18 +1189,38 @@ def save_figure(
     return created
 
 
-def _saved_box_inches(
+def _default_raster_dpi(
     figure: Figure, bbox_inches: Bbox | str | None, options: Mapping[str, Any]
-) -> tuple[float, float]:
-    """Return the width and height in inches of the region that ``savefig`` writes.
+) -> int:
+    """Return :func:`~designoptpy.core.plotting.style.raster_dpi` of the region that is saved.
 
-    A tight box comes from a draw without rendering, before the resolution is known.
+    Text extents depend on the resolution, so a tight box measured at the figure DPI can
+    differ from the saved one by a pixel row. The box is measured again at the chosen DPI,
+    and the DPI is chosen once more from that box.
+    """
+    dpi = raster_dpi(*_saved_box_inches(figure, bbox_inches, options, figure.dpi))
+    if isinstance(bbox_inches, str):
+        dpi = raster_dpi(*_saved_box_inches(figure, bbox_inches, options, dpi))
+    return dpi
+
+
+def _saved_box_inches(
+    figure: Figure, bbox_inches: Bbox | str | None, options: Mapping[str, Any], dpi: float
+) -> tuple[float, float]:
+    """Return the width and height in inches of the region that ``savefig`` writes at ``dpi``.
+
+    A tight box comes from a draw without rendering at ``dpi``; the figure DPI is restored.
     """
     if bbox_inches is None:
         width, height = figure.get_size_inches()
     elif isinstance(bbox_inches, str):
-        figure.draw_without_rendering()
-        box = figure.get_tightbbox(bbox_extra_artists=options.get("bbox_extra_artists"))
+        original = figure.dpi
+        try:
+            figure.set_dpi(dpi)
+            figure.draw_without_rendering()
+            box = figure.get_tightbbox(bbox_extra_artists=options.get("bbox_extra_artists"))
+        finally:
+            figure.set_dpi(original)
         pad = options.get("pad_inches")
         if pad is None:
             pad = rcParams["savefig.pad_inches"]
@@ -1425,8 +1445,8 @@ def save_print_figure(
         suffix, is ignored.
     resolution : int or None, default=None
         Raster-image dots per inch (DPI), at least 0, used exactly. None uses
-        :func:`~designoptpy.core.plotting.style.raster_dpi` of the figure size after the
-        export changes; 0 uses the current figure DPI.
+        :func:`~designoptpy.core.plotting.style.raster_dpi` of the saved region after the
+        export changes (the tight box with ``crop=True``); 0 uses the current figure DPI.
     eps_bounding_box : {"tight", "loose"}, default="tight"
         Bounding box of EPS output: ``"tight"`` cuts it to the drawn content, ``"loose"``
         keeps the whole figure. ``"loose"`` requires EPS output.
@@ -1574,8 +1594,9 @@ def save_print_figure(
             render_plans = [plan for plan in render_plans if plan[0] != figure_file_output]
         created = tuple(output for output, _ in render_plans)
         if dpi is None:
-            # The default follows the printed size, so it waits for the size change above.
-            dpi = raster_dpi(*(float(side) for side in figure.get_size_inches()))
+            # The default follows the printed region, so it waits for the size change above.
+            # A cropped raster image takes the tight box, as in save_figure.
+            dpi = _default_raster_dpi(figure, "tight" if crop else None, {})
         with staged_output_files(created) as staged:
             for temporary, (output, save_options) in zip(staged, render_plans, strict=True):
                 if output == figure_file_output and figure_file is not None:

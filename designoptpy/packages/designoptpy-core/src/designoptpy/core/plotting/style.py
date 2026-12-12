@@ -170,7 +170,8 @@ def raster_dpi(width: float, height: float) -> int:
     Parameters
     ----------
     width, height : float
-        Size in inches of the saved region, positive and finite.
+        Size in inches of the saved region, positive and finite. The shorter side is 0.01 to
+        400 inches: a whole DPI then always reaches the range, and the DPI stays below 60001.
 
     Returns
     -------
@@ -182,18 +183,21 @@ def raster_dpi(width: float, height: float) -> int:
     Raises
     ------
     ValueError
-        If ``width`` or ``height`` is not positive and finite.
+        If ``width`` or ``height`` is not positive and finite, or the shorter side is outside
+        0.01 to 400 inches.
     """
     if not (math.isfinite(width) and math.isfinite(height) and width > 0.0 and height > 0.0):
         raise ValueError("width and height must be positive and finite")
     shorter = min(width, height)
+    if not 0.01 <= shorter <= 400.0:
+        raise ValueError(f"the shorter side must be 0.01 to 400 inches, got {shorter:g}")
     smallest, largest = RASTER_SHORT_SIDE
     # Agg truncates a side of L inches to floor(L * DPI) pixels, so the lower bound rounds the
     # DPI up and the upper bound rounds it down.
     if shorter * RASTER_DPI < smallest:
         return math.ceil(smallest / shorter)
     if shorter * RASTER_DPI > largest:
-        return max(1, math.floor(largest / shorter))
+        return math.floor(largest / shorter)
     return RASTER_DPI
 
 

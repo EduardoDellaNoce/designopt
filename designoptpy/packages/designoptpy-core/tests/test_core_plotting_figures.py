@@ -47,6 +47,7 @@ from designoptpy.core.plotting import (
     use_exact_decimal_ticks,
 )
 from designoptpy.core.plotting.figures import DecadeLocator, ItemCount, set_omission_note
+from designoptpy.core.plotting.style import figure_style, raster_dpi
 
 
 @pytest.fixture
@@ -331,6 +332,26 @@ def test_default_raster_resolution_keeps_the_shorter_side_in_range(
     save_figure(figure, tmp_path / "exact", dpi=50, pickle_file=False)
     with Image.open(tmp_path / "exact.png") as image:
         assert image.size == (1000, 50)
+
+
+@pytest.mark.parametrize("size", [(3.4, 2.1), (1.2, 0.8)])
+def test_cropped_default_resolution_keeps_the_shorter_side_in_range(
+    size: tuple[float, float], tmp_path: Path
+) -> None:
+    """A cropped labeled figure keeps 600 to 1000 pixels; raster_dpi rejects other domains."""
+    with rc_context(figure_style()):
+        labeled = Figure(figsize=size, layout="constrained")
+        axes = labeled.add_subplot()
+        axes.set(title="title", xlabel="x label", ylabel="y label")
+    save_figure(labeled, tmp_path / "cropped", crop=True, pickle_file=False)
+    save_print_figure(labeled, tmp_path / "printed", crop=True, pickle_file=False)
+    for name in ("cropped.png", "printed.png"):
+        with Image.open(tmp_path / name) as image:
+            assert 600 <= min(image.size) <= 1000, name
+    # No whole DPI puts a 501-inch side in range, and 600 / 1e-310 overflows.
+    for side in (501.0, 1e-310):
+        with pytest.raises(ValueError, match="shorter side"):
+            raster_dpi(side, side)
 
 
 def test_figure_size_in_centimeters_converts_to_inches(figure: Figure) -> None:
