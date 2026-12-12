@@ -10,10 +10,11 @@ figures of the run. Importing this module imports Matplotlib.
 
 Summary figures, for each component:
 
-- Solution spaces: one tile with all products, then one tile per product. A dashed outline
-  is the box solution space, a filled region with a solid outline the component solution
-  space, and a darker filled region with a dotted outline the compensation space. The black
-  line is the catalogue hull, the physical feasibility region.
+- Solution spaces: one figure with all products, then one figure per product, each at the
+  full width, so a 3-D view stays readable. A dashed outline is the box solution space, a
+  filled region with a solid outline the component solution space, and a darker filled region
+  with a dotted outline the compensation space. The black line is the catalogue hull, the
+  physical feasibility region.
 - Cost against the number of component designs: each marker is one assignment with a finite
   cost, and each line joins the cheapest assignment of each number of designs. The families
   keep the line styles of their kinds of space. A dark grey cross marks the cost of the
@@ -44,8 +45,9 @@ and the independent designs are dark grey; the catalogue hull is black.
 Showing and saving. :class:`~uav_product_family.UavFigureOptions` sets the sizes, the file
 formats, and the display toggles. With a save folder, every figure is saved once per format.
 The summary figures can also stay open (``keep_figures``) as pyplot figures, so
-``plt.show()`` displays them. The case figures are saved and closed at once: they need a save
-folder and never stay open. This module never calls ``plt.show()``;
+``plt.show()`` displays them. The case figures and the per-product solution-space figures are
+saved and closed at once: they need a save folder and never stay open, so the open figures
+stay few. This module never calls ``plt.show()``;
 :func:`uav_product_family.run` decides when to show.
 """
 
@@ -230,7 +232,7 @@ def draw_family_figures(
         converted once with :func:`~uav_product_family_results.uav_figure_data`.
     save_folder : pathlib.Path or None, default=None
         Folder of the figure files, one file per format of ``options.formats``; None saves
-        nothing.
+        nothing and draws no per-product solution-space figure.
     assignment_figures : bool, default=False
         Also draw one case figure per assignment of each family search that had a cost search,
         saved as ``component-<k>-<name>/<kind>/assignment-<n>``.
@@ -241,7 +243,8 @@ def draw_family_figures(
         compensation study (``product-<p>/compensation/evaluations-per-iteration``).
     keep_figures : bool, default=True
         Keep the summary figures open as pyplot figures and return them, also after they are
-        saved. ``False`` releases each summary figure after it is saved.
+        saved: per component, the all-products solution-space figure, the cost figure, and
+        the run-distribution figure. ``False`` releases each summary figure after it is saved.
     options : UavFigureOptions or None, default=None
         Display settings. None uses ``source.options.figures`` for a result and
         ``UavFigureOptions()`` for figure data.
@@ -269,11 +272,14 @@ def draw_family_figures(
 
     The drawing order and the progress lines are fixed. With ``search_metric_figures``, the
     convergence figures are drawn first. Then, for each component in design-column order,
-    the solution-space figure, the cost figure, with ``assignment_figures`` the assignment
+    the solution-space figures (``solution-spaces-all-products``, then with a save folder
+    ``solution-spaces-product-<p>`` for each one-based product ``p``), the cost figure
+    (``cost-vs-number-of-designs``), with ``assignment_figures`` the assignment
     figures of each family (box, component, then compensation), and with the metaheuristic
-    study the run-distribution figure. Each SSO search opens all its convergence views
-    before it saves and closes them. Because this happens before the kept summary figures
-    exist, the number of open pyplot figures stays below 20, the limit above which Matplotlib
+    study the run-distribution figure (``metaheuristic-run-distributions``). Each SSO search
+    opens all its convergence views before it saves and closes them. Because this happens
+    before the kept summary figures exist, and the per-product solution-space figures are not
+    kept, the number of open pyplot figures stays below 20, the limit above which Matplotlib
     warns (``figure.max_open_warning``).
 
     The figure data holds each region as a polytope with precomputed faces, so the drawing
@@ -315,7 +321,7 @@ def draw_family_figures(
                 started = time.perf_counter()
                 print(f"Drawing the figures of component {name}.", flush=True)
                 folder = f"component-{index + 1}-{name}"
-                _draw_solution_spaces(summary, data, index, folder, settings)
+                _draw_solution_spaces(summary, cases, data, index, folder, settings)
                 _draw_cost_comparison(summary, data, index, folder, settings)
                 if assignment_figures:
                     for family in component.families:
@@ -429,17 +435,32 @@ def _box_edges(width: int) -> tuple[NDArray[np.int64], NDArray[np.int64]]:
     return corners, pairs
 
 
-def _new_axes(figure: Figure, rows: int, columns: int, index: int, width: int) -> Axes:
-    """Add axes at the one-based tile ``index`` of a figure grid; 3-D for three coordinates."""
-    axes: Axes = figure.add_subplot(rows, columns, index, projection="3d" if width == 3 else None)
+def _new_axes(figure: Figure, width: int, *, zoom: float, scale: float) -> Axes:
+    """Add the one axes of a figure; 3-D for three coordinates.
+
+    A 3-D box takes ``zoom`` (a zoom below 1 leaves room for the axis names), and its label
+    offsets scale with the text scale ``scale`` (:func:`_text_scale`).
+
+    Notes
+    -----
+    Matplotlib places a 3-D tick label 8 points beyond its pad and a 3-D axis name 21 points
+    beyond its label pad (``mpl_toolkits/mplot3d/axis3d.py``), and leaves both out of the
+    constrained layout. These fixed offsets do not scale with the text. In a reduced figure,
+    an axis name therefore reaches past the figure edge. The pads subtract the unscaled part
+    of each offset, so the tick labels sit ``8 * scale`` points and the axis names
+    ``29 * scale`` points beyond the axis.
+    """
+    axes: Axes = figure.add_subplot(projection="3d" if width == 3 else None)
     if isinstance(axes, Axes3D):
-        # A smaller 3-D box leaves room for the axis labels inside the tile.
-        axes.set_box_aspect(None, zoom=0.8)
+        axes.set_box_aspect(None, zoom=zoom)
         # A 3-D axis is short on the page: at most four ticks keep its labels apart, and the
-        # tick labels sit close to the axis, so the axis names have room inside the tile.
+        # tick labels sit close to the axis, so the axis names have room inside the figure.
         for axis in (axes.xaxis, axes.yaxis, axes.zaxis):
             axis.set_major_locator(tick_locator(3))
-        axes.tick_params(pad=0.0)
+            # A rotated tick label reaches farther from its axis than its pad. The extra
+            # 8 points (29 in all) keep the axis name clear of the tick labels.
+            axis.labelpad = 29.0 * scale - 21.0
+        axes.tick_params(pad=8.0 * scale - 8.0)
     return axes
 
 
@@ -450,34 +471,23 @@ def _label_axes(axes: Axes, name: ComponentName) -> None:
     axes.set_ylabel(labels[1])
     if len(labels) == 3 and isinstance(axes, Axes3D):
         axes.set_zlabel(labels[2])
-        # A rotated tick label reaches farther from its axis than its pad: the extra space
-        # keeps the axis name clear of the tick labels.
-        for axis in (axes.xaxis, axes.yaxis, axes.zaxis):
-            axis.labelpad = 8.0
     axes.grid(True)
 
 
 def _draw_solution_spaces(
-    sink: _FigureSink,
+    summary: _FigureSink,
+    cases: _FigureSink,
     data: UavFigureData,
     index: int,
     folder: str,
     options: UavFigureOptions,
 ) -> None:
-    """Draw the solution spaces of one component: all products, then each product.
+    """Draw the solution-space figures of one component: all products, then one per product.
 
-    ``index`` is the zero-based component index, and ``folder`` the relative output folder
-    of the component. The module docstring describes the encoding.
-
-    Notes
-    -----
-    Matplotlib places a 3-D axis label about 25 points beyond its axis line (the label pad of
-    4 points plus a fixed offset of 21 points in ``mpl_toolkits/mplot3d/axis3d.py``) and
-    leaves the label out of the constrained layout. The tiles and the text scale with the base
-    size (:func:`_text_scale`), but this offset does not. Below the default size, the z label
-    of the right column therefore reaches past the right edge of the figure. A right margin
-    of the unscaled part of the offset, ``(1 - scale) * 25`` points, keeps it inside: about
-    12 points at ``figure_size=(3.2, 2.2)``, none at the default size and above.
+    ``summary`` receives the all-products figure and ``cases`` the per-product figures, which
+    are drawn only with a save folder. ``index`` is the zero-based component index, and
+    ``folder`` the relative output folder of the component. The module docstring describes
+    the encoding.
     """
     component = data.components[index]
     name = component.name
@@ -492,18 +502,50 @@ def _draw_solution_spaces(
         else None
     )
     catalogue = component.catalogue_hull
-    # Two tile columns at the full width; more products add rows. The grid takes the nearest
-    # figure shape and the tiles scale to fill it. With at most five products (three rows),
-    # the figure is at most sqrt(2) times as high as it is wide. A 3-D tile is higher, so its
-    # axis names fit.
-    tile_columns = 2
-    tile_rows = int(np.ceil((len(products) + 1) / tile_columns))
-    natural = (_FIGURE_WIDTH, (2.6 if width == 2 else 2.8) * tile_rows + 1.0)
-    figure = sink.new(*_size(*nearest_shape_size(*natural), options))
-    figure.suptitle(f"Component {index + 1}: {name} solution spaces")
-    for tile in range(len(products) + 1):
-        axes = _new_axes(figure, tile_rows, tile_columns, tile + 1, width)
-        shown = range(len(products)) if tile == 0 else (tile - 1,)
+    # The keys of the kinds of space are dark grey and drawn as the elements: line style,
+    # line width, and fill opacity.
+    neutral = _rgb(NEUTRAL_COLOR)
+    kind_handles: list[Patch | Line2D] = [
+        Line2D([], [], color=NEUTRAL_COLOR, ls="--", lw=1.8, label="Box-shaped"),
+        Patch(facecolor=(*neutral, 0.15), edgecolor=NEUTRAL_COLOR, lw=1.2, label="Component"),
+    ]
+    if compensation is not None:
+        kind_handles.append(
+            Patch(
+                facecolor=(*neutral, 0.3),
+                edgecolor=NEUTRAL_COLOR,
+                ls=":",
+                lw=0.8,
+                label="Compensation",
+            )
+        )
+    kind_handles.append(Line2D([], [], color="black", lw=2.0, label="Physical feasibility"))
+    # View 0 shows all products; view p shows product p (one-based).
+    views = len(products) + 1 if cases.save_folder is not None else 1
+    for view in range(views):
+        shown = range(len(products)) if view == 0 else (view - 1,)
+        handles = kind_handles
+        if view == 0:
+            handles = [
+                *(
+                    Patch(facecolor=color, edgecolor=color, alpha=0.4, label=product)
+                    for color, product in zip(colors, products, strict=True)
+                ),
+                *kind_handles,
+            ]
+        legend_columns = min(len(handles), 3 if view == 0 else 4)
+        legend_rows = int(np.ceil(len(handles) / legend_columns))
+        # A 3-D view fills a square region, so it takes the full-width square. A 2-D view takes
+        # the lowest shape that holds its axes and its legend rows.
+        natural = _FIGURE_WIDTH if width == 3 else 3.7 + 0.25 * legend_rows
+        shape = nearest_shape_size(_FIGURE_WIDTH, natural, minimum_height=natural)
+        sink = summary if view == 0 else cases
+        figure = sink.new(*_size(*shape, options))
+        figure.suptitle(
+            f"Component {index + 1}: {name} solution spaces, "
+            + ("all products" if view == 0 else products[view - 1])
+        )
+        axes = _new_axes(figure, width, zoom=1.0, scale=_text_scale(options))
         for product in shown:
             space = component.spaces[product]
             _draw_box(axes, space.box_lower, space.box_upper, colors[product], "--", line_width=1.8)
@@ -521,45 +563,14 @@ def _draw_solution_spaces(
                 )
         _draw_hull(axes, catalogue, "black", fill=0.0, line_style="-", line_width=2.0)
         _label_axes(axes, name)
-        axes.set_title("All products" if tile == 0 else products[tile - 1])
-    handles: list[Patch | Line2D] = [
-        Patch(facecolor=color, edgecolor=color, alpha=0.4, label=product)
-        for color, product in zip(colors, products, strict=True)
-    ]
-    # The keys of the kinds of space are dark grey and drawn as the elements: line style,
-    # line width, and fill opacity.
-    neutral = _rgb(NEUTRAL_COLOR)
-    handles.append(Line2D([], [], color=NEUTRAL_COLOR, ls="--", lw=1.8, label="Box-shaped"))
-    handles.append(
-        Patch(facecolor=(*neutral, 0.15), edgecolor=NEUTRAL_COLOR, lw=1.2, label="Component")
-    )
-    if compensation is not None:
-        handles.append(
-            Patch(
-                facecolor=(*neutral, 0.3),
-                edgecolor=NEUTRAL_COLOR,
-                ls=":",
-                lw=0.8,
-                label="Compensation",
-            )
+        figure.legend(handles=handles, loc="outside lower center", ncols=legend_columns)
+        if width == 2:
+            use_exact_decimal_ticks(figure)
+        sink.finish(
+            figure,
+            folder,
+            "solution-spaces-all-products" if view == 0 else f"solution-spaces-product-{view}",
         )
-    handles.append(Line2D([], [], color="black", lw=2.0, label="Physical feasibility"))
-    figure.legend(handles=handles, loc="outside lower center", ncols=min(len(handles), 3))
-    if width == 3:
-        # The z label of the right column lies beyond the layout box (see the Notes). The
-        # layout area (rect, in figure fractions) stops (1 - text scale) * 25 points short of
-        # the right edge; the default size has no margin. The axis names below a tile also lie
-        # outside the layout, so a larger row gap (h_pad, in inches) keeps them off the next
-        # title. The gap does not scale with the text, as the label offset does not.
-        margin = max(0.0, 1.0 - _text_scale(options)) * 25.0 / 72.0
-        figure.set_layout_engine(
-            "constrained",
-            rect=(0.0, 0.0, 1.0 - margin / figure.get_figwidth(), 1.0),
-            h_pad=0.2,
-        )
-    else:
-        use_exact_decimal_ticks(figure)
-    sink.finish(figure, folder, "solution-spaces")
 
 
 def _draw_cost_comparison(
@@ -658,7 +669,7 @@ def _draw_assignments(
         figure = sink.new(
             *_size(*nearest_shape_size(_FIGURE_WIDTH, 4.2 + 0.25 * legend_rows), options)
         )
-        axes = _new_axes(figure, 1, 1, 1, width)
+        axes = _new_axes(figure, width, zoom=0.8, scale=_text_scale(options))
         for product in range(len(products)):
             color = PRODUCT_COLORS[labels[product]]
             if product_hulls is None:

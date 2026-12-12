@@ -355,14 +355,14 @@ class UavFigureOptions:
         Width and height in inches of the cost figure, both positive and finite. Every other
         figure keeps its proportion to it: each width scales by ``width / 6.4`` and each height
         by ``height / 3.955``. ``None`` keeps the default sizes, all 6.4 inches wide: the cost
-        and the compensation work counts are 3.955 inches high; the solution spaces, one
-        assignment, and the run distributions grow with their tile rows, legend rows, or panels
-        and take the nearest figure shape, at most sqrt(2) times as high as wide. The text
+        and the compensation work counts are 3.955 inches high; a 3-D solution-space figure is
+        the 6.4-inch square; a 2-D solution-space figure, one assignment, and the run
+        distributions grow with their legend rows or panels and take the nearest figure shape,
+        at most sqrt(2) times as high as wide. The text
         scales with the figures: for ``figure_size=(W, H)``, its base size is ``10 * scale``
         points with ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 10 points and
-        ``(3.2, 2.2)`` gives 5 points. Below the default size, a 3-D solution-space figure also
-        gets a right margin of ``(1 - scale) * 25`` points for its z labels (the Notes of
-        ``uav_product_family_figures._draw_solution_spaces`` explain why). Tradeoff: markers and
+        ``(3.2, 2.2)`` gives 5 points. The label offsets of a 3-D view scale too (the Notes of
+        ``uav_product_family_figures._new_axes`` explain how). Tradeoff: markers and
         line widths keep their point sizes, so they are relatively larger in a reduced figure.
         The SSO convergence views keep their own sizes and style.
     formats : tuple of {"png", "pdf", "svg"}, default=("png", "pdf")
