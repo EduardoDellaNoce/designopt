@@ -7,8 +7,7 @@
 ///
 /// Scalable Vector Graphics (SVG) is the default, because every figure of this crate is an SVG document. With the
 /// Cargo feature `figure-export`, `FigureExporter::write_png` writes a Portable Network Graphics (PNG) copy.
-/// [`png_raster_size`] and [`png_fitting_scale`] work in every build, so a caller can check or fit a figure size
-/// before it draws.
+/// [`png_raster_size`] works in every build, so a caller can check a figure size before it draws.
 ///
 /// Rasterization samples the vector figure on a pixel grid. `resvg` parses the SVG text into a `usvg` tree, lays out
 /// its text with the bundled CMU Serif faces (the system fonts serve other characters), and paints the tree with
@@ -65,104 +64,102 @@ impl FigureFormat {
     }
 }
 
-/// Largest raster side of a PNG copy, in pixels (the limit of the GIF frames).
-const MAX_SIDE: u64 = 16_384;
-/// Largest raster area of a PNG copy, in pixels: 64 MiB of RGBA (the limit of the GIF frames).
-const MAX_PIXELS: u64 = 16_777_216;
+/// Largest raster width of a PNG copy, in pixels: `i32::MAX / 4`, the row limit of the `tiny-skia` pixmap.
+const MAX_WIDTH: u64 = (i32::MAX / 4) as u64;
+/// Largest raster height of a PNG copy, in pixels: `2^31 - 1`, the limit of the PNG header.
+const MAX_HEIGHT: u64 = i32::MAX as u64;
+/// Largest RGBA buffer of a raster, in bytes: `isize::MAX`, the largest Rust allocation.
+const MAX_BYTES: u64 = isize::MAX as u64;
+/// Range of the shorter raster side at the default scale, in pixels.
+#[cfg(any(feature = "figure-export", feature = "gif-export"))]
+const DEFAULT_SHORT_SIDE: [f64; 2] = [600.0, 1000.0];
 
-/// Reject a PNG scale outside `(0, 8]`: `InvalidInput("png scale must be finite in (0, 8]")` for a scale that is
-/// not finite, not positive, or above 8 raster pixels per SVG pixel; `Ok(())` otherwise.
-fn check_png_scale(scale: f64) -> crate::Result<()> {
-    if scale.is_finite() && scale > 0.0 && scale <= 8.0 {
+/// Reject a raster scale that is not finite and positive: `InvalidInput("{what} scale must be finite and
+/// positive")`; `Ok(())` otherwise.
+pub(crate) fn check_scale(scale: f64, what: &str) -> crate::Result<()> {
+    if scale.is_finite() && scale > 0.0 {
         Ok(())
     } else {
-        Err(crate::invalid("png scale must be finite in (0, 8]"))
+        Err(crate::invalid(&format!(
+            "{what} scale must be finite and positive"
+        )))
+    }
+}
+
+/// Return the default raster scale of an SVG figure of `size` pixels: `preferred` when the shorter raster side
+/// `ceil(min(size) * preferred)` is 600 to 1000 pixels, otherwise the scale that puts the shorter side at the
+/// nearer of these bounds.
+///
+/// A fixed scale gives a small figure a coarse copy and a large figure a needlessly large one. The range keeps
+/// thin lines and small text readable on a screen and the file size moderate. A zero side gives `preferred`,
+/// which the raster check then rejects.
+#[cfg(any(feature = "figure-export", feature = "gif-export"))]
+pub(crate) fn default_scale(size: [u32; 2], preferred: f64) -> f64 {
+    let short = f64::from(size[0].min(size[1]));
+    if short == 0.0 {
+        return preferred;
+    }
+    let [low, high] = DEFAULT_SHORT_SIDE;
+    let side = (short * preferred).ceil();
+    if side < low {
+        low / short
+    } else if side > high {
+        // The quotient can round up by one unit in the last place; the side must stay at the bound.
+        let mut scale = high / short;
+        while (short * scale).ceil() > high {
+            scale = scale.next_down();
+        }
+        scale
+    } else {
+        preferred
     }
 }
 
 /// Return the raster size `[ceil(width * scale), ceil(height * scale)]` of a PNG copy of an SVG figure.
 ///
-/// `size` is the SVG `[width, height]` in pixels; `scale` is raster pixels per SVG pixel, finite in `(0, 8]`. Use it
-/// to check a figure size before a long computation draws the figure. `FigureExporter::write_png` makes the same
-/// check, so the two cannot disagree. It works in every build, because it needs no renderer.
+/// `size` is the SVG `[width, height]` in pixels; `scale` is raster pixels per SVG pixel, finite and positive. Use
+/// it to check a figure size before a long computation draws the figure. `FigureExporter::write_png` makes the
+/// same check, so the two cannot disagree. It works in every build, because it needs no renderer.
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for a `scale` outside `(0, 8]`, or for a raster with a zero side, a side
-/// above 16384 pixels, or an area above 16,777,216 pixels (64 MiB of 8-bit RGBA).
+/// [`crate::DesignOptError::InvalidInput`] for a `scale` that is not finite and positive, or for a raster beyond
+/// the limits of the renderer and the file format: a zero side, a width above 536,870,911 pixels (`tiny-skia`), a
+/// height above 2,147,483,647 pixels (PNG), or more than `isize::MAX` bytes of 8-bit RGBA. Memory is checked only
+/// when the copy is written.
 pub fn png_raster_size(size: [u32; 2], scale: f64) -> crate::Result<[u32; 2]> {
-    check_png_scale(scale)?;
-    let raster = size.map(|side| (f64::from(side) * scale).ceil() as u64);
-    if raster.contains(&0)
-        || raster.iter().any(|side| *side > MAX_SIDE)
-        || raster[0] * raster[1] > MAX_PIXELS
-    {
+    check_scale(scale, "PNG")?;
+    let raster = size.map(|side| (f64::from(side) * scale).ceil());
+    let fits = raster[0] >= 1.0
+        && raster[1] >= 1.0
+        && raster[0] <= MAX_WIDTH as f64
+        && raster[1] <= MAX_HEIGHT as f64
+        && 4.0 * raster[0] * raster[1] <= MAX_BYTES as f64;
+    if !fits {
         return Err(crate::invalid(&format!(
-            "a PNG copy of {}x{} pixels exceeds the raster limits: each side at most 16384 and the area at most 16777216 pixels",
+            "a PNG copy of {}x{} pixels exceeds the raster limits: a width of 1 to 536870911, a height of 1 to \
+             2147483647, and at most isize::MAX bytes of RGBA",
             raster[0], raster[1]
         )));
     }
-    // Both sides are at most 16384, so they fit u32.
+    // Both sides are at most 2^31 - 1, so they fit u32.
     Ok(raster.map(|side| side as u32))
 }
 
-/// Return the largest PNG scale, up to `scale`, at which a copy of an SVG figure of `size` holds the raster limits
-/// and an optional cap on its width.
+/// Return an opaque white `tiny-skia` pixmap of `raster` pixels, or an error when memory for it is not available.
 ///
-/// `size` is the SVG `[width, height]` in pixels (for example [`crate::SvgPlot::size`]); `scale` is the requested
-/// raster pixels per SVG pixel, finite in `(0, 8]`. `max_width` caps the raster width in pixels, for example 1920
-/// for a copy that fits the width of a common screen; `None` applies only the raster limits. The result is `scale`
-/// itself when [`png_raster_size`] accepts it and the width is within `max_width`, so a figure that fits keeps the
-/// requested resolution. Otherwise it is the largest multiple of 0.01 below `scale` that fits both.
-///
-/// The cap acts on the width only: a reader scrolls a tall copy, such as a single-column stack of panels, but
-/// scales down a copy wider than the screen, which loses the resolution that a larger scale bought.
-///
-/// Tradeoff: a capped copy has fewer raster pixels per SVG pixel than a small figure, so its thin lines and small
-/// text are coarser when zoomed. The cap keeps large figures from growing without bound. For example, a 2560 x 1795
-/// figure at scale 2 needs 5120 x 3590 = 18,380,800 pixels; without a cap, the result 1.91 gives a 4890 x 3429 copy
-/// of 16,767,810 pixels. The result can be below 1 for a very large figure; the copy then has fewer raster pixels
-/// than the SVG has pixels.
-///
-/// # Errors
-///
-/// [`crate::DesignOptError::InvalidInput`] for a `scale` outside `(0, 8]`, a `max_width` of 0, or when no multiple
-/// of 0.01 fits: for a zero side, a side above 1,638,400 pixels (or a width above `100 * max_width`), or an area
-/// above about 1.7 * 10^11 pixels. No figure of this crate is that large: a figure grid holds at most 64 panels of
-/// at most 8192 x 8192 pixels.
-///
-/// # Notes
-///
-/// The raster sides `ceil(width * s)` and `ceil(height * s)` never decrease when `s` grows, so a smaller scale fits
-/// whenever a larger one fits. The search tries the multiples of 0.01 from `scale` down, at most 800 checks, and
-/// returns the first one that fits, which is therefore the largest. The closed-form bounds
-/// `sqrt(16777216 / (width * height))` and `16384 / max(width, height)` ignore the round-up of each side, so the
-/// check of [`png_raster_size`] decides each candidate exactly. A multiple of 0.01 prints exactly with two decimals,
-/// so a message can state the scale of the copy.
-pub fn png_fitting_scale(size: [u32; 2], scale: f64, max_width: Option<u32>) -> crate::Result<f64> {
-    check_png_scale(scale)?;
-    if max_width == Some(0) {
-        return Err(crate::invalid("the PNG width cap must be positive"));
-    }
-    let fits = |candidate: f64| {
-        png_raster_size(size, candidate)
-            .is_ok_and(|raster| max_width.is_none_or(|cap| raster[0] <= cap))
-    };
-    if fits(scale) {
-        return Ok(scale);
-    }
-    // The hundredths from the requested scale down; `scale` is at most 8, so at most 800 candidates.
-    let hundredths = (scale * 100.0).floor() as u32;
-    (1..=hundredths)
-        .rev()
-        .map(|hundredth| f64::from(hundredth) / 100.0)
-        .find(|&candidate| fits(candidate))
-        .ok_or_else(|| {
-            crate::invalid(&format!(
-                "a {}x{} figure has no PNG copy within the raster limits at a scale of at least 0.01",
-                size[0], size[1]
-            ))
-        })
+/// The buffer is reserved with `try_reserve_exact`, so a raster too large for the memory of the machine gives an
+/// error and not an aborted process.
+#[cfg(any(feature = "figure-export", feature = "gif-export"))]
+pub(crate) fn white_pixmap(raster: [u32; 2]) -> Option<resvg::tiny_skia::Pixmap> {
+    use resvg::tiny_skia;
+    let size = tiny_skia::IntSize::from_wh(raster[0], raster[1])?;
+    let length = usize::try_from(u64::from(raster[0]) * u64::from(raster[1]) * 4).ok()?;
+    let mut data = Vec::new();
+    data.try_reserve_exact(length).ok()?;
+    // Opaque white, premultiplied: every channel 255.
+    data.resize(length, 255);
+    tiny_skia::Pixmap::from_vec(data, size)
 }
 
 #[cfg(feature = "figure-export")]
@@ -219,28 +216,36 @@ mod raster {
             self.parser.fontdb.len()
         }
 
-        /// Rasterize `plot` on white at `scale` raster pixels per SVG pixel and write it as a PNG file at `path`.
+        /// Rasterize `plot` on white and write it as a PNG file at `path`; return the raster `[width, height]`.
         ///
-        /// `scale` is finite in `(0, 8]`, for example 1.5 for 150 raster pixels per 100 SVG pixels; the function
-        /// writes exactly this scale, and [`crate::png_fitting_scale`] chooses a smaller one for a figure beyond the
-        /// raster limits. The file has `ceil(width * scale)` by `ceil(height * scale)` opaque 8-bit RGBA pixels. The
-        /// parent folder of `path` must exist. The file is written as [`SvgPlot::write`] writes, so a failed export
-        /// keeps an existing file at `path`.
+        /// `scale` is raster pixels per SVG pixel, finite and positive, for example 1.5 for 150 raster pixels per
+        /// 100 SVG pixels; the function writes exactly this scale. `None` takes 2 raster pixels per SVG pixel when
+        /// the shorter side of the copy is then 600 to 1000 pixels, and otherwise the scale that puts the shorter
+        /// side at the nearer of these bounds. The file has `ceil(width * scale)` by `ceil(height * scale)` opaque
+        /// 8-bit RGBA pixels. The parent folder of `path` must exist. The file is written as [`SvgPlot::write`]
+        /// writes, so a failed export keeps an existing file at `path`.
         ///
         /// # Errors
         ///
-        /// - [`DesignOptError::InvalidInput`] for a `scale` outside `(0, 8]`, for a plot that is not a generated
-        ///   SVG document ([`SvgPlot::size`]), and for a raster beyond the limits of [`crate::png_raster_size`].
-        /// - [`DesignOptError::Io`], naming the path, when the SVG cannot be parsed or the PNG cannot be encoded or
-        ///   written.
+        /// - [`DesignOptError::InvalidInput`] for a `scale` that is not finite and positive, for a plot that is not
+        ///   a generated SVG document ([`SvgPlot::size`]), and for a raster beyond the limits of
+        ///   [`crate::png_raster_size`].
+        /// - [`DesignOptError::Io`], naming the path, when the memory for the raster is not available, or when the
+        ///   SVG cannot be parsed or the PNG cannot be encoded or written.
         /// - [`DesignOptError::Io`] ("the renderer panicked") when `resvg` or `tiny-skia` panics. No file is
         ///   written, and the panic hook still prints the message to standard error. The figures of this crate
         ///   keep their drawn coordinates near the canvas, which removes the known cause of such a panic (see
         ///   [`crate::SvgPlot`]); the error covers a document from elsewhere and other renderer defects.
-        pub fn write_png(&self, plot: &SvgPlot, path: impl AsRef<Path>, scale: f64) -> Result<()> {
+        pub fn write_png(
+            &self,
+            plot: &SvgPlot,
+            path: impl AsRef<Path>,
+            scale: Option<f64>,
+        ) -> Result<[u32; 2]> {
             let path = path.as_ref();
-            super::check_png_scale(scale)?;
-            let raster = super::png_raster_size(plot.size()?, scale)?;
+            let size = plot.size()?;
+            let scale = scale.unwrap_or_else(|| super::default_scale(size, 2.0));
+            let raster = super::png_raster_size(size, scale)?;
             let io = |action: &str, error: &dyn std::fmt::Display| {
                 DesignOptError::Io(format!("{action} {}: {error}", path.display()))
             };
@@ -252,10 +257,13 @@ mod raster {
                 let svg = crate::fonts::weight_signs(plot.svg.clone());
                 let tree = usvg::Tree::from_str(&svg, &self.parser)
                     .map_err(|error| io("parse the SVG of PNG file", &error))?;
-                let mut pixmap = tiny_skia::Pixmap::new(raster[0], raster[1])
-                    .ok_or_else(|| io("allocate PNG file", &"no pixmap of this size"))?;
                 // An opaque white background makes the premultiplied pixels equal plain RGBA values.
-                pixmap.fill(tiny_skia::Color::WHITE);
+                let mut pixmap = super::white_pixmap(raster).ok_or_else(|| {
+                    io(
+                        "allocate PNG file",
+                        &format!("no memory for {}x{} pixels", raster[0], raster[1]),
+                    )
+                })?;
                 resvg::render(
                     &tree,
                     tiny_skia::Transform::from_scale(scale as f32, scale as f32),
@@ -284,7 +292,9 @@ mod raster {
             temporary
                 .write_all(&bytes)
                 .map_err(|error| io("write PNG file", &error))?;
-            crate::persist_staged(temporary, path).map_err(|error| io("publish PNG file", &error))
+            crate::persist_staged(temporary, path)
+                .map_err(|error| io("publish PNG file", &error))?;
+            Ok(raster)
         }
     }
 }

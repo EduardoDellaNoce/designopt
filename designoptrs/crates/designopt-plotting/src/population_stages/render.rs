@@ -113,28 +113,25 @@ const MIN_COMPACT_COLUMN_WIDTH: u32 = 150;
 /// Inputs: `history`, `frame`, `contour`, and `options` as for
 /// [`population_stage_data`](super::population_stage_data), and `figure`:
 /// - `figure.width` is the width of the whole view in pixels; the grid columns share it, and the
-///   view is at most this wide when its legends fit their columns. `figure.height` is the start
-///   height of the layout: each grid cell is first `figure.height / columns` high (at least 200
-///   pixels). The final height follows the content: the title lines, legend bands, panel rows,
-///   and footnotes add to the cell heights, so a stacked view is much taller than
-///   `figure.height`. When a column would be narrower than 300 pixels, the panels take fewer
-///   columns in the same order. At `FigureColumn::Single`, the panels take compact margins, a
-///   column may be 150 pixels wide (so the four stages form a 2 x 2 grid in 340 pixels), a cell
-///   at least 120 pixels high, and the data areas grow or shrink so that the view is
-///   `figure.width` wide; no figure shape applies. A grid that
-///   `options.number_of_rows` or `options.number_of_columns` sets keeps its columns. A grid of
-///   `m > 2` rows scales the cell height by `2.5 / m`, so a large grid keeps legible text when the
-///   figure is fit to a screen. A panel with one screen scale on both axes drops the empty side
-///   bands of its data area, so each grid column is as wide as its panels and its stage legend
-///   need, and two panels are apart by the label margin only. A particle-swarm legend wider than
-///   these columns widens the two outer margins equally, not the columns. At full width, a view of
-///   two or more grid columns has the DesignOptPy width, unless `figure.width` is wider: 760
-///   pixels for two by two stage panels, and 360 pixels per column otherwise. Its data areas grow
-///   or shrink until the columns fill that width, and the height follows, up to the portrait
-///   shape of height / width √2. Above it, panels without one screen scale keep their width and
-///   lose height; a view with one screen scale keeps its height. In a view of one grid column, the panel
-///   height changes so that the whole view takes the nearest figure shape
-///   ([`crate::style::nearest_shape_height`]).
+///   view is this wide when its legends fit their columns. The height is at most `√2 *
+///   figure.width` (the portrait shape). `figure.height` is the start height of the layout: each
+///   grid cell is first `figure.height / columns` high (at least 200 pixels). When a column would
+///   be narrower than 300 pixels, the panels take fewer columns in the same order. At
+///   `FigureColumn::Single`, the panels take compact margins, a column may be 150 pixels wide (so
+///   the four stages form a 2 x 2 grid in 340 pixels), and a cell is at least 150 pixels high. A
+///   grid that `options.number_of_rows` or `options.number_of_columns` sets keeps its columns. A
+///   grid of `m > 2` rows scales the cell height by `2.5 / m`, so a large grid keeps legible text.
+/// - A panel with one screen scale on both axes drops the empty side bands of its data area, so
+///   each grid column is as wide as its panels and its stage legend need, and two panels are
+///   apart by the label margin only. When some column has such panels, the data areas grow or
+///   shrink until the columns fill `figure.width`, and the height follows the content: title
+///   lines, legend bands, panel rows, and footnotes. Above the portrait cap, the data areas lose
+///   height; the columns of one screen scale narrow with them, so their data areas keep their
+///   shape, and two equal outer margins take the freed width. A column does not narrow below the
+///   width that its axes need, so such a view can stay taller than the cap. A particle-swarm
+///   legend wider than the columns widens the two outer margins equally, not the columns.
+/// - Without such a column, the panel height changes so that the whole view takes the nearest
+///   figure shape up to the portrait cap ([`crate::style::nearest_shape_height`]).
 /// - `figure.max_points` bounds the total design markers of the figure.
 /// - `figure.title`, when not empty, replaces the first title line (method, pair note, iteration,
 ///   and population size). The highlight line and the footnotes stay, because they explain marks
@@ -226,19 +223,9 @@ pub fn population_stage_svg(
     };
     let height =
         ((f64::from(figure.height) / grid[1] as f64 / rows).round() as u32).max(min_cell as u32);
-    // At full width, a grid of two or more columns takes the DesignOptPy figure width when it is
-    // wider: 7.6 inches (760 pixels) for two by two stage panels, each under its own legend, and
-    // 3.6 inches per column otherwise.
-    let view_width = if figure.column == FigureColumn::Full && grid[1] > 1 {
-        let natural = if grid == [2, 2] && stage != PopulationStage::ParticleSwarm {
-            760.0
-        } else {
-            360.0 * grid[1] as f64
-        };
-        f64::from(figure.width).max(natural)
-    } else {
-        f64::from(figure.width)
-    };
+    // The view is `figure.width` wide and at most the portrait shape of height / width √2 high.
+    let view_width = f64::from(figure.width);
+    let highest = view_width * std::f64::consts::SQRT_2;
     let cell = FigureOptions {
         width: figure.width / grid[1] as u32,
         height,
@@ -275,11 +262,10 @@ pub fn population_stage_svg(
             Some((columns, margin)),
         )
     };
-    // A single-column figure and a view of two or more grid columns keep their width, as
-    // DesignOptPy does: the data areas grow or shrink until the columns fill `view_width`, and
-    // the height follows. No figure shape applies to them.
+    // A view with columns of one screen scale keeps its width: the data areas grow or shrink
+    // until the columns fill `view_width`, and the height follows. No figure shape applies.
     let scaled = first.scalable.iter().filter(|&&s| s).count();
-    if (figure.column == FigureColumn::Single || grid[1] > 1) && scaled > 0 {
+    if scaled > 0 {
         // The width is piecewise linear in `d`; a few secant steps reach the target, and the
         // last steps down keep the view inside it. A cell is at least `min_cell` pixels high.
         let lowest = d0 + min_cell - f64::from(figure.height);
@@ -291,18 +277,13 @@ pub fn population_stage_svg(
         while width_at(d) > view_width && d > lowest {
             d -= 1.0;
         }
+        // Above the portrait cap, the data areas lose height. Columns of one screen scale narrow
+        // with them, so their data areas keep their shape, down to the width that their axes need
+        // (`StageLayout::axes_floor`); the freed width goes to two equal outer margins, and other
+        // columns keep their width.
+        d = d.min((d0 + (highest - height) / rows).floor()).max(lowest);
         let margin = ((view_width - width_at(d)) / 2.0).max(0.0).floor();
-        // A view of two or more grid columns at full width is at most as high as the portrait
-        // shape of height / width √2 (7.6 x 10.75 inches for the two by two stage panels), as in
-        // DesignOptPy. Panels without one screen scale keep the column widths and only lose
-        // height, so their data areas become wider than high. A view with one screen scale keeps
-        // its data areas and can be taller, because shorter panels would leave empty bands.
-        let mut height_d = d;
-        if figure.column == FigureColumn::Full && grid[1] > 1 && !first.one_scale {
-            let highest = view_width * std::f64::consts::SQRT_2;
-            height_d = d.min((d0 + (highest - height) / rows).floor()).max(lowest);
-        }
-        let cell = f64::from(figure.height) + height_d - d0;
+        let cell = f64::from(figure.height) + d - d0;
         return Ok(draw(cell, &first.widths_at(d), margin)?.plot);
     }
     // The width has a floor (the legend) in some columns, so `d` is scanned down from `d0` in
@@ -325,8 +306,13 @@ pub fn population_stage_svg(
         }
         None
     };
-    let best = crate::style::FigureShape::ALL
-        .into_iter()
+    // The shapes up to the portrait cap: width / height at least 1 / √2.
+    let shapes = || {
+        crate::style::FigureShape::ALL
+            .into_iter()
+            .filter(|shape| shape.ratio() >= std::f64::consts::FRAC_1_SQRT_2 - 1e-12)
+    };
+    let best = shapes()
         .filter_map(|shape| solve(shape.ratio()))
         .max_by(f64::total_cmp);
     let (cell, columns) = match best {
@@ -345,10 +331,7 @@ pub fn population_stage_svg(
     // The shape with the smaller empty area wins. A lower shape that needs a cell lower than 200
     // pixels is out of reach; without a shape in reach, the view keeps its natural shape.
     let [width, height] = second.size;
-    if crate::style::FigureShape::ALL
-        .into_iter()
-        .any(|shape| ((width / height) / shape.ratio() - 1.0).abs() < 0.005)
-    {
+    if shapes().any(|shape| ((width / height) / shape.ratio() - 1.0).abs() < 0.005) {
         return Ok(second.plot);
     }
     let scaled = first.scalable.iter().filter(|&&s| s).count().max(1) as f64;
@@ -361,8 +344,7 @@ pub fn population_stage_svg(
             None
         }
     };
-    let Some(target) = crate::style::FigureShape::ALL
-        .into_iter()
+    let Some(target) = shapes()
         .map(|shape| width / shape.ratio())
         .filter_map(|t| cost(t).map(|c| (t, c)))
         .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -397,8 +379,9 @@ struct StageLayout {
     /// Whether the panels of each column have one screen scale and drop their side bands, so
     /// their width grows with the data height.
     scalable: Vec<bool>,
-    /// Whether some panel of the view has one screen scale on both axes.
-    one_scale: bool,
+    /// Smallest width of each grid column in pixels: the margins of its panels beside the
+    /// smallest data width of a canvas.
+    axes_floor: Vec<f64>,
     /// Height of the data areas in pixels.
     data_height: f64,
     /// Smallest figure width in pixels: the particle-swarm legend in its columns (0 otherwise).
@@ -412,8 +395,15 @@ impl StageLayout {
             .iter()
             .zip(&self.legend_part)
             .zip(&self.scalable)
-            .map(|((&p, &l), &scales)| {
-                let p = if scales { p + d - self.data_height } else { p };
+            .zip(&self.axes_floor)
+            .map(|(((&p, &l), &scales), &floor)| {
+                // A column narrows with its data areas down to its axes floor; below it, the
+                // data areas keep that width and lose height only.
+                let p = if scales {
+                    (p + d - self.data_height).max(floor)
+                } else {
+                    p
+                };
                 p.max(l).ceil()
             })
             .collect()
@@ -580,11 +570,31 @@ fn stage_svg_at(
             .map(|line| text_offset(sizes.entry) + text_width(&sizes.markup(&line), sizes.entry))
             .fold(0.0, f64::max)
     };
-    // Width of the heading and stage legend of a panel.
-    let legend_width = |index: usize| {
+    // The lines of the stage heading of a panel. At `FigureColumn::Single`, a heading wider than
+    // its grid column breaks after its colon, such as "2. donor vectors:" above the formula.
+    let heading_lines = |index: usize| -> Vec<String> {
         let heading = data.panels[index].heading.as_deref().unwrap_or_default();
-        entries_width(index).max(text_width(&sizes.markup(heading), sizes.heading))
+        let room = (figure.column == FigureColumn::Single).then(|| f64::from(figure.width) - 24.0);
+        match (room, heading.split_once(": ")) {
+            (Some(room), Some((head, rest)))
+                if text_width(&sizes.markup(heading), sizes.heading) > room =>
+            {
+                vec![format!("{head}:"), rest.to_string()]
+            }
+            _ => vec![heading.to_string()],
+        }
     };
+    let heading_width = |index: usize| {
+        heading_lines(index)
+            .iter()
+            .map(|line| text_width(&sizes.markup(line), sizes.heading))
+            .fold(0.0, f64::max)
+    };
+    // Height of the heading lines after the first one.
+    let heading_extra =
+        |index: usize| (heading_lines(index).len() - 1) as f64 * NOTE_LINE_STEP * sizes.heading;
+    // Width of the heading and stage legend of a panel.
+    let legend_width = |index: usize| entries_width(index).max(heading_width(index));
     // Height of a legend entry of `lines` lines: one legend row and a note line per extra line.
     let entry_height =
         |lines: usize| sizes.legend_row + (lines.max(1) - 1) as f64 * NOTE_LINE_STEP * sizes.entry;
@@ -593,13 +603,14 @@ fn stage_svg_at(
     let mut panel_part = vec![0.0f64; columns];
     let mut legend_part = vec![0.0f64; columns];
     let mut scalable = vec![true; columns];
-    let mut one_scale = false;
+    let mut axes_floor = vec![0.0f64; columns];
     let mut data_height = 0.0f64;
     for (index, (panel, body)) in data.panels.iter().zip(&drawn).enumerate() {
         let c = panel.cell % columns;
         panel_part[c] = panel_part[c].max(body.width);
+        axes_floor[c] =
+            axes_floor[c].max(body.width - body.data_width + crate::frame::MIN_DATA_WIDTH);
         scalable[c] &= body.fitted;
-        one_scale |= body.one_scale;
         data_height = data_height.max(body.data_height);
         if panel.heading.is_some() {
             legend_part[c] = legend_part[c].max(legend_width(index) + 24.0);
@@ -740,6 +751,7 @@ fn stage_svg_at(
     // panel row have one height, the height of the tallest.
     let legend_height = |index: usize| {
         sizes.legend_row
+            + heading_extra(index)
             + texts[index]
                 .iter()
                 .flatten()
@@ -795,19 +807,22 @@ fn stage_svg_at(
         };
         let center = x + body.axes_left + body.data_width / 2.0;
         let axes_left = fit(center, entries) - entries / 2.0;
-        if let Some(heading) = &panel.heading {
+        if panel.heading.is_some() {
             let top = band_top[r];
-            let heading_width = text_width(&sizes.markup(heading), sizes.heading);
-            write!(
-                legends,
-                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
-                fit(center, heading_width),
-                top + sizes.legend_row / 2.0 + sizes.heading * 0.35,
-                sizes.heading,
-                sizes.markup(heading)
-            )
-            .unwrap();
-            let mut entry_top = top + sizes.legend_row;
+            let x = fit(center, heading_width(index));
+            for (k, line) in heading_lines(index).iter().enumerate() {
+                write!(
+                    legends,
+                    "<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
+                    top + sizes.legend_row / 2.0
+                        + sizes.heading * 0.35
+                        + k as f64 * NOTE_LINE_STEP * sizes.heading,
+                    sizes.heading,
+                    sizes.markup(line)
+                )
+                .unwrap();
+            }
+            let mut entry_top = top + sizes.legend_row + heading_extra(index);
             for (i, (entry, text)) in panel.legend.iter().zip(&texts[index]).enumerate() {
                 let Some(text) = text else { continue };
                 let lines = entry_lines(text);
@@ -854,6 +869,15 @@ fn stage_svg_at(
         0
     };
     lines.extend(shown_notes.into_iter().map(|l| (l, true)));
+    // A static view moves a donor step name or a stack count without a free position into a
+    // footnote line.
+    for line in drawn.iter().flat_map(|body| &body.moved_notes) {
+        lines.extend(
+            wrap(line, text_room, sizes.note, sizes.interpreter)
+                .into_iter()
+                .map(|l| (l, true)),
+        );
+    }
     lines.extend((0..blank).map(|_| (String::new(), false)));
     // The contour line explains the background, so it follows the notes about the marks.
     if let Some(backgrounds) = &backgrounds {
@@ -936,7 +960,7 @@ fn stage_svg_at(
         panel_part,
         legend_part,
         scalable,
-        one_scale,
+        axes_floor,
         data_height,
         legend_floor,
     })
@@ -959,8 +983,6 @@ struct DrawnPanel {
     /// True when the panel has one screen scale or a square zoomed data area, so its width
     /// follows its data height.
     fitted: bool,
-    /// True when the panel has one screen scale on both axes.
-    one_scale: bool,
     /// Finite drawn markers.
     plotted: usize,
     /// Markers with a nonfinite coordinate.
@@ -968,6 +990,11 @@ struct DrawnPanel {
     /// Ring names without a free position in a static view, with the ring role: the legend entry
     /// of the role carries them instead of the panel.
     moved_names: Vec<(RingRole, String)>,
+    /// Footnote lines of a static view: a donor step name without a free position in a
+    /// single-column view, `"r1, donor: step ({dx}, {dy}) in ({x}, {y})"`, and a stack count
+    /// without a free position, `"stack at ({x}, {y}) = ({a}, {b}): {counts}"`, with the axis
+    /// names and the counts of the note.
+    moved_notes: Vec<String>,
     /// True in a static view when the step arrow is shorter than a ring diameter, so the rings
     /// hide it.
     hidden_step: bool,
@@ -1790,7 +1817,7 @@ fn place_labels(
             Spot {
                 form: 0,
                 rect: [0.0; 4],
-                free: true,
+                free: false,
             };
             labels.len()
         ];
@@ -1933,12 +1960,17 @@ fn draw_panel(
         } else {
             crate::frame::RIGHT_MARGIN
         };
-        let needed = if square {
-            (canvas.left + canvas.height + right).ceil()
+        let (left, data) = if square {
+            (canvas.left, canvas.height)
         } else {
-            (2.0 * canvas.left + 2.0 * canvas.width + 2.0 * right - f64::from(panel_options.width))
-                .ceil()
+            (
+                2.0 * canvas.left + canvas.width + right - f64::from(panel_options.width),
+                canvas.width,
+            )
         };
+        // A low cell gives a narrow data area; the panel keeps at least the smallest data width
+        // of a canvas, and the data area then keeps its shape inside it.
+        let needed = (left + data.max(crate::frame::MIN_DATA_WIDTH) + right).ceil();
         if needed + 1.0 < f64::from(panel_options.width) {
             panel_options.width = needed as u32;
             canvas = Canvas::new(&panel_options, &panel_axes, x_axis, y_axis, &decor)?;
@@ -2259,12 +2291,12 @@ fn draw_panel(
     };
     // Each name keeps the role of its own ring, so a moved shared name joins the right entry.
     type RingNames = Vec<(String, RingRole)>;
-    let mut named: Vec<([f64; 2], RingNames, RingRole)> = Vec::new();
+    let mut named: Vec<([f64; 2], RingNames)> = Vec::new();
     for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
         let Some(name) = &ring.name else { continue };
-        match named.iter_mut().find(|(p, _, _)| overlap(p, &ring.point)) {
-            Some((_, names, _)) => names.push((name.clone(), ring.role)),
-            None => named.push((ring.point, vec![(name.clone(), ring.role)], ring.role)),
+        match named.iter_mut().find(|(p, _)| overlap(p, &ring.point)) {
+            Some((_, names)) => names.push((name.clone(), ring.role)),
+            None => named.push((ring.point, vec![(name.clone(), ring.role)])),
         }
     }
     // The donor panel of differential evolution rings x_r1, x_r2, x_r3 (members, in this order)
@@ -2279,8 +2311,7 @@ fn draw_panel(
     // A stack count at a named ring is the last line of that name, so the two labels of one
     // point do not compete for space. A count breaks after its comma when it is wide.
     let stack_note = panel.stack_note.as_ref().filter(|note| finite(&note.at));
-    let joined =
-        stack_note.and_then(|note| named.iter().position(|(p, _, _)| overlap(p, &note.at)));
+    let joined = stack_note.and_then(|note| named.iter().position(|(p, _)| overlap(p, &note.at)));
     let count_forms: Vec<Vec<String>> = stack_note.map_or_else(Vec::new, |note| {
         let text = note.text.as_str();
         let mut forms = vec![vec![text.to_string()]];
@@ -2298,7 +2329,11 @@ fn draw_panel(
     let mut labels: Vec<Label> = Vec::new();
     // The ring names of each label with their roles; empty for a stack count.
     let mut label_names: Vec<Vec<(RingRole, String)>> = Vec::new();
-    for (index, (point_data, names, role)) in named.iter().enumerate() {
+    // The forms and names of the label that carries the stack count, without the count.
+    let mut joined_alone = None;
+    // The index and text of the donor step name.
+    let mut step_label = None;
+    for (index, (point_data, names)) in named.iter().enumerate() {
         let parts: Vec<&str> = names.iter().map(|(name, _)| name.as_str()).collect();
         let mut own: Vec<(RingRole, String)> = names
             .iter()
@@ -2319,10 +2354,12 @@ fn draw_panel(
                 signed(donor[1] - base[1])
             );
             name = format!("r1, donor: {step}");
-            own = vec![(*role, name.clone())];
+            own = vec![(names[0].1, name.clone())];
+            step_label = Some((index, name.clone()));
             forms = vec![vec![name.clone()], vec!["r1, donor:".to_string(), step]];
         }
         if joined == Some(index) {
+            joined_alone = Some((forms.clone(), own.clone()));
             forms = forms
                 .iter()
                 .flat_map(|form| {
@@ -2355,6 +2392,42 @@ fn draw_panel(
         labels.len() - 1
     });
     let (mut spots, _) = place_labels(&labels, font, area, &obstacles);
+    // In a static view, a ring name that carries the stack count and has no free position drops
+    // the count: the name is placed again alone, as any other ring name, and the count goes to a
+    // footnote line (below).
+    let mut detached = false;
+    if !view.animated
+        && let (Some(j), Some((forms, own))) = (joined, joined_alone)
+        && !spots[j].free
+    {
+        labels[j].widths = forms.iter().map(|form| width_of(form)).collect();
+        labels[j].forms = forms;
+        label_names[j] = own;
+        detached = true;
+        spots = place_labels(&labels, font, area, &obstacles).0;
+    }
+    // In a static single-column view, the donor step name is wider than the small data area, so
+    // without a free position it would cover the axes. A footnote line carries it instead, and
+    // the other labels are placed again without it.
+    let mut moved_notes = Vec::new();
+    if !view.animated
+        && figure.column == FigureColumn::Single
+        && let Some((j, name)) = step_label.filter(|(j, _)| joined != Some(*j))
+        && !spots[j].free
+    {
+        labels.remove(j);
+        label_names.remove(j);
+        if let Some(k) = stack_label.as_mut()
+            && *k > j
+        {
+            *k -= 1;
+        }
+        spots = place_labels(&labels, font, area, &obstacles).0;
+        moved_notes.push(format!(
+            "{name} in ({}, {})",
+            view.names[panel.pair[0]], view.names[panel.pair[1]]
+        ));
+    }
     // In a static view, a ring name without a free position would cover a mark or a link. The
     // stage legend entry of its ring role carries it instead, and the other labels are placed
     // again without it. The shared legend of particle swarm takes no names.
@@ -2400,6 +2473,27 @@ fn draw_panel(
             stack_label = kept_stack;
             spots = place_labels(&labels, font, area, &obstacles).0;
         }
+    }
+    // In a static view, a stack count without a free position would cover a mark or a link, and
+    // no legend entry can take it. A footnote line carries it instead, and the other labels are
+    // placed again without it.
+    if !view.animated
+        && let Some(note) = stack_note
+        && (detached || stack_label.is_some_and(|k| !spots[k].free))
+    {
+        if let Some(k) = stack_label.take() {
+            labels.remove(k);
+            spots = place_labels(&labels, font, area, &obstacles).0;
+        }
+        let plain = |value: f64| signed(value).trim_start_matches('+').to_string();
+        moved_notes.push(format!(
+            "stack at ({}, {}) = ({}, {}): {}",
+            view.names[panel.pair[0]],
+            view.names[panel.pair[1]],
+            plain(note.at[0]),
+            plain(note.at[1]),
+            note.text.strip_suffix(" here").unwrap_or(&note.text),
+        ));
     }
     let mut stack_svg = String::new();
     svg.push_str("<g class=\"ring-name\">");
@@ -2510,10 +2604,10 @@ fn draw_panel(
         data_height,
         data_width,
         fitted: panel.equal_aspect || square,
-        one_scale: panel.equal_aspect,
         plotted,
         skipped,
         moved_names,
+        moved_notes,
         hidden_step,
         hidden_links,
     })

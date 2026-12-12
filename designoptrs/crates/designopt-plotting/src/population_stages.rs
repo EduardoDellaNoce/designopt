@@ -630,8 +630,8 @@ pub struct PopulationStageData {
 /// missing size from a given one.
 ///
 /// Static zoom: a converged population fills a tiny part of the design space, so the static view
-/// zooms each variable whose designs fill at most one third of its axis range, with the rule of
-/// [`zoom_panels`] on the marker and ring positions. The zoom works per variable, not per panel,
+/// zooms each variable whose designs fill at most one third of its axis range, measured on the
+/// marker and ring positions. The zoom works per variable, not per panel,
 /// so panels that share a variable stay comparable. Particle swarm keeps one screen scale, so it
 /// zooms only if every shown variable qualifies, with one common half-width. The stage operators
 /// of differential evolution and the genetic algorithm keep parallel lines parallel under any axis

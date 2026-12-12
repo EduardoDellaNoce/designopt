@@ -470,13 +470,13 @@ fn main() -> Result<()> {
     out.finish()
 }
 
-/// Panel size of the planar case grids, in pixels: two columns make a figure 960 pixels wide, which the PNG copy
-/// doubles. The height makes the grid square, as in DesignOptPy, so a tall truss gets a larger scale.
-const CASE_PANEL_SIZE: [u32; 2] = [480, 460];
+/// Panel size of the planar case grids, in pixels: two columns fill the 640-pixel column width. The height makes
+/// the grid about square, as in DesignOptPy, so a tall truss gets a larger scale.
+const CASE_PANEL_SIZE: [u32; 2] = [320, 310];
 
-/// Panel size of the spatial case grids, in pixels. A 3D scene needs more height than a plane drawing for its tick
-/// axes and its three axis names; the width keeps the PNG copy at most 1920 pixels wide.
-const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [480, 380];
+/// Panel size of the spatial case grids, in pixels: two columns fill the 640-pixel column width. A 3D scene needs
+/// more height than its width gives a landscape cell, for its tick axes and its three axis names.
+const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [320, 280];
 
 /// Draw the deformation, geometric-strain, and stress panels of one case below the case title, with a key cell.
 ///

@@ -283,8 +283,8 @@ fn main() -> Result<()> {
             Some(&slice_2d),
             &FigureOptions {
                 title: "SVM classifier in 2-D".into(),
-                width: 800,
-                height: 800,
+                width: 640,
+                height: 640,
                 ..FigureOptions::default()
             },
             &AxesOptions {
@@ -372,12 +372,11 @@ fn main() -> Result<()> {
             &scene3d_svg(
                 &scene,
                 &camera,
-                // A square wider than the full column (640 pixels): the one-line count note of
-                // the scene (points, segments, and surface triangles) needs about 770 pixels.
+                // A square of the full column width.
                 &FigureOptions {
                     title: "SVM classifier in 3-D".into(),
-                    width: 800,
-                    height: 800,
+                    width: 640,
+                    height: 640,
                     ..FigureOptions::default()
                 },
                 &AxesOptions::default(),

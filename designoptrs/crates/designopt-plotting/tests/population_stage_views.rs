@@ -542,6 +542,55 @@ fn static_view_zooms_a_converged_population_and_frames_keep_the_bounds() {
     assert_eq!(sizes[0], sizes[1]);
 }
 
+/// A stack count without a free position in a static view moves to a footnote line (issue 156),
+/// also when it shares its label with a ring name.
+#[test]
+fn crowded_stack_count_moves_to_a_footnote() {
+    // An n x n grid of members covers every panel, and more members stack at one point: near the
+    // center, or at member 0, the highlighted target, where the count joins the ring name.
+    for (n, extra, at) in [(15, 30, [0.02, 0.03]), (25, 100, [-1.0, -1.0])] {
+        let mut rows: Vec<[f64; 2]> = (0..n * n)
+            .map(|k| {
+                let step = |i: usize| -1.0 + 2.0 * i as f64 / (n - 1) as f64;
+                [step(k % n), step(k / n)]
+            })
+            .collect();
+        rows.extend(std::iter::repeat_n(at, extra));
+        let n = rows.len();
+        let population = Array2::from_shape_fn((n, 2), |(r, c)| rows[r][c]);
+        let record = OwnedRecord {
+            stage: PopulationStage::DifferentialEvolution,
+            iteration: 1,
+            starting: population.clone(),
+            first: population.clone(),
+            second: population.clone(),
+            third: Array2::zeros((0, 0)),
+            global: None,
+            donors: (0..n)
+                .map(|i| [(i + 1) % n, (i + 2) % n, (i + 3) % n])
+                .collect(),
+            parents: Vec::new(),
+            masks: [vec![false; n], Vec::new(), Vec::new()],
+        };
+        let (lower, upper) = (Array1::from_elem(2, -1.0), Array1::from_elem(2, 1.0));
+        let history = history_of(&lower, &upper, vec![record.view()]);
+        let data = population_stage_data(&history, None, None, &named(2)).unwrap();
+        let counted = data
+            .panels
+            .iter()
+            .filter(|p| p.stack_note.is_some())
+            .count();
+        assert!(counted > 0, "the fixture has no stack");
+        let svg = population_stage_svg(&history, None, None, &named(2), &FigureOptions::default())
+            .unwrap()
+            .svg;
+        let moved = svg.matches(">stack at (").count();
+        assert!(moved > 0, "{n} members: no stack count moved to a footnote");
+        let drawn = svg.matches("class=\"stack-note\"").count() + svg.matches(" here<").count();
+        assert_eq!(moved + drawn, counted, "{n} members");
+    }
+}
+
 /// A grid of square panels that is taller than its shape fits its columns to the panels and
 /// centers them, so no wide empty strip separates the columns.
 #[test]
@@ -573,6 +622,32 @@ fn narrow_swarm_views_render_without_a_reachable_shape() {
         for frame in [None, Some(0)] {
             population_stage_svg(&history, frame, None, &named(d), &plot)
                 .unwrap_or_else(|e| panic!("{d}-D, frame {frame:?}: {e}"));
+        }
+    }
+}
+
+/// Stage views keep the axes width of their panels: a 4-D particle-swarm view under the height
+/// cap and 2-D genetic-algorithm and differential-evolution views in low single-column shapes.
+#[test]
+fn stage_views_keep_the_axes_width_of_their_panels() {
+    use FigureColumn::{Full, Single};
+    use FigureShape::{GoldenLandscape, IsoLandscape, IsoPortrait};
+    use PopulationStage::{DifferentialEvolution, GeneticAlgorithm, ParticleSwarm};
+    let cases = [
+        (ParticleSwarm, 4, IsoPortrait, Full),
+        (ParticleSwarm, 4, IsoPortrait, Single),
+        (GeneticAlgorithm, 2, GoldenLandscape, Single),
+        (GeneticAlgorithm, 2, IsoLandscape, Single),
+        (DifferentialEvolution, 2, GoldenLandscape, Single),
+        (DifferentialEvolution, 2, IsoLandscape, Single),
+    ];
+    for (stage, d, shape, column) in cases {
+        let (lower, upper, record) = six_member_history(stage, d);
+        let history = history_of(&lower, &upper, vec![record[0].view()]);
+        let plot = FigureOptions::with_shape(shape, column);
+        for frame in [None, Some(0)] {
+            population_stage_svg(&history, frame, None, &named(d), &plot)
+                .unwrap_or_else(|e| panic!("{stage:?} {shape:?} {column:?}, frame {frame:?}: {e}"));
         }
     }
 }

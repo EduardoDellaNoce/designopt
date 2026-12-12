@@ -372,7 +372,8 @@ pub(crate) const MATRIX_TICKS: usize = 4;
 /// labels: the matrix labels each shared axis once, at the bottom panel of a column and at the
 /// leftmost scatter panel of a row. A panel without horizontal tick labels reserves no label band.
 /// `tinted` lays a light blue-grey tint over the data area and its grid: the matrix marks the
-/// panels of a measure against a design variable with it.
+/// panels of a measure against a design variable with it. The matrix validates `figure` and `axes`
+/// once; a panel may be narrower than the 240-pixel figure minimum.
 #[allow(
     clippy::too_many_arguments,
     reason = "Samples, classes, box membership, box, options, margins, tick labels, and tint are distinct panel inputs."
@@ -388,8 +389,6 @@ pub(crate) fn scatter_panel(
     tick_labels: [bool; 2],
     tinted: bool,
 ) -> Result<SvgPlot> {
-    figure.validate()?;
-    axes.validate()?;
     let finite: Vec<_> = points
         .rows()
         .into_iter()
