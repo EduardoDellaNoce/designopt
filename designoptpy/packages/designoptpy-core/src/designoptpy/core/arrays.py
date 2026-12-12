@@ -13,6 +13,9 @@ the rank (number of axes), the size, and finite values. Finite values exclude no
 
 A snapshot is an independent, read-only copy of a value, so later changes to the input do not
 change it. :func:`snapshot_value` makes snapshots of arrays and nested containers.
+A list inside a mapping stays a list, read-only, because a mapping usually holds keyword arguments
+for another library, where a list and a tuple can mean different things: Matplotlib reads a list
+``markevery`` as marker positions but a tuple as a start and a step.
 :class:`ImmutableArrayRecord` applies it to the fields of a frozen dataclass: the frozen
 dataclass prevents field reassignment, but without snapshots its arrays could still share
 writable storage with the caller. A snapshot prevents ordinary writes only. Code can still
@@ -28,7 +31,7 @@ from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import fields
 from enum import StrEnum
 from types import NotImplementedType
-from typing import Any, SupportsIndex, cast
+from typing import Any, NoReturn, SupportsIndex, cast
 
 import numpy as np
 from numpy.typing import ArrayLike, DTypeLike, NDArray
@@ -57,14 +60,32 @@ type BoolArray = NDArray[np.bool_]
 type IntArray = NDArray[np.int64]
 
 
+class _ReadOnlyList(list[object]):
+    """List that refuses changes, for a list inside a mapping; Python pickle can save it."""
+
+    __slots__ = ()
+
+    def _refuse_change(self, *args: object, **kwargs: object) -> NoReturn:
+        """Raise ``TypeError``: a snapshot cannot change."""
+        del args, kwargs
+        raise TypeError("A read-only snapshot list cannot be changed.")
+
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = _refuse_change
+    append = extend = insert = pop = remove = clear = sort = reverse = _refuse_change
+
+    def __reduce__(self) -> tuple[type[_ReadOnlyList], tuple[list[object]]]:
+        """Rebuild from a plain list, because loading must not call the refused methods."""
+        return type(self), (list(self),)
+
+
 class _FrozenMapping(Mapping[object, object]):
     """Read-only mapping that holds snapshots of its values; Python pickle can save it."""
 
     __slots__ = ("_data",)
 
     def __init__(self, value: Mapping[object, object]) -> None:
-        """Copy each value with :func:`snapshot_value`; keys stay the same hashable objects."""
-        self._data = {key: snapshot_value(item) for key, item in value.items()}
+        """Copy each value as a snapshot that keeps lists; keys stay the same hashable objects."""
+        self._data = {key: _snapshot(item, keep_lists=True) for key, item in value.items()}
 
     def __getitem__(self, key: object) -> object:
         """Return the stored snapshot of ``key``; raise ``KeyError`` if it is missing."""
@@ -172,10 +193,11 @@ def snapshot_value(value: object) -> object:
     -------
     object
         The snapshot. Arrays become read-only copies. Mappings become read-only mappings.
-        Sequences other than ``str`` and ``bytes`` become tuples. Sets become frozensets, and a
-        bytearray becomes bytes. Nested supported containers are copied the same way. ``None``,
-        ``bool``, ``int``, ``float``, ``str``, and unsupported objects, such as functions, are
-        returned as the same object.
+        Sequences other than ``str`` and ``bytes`` become tuples, except that a list at any depth
+        inside a mapping becomes a read-only ``list``. Sets become frozensets, and a bytearray
+        becomes bytes. Nested supported containers are copied the same way. ``None``, ``bool``,
+        ``int``, ``float``, ``str``, and unsupported objects, such as functions, are returned as
+        the same object.
 
     Notes
     -----
@@ -184,6 +206,12 @@ def snapshot_value(value: object) -> object:
     of it (a ``numpy.void`` record) is not a supported container.
     """
 
+    return _snapshot(value, keep_lists=False)
+
+
+def _snapshot(value: object, *, keep_lists: bool) -> object:
+    """Return the snapshot of :func:`snapshot_value`; ``keep_lists`` is True inside a mapping."""
+
     if value is None or type(value) in _IMMUTABLE_SCALAR_TYPES:
         return value
     if isinstance(value, np.ndarray):
@@ -191,21 +219,23 @@ def snapshot_value(value: object) -> object:
             result = np.array(value, copy=True)
             if result.dtype.names is not None:
                 for name in result.dtype.names:
-                    result[name] = snapshot_value(result[name])
+                    result[name] = _snapshot(result[name], keep_lists=keep_lists)
             else:
                 for index in np.ndindex(result.shape):
-                    result[index] = snapshot_value(result[index])
+                    result[index] = _snapshot(result[index], keep_lists=keep_lists)
             result.setflags(write=False)
             return result
         return read_only_array(value)
     if isinstance(value, Mapping):
         return _FrozenMapping(value)
     if isinstance(value, (set, frozenset)):
-        return frozenset(snapshot_value(item) for item in value)
+        return frozenset(_snapshot(item, keep_lists=keep_lists) for item in value)
     if isinstance(value, bytearray):
         return bytes(value)
+    if keep_lists and isinstance(value, list):
+        return _ReadOnlyList(_snapshot(item, keep_lists=True) for item in value)
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-        return tuple(snapshot_value(item) for item in value)
+        return tuple(_snapshot(item, keep_lists=keep_lists) for item in value)
     return value
 
 
@@ -263,9 +293,9 @@ class ImmutableArrayRecord:
     """Mixin that stores the fields of a frozen dataclass as snapshots.
 
     Inherit from this class in a frozen dataclass. After construction, each field holds a
-    snapshot (see the module docstring). Mappings become
-    read-only :class:`~collections.abc.Mapping` objects and mutable sequences become tuples. To keep
-    a field as the given object, without copying, declare it opaque with the field metadata
+    snapshot (see :func:`snapshot_value`). Mappings become read-only
+    :class:`~collections.abc.Mapping` objects. Sequences become tuples, except lists in mappings.
+    To keep a field as the given object, without copying, declare it opaque with the field metadata
     ``{"immutable": "opaque"}``. Declare the dataclass with ``eq=False`` to keep the exact value
     comparison of this class: arrays by shape and content, NaN equal to NaN, and opaque fields by
     identity. Records are not hashable. Python pickle saves a record, and loading makes its

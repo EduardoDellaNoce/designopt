@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- A list in a Matplotlib keyword mapping, such as `ProgressStyleOptions(path={"markevery": [1]})`,
+  stays a read-only list. Before, it became a tuple, which Matplotlib reads with another meaning:
+  a tuple `markevery` is a start and a step, so the figure failed at draw time.
 - `ProgressStyleOptions.donor_vector` accepts a color as `c`. The faded donor of the
   differential-evolution recombination panel keeps the hue of a caller donor color.
 - The largest-violation panel of the constrained progress view keeps its zero level 4 % of the
