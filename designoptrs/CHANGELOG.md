@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The Python package exposes `surrogate_validation_svg`, the identity and residual views side by
+  side with one statistics note, and `SvgPlot.with_description`, which adds an accessible name and
+  description to a figure.
 - `PointResultPlotOptions::show_surface` is an `Option<bool>`. `None`, the new default, draws
   the objective surface in a full-width figure only, as in DesignOptPy: in one column the surface
   box is small, and the contour panel shows the same landscape. `Some(true)` keeps the surface.
