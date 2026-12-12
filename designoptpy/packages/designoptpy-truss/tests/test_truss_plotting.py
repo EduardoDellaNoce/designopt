@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import LineCollection, PathCollection
-from matplotlib.colors import ListedColormap
+from matplotlib.colors import ListedColormap, to_rgba_array
 from matplotlib.figure import Figure
 from matplotlib.patches import FancyArrowPatch
 from mpl_toolkits.mplot3d import proj3d
@@ -347,6 +347,30 @@ def test_response_color_scales_include_zero_and_mark_the_sign(figure: Figure) ->
         show_colorbar=False,
     )
     assert cores(threshold) == [False, False, True, False]
+
+
+def test_hollow_lines_keep_per_element_colors_alphas_and_cyclic_widths(figure: Figure) -> None:
+    """Hollow lines map per-element colors and alphas to their elements and cycle short widths."""
+    axes = figure.subplots()
+    nodes = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+    members = [[0, 1], [1, 2], [2, 3]]
+    response = [-1.0, 1.0, 1.0]
+    options = {"marker": "none", "show_colorbar": False}
+    colored = plot_truss_element_response(
+        axes, nodes, members, response, colors=["blue", "green", "red"], **options
+    )
+    faded = plot_truss_element_response(
+        axes, nodes, members, response, alpha=[0.2, 0.4, 0.6], **options
+    )
+    cycled = plot_truss_element_response(
+        axes, nodes, members, response, linewidths=[1.0, 2.0], **options
+    )
+    figure.canvas.draw()
+
+    # The segments are the outline and core of element 0, then elements 1 and 2.
+    assert_allclose(colored.get_edgecolor(), to_rgba_array(["blue", "white", "green", "red"]))
+    assert_allclose(faded.get_edgecolor()[:, 3], [0.2, 0.2, 0.4, 0.6])
+    assert_allclose(cycled.get_linewidths(), [HOLLOW_WIDTH_FACTOR, HOLLOW_CORE_FACTOR, 2.0, 1.0])
 
 
 def test_invalid_plot_inputs_raise_clear_errors(figure: Figure) -> None:

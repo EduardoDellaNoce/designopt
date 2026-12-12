@@ -100,7 +100,7 @@ from matplotlib.backend_bases import RendererBase
 from matplotlib.cbook import normalize_kwargs
 from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.colorbar import Colorbar
-from matplotlib.colors import Colormap, Normalize, is_color_like, to_rgba
+from matplotlib.colors import Colormap, Normalize, is_color_like, to_rgba, to_rgba_array
 from matplotlib.container import BarContainer
 from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerBase
@@ -740,7 +740,7 @@ def plot_truss_element_response(
     segments = positions[indices]
     collection, markers = _build_layer(segments, options, scalar_values=response)
     if cue and compression_style == "hollow":
-        _make_hollow(collection, segments, response, compressed)
+        _make_hollow(collection, segments, response, compressed, colors=options.get("colors"))
     if markers is not None and "zorder" not in options:
         # The joints lie above the lines: a hollow line is wider than a joint marker, so a
         # marker below it would leave the open line ends visible at the joint.
@@ -3134,6 +3134,8 @@ def _make_hollow(
     segments: FloatArray,
     response: FloatArray,
     compressed: BoolArray,
+    *,
+    colors: object = None,
 ) -> None:
     """Draw the compressed elements of a response collection as hollow lines.
 
@@ -3141,19 +3143,33 @@ def _make_hollow(
     :data:`HOLLOW_WIDTH_FACTOR` times its width, then a white core, :data:`HOLLOW_CORE_FACTOR`
     times its width. The core entries of the array are masked, and the colormap draws masked
     entries white. The segments of one element are consecutive, so an element drawn later covers
-    the outline and the core of an earlier one together.
+    the outline and the core of an earlier one together. Per-element widths, alphas, and explicit
+    ``colors`` cycle over the elements, as Matplotlib cycles them, and then follow each segment
+    to its element; an explicit color list gives each core white.
     """
-    solid = np.asarray(collection.get_linewidth(), dtype=np.float64)
-    widths = np.broadcast_to(solid, len(segments))
-    element = np.repeat(np.arange(len(segments)), np.where(compressed, 2, 1))
+    count = len(segments)
+
+    def per_element(values: FloatArray) -> FloatArray:
+        return values[np.arange(count) % len(values)]
+
+    element = np.repeat(np.arange(count), np.where(compressed, 2, 1))
     core = np.zeros(len(element), dtype=bool)
     core[1:] = element[1:] == element[:-1]
     outline = compressed[element] & ~core
     factor = np.where(core, HOLLOW_CORE_FACTOR, np.where(outline, HOLLOW_WIDTH_FACTOR, 1.0))
+    widths = per_element(np.atleast_1d(np.asarray(collection.get_linewidth(), dtype=np.float64)))
+    alpha = collection.get_alpha()
     collection.set_segments(list(segments[element]))
     collection.set_linewidth((widths[element] * factor).tolist())
     collection.set_array(np.ma.masked_array(response[element], mask=core))
     collection.set_cmap(collection.get_cmap().with_extremes(bad="white"))
+    if alpha is not None and np.ndim(alpha) > 0:
+        alphas = per_element(np.asarray(alpha, dtype=np.float64))
+        collection.set_alpha(alphas[element].tolist())
+    if colors is not None:
+        rgba = per_element(to_rgba_array(cast(Any, colors)))[element]
+        rgba[core] = to_rgba_array("white")[0]
+        collection.set_color([(r, g, b, a) for r, g, b, a in rgba.tolist()])
 
 
 def _marker_indices(number_endpoints: int, markevery: object) -> IntArray:
