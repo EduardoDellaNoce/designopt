@@ -11,7 +11,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   otherwise the DPI that puts the shorter side at the nearest bound. A single-column figure
   therefore gets a sharper image, and a large figure a smaller file. `raster_dpi` accepts a
   shorter side of 0.01 to 400 inches and raises `ValueError` outside it. A cropped save
-  measures its region at the chosen resolution, also in `save_print_figure(crop=True)`.
+  checks each candidate resolution against its region measured at that resolution, with the
+  pads of `pad_inches="layout"`, also in `save_print_figure(crop=True)`. If four
+  corrections do not reach the range, it keeps the nearest candidate. A vector-only or
+  pickle-only export outside that domain uses the figure DPI instead of raising.
 - The truss-case figures of `truss_analysis_cases.py` have the full print width (6.4 inches
   square) and a one-column legend, so their text has the size of the style table. The 3-D
   panels take the tick step of their longest side, and every axis writes the fewest decimals.
@@ -78,8 +81,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   contrast on white, for text that names a colored mark. The batch figures, the SSO views, and
   `product_family_ellipses.py` use it; the ellipse product numbers now meet 4.5:1.
 - The logarithmic strip of a broken axis in a batch figure shows no minor tick labels, so they
-  no longer overlap the major labels. The final-measure comparison writes the power of ten
-  of very small or very large measures in the axis name. The run names at the line ends keep
+  no longer overlap the major labels. The final-measure comparison draws very small or very
+  large measures in units of their power of ten and writes it in the axis name, so measures
+  from 5e-324 to 1e308 draw. The run names at the line ends keep
   more space between them, so superscripts do not overlap.
 - The example legends have the base text size instead of `"small"`:
   `candidate_space_geometry.py`, `compensation_evaluation_order.py`,

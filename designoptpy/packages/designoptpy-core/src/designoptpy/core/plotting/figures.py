@@ -39,7 +39,7 @@ import pickle
 import warnings
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from math import atan2, ceil, degrees, hypot
+from math import atan2, ceil, degrees, floor, hypot
 from pathlib import Path
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Final, Literal, cast
@@ -51,6 +51,7 @@ from matplotlib.artist import Artist, ArtistInspector
 from matplotlib.axes import Axes
 from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure, SubFigure
+from matplotlib.layout_engine import ConstrainedLayoutEngine
 from matplotlib.legend import Legend
 from matplotlib.text import Text
 from matplotlib.ticker import Locator, LogLocator, MaxNLocator, ScalarFormatter
@@ -65,6 +66,7 @@ from designoptpy.core.plotting.style import (
     NEUTRAL_COLOR,
     NOTE_LINE_SPACING,
     RASTER_DPI,
+    RASTER_SHORT_SIDE,
     figure_style,
     raster_dpi,
     text_size,
@@ -73,6 +75,9 @@ from designoptpy.core.plotting.style import (
 if TYPE_CHECKING:
     from matplotlib.transforms import Bbox
     from PIL import Image
+
+_VECTOR_FORMATS: Final = frozenset({"pdf", "eps", "ps", "svg", "svgz", "pgf"})
+"""Formats whose images are vector drawings; they hold at most rasterized elements."""
 
 FIGURE_FILE_SUFFIX: Final = ".pickle.gz"
 """File-name ending of an editable figure file (format name ``"pickle"``)."""
@@ -1093,7 +1098,8 @@ def save_figure(
         Resolution of raster images in dots per inch (DPI), positive, used exactly. None uses
         :func:`~designoptpy.core.plotting.style.raster_dpi` of the saved region (the canvas,
         or the tight box when ``crop`` is True). Vector elements do not depend on it;
-        rasterized elements inside vector files use it.
+        rasterized elements inside vector files use it. A vector-only export whose region is
+        outside the domain of ``raster_dpi`` uses the figure DPI.
     transparent : bool, default=False
         Whether to save transparent backgrounds.
     savefig_options : mapping or None, default=None
@@ -1172,7 +1178,8 @@ def save_figure(
         bbox_inches = cast(
             "Bbox | str | None", options.get("bbox_inches", "tight" if crop else None)
         )
-        dpi = _default_raster_dpi(figure, bbox_inches, options)
+        vector_only = all(name in _VECTOR_FORMATS or name == "pickle" for name in normalized)
+        dpi = _default_raster_dpi(figure, bbox_inches, options, vector_only=vector_only)
     with staged_output_files(created) as staged:
         for format_name, temporary in zip(normalized, staged, strict=True):
             if format_name == "pickle" and figure_file is not None:
@@ -1190,18 +1197,46 @@ def save_figure(
 
 
 def _default_raster_dpi(
-    figure: Figure, bbox_inches: Bbox | str | None, options: Mapping[str, Any]
-) -> int:
+    figure: Figure,
+    bbox_inches: Bbox | str | None,
+    options: Mapping[str, Any],
+    *,
+    vector_only: bool = False,
+) -> int | None:
     """Return :func:`~designoptpy.core.plotting.style.raster_dpi` of the region that is saved.
 
-    Text extents depend on the resolution, so a tight box measured at the figure DPI can
-    differ from the saved one by a pixel row. The box is measured again at the chosen DPI,
-    and the DPI is chosen once more from that box.
+    Text extents depend on the resolution, so a tight box measured at one DPI can differ from
+    the box saved at another. Each candidate DPI is checked against the box measured at that
+    DPI, and the next candidate comes from that box. A few corrections reach the range; a
+    cycle, or a range that no candidate reaches, keeps the candidate nearest to it. A
+    vector-only export holds at most rasterized elements: outside the domain of
+    ``raster_dpi`` it gets None (the figure DPI) instead of an error.
     """
-    dpi = raster_dpi(*_saved_box_inches(figure, bbox_inches, options, figure.dpi))
-    if isinstance(bbox_inches, str):
-        dpi = raster_dpi(*_saved_box_inches(figure, bbox_inches, options, dpi))
-    return dpi
+    try:
+        dpi = raster_dpi(*_saved_box_inches(figure, bbox_inches, options, figure.dpi))
+    except ValueError:
+        if vector_only:
+            return None
+        raise
+    if not isinstance(bbox_inches, str):
+        return dpi
+    smallest, largest = RASTER_SHORT_SIDE
+    misses: dict[int, int] = {}
+    for _ in range(4):
+        width, height = _saved_box_inches(figure, bbox_inches, options, dpi)
+        # Agg truncates each side to whole pixels.
+        pixels = floor(min(width, height) * dpi)
+        misses[dpi] = max(smallest - pixels, pixels - largest, 0)
+        if not misses[dpi]:
+            return dpi
+        following = raster_dpi(width, height)
+        if following == dpi:
+            # The box at this DPI already asks for this DPI; a rounding error is left.
+            following = dpi + 1 if pixels < smallest else dpi - 1
+        if following in misses:
+            break
+        dpi = following
+    return min(misses, key=lambda candidate: misses[candidate])
 
 
 def _saved_box_inches(
@@ -1221,11 +1256,16 @@ def _saved_box_inches(
             box = figure.get_tightbbox(bbox_extra_artists=options.get("bbox_extra_artists"))
         finally:
             figure.set_dpi(original)
+        # The padding of savefig: "layout" takes the pads of a constrained layout.
         pad = options.get("pad_inches")
         if pad is None:
             pad = rcParams["savefig.pad_inches"]
-        # The pad "layout" comes from the layout engine; the search after saving covers it.
-        width, height = box.padded(0.0 if isinstance(pad, str) else pad).size
+        engine = figure.get_layout_engine()
+        if pad == "layout" and isinstance(engine, ConstrainedLayoutEngine):
+            width_pad, height_pad = engine.get()["w_pad"], engine.get()["h_pad"]
+        else:
+            width_pad = height_pad = rcParams["savefig.pad_inches"] if pad == "layout" else pad
+        width, height = box.padded(width_pad, height_pad).size
     else:
         width, height = bbox_inches.size
     return float(width), float(height)
@@ -1446,7 +1486,9 @@ def save_print_figure(
     resolution : int or None, default=None
         Raster-image dots per inch (DPI), at least 0, used exactly. None uses
         :func:`~designoptpy.core.plotting.style.raster_dpi` of the saved region after the
-        export changes (the tight box with ``crop=True``); 0 uses the current figure DPI.
+        export changes (the tight box with ``crop=True``); 0 uses the current figure DPI. A
+        vector-only export whose region is outside the domain of ``raster_dpi`` uses the
+        figure DPI.
     eps_bounding_box : {"tight", "loose"}, default="tight"
         Bounding box of EPS output: ``"tight"`` cuts it to the drawn content, ``"loose"``
         keeps the whole figure. ``"loose"`` requires EPS output.
@@ -1593,10 +1635,14 @@ def save_print_figure(
         if figure_file is None:
             render_plans = [plan for plan in render_plans if plan[0] != figure_file_output]
         created = tuple(output for output, _ in render_plans)
-        if dpi is None:
+        images = [output for output, _ in render_plans if output != figure_file_output]
+        if dpi is None and images:
             # The default follows the printed region, so it waits for the size change above.
             # A cropped raster image takes the tight box, as in save_figure.
-            dpi = _default_raster_dpi(figure, "tight" if crop else None, {})
+            vector_only = all(output.suffix[1:] in _VECTOR_FORMATS for output in images)
+            dpi = _default_raster_dpi(
+                figure, "tight" if crop else None, {}, vector_only=vector_only
+            )
         with staged_output_files(created) as staged:
             for temporary, (output, save_options) in zip(staged, render_plans, strict=True):
                 if output == figure_file_output and figure_file is not None:

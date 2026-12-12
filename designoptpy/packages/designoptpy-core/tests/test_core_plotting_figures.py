@@ -354,6 +354,29 @@ def test_cropped_default_resolution_keeps_the_shorter_side_in_range(
             raster_dpi(side, side)
 
 
+def test_default_resolution_corrects_its_measure_and_spares_vector_only_exports(
+    tmp_path: Path,
+) -> None:
+    """Cropped saves reach the range after correction, with layout pads; tiny vector saves work."""
+    with rc_context(figure_style()):
+        tall = Figure(figsize=(1.19, 5.0), dpi=72, layout="constrained")
+        square = Figure(figsize=(6.0, 6.0), layout="constrained")
+        for labeled in (tall, square):
+            labeled.add_subplot().set(title="Axis title", xlabel="coordinate", ylabel="response")
+    save_figure(tall, tmp_path / "tall", crop=True, pickle_file=False)
+    layout_pads = {"pad_inches": "layout"}
+    save_figure(
+        square, tmp_path / "square", crop=True, pickle_file=False, savefig_options=layout_pads
+    )
+    for name in ("tall.png", "square.png"):
+        with Image.open(tmp_path / name) as image:
+            assert 600 <= min(image.size) <= 1000, name
+    tiny = Figure(figsize=(0.005, 0.005))
+    save_figure(tiny, tmp_path / "tiny", formats=("svg",), pickle_file=False)
+    save_print_figure(tiny, tmp_path / "printed", print_format=("svg",), pickle_file=False)
+    save_print_figure(tiny, tmp_path / "editable", print_format=("pickle",))
+
+
 def test_figure_size_in_centimeters_converts_to_inches(figure: Figure) -> None:
     """A size in centimeters converts at 2.54 centimeters per inch."""
     assert set_figure_size(figure, [10, 5], units="centimeters") is figure
