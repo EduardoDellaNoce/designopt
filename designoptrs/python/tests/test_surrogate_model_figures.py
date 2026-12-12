@@ -7,7 +7,8 @@ import numpy as np
 
 from designoptrs import (
     DesignBox, Prediction, Scene3d, SvgPlot, Surrogate, classifier_training_scene, classifier_training_svg,
-    cross_validate, cross_validation_svg, surrogate_sections_svg, top_down_iteration_progress_svg,
+    cross_validate, cross_validation_svg, surrogate_sections_svg, surrogate_validation_svg,
+    top_down_iteration_progress_svg,
 )
 from designoptrs.contracts import FloatArray, ProgressFigure, ProgressHistory, ProgressPredictor, SectionPrediction
 
@@ -149,6 +150,30 @@ class SuppliedSurrogateResultBehavior(unittest.TestCase):
             classifier_training_svg(DESIGNS, np.array([0, 1, 0, 1, 1, 0]), positive_class=2)
         with self.assertRaisesRegex(TypeError, "labels must be Boolean, numeric, or text"):
             classifier_training_svg(DESIGNS, np.array([1 + 1j] * 6))
+
+    def test_validation_figure_takes_two_panels_and_draws_both_views(self) -> None:
+        """`surrogate_validation_svg` draws the identity and residual views with one panel option each."""
+        observed = np.array([0.0, 1.0, 2.0, 3.0])
+        predicted = np.array([0.1, 0.9, 2.2, 2.9])
+        plot = surrogate_validation_svg(observed, predicted, standard_deviation=np.full(4, 0.2),
+            title="Validation", panels=[{"title": "Identity"}, {"title": "Residual"}],
+            axes=[None, {"y_label": "residual (N)"}])
+        assert_svg(self, plot)
+        for text in ("Validation", "Identity", "Residual", "residual (N)"):
+            self.assertIn(text, plot.svg)
+        self.assertEqual((plot.plotted, plot.skipped), (8, 0))
+        with self.assertRaisesRegex(ValueError, "panels must hold two entries"):
+            surrogate_validation_svg(observed, predicted, panels=[None])
+
+    def test_description_names_the_result_without_changing_the_drawing(self) -> None:
+        """`SvgPlot.with_description` adds a referenced description and keeps the counts."""
+        plot = surrogate_validation_svg(np.array([0.0, 1.0]), np.array([0.0, 1.0]))
+        described = plot.with_description(description="Two exact predictions.")
+        self.assertIn('aria-describedby', described.svg)
+        self.assertIn("Two exact predictions.</desc>", described.svg)
+        self.assertEqual((described.plotted, described.skipped), (plot.plotted, plot.skipped))
+        with self.assertRaisesRegex(ValueError, "already has a description"):
+            described.with_description(description="Again.")
 
 
 if __name__ == "__main__":

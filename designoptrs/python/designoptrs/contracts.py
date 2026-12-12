@@ -5786,7 +5786,7 @@ class PointResultPlotOptions(TypedDict, total=False):
     design_variable_names: Sequence[str] | None
     scalar_name: str
     show_contour: bool
-    show_surface: bool
+    show_surface: bool | None
     show_surface_scatter: bool
     show_constraints: bool
     contour_levels: int | Sequence[float]
