@@ -8,6 +8,7 @@ coordinates, ``Axes3D`` for three columns.
 
 - :func:`plot_truss_deformation` draws a truss and, optionally, its magnified deformed copy.
 - :func:`plot_truss_element_response` colors each element by a scalar response.
+  :func:`member_line_key` gives a legend entry that shows a member line style.
 - :func:`plot_truss_response_ranking` shows the element responses as a sorted bar chart.
 - :func:`plot_truss_supports_and_loads` marks the supports and draws the loads as arrows.
   :func:`load_legend_key` gives a legend entry that shows a load as the same arrow.
@@ -99,7 +100,7 @@ from matplotlib.backend_bases import RendererBase
 from matplotlib.cbook import normalize_kwargs
 from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.colorbar import Colorbar
-from matplotlib.colors import Colormap, Normalize, is_color_like, to_rgba
+from matplotlib.colors import Colormap, Normalize, is_color_like, to_rgba, to_rgba_array
 from matplotlib.container import BarContainer
 from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerBase
@@ -109,7 +110,7 @@ from matplotlib.patches import FancyArrowPatch, Patch
 from matplotlib.path import Path
 from matplotlib.ticker import Formatter, Locator
 from matplotlib.transforms import Bbox, ScaledTranslation, Transform
-from matplotlib.typing import ColorType, LineStyleType
+from matplotlib.typing import ColorType
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike
@@ -150,7 +151,17 @@ ZERO_RESPONSE_TOLERANCE = 1e-6
 """Share of the largest response magnitude up to which a response counts as zero.
 
 A response within this tolerance is rounding noise of a zero-force member, so it gets no
-sign cue (no dashes).
+compression cue.
+"""
+
+HOLLOW_WIDTH_FACTOR = 2.5
+"""Width of a hollow member line (outline and core), as a multiple of its solid line width."""
+
+HOLLOW_CORE_FACTOR = 1.05
+"""Width of the white core of a hollow member line, as a multiple of its solid line width.
+
+With :data:`HOLLOW_WIDTH_FACTOR`, each outline edge is 0.725 solid widths wide, so it keeps the
+member color readable, and the core is wide enough to read as white.
 """
 
 ZERO_MARKER_SIZE = 5.0
@@ -431,12 +442,12 @@ def plot_truss_deformation(
     compression in a signed response panel. The undeformed geometry then becomes a light
     grey (``PHASE_COLOR``) reference: :data:`REFERENCE_WIDTH_FACTOR` times the area-scaled widths,
     joints of :data:`REFERENCE_MARKER_FACTOR` times the marker size, and dotted lines. The
-    reference is dotted, not dashed, because dashes mark negative responses (compression) in
-    :func:`plot_truss_element_response`. A truss with more than :data:`DENSE_ELEMENT_COUNT`
-    elements gets a solid reference, because short dots break up into speckle. Color, lightness,
-    width, and line style tell the two geometries apart, also in grayscale. A light line color is
-    drawn darker (see the module docstring). Mark supports and loads with
-    :func:`plot_truss_supports_and_loads`.
+    reference is dotted, not dashed, because the ``compression_style="dashed"`` option of
+    :func:`plot_truss_element_response` marks compression with dashes. A truss with more than
+    :data:`DENSE_ELEMENT_COUNT` elements gets a solid reference, because short dots break up into
+    speckle. Color, lightness, width, and line style tell the two geometries apart, also in
+    grayscale. A light line color is drawn darker (see the module docstring). Mark supports and
+    loads with :func:`plot_truss_supports_and_loads`.
 
     Parameters
     ----------
@@ -560,7 +571,7 @@ def plot_truss_element_response(
     plot_options: ArtistOptions | None = None,
     show_colorbar: bool = True,
     colorbar_options: ArtistOptions | None = None,
-    negative_linestyle: LineStyleType | None = "--",
+    compression_style: Literal["hollow", "dashed", "solid"] = "hollow",
     include_zero: bool = True,
     signed_scale: bool | None = None,
     show_values: bool = False,
@@ -597,12 +608,14 @@ def plot_truss_element_response(
         Keyword arguments of :meth:`matplotlib.figure.Figure.colorbar`, such as ``label``,
         ``location``, ``shrink``, ``pad``, or ``cax``. A ``ticks`` or ``format`` entry replaces
         the end labels.
-    negative_linestyle : str or tuple or None, default="--"
-        Matplotlib line style of the elements with a negative response; for axial forces with
-        tension positive, compression is dashed. The style is a second cue for the sign, because
-        both ends of the diverging colormap are dark and look alike in grayscale. A response
-        within :data:`ZERO_RESPONSE_TOLERANCE` times the largest magnitude counts as zero and
-        stays solid. None draws every element solid. A ``linestyles`` option replaces this choice.
+    compression_style : {"hollow", "dashed", "solid"}, default="hollow"
+        Line style of the elements with a negative response, which is compression for axial
+        forces with tension positive. The style is a second cue for the sign, because both ends
+        of the diverging colormap are dark and look alike in grayscale. ``"hollow"`` draws an
+        outline in the element color around a white core (see Notes). ``"dashed"`` draws
+        dashes. ``"solid"`` gives no cue. A response within :data:`ZERO_RESPONSE_TOLERANCE` times
+        the largest magnitude counts as zero and stays solid. A ``linestyles`` option replaces
+        this choice.
     include_zero : bool, default=True
         For the sequential scale, extend the scale to zero, so the color of each element is
         proportional to its magnitude. False uses the observed minimum and maximum, for
@@ -633,9 +646,9 @@ def plot_truss_element_response(
         response look alike; the circle marks the zeros. Use it for forces and stresses, not for
         a quantity whose small values matter, such as the geometric strain.
     sign_key : bool or None, default=None
-        Add a key of two line samples next to the colorbar: "positive" (solid) and "negative"
-        (``negative_linestyle``). None adds it when the colorbar is drawn and some element is
-        drawn with ``negative_linestyle``. Pass False when a shared figure key names the line
+        Add a key of two line samples next to the colorbar: "tension" (solid) and
+        "compression" (``compression_style``). None adds it when the colorbar is drawn and some
+        element has the compression cue. Pass False when a shared figure key names the line
         styles.
     **collection_options : object
         Direct options. They override ``plot_options``.
@@ -643,7 +656,10 @@ def plot_truss_element_response(
     Returns
     -------
     LineCollection or Line3DCollection
-        The response-colored collection added to ``axes``.
+        The response-colored collection added to ``axes``. It has one segment per element, in
+        element order, except that a hollow element has two consecutive segments: the outline,
+        then the core. The array of the collection holds the response of each segment; the
+        core entries are masked, and the colormap draws masked entries white.
 
     Raises
     ------
@@ -656,9 +672,15 @@ def plot_truss_element_response(
 
     Notes
     -----
-    The endpoint markers default to neutral dark grey joints (``NEUTRAL_COLOR``), so a node that
-    joins elements of different response has one defined color. Pass ``markerfacecolor=None`` to
-    color each marker by the response of its element.
+    A hollow element is :data:`HOLLOW_WIDTH_FACTOR` times as wide as a solid element of the
+    same area, so compare widths only between elements of one sign. Its outline and core are
+    consecutive segments of the one collection, so a later element that crosses it covers both,
+    and the crossing keeps the hollow look. Matplotlib draws the segments of a 3-D collection
+    in element order, not in depth order.
+
+    The endpoint markers default to neutral dark grey joints (``NEUTRAL_COLOR``) above the lines,
+    so a node that joins elements of different response has one defined color. Pass
+    ``markerfacecolor=None`` to color each marker by the response of its element.
 
     Colorbar placement on two-dimensional axes: a colorbar made with ``ax=axes`` spans the layout
     cell of the axes. When an equal aspect ratio makes the axes box flatter than its cell, that
@@ -703,11 +725,13 @@ def plot_truss_element_response(
     signed = lower < 0.0 < upper if signed_scale is None else signed_scale
     # A response within the tolerance is rounding noise of a zero-force member.
     zero_limit = ZERO_RESPONSE_TOLERANCE * float(np.max(np.abs(response)))
-    dashed = False
-    if lower < 0.0 and negative_linestyle is not None and "linestyles" not in options:
-        styles = [negative_linestyle if value < -zero_limit else "-" for value in response]
-        options["linestyles"] = styles
-        dashed = any(value < -zero_limit for value in response)
+    compression_style = parse_choice(
+        compression_style, ("hollow", "dashed", "solid"), name="compression_style"
+    )
+    compressed = response < -zero_limit
+    cue = compression_style != "solid" and "linestyles" not in options and bool(np.any(compressed))
+    if cue and compression_style == "dashed":
+        options["linestyles"] = ["--" if value else "-" for value in compressed]
     default_cmap, default_norm = _response_color_scale(
         response, signed=signed, include_zero=include_zero
     )
@@ -715,6 +739,12 @@ def plot_truss_element_response(
     options.setdefault("norm", default_norm)
     segments = positions[indices]
     collection, markers = _build_layer(segments, options, scalar_values=response)
+    if cue and compression_style == "hollow":
+        _make_hollow(collection, segments, response, compressed, colors=options.get("colors"))
+    if markers is not None and "zorder" not in options:
+        # The joints lie above the lines: a hollow line is wider than a joint marker, so a
+        # marker below it would leave the open line ends visible at the joint.
+        markers[1]["zorder"] = collection.get_zorder() + 0.1
 
     with _undo_on_failure(axes):
         _draw_response(
@@ -758,9 +788,60 @@ def plot_truss_element_response(
                     linewidths=1.0,
                     zorder=zorder,
                 )
-        if show_colorbar and (dashed if sign_key is None else sign_key):
-            _add_sign_key(collection, negative_linestyle or "--")
+        if show_colorbar and (cue if sign_key is None else sign_key):
+            _add_sign_key(collection, compression_style)
     return collection
+
+
+def member_line_key(
+    color: ColorType,
+    *,
+    style: Literal["solid", "dashed", "hollow"] = "solid",
+    linewidth: float = 2.0,
+) -> Line2D:
+    """Return a legend handle that draws a member line as :func:`plot_truss_element_response` does.
+
+    Use it for the "tension" and "compression" entries of a key that several response panels
+    share.
+
+    Parameters
+    ----------
+    color : color
+        Member color, such as an end color of the signed colormap.
+    style : {"solid", "dashed", "hollow"}, default="solid"
+        Line style, as ``compression_style`` of :func:`plot_truss_element_response`.
+    linewidth : float, default=2.0
+        Positive finite solid line width, in points. A hollow line is
+        :data:`HOLLOW_WIDTH_FACTOR` times as wide.
+
+    Returns
+    -------
+    matplotlib.lines.Line2D
+        Unplaced line handle without data.
+
+    Raises
+    ------
+    ValueError
+        If ``style`` is not a listed name or ``linewidth`` is not positive and finite.
+    """
+    style = parse_choice(style, ("solid", "dashed", "hollow"), name="style")
+    if not (isfinite(linewidth) and linewidth > 0.0):
+        raise ValueError("linewidth must be positive and finite")
+    if style != "hollow":
+        return Line2D(
+            [], [], color=color, linestyle="-" if style == "solid" else "--", linewidth=linewidth
+        )
+    # The line draws the outline; a path effect then draws the white core over it.
+    white = (1.0, 1.0, 1.0, to_rgba(color)[3])
+    core = patheffects.Stroke(linewidth=HOLLOW_CORE_FACTOR * linewidth, foreground=white)
+    return Line2D(
+        [],
+        [],
+        color=color,
+        linewidth=HOLLOW_WIDTH_FACTOR * linewidth,
+        solid_capstyle="butt",
+        path_effects=[patheffects.Normal(), core],
+    )
 
 
 def plot_truss_response_ranking(
@@ -2673,11 +2754,13 @@ class _EndLocator(Locator):
         return sorted(ticks)
 
 
-def _add_sign_key(collection: TrussLineCollection, negative_linestyle: LineStyleType) -> None:
+def _add_sign_key(
+    collection: TrussLineCollection, compression_style: Literal["hollow", "dashed", "solid"]
+) -> None:
     """Add the key of the sign line styles next to the colorbar of ``collection``.
 
-    The key has two line samples in the end colors of the colormap: "positive" (solid) and
-    "negative" (``negative_linestyle``). It sits at the right end of a horizontal colorbar and
+    The key has two line samples in the end colors of the colormap: "tension" (solid) and
+    "compression" (``compression_style``). It sits at the right end of a horizontal colorbar and
     below a vertical one, so it does not cover the truss.
     """
     colorbar = collection.colorbar
@@ -2685,8 +2768,8 @@ def _add_sign_key(collection: TrussLineCollection, negative_linestyle: LineStyle
         return
     cmap = collection.get_cmap()
     handles = [
-        Line2D([], [], color=cmap(1.0), linestyle="-", linewidth=2.0),
-        Line2D([], [], color=cmap(0.0), linestyle=negative_linestyle, linewidth=2.0),
+        member_line_key(cmap(1.0)),
+        member_line_key(cmap(0.0), style=compression_style),
     ]
     placement: dict[str, object] = (
         {"loc": "center left", "bbox_to_anchor": (1.03, 0.5)}
@@ -2695,7 +2778,7 @@ def _add_sign_key(collection: TrussLineCollection, negative_linestyle: LineStyle
     )
     colorbar.ax.legend(
         handles,
-        ["positive", "negative"],
+        ["tension", "compression"],
         fontsize=text_size("legend"),
         frameon=False,
         handlelength=2.4,
@@ -3034,6 +3117,11 @@ def _build_layer(
     ):
         if options.get(name) is not None:
             scatter_options[scatter_name] = options[name]
+    element_alpha = scatter_options.get("alpha")
+    if element_alpha is not None and np.ndim(element_alpha) > 0:
+        # Per-element alphas: each endpoint takes the alpha of its element.
+        alphas = np.repeat(np.asarray(element_alpha, dtype=np.float64), 2)
+        scatter_options["alpha"] = alphas[endpoint_indices]
     if "facecolors" not in scatter_options:
         # Without an explicit face color, each endpoint repeats its element's color.
         if scalar_values is not None:
@@ -3045,6 +3133,64 @@ def _build_layer(
             element_colors = colors[np.arange(len(segments)) % len(colors)]
             scatter_options["c"] = np.repeat(element_colors, 2, axis=0)[endpoint_indices]
     return collection, (endpoint_indices, scatter_options)
+
+
+def _make_hollow(
+    collection: TrussLineCollection,
+    segments: FloatArray,
+    response: FloatArray,
+    compressed: BoolArray,
+    *,
+    colors: object = None,
+) -> None:
+    """Draw the compressed elements of a response collection as hollow lines.
+
+    Each compressed element becomes two consecutive segments: an outline in its response color,
+    :data:`HOLLOW_WIDTH_FACTOR` times its width, then a white core, :data:`HOLLOW_CORE_FACTOR`
+    times its width. The core entries of the array are masked, and the colormap draws masked
+    entries white. The segments of one element are consecutive, so an element drawn later covers
+    the outline and the core of an earlier one together. Per-element widths, alphas, and explicit
+    ``colors`` cycle over the elements, as Matplotlib cycles them, and then follow each segment
+    to its element. With explicit ``colors``, or with a translucent colormap color, each core is
+    white with the alpha of its element color.
+    """
+    count = len(segments)
+
+    def per_element(values: FloatArray) -> FloatArray:
+        return values[np.arange(count) % len(values)]
+
+    element = np.repeat(np.arange(count), np.where(compressed, 2, 1))
+    core = np.zeros(len(element), dtype=bool)
+    core[1:] = element[1:] == element[:-1]
+    outline = compressed[element] & ~core
+    factor = np.where(core, HOLLOW_CORE_FACTOR, np.where(outline, HOLLOW_WIDTH_FACTOR, 1.0))
+    widths = per_element(np.atleast_1d(np.asarray(collection.get_linewidth(), dtype=np.float64)))
+    alpha = collection.get_alpha()
+    if colors is None and alpha is None:
+        # The colormap draws every core in one "bad" color. A core must keep the alpha of a
+        # translucent colormap color, so such element colors become explicit.
+        mapped = collection.to_rgba(response)
+        if np.any(mapped[compressed, 3] < 1.0):
+            colors = mapped
+    collection.set_segments(list(segments[element]))
+    collection.set_linewidth((widths[element] * factor).tolist())
+    collection.set_array(np.ma.masked_array(response[element], mask=core))
+    collection.set_cmap(collection.get_cmap().with_extremes(bad="white"))
+    if alpha is not None and np.ndim(alpha) > 0:
+        if colors is not None:
+            # Matplotlib applies a new alpha array to the current colors at once, and the element
+            # colors do not fit the segment alphas. "none" fits any alpha array; the segment
+            # colors are set below.
+            collection.set_color("none")
+        alphas = per_element(np.asarray(alpha, dtype=np.float64))
+        collection.set_alpha(alphas[element].tolist())
+    if colors is not None:
+        rgba = to_rgba_array(cast(Any, colors))
+        # No colors draw nothing, as in Matplotlib, so there is nothing to expand.
+        if len(rgba):
+            rgba = per_element(rgba)[element]
+            rgba[core, :3] = 1.0
+        collection.set_color([(r, g, b, a) for r, g, b, a in rgba.tolist()])
 
 
 def _marker_indices(number_endpoints: int, markevery: object) -> IntArray:

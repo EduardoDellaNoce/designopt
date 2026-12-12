@@ -45,8 +45,8 @@ use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
 use designopt_plotting::style::{NEUTRAL_COLOR, diverging_color, nearest_shape_height};
 use designopt_plotting::{
     AxesOptions, Camera3d, FigureOptions, LinePattern, SvgPlot, TrussData, TrussDeformationOptions,
-    TrussPlotOptions, TrussStructureData, TrussStructureOptions, svg_grid_with_title,
-    truss_diagnostic_svg, truss_structure_svg,
+    TrussKeySymbol, TrussPlotOptions, TrussStructureData, TrussStructureOptions,
+    svg_grid_with_title, truss_diagnostic_svg, truss_structure_svg,
 };
 use designopt_truss::{
     TrussModel, TrussResult, analyze_truss, prescribed_displacements_from_mask, truss_strain,
@@ -484,9 +484,9 @@ const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [320, 280];
 /// Output: one SVG grid of four cells in two rows of two. Panel (a), `truss_structure_svg`, draws the undeformed
 /// truss as the dotted grey reference and the magnified deformed truss as the solid dark grey result, with the support
 /// triangles (filled: pinned, white: roller) and the load arrows. The reference is dotted, not dashed, because
-/// dashes mean compression in the response panels. Panels (b) and (c), `truss_diagnostic_svg`, draw the undeformed
+/// dashes can mean compression in response panels. Panels (b) and (c), `truss_diagnostic_svg`, draw the undeformed
 /// truss colored by the geometric strain and by the stress; a signed response uses the diverging map, and
-/// compression bars are dashed. Open circles mark the zero-force bars in the stress panel. The geometric strain is
+/// compression bars are hollow. Open circles mark the zero-force bars in the stress panel. The geometric strain is
 /// shown in units of 10^-6 (microstrain), so its key needs no separate power of ten. The three panels share explicit
 /// limits (planar axes limits, or spatial scene limits), so the three drawings have one scale. The fourth cell is
 /// the shared key (`legend_only`), in rows of two. Every bar has the same area, so no area widths are given. Spatial
@@ -666,21 +666,25 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
     // colors are the two ends of the diverging map.
     let mut extra_legend = vec![
         (
-            "tension (solid)".to_string(),
+            "tension".to_string(),
             diverging_color(1.0),
-            Some(LinePattern::Solid),
+            TrussKeySymbol::Line(LinePattern::Solid),
         ),
         (
-            "compression (dashed)".to_string(),
+            "compression".to_string(),
             diverging_color(0.0),
-            Some(LinePattern::Dashed),
+            TrussKeySymbol::HollowLine,
         ),
     ];
     // The zero-force entry appears only when a bar carries no force, with the open circle of the stress panel
     // (the tolerance of `TrussPlotOptions::mark_zero` decides, as in that panel).
     let largest_stress = case.stress.fold(0.0_f64, |m, s| m.max(s.abs()));
     if case.stress.iter().any(|s| s.abs() <= 1e-6 * largest_stress) {
-        extra_legend.push(("zero force".to_string(), NEUTRAL_COLOR, None));
+        extra_legend.push((
+            "zero force".to_string(),
+            NEUTRAL_COLOR,
+            TrussKeySymbol::Ring,
+        ));
     }
     let key = truss_structure_svg(
         &structure,

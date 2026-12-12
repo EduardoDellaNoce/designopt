@@ -192,11 +192,13 @@ pub use surrogate_views::{
     classifier_training_svg, cross_validation_svg, surrogate_sections_svg,
 };
 pub use truss_diagnostic::{
-    TrussData, TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
+    CompressionStyle, TrussData, TrussLineStyle, TrussPlotOptions, TrussTextStyle,
+    truss_diagnostic_svg,
 };
 pub use truss_structure::{
-    TrussDeformationOptions, TrussRegionLayer, TrussStructureData, TrussStructureOptions,
-    truss_structure_scene, truss_structure_svg, truss_structure_with_regions_svg,
+    TrussDeformationOptions, TrussKeySymbol, TrussRegionLayer, TrussStructureData,
+    TrussStructureOptions, truss_structure_scene, truss_structure_svg,
+    truss_structure_with_regions_svg,
 };
 
 /// Figure appearance: title, size, text sizes, text markup, and the input limit.

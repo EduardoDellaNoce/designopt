@@ -83,7 +83,8 @@ impl PyScene3d {
     /// `width`, `pattern`: "solid" (default), "dashed", or "dotted", `opacity` (default 1), and `layer`:
     /// "data" (default), "reference", or "reference-shape". Reference lines are drawn below the data, and
     /// "reference" lines behind the box center at 40 % of their opacity; "reference-shape" lines keep one tone. A legend entry has `label`, optional `color` (default blue),
-    /// `symbol`: "surface" (default), "point", "line", "dashed-line", or "dotted-line", and `count`
+    /// `symbol`: "surface" (default), "point", "line", "dashed-line", "dotted-line", or "hollow-line" (the
+    /// key of hollow truss compression members), and `count`
     /// (default False): with True, a point entry adds the count of finite points of its color. Optional
     /// `axis_limits` holds one finite ordered `[low, high]` range per coordinate; the box axes then span
     /// these ranges and every finite primitive. `None` fits the box to the primitives. A nonempty `title` is
@@ -205,9 +206,10 @@ impl PyScene3d {
                 "line" => SceneSymbol::Line,
                 "dashed-line" => SceneSymbol::DashedLine,
                 "dotted-line" => SceneSymbol::DottedLine,
+                "hollow-line" => SceneSymbol::HollowLine,
                 _ => {
                     return Err(PyValueError::new_err(
-                        "legend symbol must be surface, point, line, dashed-line, or dotted-line",
+                        "legend symbol must be surface, point, line, dashed-line, dotted-line, or hollow-line",
                     ));
                 }
             };
@@ -284,6 +286,7 @@ impl PyScene3d {
                     SceneSymbol::Line => "line",
                     SceneSymbol::DashedLine => "dashed-line",
                     SceneSymbol::DottedLine => "dotted-line",
+                    SceneSymbol::HollowLine => "hollow-line",
                 },
             )?;
             item.set_item("count", v.count)?;
@@ -824,6 +827,15 @@ fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptio
                 "deformed_options" => result.deformed_options = truss_line_style(&value)?,
                 "bar_number_options" => result.bar_number_options = truss_text_style(&value)?,
                 "key_room" => result.key_room = checked_extract(&value)?,
+                "compression_style" => {
+                    let name = value.extract::<String>()?;
+                    result.compression_style =
+                        CompressionStyle::from_name(&name).ok_or_else(|| {
+                            PyValueError::new_err(format!(
+                                "compression_style must be hollow, dashed, or solid, not {name:?}"
+                            ))
+                        })?
+                }
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown truss plot option: {name}"
@@ -845,8 +857,9 @@ fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptio
 /// `node_markers`, `response_label`, `area_label`, `response_limits`, `camera`, `truss_options` (the line
 /// style shared by the undeformed and the deformed layer: `color`, `linewidth`, and `linestyle`),
 /// `undeformed_options` and `deformed_options` (they replace the shared fields per layer),
-/// `bar_number_options` (`fontsize`, `color`, and `bbox`), and `key_room` (`((low, high), label)`
-/// pairs of color keys whose room a 3D scene keeps without drawing them).
+/// `bar_number_options` (`fontsize`, `color`, and `bbox`), `key_room` (`((low, high), label)`
+/// pairs of color keys whose room a 3D scene keeps without drawing them), and `compression_style`
+/// ("hollow" (default), "dashed", or "solid": the line style of the members with a negative response).
 #[pyfunction(name="truss_diagnostic_svg",signature=(node_positions,connectivity,*,cross_section_areas=None,element_response=None,node_displacements=None,style=None,figure=None,axes=None))]
 #[allow(
     clippy::too_many_arguments,

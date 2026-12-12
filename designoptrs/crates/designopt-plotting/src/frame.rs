@@ -201,6 +201,10 @@ pub(crate) enum Handle {
         width: f64,
         dash: Option<String>,
     },
+    /// A hollow line: an outline of [`HOLLOW_WIDTH_FACTOR`] times `width` pixels in `color`
+    /// around a white core of [`HOLLOW_CORE_FACTOR`] times `width`, as the compression members of
+    /// a truss diagram. `width` is the width of the solid line of the same member.
+    HollowLine { color: [u8; 3], width: f64 },
     /// A [`Handle::PatternLine`] in exactly the given color: a light color is not darkened, for
     /// lines that the caller draws in that exact color, such as the contour layers of
     /// [`crate::contour_overlay_svg`].
@@ -3064,11 +3068,33 @@ fn draw_handle(
             )
             .unwrap();
         }
+        Handle::HollowLine { color, width } => {
+            for (stroke, line_width) in [
+                (hex(line_color(*color)), HOLLOW_WIDTH_FACTOR * width),
+                ("#ffffff".to_string(), HOLLOW_CORE_FACTOR * width),
+            ] {
+                write!(
+                    svg,
+                    "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" stroke=\"{stroke}\" stroke-width=\"{line_width}\" fill=\"none\"/>",
+                )
+                .unwrap();
+            }
+        }
         Handle::Glyph { shape, paint } => {
             glyph_svg(svg, *shape, center, middle, table_radius, *paint)
         }
     }
 }
+
+/// Width of a hollow line (outline and core), as a multiple of the width of its solid line. A
+/// hollow line marks a compression member of a truss diagram
+/// ([`crate::CompressionStyle::Hollow`]).
+pub(crate) const HOLLOW_WIDTH_FACTOR: f64 = 2.5;
+
+/// Width of the white core of a hollow line, as a multiple of the width of its solid line. With
+/// [`HOLLOW_WIDTH_FACTOR`], each outline edge is 0.725 solid widths wide: wide enough to show the
+/// member color, and the core wide enough to read as white.
+pub(crate) const HOLLOW_CORE_FACTOR: f64 = 1.05;
 
 /// Height, in pixels, of a support triangle: from its apex at the node down to its base.
 pub(crate) const SUPPORT_HEIGHT: f64 = 7.7;

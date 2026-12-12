@@ -6,7 +6,10 @@
 use crate::diagnostic::{label_check, rgb};
 use crate::field::IsosurfaceData;
 use crate::fonts::text_width;
-use crate::frame::{Colorbar, Handle, LegendEntry, Shape, Ticks, marker_svg, open_marker_svg};
+use crate::frame::{
+    Colorbar, HOLLOW_CORE_FACTOR, HOLLOW_WIDTH_FACTOR, Handle, LegendEntry, Shape, Ticks,
+    marker_svg, open_marker_svg,
+};
 use crate::style::{AXIS, darker_color, hex};
 use crate::{
     AxesOptions, Axis, Canvas, Decor, FigureOptions, FigureText, Result, SvgPlot, invalid,
@@ -333,6 +336,9 @@ pub enum SceneSymbol {
     DashedLine,
     /// A dotted line.
     DottedLine,
+    /// A hollow line: an outline in the entry color around a white core, the key of the
+    /// compression members of [`truss_diagnostic_svg`](crate::truss_diagnostic_svg).
+    HollowLine,
 }
 
 /// One legend entry of a scene: a label, its color, and the symbol of its primitives.
@@ -954,6 +960,13 @@ pub(crate) struct SceneRenderExtras {
     /// after projection, with butt caps, so its dashes and gaps keep their screen length. A line
     /// without an entry, or with `None`, keeps its pattern. Default: empty.
     pub(crate) line_dashes: Vec<Option<&'static str>>,
+    /// Draw each scene line with a `true` entry, in the order of `Scene3d::lines`, as a hollow
+    /// line: an outline in its color, [`HOLLOW_WIDTH_FACTOR`] times its width, around a white
+    /// core, [`HOLLOW_CORE_FACTOR`] times its width, both with flat (butt) ends. The outline and the
+    /// core are one primitive of the depth sort, so no other primitive comes between them. The
+    /// compression members of a truss diagram use it. A hollow line replaces the pattern and
+    /// the dash of `line_dashes`. Default: empty.
+    pub(crate) hollow_lines: Vec<bool>,
     /// Upper bound of the color-key height in pixels, finite and positive; a key never exceeds
     /// the data area. Default: 320.
     pub(crate) key_max_height: f64,
@@ -999,6 +1012,7 @@ impl Default for SceneRenderExtras {
             wire_box: false,
             label_styles: Vec::new(),
             line_dashes: Vec::new(),
+            hollow_lines: Vec::new(),
             key_max_height: 320.0,
         }
     }
@@ -1033,6 +1047,7 @@ pub(crate) fn render_scene(
         wire_box,
         label_styles,
         line_dashes,
+        hollow_lines,
         key_max_height,
     } = extras;
     // The scene title is the plot title. A figure has one title line, so only one of the two
@@ -1175,6 +1190,10 @@ pub(crate) fn render_scene(
                     dash: pattern.dash_array(2.0),
                 }
             }
+            SceneSymbol::HollowLine => Handle::HollowLine {
+                color: entry.color,
+                width: 2.0,
+            },
         };
         // An entry that asks for it counts the finite points of its color.
         let text = if entry.count && entry.symbol == SceneSymbol::Point {
@@ -1421,10 +1440,10 @@ pub(crate) fn render_scene(
         chip: label_chip,
     };
     let label_style = |index: usize| label_styles.get(index).copied().unwrap_or(shared_label);
-    // Room for the tick labels and axis names of the box, in pixels. Labels sit below the box
-    // and beside it, so the bottom and the sides get a tick label, an axis name, and 28 pixels of
-    // gaps (58 pixels at the default sizes), and the top one axis name (16 pixels). These are
-    // text heights: beside the box the text is horizontal and can need more room, which the
+    // Room for the tick labels and axis names of the box, in pixels. Labels sit below the box and
+    // beside it, so the bottom and the sides get a tick label, an axis name, and 28 pixels of gaps
+    // (58 pixels at the default sizes), and the top one axis name (16 pixels). These are text
+    // heights: beside the box the tick labels are horizontal and can need more room, which the
     // layout checks after it draws the box (see `fit_box_text` below). A scene without box axes
     // keeps at least `BOXLESS_MARGIN` on every side, so it is centered in its data area, and
     // reserves room for its labels below.
@@ -1521,14 +1540,14 @@ pub(crate) fn render_scene(
         };
         let mut names = NameForm::OneLine;
         let mut drawn = box_axes_on(&canvas, names);
-        // Beside the box, the tick labels and axis names are horizontal text, so the room that
-        // they need there is their width. The first layout takes its room from text heights, so
-        // a long axis name can pass the figure edge. `fit_box_text` checks the drawn text and
-        // returns the ranges of a new layout and the form of its names when the text does not
-        // fit; a view whose text fits keeps its layout. The text of each new layout is measured
-        // and checked again at its final scale, with the edges that it draws; after three new
-        // layouts the last one stays. Explicit limits and the shared scale of a turn frame keep
-        // the first layout.
+        // Beside the box, the tick labels and the x and y names are horizontal text, so the room
+        // that they need there is their width. The first layout takes its room from text heights,
+        // so a long axis name can pass the figure edge. `fit_box_text` checks the drawn text and
+        // returns the ranges of a new layout and the form of its names when the text does not fit;
+        // a view whose text fits keeps its layout. The text of each new layout is measured and
+        // checked again at its final scale, with the edges that it draws; after three new layouts
+        // the last one stays. Explicit limits and the shared scale of a turn frame keep the first
+        // layout.
         if !turn_frame && axes.x_limits.is_none() && axes.y_limits.is_none() {
             let key = decor.colorbar.is_some() || !decor.colorbar_room.is_empty();
             // The data height of the first layout. A new layout keeps it, so the data area and
@@ -1736,10 +1755,17 @@ pub(crate) fn render_scene(
     for (index, l) in scene.lines.iter().enumerate() {
         if l.points.iter().all(finite) {
             let q = l.points.map(project);
-            let dash = line_dashes.get(index).copied().flatten();
+            let look = if hollow_lines.get(index).copied().unwrap_or(false) {
+                LineLook::Hollow
+            } else {
+                match line_dashes.get(index).copied().flatten() {
+                    Some(dash) => LineLook::Dash(dash),
+                    None => LineLook::Pattern,
+                }
+            };
             // A segment sorts by its midpoint, so a marker at its near end is drawn after it and a
             // marker behind it is drawn before it.
-            draw.push(((q[0][2] + q[1][2]) / 2.0, Primitive::Line(q, l, dash)));
+            draw.push(((q[0][2] + q[1][2]) / 2.0, Primitive::Line(q, l, look)));
         }
     }
     // Every triangle sorts by its mean depth. A translucent face enters as a surface of one face;
@@ -1855,7 +1881,7 @@ pub(crate) fn render_scene(
                     ),
                 }
             }
-            Primitive::Line(p, style, replaced_dash) => {
+            Primitive::Line(p, style, look) => {
                 let (a, b) = (
                     canvas.point(p[0][0], p[0][1]),
                     canvas.point(p[1][0], p[1][1]),
@@ -1866,27 +1892,39 @@ pub(crate) fn render_scene(
                     style.opacity
                 };
                 // A replaced dash keeps flat ends: round caps would fill its short gaps.
-                let stroke = match replaced_dash {
-                    Some(dash) => format!(" stroke-dasharray=\"{dash}\" stroke-linecap=\"butt\""),
-                    None => style.pattern.stroke(style.width),
+                let stroke = match look {
+                    LineLook::Dash(dash) => {
+                        format!(" stroke-dasharray=\"{dash}\" stroke-linecap=\"butt\"")
+                    }
+                    LineLook::Pattern => style.pattern.stroke(style.width),
+                    LineLook::Hollow => " stroke-linecap=\"butt\"".into(),
                 };
+                let opacity = if opacity < 1.0 {
+                    format!(" stroke-opacity=\"{opacity:.2}\"")
+                } else {
+                    String::new()
+                };
+                let width = if *look == LineLook::Hollow {
+                    HOLLOW_WIDTH_FACTOR * style.width
+                } else {
+                    style.width
+                };
+                let d = format!("M{:.3},{:.3}L{:.3},{:.3}", a.0, a.1, b.0, b.1);
                 write!(
                     canvas.svg,
-                    "<path d=\"M{:.3},{:.3}L{:.3},{:.3}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{}\"{}{}/>",
-                    a.0,
-                    a.1,
-                    b.0,
-                    b.1,
+                    "<path d=\"{d}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{width}\"{stroke}{opacity}/>",
                     rgb(crate::frame::line_color(style.color)),
-                    style.width,
-                    stroke,
-                    if opacity < 1.0 {
-                        format!(" stroke-opacity=\"{opacity:.2}\"")
-                    } else {
-                        String::new()
-                    }
                 )
                 .unwrap();
+                if *look == LineLook::Hollow {
+                    // The white core is written unchanged: the light-color rule would turn it grey.
+                    write!(
+                        canvas.svg,
+                        "<path d=\"{d}\" fill=\"none\" stroke=\"#ffffff\" stroke-width=\"{}\"{stroke}{opacity}/>",
+                        HOLLOW_CORE_FACTOR * style.width,
+                    )
+                    .unwrap();
+                }
             }
             Primitive::Triangle(p, color, facing) => {
                 face_svg(&mut canvas, p, *color, *facing);
@@ -2052,18 +2090,21 @@ const NAME_LINE_STEP: f64 = 1.2;
 /// The form in which [`draw_box_axes`] writes the axis names of a scene box. A view whose text
 /// does not fit beside the box tries the forms in this order; each needs less width than the one
 /// before.
+///
+/// In every form, the name of the z axis turns to read upward along its edge when the edge runs
+/// mostly vertically on the screen, as in DesignOptPy and as the label of a vertical 2D axis. It
+/// is on one line, and its width on the screen is one label size instead of its length.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NameForm {
-    /// Each name on one horizontal line (the first layout).
+    /// Each other name on one horizontal line (the first layout).
     OneLine,
-    /// Each name that contains a space on two horizontal lines, broken at the space that keeps
-    /// the wider line narrowest (see [`two_line_name`]); the second line sits
+    /// Each other name that contains a space on two horizontal lines, broken at the space that
+    /// keeps the wider line narrowest (see [`two_line_name`]); the second line sits
     /// [`NAME_LINE_STEP`] label sizes below the first, and a power-of-ten factor ends it. Other
     /// names keep one line.
     TwoLines,
-    /// As `TwoLines`, but the name of an axis that runs mostly vertically on the screen turns to
-    /// read upward along its edge, on one line, as the label of a vertical 2D axis does. Its
-    /// width on the screen is then one label size instead of its length.
+    /// As `TwoLines`, but the name of every axis that runs mostly vertically on the screen turns
+    /// as the z name does.
     TwoLinesTurned,
 }
 
@@ -2544,7 +2585,8 @@ fn draw_box_axes(
         } else {
             beside
         };
-        let turned = names == NameForm::TwoLinesTurned && !chosen.horizontal;
+        // The z name turns in every form (see `NameForm`).
+        let turned = !chosen.horizontal && (i == 2 || names == NameForm::TwoLinesTurned);
         // The lines of the name, the anchor point of its first line, and its outward direction.
         let (lines, x, y, direction) = if turned {
             // A turned name reads upward along its edge, as the label of a vertical 2D axis: it
@@ -2936,8 +2978,11 @@ struct Mark<'a> {
 /// Memory is O(primitives + overlapping pairs): the order table holds one entry for each pair of a
 /// mark and a unit that overlap, which is the size of the constraint set. Finding the pairs and
 /// the units costs, for each part, the faces listed in the grid cells under its box (see
-/// [`FaceBins`]). Each round compares every unpainted mark with the earlier marks that still
-/// wait, so a surface with w waiting marks costs O(rounds × marks × w) mark overlap tests. Each
+/// [`FaceBins`]). These shortcuts skip work and keep the paint order: two faces of one unit skip
+/// the overlap test; a unit and a mark with overlaps on both sides skip their other faces; and a
+/// face that agrees with the recorded order of its unit skips the search for a nearer face. Each
+/// round compares every unpainted mark
+/// with the earlier marks that still wait, so a surface with w waiting marks costs O(rounds × marks × w) mark overlap tests. Each
 /// surface repeats this for every mark placed before it, so many small overlapping surfaces cost
 /// time quadratic in their count.
 fn group_surfaces<'a>(
@@ -3000,13 +3045,17 @@ fn group_surfaces<'a>(
                 if g <= f || std::mem::replace(&mut met[g], f) == f {
                     continue;
                 }
+                // Faces of one unit need no test: their overlap cannot change the units.
+                let (a, b) = (find(&mut root, f), find(&mut root, g));
+                if a == b {
+                    continue;
+                }
                 let overlapping = faces[f].2.iter().any(|a| {
                     faces[g].2.iter().any(|b| {
                         boxes_meet(&a.bounds, &b.bounds) && overlap(a, b, min_area).is_some()
                     })
                 });
                 if overlapping {
-                    let (a, b) = (find(&mut root, f), find(&mut root, g));
                     root[a] = b;
                 }
             }
@@ -3030,7 +3079,10 @@ fn group_surfaces<'a>(
             for part in mark.parts.iter().filter(|p| boxes_meet(&p.bounds, &hull)) {
                 visit += 1;
                 for f in bins.listed(&part.bounds) {
-                    if std::mem::replace(&mut seen[f], visit) == visit {
+                    // A pair with overlaps on both sides has no order, and more overlaps keep it so.
+                    if std::mem::replace(&mut seen[f], visit) == visit
+                        || pairs.get(&(units[f], k)) == Some(&None)
+                    {
                         continue;
                     }
                     for face_part in &faces[f].2 {
@@ -3040,14 +3092,6 @@ fn group_surfaces<'a>(
                         let Some((center, corners)) = overlap(part, face_part, min_area) else {
                             continue;
                         };
-                        // A face that a nearer face of the surface hides at the overlap is not
-                        // compared; the nearer face is.
-                        if bins
-                            .nearest_over(&points, center[0], center[1])
-                            .is_some_and(|(_, d)| d > face_part.depth.at(center) + unit)
-                        {
-                            continue;
-                        }
                         // How far the face lies in front of the mark at each corner of the overlap.
                         let gaps = || {
                             corners
@@ -3061,13 +3105,20 @@ fn group_surfaces<'a>(
                         } else {
                             continue;
                         };
+                        // A face that agrees with the recorded order cannot change it. A face that
+                        // a nearer face of the surface hides at the overlap is not compared; the
+                        // nearer face is.
+                        let key = (units[f], k);
+                        if pairs.get(&key) == Some(&Some(side))
+                            || bins
+                                .nearest_over(&points, center[0], center[1])
+                                .is_some_and(|(_, d)| d > face_part.depth.at(center) + unit)
+                        {
+                            continue;
+                        }
                         pairs
-                            .entry((units[f], k))
-                            .and_modify(|old| {
-                                if *old != Some(side) {
-                                    *old = None;
-                                }
-                            })
+                            .entry(key)
+                            .and_modify(|old| *old = None)
                             .or_insert(Some(side));
                     }
                 }
@@ -3212,11 +3263,11 @@ fn join_boxes(parts: &[Part]) -> [f64; 4] {
 /// The footprint is what the primitive paints, without the antialiasing pixel of [`reach`]. A
 /// marker or a support is the disc around its glyph, at the depth of its node. A segment is the
 /// rectangle of its stroke, and its depth runs linearly along it. A segment seen end-on paints
-/// nothing when it is patterned or has a replaced dash (butt caps); a solid one paints its round
-/// cap, the disc of the stroke at the mean depth of its ends. A face is its triangle with the
-/// depth of its plane. Its seam stroke is left out, so faces that share an edge do not overlap. A face narrower than its seam stroke,
-/// such as a face seen edge-on, paints mostly its stroke: it is its three edges, as segments of
-/// the seam width. A label has no footprint.
+/// nothing when it is patterned, hollow, or has a replaced dash (butt caps); a solid one paints
+/// its round cap, the disc of the stroke at the mean depth of its ends. A face is its triangle with
+/// the depth of its plane. Its seam stroke is left out, so faces that share an edge do not
+/// overlap. A face narrower than its seam stroke, such as a face seen edge-on, paints mostly its
+/// stroke: it is its three edges, as segments of the seam width. A label has no footprint.
 fn footprint(primitive: &Primitive, unit: f64) -> Vec<Part> {
     let disc = |p: &[f64; 3]| {
         let flat = Depth {
@@ -3257,11 +3308,15 @@ fn footprint(primitive: &Primitive, unit: f64) -> Vec<Part> {
     let mut parts = Vec::new();
     match primitive {
         Primitive::Point(p, _) | Primitive::Support(p, _) => return disc(p),
-        Primitive::Line([a, b], line, dash) => {
+        Primitive::Line([a, b], line, look) => {
             let half = (reach(primitive) - 1.0) * unit;
+            let round = match look {
+                LineLook::Pattern => line.pattern == LinePattern::Solid,
+                LineLook::Dash(_) | LineLook::Hollow => false,
+            };
             match segment_part(*a, *b, half) {
                 Some(part) => parts.push(part),
-                None if line.pattern == LinePattern::Solid && dash.is_none() => {
+                None if round => {
                     let mean = |c: usize| (a[c] + b[c]) / 2.0;
                     parts.push(Part::new(
                         Cover::Disc([a[0], a[1]], half),
@@ -3568,6 +3623,9 @@ fn reach(primitive: &Primitive) -> f64 {
     match primitive {
         // A cross reaches 1.23 radii with its stroke, a ring one radius plus its stroke.
         Primitive::Point(_, style) => 1.25 * style.radius + RING_WIDTH + 1.0,
+        Primitive::Line(_, style, LineLook::Hollow) => {
+            HOLLOW_WIDTH_FACTOR * style.width / 2.0 + 1.0
+        }
         Primitive::Line(_, style, _) => style.width / 2.0 + 1.0,
         Primitive::Triangle(..) => SEAM_WIDTH / 2.0 + 1.0,
         Primitive::Surface(..) => CULLED_SEAM_WIDTH / 2.0 + 1.0,
@@ -3756,11 +3814,22 @@ fn surface_color(index: usize, count: usize) -> [u8; 3] {
     }
 }
 
+/// How a scene segment is stroked.
+#[derive(Clone, Copy, PartialEq)]
+enum LineLook {
+    /// The pattern of the line.
+    Pattern,
+    /// The dash of `SceneRenderExtras::line_dashes`, with butt caps.
+    Dash(&'static str),
+    /// A hollow line (see `SceneRenderExtras::hollow_lines`).
+    Hollow,
+}
+
 /// Borrow drawing styles while retaining projected finite coordinates for painter sorting.
 enum Primitive<'a> {
     Point([f64; 3], &'a Point3d),
-    /// A segment: projected ends, style, and the dash of `SceneRenderExtras::line_dashes`.
-    Line([[f64; 3]; 2], &'a Line3d, Option<&'static str>),
+    /// A segment: projected ends, style, and how it is stroked.
+    Line([[f64; 3]; 2], &'a Line3d, LineLook),
     /// An opaque face: projected vertices, color, and facing (see [`smooth_facing`]).
     Triangle([[f64; 3]; 3], [u8; 3], f64),
     /// Written translucent faces of one color and opacity, far to near, drawn as one group (culled
