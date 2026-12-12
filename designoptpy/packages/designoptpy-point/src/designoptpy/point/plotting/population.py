@@ -116,6 +116,7 @@ from .stages import (
     ONE_BAND_NOTE,
     STACK_FOOTNOTE_GID,
     STACK_TOLERANCE,
+    TITLE_LINES,
     FrameUpdate,
     _add_footnote,
     _contour_note,
@@ -126,7 +127,10 @@ from .stages import (
     _move_crowded_names,
     _resolve_population_stage,
     _set_stage_title,
+    _stage_height,
     _stage_panels,
+    _style_size,
+    _title_height,
 )
 
 ZOOM_SPAN = 1.0 / 3.0
@@ -404,41 +408,53 @@ def animate_population(
     return controller.animation
 
 
-def _one_column_slider(
-    figure: Figure, frame_count: int, animation_options: AnimationOptions | None
+def _stage_slider(
+    figure: Figure, frame_count: int, animation_options: AnimationOptions | None, full: bool
 ) -> AnimationOptions:
-    """Fit a one-column stage animation to its frame slider.
+    """Fit a stage animation to its footnote and its frame slider.
 
     Parameters
     ----------
     figure : matplotlib.figure.Figure
-        One-column stage figure before the animation adds its slider; its height grows here.
+        Stage figure before the animation adds its slider; its height changes here.
     frame_count : int
         Number of animation frames; one frame gets no slider.
     animation_options : AnimationOptions or None
         Caller animation options; None uses the defaults.
+    full : bool
+        Whether the figure has the full print width.
 
     Returns
     -------
     AnimationOptions
-        The options to pass on. A slider with the default rectangle starts at 0.16 of the
-        figure width and ends at 0.9, so the label ``"frame"`` stays inside the figure. A caller
-        rectangle is kept.
+        The options to pass on. At one column, a slider with the default rectangle starts at
+        0.16 of the figure width and ends at 0.9, so the label ``"frame"`` stays inside the
+        figure. A caller rectangle is kept.
 
     Notes
     -----
-    The slider takes a band of ``bottom + height + 0.04`` of the figure height below the panels.
-    The figure grows to ``height / (1 - band)``, so the panels keep the height of the static
-    figure and the room that their names and counts were placed for.
+    The frames keep one figure size, so a full-width figure takes the notes that the footnote
+    gained after the figure was made and a title of ``TITLE_LINES`` lines. The slider takes a
+    band of ``bottom + height + 0.04`` of the figure height below the panels. A figure that
+    keeps the height of its content (one column, or a staged figure) grows to
+    ``height / (1 - band)``, so the panels keep the height of the static figure and the room
+    that their names and counts were placed for.
     """
     options = AnimationOptions() if animation_options is None else animation_options
+    limited = True
+    if full and figure in _UNTITLED_HEIGHTS:
+        untitled, limited = _UNTITLED_HEIGHTS[figure]
+        title = _title_height(TITLE_LINES, _style_size("figure.titlesize"))
+        figure.set_figheight(_stage_height(figure.get_figwidth(), untitled + title, limited))
     slider = options.slider
     if not slider.enabled or frame_count <= 1:
         return options
     default = SliderOptions()
-    if (slider.left, slider.width) == (default.left, default.width):
+    if not full and (slider.left, slider.width) == (default.left, default.width):
         slider = replace(slider, left=0.16, width=0.74)
         options = replace(options, slider=slider)
+    if full and limited:
+        return options
     band = slider.bottom + slider.height + 0.04
     if band < 1.0:
         figure.set_figheight(figure.get_figheight() / (1.0 - band))
@@ -628,8 +644,9 @@ def plot_population_progress(
             column=column,
         )
         if animate:
-            if column != "full":
-                animation_options = _one_column_slider(figure, len(frames), animation_options)
+            animation_options = _stage_slider(
+                figure, len(frames), animation_options, column == "full"
+            )
             return plot_create_gif_video_slider(
                 figure, len(frames), update, animation_options=animation_options
             )

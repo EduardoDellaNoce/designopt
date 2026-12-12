@@ -66,7 +66,9 @@ def differential_evolution_gif() -> None:
         result,
         stage="differential_evolution",
         animate=True,
-        animation_options=AnimationOptions(frames_per_second=1.5),
+        # At the default resolution the 6.4 by 12.9 inch frames make a GIF over 2 MB; 94 DPI is
+        # the smallest that keeps the shorter side at 600 pixels.
+        animation_options=AnimationOptions(frames_per_second=1.5, dpi=94),
     )
     save_gif(controller, MEDIA / "differential_evolution.gif")
 

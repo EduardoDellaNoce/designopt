@@ -308,9 +308,10 @@ def _stage_height(width: float, needed: float, limited: bool) -> float:
 
     A stage figure has the print width of its column. More panels make it taller, up to the
     ISO 216 portrait shape; past it, the constrained layout shrinks the panels to fit. The one
-    exception is a staged figure (genetic algorithm, differential evolution) at one column: its
-    four stage legends and panels need about 2.5 widths, and at sqrt(2) widths the panels
-    collapse to strips under the legends.
+    exception is a staged figure (genetic algorithm, differential evolution): its four stage
+    legends and panels need about 1.7 widths at full width and 2.5 at one column. At sqrt(2)
+    widths the panels shrink under the legends, to about 1.2 inches at full width and to strips
+    at one column, so the figure keeps the height of its content.
 
     Parameters
     ----------
@@ -319,7 +320,7 @@ def _stage_height(width: float, needed: float, limited: bool) -> float:
     needed : float
         Height in inches of the content and the title, positive.
     limited : bool
-        False for a staged figure at one column, which keeps the height of its content.
+        False for a staged figure, which keeps the height of its content.
 
     Returns
     -------
@@ -2610,7 +2611,7 @@ def _create_stage_axes(
     # The two lines of the footnote take 0.3 inches; the title, until its text is known,
     # takes TITLE_LINES lines.
     untitled = panels + 0.3
-    limited = full or not staged
+    limited = not staged
     title = _title_height(TITLE_LINES, _style_size("figure.titlesize"))
     figure = plt.figure(
         figsize=(layout.width, _stage_height(layout.width, untitled + title, limited))

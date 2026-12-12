@@ -9,7 +9,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   `resolution` is used exactly. The default resolution is the new `raster_dpi`: `RASTER_DPI`
   (200) when it gives an image whose shorter side is 600 to 1000 pixels (`RASTER_SHORT_SIDE`),
   otherwise the DPI that puts the shorter side at the nearest bound. A single-column figure
-  therefore gets a sharper image, and a large figure a smaller file.
+  therefore gets a sharper image, and a large figure a smaller file. `raster_dpi` accepts a
+  shorter side of 0.01 to 400 inches and raises `ValueError` outside it. A cropped save
+  measures its region at the chosen resolution, also in `save_print_figure(crop=True)`.
 - The truss-case figures of `truss_analysis_cases.py` have the full print width (6.4 inches
   square) and a one-column legend, so their text has the size of the style table. The 3-D
   panels take the tick step of their longest side, and every axis writes the fewest decimals.
@@ -21,7 +23,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - The surrogate views have the full print width: `plot_cross_validation_predictions`,
   `plot_data_scatter_full`, `plot_surrogate_sections`, the measure-variable scatter matrix,
   `plot_classifier_slices`, and `plot_top_down_learning_history`. More panels make a figure
-  taller, up to sqrt(2) times its width. The default `max_columns` of
+  taller, up to sqrt(2) times its width; a cross-validation grid of many rows grows taller, so
+  its panels keep a readable height. The default `max_columns` of
   `plot_cross_validation_predictions` is 3 instead of 5, and a panel under 2.5 inches breaks its
   title after the fold metrics.
 - A Box X-Ray combined export has at most the full print width (6.4 inches): its tiles are 2.0
@@ -34,8 +37,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   combined figure (new `XRayRenderPolicy.export_resolution`). An explicit value is used exactly.
 - The point-optimization dashboard and the population stage views have the full print width
   (6.4 inches) instead of 7.6 to 9.2 inches, so their text has the size of the style table.
-  More panels make a figure taller, up to sqrt(2) times its width. A one-column staged view
-  (genetic algorithm, differential evolution) keeps the height of its four legends and panels.
+  More panels make a figure taller, up to sqrt(2) times its width. A staged view (genetic
+  algorithm, differential evolution) keeps the height of its four legends and panels, so its
+  panels stay about 2.5 inches wide at full width; its animation also grows by its slider band.
   The stage legends break long entries to fit their panel width, and a row of four stage panels
   takes the short stage names. The surface panel of the dashboard has a smaller box, three tick
   intervals per axis, a three-line view note, and a vertical z-axis name.
@@ -64,7 +68,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   and tutorials 3, 4, 6, and 8. Their tick labels share the fewest decimals. The trimming-method
   schematics write their legends at the base text size.
 - The README animations `differential_evolution.gif` and `quasi_newton.gif` show the full-width
-  figures at the default resolution (shorter side 600 to 1000 pixels); each file is under 2 MB.
+  figures at the default resolution (shorter side 600 to 1000 pixels), except
+  `differential_evolution.gif`, which takes 94 DPI (600 pixels) to stay under 2 MB.
 - `AnimationOptions.dpi` defaults to None: a saved animation or frame then uses `raster_dpi` of
   the figure size (new `AnimationController.resolution`). An explicit value is used exactly.
 - An animation with a frame slider keeps its footer line above the slider in every frame.
