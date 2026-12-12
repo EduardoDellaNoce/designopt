@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 
 use designopt_plotting::{
-    AxesOptions, Camera3d, DesignOptError, FigureOptions, LinePattern, SvgPlot, TrussData,
-    TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
+    AxesOptions, Camera3d, CompressionStyle, DesignOptError, FigureOptions, LinePattern, SvgPlot,
+    TrussData, TrussLineStyle, TrussPlotOptions, TrussTextStyle, truss_diagnostic_svg,
 };
 use ndarray::{Array2, array};
 
@@ -293,7 +293,7 @@ fn invalid_truss_styles_are_input_errors() {
     }
 }
 
-/// The three stroke pattern names round-trip, and other spellings are rejected.
+/// The stroke pattern and compression style names round-trip, and other spellings are rejected.
 #[test]
 fn line_pattern_names_round_trip() {
     for (name, pattern) in [
@@ -308,4 +308,12 @@ fn line_pattern_names_round_trip() {
     for name in ["--", ""] {
         assert_eq!(LinePattern::from_name(name), None);
     }
+    for style in [
+        CompressionStyle::Hollow,
+        CompressionStyle::Dashed,
+        CompressionStyle::Solid,
+    ] {
+        assert_eq!(CompressionStyle::from_name(style.as_str()), Some(style));
+    }
+    assert_eq!(CompressionStyle::from_name("--"), None);
 }

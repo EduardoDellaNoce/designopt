@@ -4,6 +4,13 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `truss_diagnostic_svg` draws compression members hollow by default, also in 3D scenes: an
+  outline in the member color around a white core. `TrussPlotOptions::compression_style`
+  (`CompressionStyle`: hollow, dashed, or solid; Python key `compression_style`) replaces
+  `negative_linestyle`. The sign keys read "tension" and "compression". `truss_svg` also draws
+  negative members hollow, and its sign keys drop the "(solid)" and "(dashed)" suffixes.
+  `TrussStructureOptions::extra_legend` takes a `TrussKeySymbol` (a patterned line, a hollow
+  line, or a ring), and `SceneSymbol::HollowLine` ("hollow-line") keys hollow members.
 - The name of the z axis of a 3D scene reads upward along its edge, as in DesignOptPy, 6 pixels
   from its tick labels.
 - A projection with the legend beside the plot places its plot at the top, under the title,

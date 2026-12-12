@@ -5738,7 +5738,7 @@ class SceneLegendEntry(TypedDict, total=False):
     """One legend entry of a scene: a label, its color, and the symbol of its primitives."""
     label: Required[str]
     color: Color
-    symbol: Literal['surface', 'point', 'line', 'dashed-line', 'dotted-line']
+    symbol: Literal['surface', 'point', 'line', 'dashed-line', 'dotted-line', 'hollow-line']
     count: bool
 
 class SceneDefinition(TypedDict):
@@ -5779,6 +5779,7 @@ class TrussPlotOptions(TypedDict, total=False):
     deformed_options: TrussLineStyle
     bar_number_options: TrussTextStyle
     key_room: Sequence[tuple[tuple[float, float], str]]
+    compression_style: Literal['hollow', 'dashed', 'solid']
 
 class PointResultPlotOptions(TypedDict, total=False):
     """Set the panels, names, levels, renderer, and layout of the point-optimization result dashboard."""

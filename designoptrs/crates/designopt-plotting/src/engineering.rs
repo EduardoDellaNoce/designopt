@@ -1,8 +1,8 @@
 //! Population, surrogate, and truss plots from generic numerical data.
 
 use crate::frame::{
-    ColorMap, Colorbar, Handle, LegendEntry, Shape, marker_svg, number, open_marker_svg,
-    scalar_key, scatter_marker,
+    ColorMap, Colorbar, HOLLOW_CORE_FACTOR, HOLLOW_WIDTH_FACTOR, Handle, LegendEntry, Shape,
+    marker_svg, number, open_marker_svg, scalar_key, scatter_marker,
 };
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex};
 use crate::{
@@ -639,9 +639,9 @@ pub fn surrogate_validation_svg(
 /// members; a nonfinite value omits its member and counts in `skipped`. Values with both signs use
 /// a diverging map centered at zero (blue negative, ochre positive); one-signed values use a
 /// light-to-dark blue ramp. A member with a negative value (below -1e-6 times the largest finite
-/// magnitude) is dashed, a second cue for the sign, and the legend names the signs with
-/// `sign_names` and their patterns, such as "tension (solid)" and "compression (dashed)" for axial
-/// forces, or "positive (solid)" and "negative (dashed)". A color key gives the scale; `color_label` names it with its units, such as "axial
+/// magnitude) is hollow, a second cue for the sign: a 2.5 times wider outline in its color with a
+/// white core. The legend names the signs with `sign_names`, such as "tension" and "compression"
+/// for axial forces, with a solid and a hollow line. A color key gives the scale; `color_label` names it with its units, such as "axial
 /// force (kN)", and empty text gives "member value". Optional `displacement` rows match the nodes;
 /// `deformation_scale` multiplies them before projection, and the undeformed members stay visible
 /// as dotted grey lines. Optional `prescribed_displacements` (one row per node, NaN for a free
@@ -791,7 +791,7 @@ pub fn truss_svg(
             .iter()
             .filter(|v| v.is_finite())
             .fold(0.0_f64, |largest, v| largest.max(v.abs()));
-    let dashed = |value: f64| member_values.is_some() && value < -zero_limit;
+    let hollow = |value: f64| member_values.is_some() && value < -zero_limit;
     // The undeformed reference uses the width rule of the other truss figures.
     let reference_width = crate::truss_structure::REFERENCE_WIDTH_FACTOR * MEMBER_WIDTH;
     // Two legend columns, filled by rows, keep the pairs of the legend (undeformed and deformed,
@@ -852,24 +852,22 @@ pub fn truss_svg(
     }
     // The sign keys come last, so the pairs of the legend (undeformed and deformed, support and
     // load, positive and negative) stay next to each other when the legend wraps.
-    if values.iter().any(|&v| dashed(v)) {
-        for (text, fraction, dash) in [
-            (format!("{} (solid)", sign_names[0]), 1.0, None),
-            (
-                format!("{} (dashed)", sign_names[1]),
-                0.0,
-                LinePattern::Dashed.dash_array(MEMBER_WIDTH),
-            ),
-        ] {
-            decor.legend.push(LegendEntry {
-                text,
-                handle: Handle::PatternLine {
-                    color: map.color(fraction),
-                    width: MEMBER_WIDTH,
-                    dash,
-                },
-            });
-        }
+    if values.iter().any(|&v| hollow(v)) {
+        decor.legend.push(LegendEntry {
+            text: sign_names[0].into(),
+            handle: Handle::PatternLine {
+                color: map.color(1.0),
+                width: MEMBER_WIDTH,
+                dash: None,
+            },
+        });
+        decor.legend.push(LegendEntry {
+            text: sign_names[1].into(),
+            handle: Handle::HollowLine {
+                color: map.color(0.0),
+                width: MEMBER_WIDTH,
+            },
+        });
     }
     if values.iter().any(|v| v.is_finite()) {
         decor.colorbar = Some(Colorbar {
@@ -923,20 +921,30 @@ pub fn truss_svg(
         } else {
             BLUE
         };
-        let pattern = if dashed(value) {
-            LinePattern::Dashed
-        } else {
-            LinePattern::Solid
-        };
         let (x1, y1) = canvas.point(projected[pair[0]].0, projected[pair[0]].1);
         let (x2, y2) = canvas.point(projected[pair[1]].0, projected[pair[1]].1);
-        write!(
-            canvas.svg,
-            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"{MEMBER_WIDTH}\"{}><title>member {index}: {value}</title></path>",
-            hex(color),
-            pattern.stroke(MEMBER_WIDTH)
-        )
-        .unwrap();
+        let d = format!("M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}");
+        if hollow(value) {
+            // A hollow member is a wide outline in the member color with a white core. Butt ends
+            // keep the outline from closing around the joints.
+            write!(
+                canvas.svg,
+                "<path d=\"{d}\" stroke=\"{}\" stroke-width=\"{}\" stroke-linecap=\"butt\"><title>member {index}: {value}</title></path>\
+                 <path d=\"{d}\" stroke=\"#ffffff\" stroke-width=\"{}\" stroke-linecap=\"butt\"/>",
+                hex(color),
+                HOLLOW_WIDTH_FACTOR * MEMBER_WIDTH,
+                HOLLOW_CORE_FACTOR * MEMBER_WIDTH
+            )
+            .unwrap();
+        } else {
+            write!(
+                canvas.svg,
+                "<path d=\"{d}\" stroke=\"{}\" stroke-width=\"{MEMBER_WIDTH}\"{}><title>member {index}: {value}</title></path>",
+                hex(color),
+                LinePattern::Solid.stroke(MEMBER_WIDTH)
+            )
+            .unwrap();
+        }
         plotted += 1;
     }
     // Node markers help a few nodes; more than 40 would turn the chords into strings of beads.

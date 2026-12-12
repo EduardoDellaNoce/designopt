@@ -6,10 +6,10 @@
 
 use designopt_plotting::style::{BAD_COLOR, BLUE, NEUTRAL_COLOR};
 use designopt_plotting::{
-    AxesOptions, Camera3d, FigureOptions, Label3d, Line3d, LineLayer, LinePattern, Point3d,
-    PointRole, Scene3d, SceneLegendEntry, SceneMarker, SceneSymbol, Triangle3d, TrussData,
-    TrussPlotOptions, TrussStructureData, TrussStructureOptions, TrussTextStyle, scene3d_svg,
-    truss_diagnostic_svg, truss_structure_svg,
+    AxesOptions, Camera3d, CompressionStyle, FigureOptions, Label3d, Line3d, LineLayer,
+    LinePattern, Point3d, PointRole, Scene3d, SceneLegendEntry, SceneMarker, SceneSymbol,
+    Triangle3d, TrussData, TrussPlotOptions, TrussStructureData, TrussStructureOptions,
+    TrussTextStyle, scene3d_svg, truss_diagnostic_svg, truss_structure_svg,
 };
 use ndarray::array;
 
@@ -536,35 +536,52 @@ fn note_names_only_the_axis_normalization() {
     assert!(!plain.contains("normalized") && !plain.contains("azimuth"));
 }
 
-/// The 3D truss diagnostic dashes compression members and draws tension members solid.
+/// The 3D truss diagnostic draws a compression member hollow, its white core directly after its
+/// outline, and with the dashed style dashes it; tension members stay solid.
 #[test]
-fn compression_members_dashed_in_3d() {
+fn compression_members_hollow_or_dashed_in_3d() {
     let nodes = array![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 1.0]];
-    let plot = truss_diagnostic_svg(
-        &TrussData {
-            node_positions: nodes.view(),
-            connectivity: &[[0, 1], [1, 2]],
-            cross_section_areas: None,
-            element_response: Some(&[-1.0, 1.0]),
-            node_displacements: None,
-        },
-        &TrussPlotOptions {
-            camera: Some(Camera3d::default()),
-            ..TrussPlotOptions::default()
-        },
-        &FigureOptions::default(),
-        &AxesOptions::default(),
-    )
-    .unwrap();
-    let data = &plot.svg[plot.svg.find("<g clip-path=\"url(#data)\">").unwrap()..];
-    let members: Vec<&str> = data
-        .split("<path ")
-        .skip(1)
-        .filter(|tag| tag.contains("stroke-linecap"))
-        .collect();
+    let draw = |compression_style: CompressionStyle| {
+        let plot = truss_diagnostic_svg(
+            &TrussData {
+                node_positions: nodes.view(),
+                connectivity: &[[0, 1], [1, 2]],
+                cross_section_areas: None,
+                element_response: Some(&[-1.0, 1.0]),
+                node_displacements: None,
+            },
+            &TrussPlotOptions {
+                camera: Some(Camera3d::default()),
+                maximum_linewidth: 2.0,
+                compression_style,
+                ..TrussPlotOptions::default()
+            },
+            &FigureOptions::default(),
+            &AxesOptions::default(),
+        )
+        .unwrap();
+        let data = &plot.svg[plot.svg.find("<g clip-path=\"url(#data)\">").unwrap()..];
+        data.split("<path ")
+            .skip(1)
+            .filter(|tag| tag.contains("stroke-linecap"))
+            .map(|tag| tag[..tag.find("/>").unwrap()].to_string())
+            .collect::<Vec<_>>()
+    };
+    let members = draw(CompressionStyle::Hollow);
+    let core = members
+        .iter()
+        .position(|tag| tag.contains("stroke=\"#ffffff\""))
+        .expect("a white core");
+    assert_eq!(members.len(), 3, "{members:?}");
+    assert!(core > 0 && members[core].contains("stroke-width=\"2.1\""));
+    assert!(members[core - 1].contains("stroke-width=\"5\""));
+    // Each tag starts with its path data.
+    let path = |tag: &str| tag[..tag.find(" fill").unwrap()].to_string();
+    assert_eq!(path(&members[core]), path(&members[core - 1]));
+    let members = draw(CompressionStyle::Dashed);
     let dashed = members
         .iter()
         .filter(|tag| tag.contains("stroke-dasharray"))
         .count();
-    assert!(dashed > 0 && dashed < members.len(), "{members:?}");
+    assert_eq!((dashed, members.len()), (1, 2), "{members:?}");
 }
