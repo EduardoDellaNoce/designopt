@@ -2978,10 +2978,13 @@ struct Mark<'a> {
 /// Memory is O(primitives + overlapping pairs): the order table holds one entry for each pair of a
 /// mark and a unit that overlap, which is the size of the constraint set. Finding the pairs and
 /// the units costs, for each part, the faces listed in the grid cells under its box (see
-/// [`FaceBins`]). Each round compares every unpainted mark with the earlier marks that still
-/// wait, so a surface with w waiting marks costs O(rounds × marks × w) mark overlap tests. Each
-/// surface repeats this for every mark placed before it, so many small overlapping surfaces cost
-/// time quadratic in their count.
+/// [`FaceBins`]). Two faces of one unit skip the overlap test, and a face that agrees with the
+/// recorded order of its unit skips the search for a nearer face. A face smaller than its seam
+/// stroke is a disc (see [`footprint`]), so a dense surface of such faces joins few units. Each
+/// round compares every unpainted mark with the earlier marks that still wait, so a surface with
+/// w waiting marks costs O(rounds × marks × w) mark overlap tests. Each surface repeats this for
+/// every mark placed before it, so many small overlapping surfaces cost time quadratic in their
+/// count.
 fn group_surfaces<'a>(
     canvas: &Canvas,
     draw: Vec<(f64, Primitive<'a>)>,
@@ -3042,13 +3045,17 @@ fn group_surfaces<'a>(
                 if g <= f || std::mem::replace(&mut met[g], f) == f {
                     continue;
                 }
+                // Faces of one unit need no test: their overlap cannot change the units.
+                let (a, b) = (find(&mut root, f), find(&mut root, g));
+                if a == b {
+                    continue;
+                }
                 let overlapping = faces[f].2.iter().any(|a| {
                     faces[g].2.iter().any(|b| {
                         boxes_meet(&a.bounds, &b.bounds) && overlap(a, b, min_area).is_some()
                     })
                 });
                 if overlapping {
-                    let (a, b) = (find(&mut root, f), find(&mut root, g));
                     root[a] = b;
                 }
             }
@@ -3072,7 +3079,10 @@ fn group_surfaces<'a>(
             for part in mark.parts.iter().filter(|p| boxes_meet(&p.bounds, &hull)) {
                 visit += 1;
                 for f in bins.listed(&part.bounds) {
-                    if std::mem::replace(&mut seen[f], visit) == visit {
+                    // A pair with overlaps on both sides has no order, and more overlaps keep it so.
+                    if std::mem::replace(&mut seen[f], visit) == visit
+                        || pairs.get(&(units[f], k)) == Some(&None)
+                    {
                         continue;
                     }
                     for face_part in &faces[f].2 {
@@ -3082,14 +3092,6 @@ fn group_surfaces<'a>(
                         let Some((center, corners)) = overlap(part, face_part, min_area) else {
                             continue;
                         };
-                        // A face that a nearer face of the surface hides at the overlap is not
-                        // compared; the nearer face is.
-                        if bins
-                            .nearest_over(&points, center[0], center[1])
-                            .is_some_and(|(_, d)| d > face_part.depth.at(center) + unit)
-                        {
-                            continue;
-                        }
                         // How far the face lies in front of the mark at each corner of the overlap.
                         let gaps = || {
                             corners
@@ -3103,13 +3105,20 @@ fn group_surfaces<'a>(
                         } else {
                             continue;
                         };
+                        // A face that agrees with the recorded order cannot change it. A face that
+                        // a nearer face of the surface hides at the overlap is not compared; the
+                        // nearer face is.
+                        let key = (units[f], k);
+                        if pairs.get(&key) == Some(&Some(side))
+                            || bins
+                                .nearest_over(&points, center[0], center[1])
+                                .is_some_and(|(_, d)| d > face_part.depth.at(center) + unit)
+                        {
+                            continue;
+                        }
                         pairs
-                            .entry((units[f], k))
-                            .and_modify(|old| {
-                                if *old != Some(side) {
-                                    *old = None;
-                                }
-                            })
+                            .entry(key)
+                            .and_modify(|old| *old = None)
                             .or_insert(Some(side));
                     }
                 }
@@ -3258,7 +3267,9 @@ fn join_boxes(parts: &[Part]) -> [f64; 4] {
 /// its round cap, the disc of the stroke at the mean depth of its ends. A face is its triangle with
 /// the depth of its plane. Its seam stroke is left out, so faces that share an edge do not
 /// overlap. A face narrower than its seam stroke, such as a face seen edge-on, paints mostly its
-/// stroke: it is its three edges, as segments of the seam width. A label has no footprint.
+/// stroke: it is its three edges, as segments of the seam width. A face whose edges are all
+/// shorter than the seam width paints about the round join of its stroke: it is the disc of the
+/// seam width at its centroid, at the depth of the centroid. A label has no footprint.
 fn footprint(primitive: &Primitive, unit: f64) -> Vec<Part> {
     let disc = |p: &[f64; 3]| {
         let flat = Depth {
@@ -3275,6 +3286,19 @@ fn footprint(primitive: &Primitive, unit: f64) -> Vec<Part> {
         let longest = (0..3)
             .map(|k| (p[(k + 1) % 3][0] - p[k][0]).hypot(p[(k + 1) % 3][1] - p[k][1]))
             .fold(0.0, f64::max);
+        // The round joins of the seam stroke paint a disc around each corner, so a face shorter
+        // than its stroke is wide paints about one disc of the stroke.
+        if longest < seam * unit {
+            let center = |c: usize| (p[0][c] + p[1][c] + p[2][c]) / 3.0;
+            parts.push(Part::new(
+                Cover::Disc([center(0), center(1)], seam / 2.0 * unit),
+                Depth {
+                    at: [center(0), center(1), center(2)],
+                    slope: [0.0, 0.0],
+                },
+            ));
+            return;
+        }
         // The width of the face across its longest edge is `area / longest`.
         if area.abs() <= seam * unit * longest {
             let half = seam / 2.0 * unit;

@@ -168,9 +168,11 @@ fn two_coordinate_panel_keeps_a_square_data_area() {
 /// The three-coordinate scene spans the design-space limits, so iterations share one frame.
 #[test]
 fn three_coordinate_scene_spans_the_design_space() {
+    // The region surfaces do not set the frame, and they are slow to slice and order.
     let render = |limits: [f64; 2]| {
         let three = EvolutionPanel {
             limits: vec![limits; 3],
+            regions: Vec::new(),
             ..panel(3)
         };
         let scene = component_evolution_scene(&three, &legend()).unwrap();
