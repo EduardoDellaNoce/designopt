@@ -102,7 +102,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   names clear of the tick labels, and the 2-D panels write the fewest decimals.
 - The quadrotor product-family figures (`uav_product_family_figures.py`) have the full print
   width (6.4 inches) and the base text size. The solution spaces take two tile columns, so more
-  products add rows, up to sqrt(2) times the width. The run distributions stack their panels
+  products add rows, up to the golden portrait. The run distributions stack their panels
   and use whole-number count ticks. An assignment figure has its legend below the axes, with
   long group names on two lines, and a two-line title. The 3-D views take at most four ticks
   per axis.

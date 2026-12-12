@@ -357,7 +357,7 @@ class UavFigureOptions:
         by ``height / 3.955``. ``None`` keeps the default sizes, all 6.4 inches wide: the cost
         and the compensation work counts are 3.955 inches high; the solution spaces, one
         assignment, and the run distributions grow with their tile rows, legend rows, or panels
-        and take the nearest figure shape, at most sqrt(2) times as high as wide. The text
+        and take the figure shape of ``nearest_shape_size`` (at most the golden portrait). The text
         scales with the figures: for ``figure_size=(W, H)``, its base size is ``10 * scale``
         points with ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 10 points and
         ``(3.2, 2.2)`` gives 5 points. Below the default size, a 3-D solution-space figure also

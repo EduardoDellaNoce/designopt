@@ -492,10 +492,9 @@ def _draw_solution_spaces(
         else None
     )
     catalogue = component.catalogue_hull
-    # Two tile columns at the full width; more products add rows. The grid takes the nearest
-    # figure shape and the tiles scale to fill it. With at most five products (three rows),
-    # the figure is at most sqrt(2) times as high as it is wide. A 3-D tile is higher, so its
-    # axis names fit.
+    # Two tile columns at the full width; more products add rows. The grid takes the shape
+    # of nearest_shape_size and the tiles scale to fill it. Three rows of 3-D tiles (four or five
+    # products) take the golden portrait. A 3-D tile is higher, so its axis names fit.
     tile_columns = 2
     tile_rows = int(np.ceil((len(products) + 1) / tile_columns))
     natural = (_FIGURE_WIDTH, (2.6 if width == 2 else 2.8) * tile_rows + 1.0)
