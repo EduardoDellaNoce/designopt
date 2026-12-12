@@ -940,7 +940,7 @@ impl SvgPlot {
     /// viewer shows the figure in CMU Serif.
     ///
     /// A figure names its fonts only ([`style::FONT_FAMILY`]), so a viewer without CMU Serif shows
-    /// a fallback font. The copy adds a `<defs>` element after the root start tag with one
+    /// a fallback font. The copy adds a `<defs>` element after the root `<title>` with one
     /// `@font-face` rule per used face (Roman, Italic): an OpenType font with only the used glyphs,
     /// as a base64 `data:` URL. The counts and all other text stay the same. A typical figure grows
     /// by about 20 to 40 kB. A character that CMU Serif lacks keeps its fallback font, and bold

@@ -9,6 +9,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   bundled font `DesignOpt Math Italic`, a subset of Latin Modern Math, draws it. The text italic
   α of CMU Serif would read as the letter a. Capital Greek letters stay upright, as in TeX.
   `SvgPlot::with_embedded_font` embeds the used letters.
+- `SvgPlot::with_embedded_font` puts its `<defs>` after the root `<title>`, so the accessible name
+  stays the first child and `SvgPlot::with_description` also works on a figure with embedded fonts.
 - The Python package exposes `surrogate_validation_svg`, the identity and residual views side by
   side with one statistics note, and `SvgPlot.with_description`, which adds an accessible name and
   description to a figure.

@@ -642,7 +642,8 @@ pub(crate) fn register_faces(database: &mut resvg::usvg::fontdb::Database) {
 /// characters is left out, and so is a character without a glyph, which a viewer draws from a
 /// fallback font. A nabla "∇" adds the whole [`nabla_face`] as a third rule, and a mathematical
 /// italic Greek letter adds a subset of the math italic face. The rules go into a `<defs>` element
-/// right after the root start tag.
+/// after the root start tag and its `<title>` and `<desc>`, so the accessible name stays the first
+/// child of the root, where [`crate::SvgPlot::with_description`] finds it.
 ///
 /// # Errors
 ///
@@ -726,10 +727,18 @@ pub(crate) fn embed_font_subset(svg: &str) -> crate::Result<String> {
     if rules.is_empty() {
         return Ok(svg.to_string());
     }
+    let mut insert = root_end;
+    for (open, close) in [("<title>", "</title>"), ("<desc ", "</desc>")] {
+        if svg[insert..].starts_with(open)
+            && let Some(end) = svg[insert..].find(close)
+        {
+            insert += end + close.len();
+        }
+    }
     Ok(format!(
         "{}<defs><style>{rules}</style></defs>{}",
-        &svg[..root_end],
-        &svg[root_end..]
+        &svg[..insert],
+        &svg[insert..]
     ))
 }
 
