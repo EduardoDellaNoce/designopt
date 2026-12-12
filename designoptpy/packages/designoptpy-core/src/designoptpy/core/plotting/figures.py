@@ -304,7 +304,8 @@ def set_omission_note(
         then always holds the lines of their note, so every frame keeps one layout. None
         reserves only the lines of ``counts``.
     footer : str, default=""
-        Lines of the figure's own footer, written above the note.
+        Lines of the figure's own footer, written above the note. A line wider than the figure
+        wraps as the note does.
 
     Returns
     -------
@@ -320,10 +321,15 @@ def set_omission_note(
     )
     # A margin of 16 points keeps the widest line off the figure edges.
     width = figure.bbox.width - 16.0 * figure.dpi / 72.0
+    own = [
+        wrapped
+        for line in (footer.split("\n") if footer else [])
+        for wrapped in (wrap_note(line, label, width) or [line])
+    ]
     lines = wrap_note(omission_note(counts), label, width)
     reserved = len(wrap_note(omission_note(bound or ()), label, width))
     lines.extend([" "] * max(0, reserved - len(lines)))
-    text = "\n".join([*([footer] if footer else []), *lines])
+    text = "\n".join([*own, *lines])
     if not text:
         label.set_text("")
         label.set_visible(False)
@@ -1172,7 +1178,7 @@ def save_figure(
             if format_name == "pickle" and figure_file is not None:
                 temporary.write_bytes(figure_file)
                 continue
-            merged = {
+            merged: dict[str, object] = {
                 "format": format_name,
                 "dpi": dpi,
                 "transparent": transparent,

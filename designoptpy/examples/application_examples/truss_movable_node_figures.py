@@ -79,6 +79,7 @@ from designoptpy.core.plotting.figures import (
     set_figure_size,
 )
 from designoptpy.core.plotting.style import (
+    COLUMN_LAYOUTS,
     NEUTRAL_COLOR,
     SHAPE_RATIOS,
     TOL_BRIGHT,
@@ -160,16 +161,17 @@ _WALL_MARGIN_3D: Final[float] = 0.2
 # only about half of it. The zoom brings the wall and the load node near the frame. The rotating
 # view is drawn without it (see save_movable_node_figure).
 _ZOOM_3D: Final[float] = 1.2
-# Planar figures are drawn in the ISO 216 landscape shape (sqrt(2):1), 17 cm wide times the figure
-# size multiplier of the catalogue entry, so two legend columns fit above the truss and the truss
-# gets the full width. A spatial scene is about as tall as it is wide, so spatial figures are
-# square, with the height of the planar shape: the scene keeps its scale without blank side bands.
+# Planar figures are drawn in the ISO 216 landscape shape (sqrt(2):1), at the full print width
+# (6.4 inches) times the figure size multiplier of the catalogue entry, so two legend columns
+# fit above the truss and the truss gets the full width. A spatial scene is about as tall as it
+# is wide, so spatial figures are square, with the height of the planar shape: the scene keeps
+# its scale without blank side bands.
 # The saved file is cut to the drawn content; a spatial one is padded back to the square. A long,
 # flat planar truss, whose drawing is wider than 3:1, gets a 4:1 drawing band under its legend
 # instead: a drawing to scale cannot reflow, and in the ISO shape a 10:1 truss would fill only a
 # strip of the picture.
-# Raster files have the shared resolution of 200 dots per inch.
-_FIGURE_WIDTH_CM: Final[float] = 17.0
+# Raster files have the default resolution of save_figure.
+_FIGURE_WIDTH_CM: Final[float] = COLUMN_LAYOUTS["full"].width * 2.54
 _FIGURE_SHAPE: Final[float] = SHAPE_RATIOS["iso_landscape"]
 _FIGURE_SHAPE_3D: Final[float] = SHAPE_RATIOS["square"]
 _FIGURE_SHAPE_LONG: Final[float] = 4.0

@@ -505,9 +505,10 @@ def _draw_case(
     )
     deformation.set_title("Deformation")
     # The colorbar is at the right of every panel, as in DesignOptRs. A 3-D colorbar is shorter
-    # than the panel, so it stays about as long as the drawn truss.
+    # than the panel, so it stays about as long as the drawn truss. It starts at the panel top, so
+    # the y-axis name at the lower right, which the layout does not count, stays clear of it.
     gap = (
-        {"location": "right", "shrink": 0.6, "aspect": 25, "pad": 0.25}
+        {"location": "right", "shrink": 0.6, "aspect": 25, "pad": 0.25, "anchor": (0.0, 1.0)}
         if positions.shape[1] == 3
         else {}
     )
@@ -555,9 +556,10 @@ def _draw_case(
             # Azimuth -75 degrees, as in DesignOptRs: at the default -60, two compressed bars
             # of the twelve-bar truss share one projected path.
             axes.view_init(elev=30.0, azim=-75.0)
-            # The rotated x and y labels move outward, clear of the tick labels.
-            for axis in (axes.xaxis, axes.yaxis):
-                axis.labelpad = 10
+            # The rotated x and y labels move outward, clear of the tick labels. The steep y
+            # axis needs more room for its labels.
+            axes.xaxis.labelpad = 10
+            axes.yaxis.labelpad = 13
             axes.set_xlim(*shared[0])
             axes.set_ylim(*shared[1])
             axes.set_zlim(*shared[2])
