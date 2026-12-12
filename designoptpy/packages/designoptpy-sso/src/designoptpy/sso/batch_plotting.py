@@ -569,8 +569,9 @@ def _label_color(style: Mapping[str, Any]) -> str:
     Accessibility Guidelines (WCAG 2.1) contrast ratio on white reaches 4.5, the ratio for
     small text: periwinkle ``#8888EE`` (3.1:1) becomes ``#6363AD``.
     """
-    face = str(style.get("markerfacecolor", style["color"]))
-    start = darker_color(face, 0.6) if is_light_color(face) else to_rgba(str(style["color"]))[:3]
+    # A style can hold a color name or an RGB tuple; to_hex accepts both.
+    face = to_hex(style.get("markerfacecolor", style["color"]))
+    start = darker_color(face, 0.6) if is_light_color(face) else to_rgba(style["color"])[:3]
     channels = np.array(start, dtype=np.float64)
 
     def contrast_on_white(rgb: NDArray[np.float64]) -> float:
@@ -5939,8 +5940,8 @@ def plot_sso_comparison_box_component_metrics(
         ``general_options``.
     column : {"full", "single"}, default="full"
         Print width of every view, as in :func:`plot_batch_box_metrics`.
-        ``PurityNormalizedMeasure`` is 7.2 inches wide at the full width. At one column, it has
-        two small panels per row instead of three. Caller line options keep their sizes.
+        ``PurityNormalizedMeasure`` has three small panels per row at the full width and two
+        at one column. Caller line options keep their sizes.
 
     Returns
     -------
@@ -6784,13 +6785,13 @@ def plot_sso_comparison_box_component_metrics(
         if not window:
             # No point reaches purity 0.9: there is no crowded end region to detail.
             detailed = []
-        # Four small panels per row at most (two at one column), so each path keeps a
+        # Three small panels per row at most (two at one column), so each path keeps a
         # readable width; each method starts a new row, and its rows hold about equal
         # numbers of panels.
         columns = max(
             1,
             min(
-                2 if _one_column() else 4,
+                2 if _one_column() else 3,
                 max(
                     len([position for position in members if position in detailed])
                     for members in path_groups
@@ -6810,7 +6811,7 @@ def plot_sso_comparison_box_component_metrics(
             )
             detail_rows += -(-len(shown) // per_row)
         figure = Figure(
-            figsize=_figure_size(7.2, 4.4 + 2.5 * detail_rows, 2.2 + 1.35 * detail_rows)
+            figsize=_figure_size(6.4, 4.4 + 2.5 * detail_rows, 2.2 + 1.35 * detail_rows)
         )
         FigureCanvasAgg(figure)
         # One grid for all panels: with an odd count of small panels per row and two

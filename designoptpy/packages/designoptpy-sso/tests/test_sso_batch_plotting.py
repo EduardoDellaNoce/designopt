@@ -27,11 +27,18 @@ from designoptpy.sso import (
 )
 from designoptpy.sso.batch_plotting import (
     _count_hidden,
+    _label_color,
     _outline,
     plot_batch_box_metrics,
     plot_batch_component_metrics,
     plot_sso_comparison_box_component_metrics,
 )
+
+
+def test_run_name_color_accepts_rgb_tuples_and_reaches_text_contrast() -> None:
+    """A run style with RGB tuple colors gives a run-name color, and a light color is darkened."""
+    assert _label_color({"color": (0.0, 0.0, 0.0)}) == "#000000"
+    assert _label_color({"color": "#8888ee"}) == "#6363ad"
 
 
 def _sampled_metrics(
