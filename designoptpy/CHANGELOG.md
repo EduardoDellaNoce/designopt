@@ -4,6 +4,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The Box X-Ray share table of a dense export, and the share list of a dense single-projection
+  key, give each sample one performance class: good, or its shown violated requirement (or model
+  rejected). These shares add up to 100 %. The physically infeasible share has its own last
+  column, because it overlaps them. Before, a bad and physically infeasible sample counted in two
+  classes, so the shares of a box could add up to more than 100 %.
 - A list in a Matplotlib keyword mapping, such as `ProgressStyleOptions(path={"markevery": [1]})`,
   stays a read-only list. Before, it became a tuple, which Matplotlib reads with another meaning:
   a tuple `markevery` is a start and a step, so the figure failed at draw time.

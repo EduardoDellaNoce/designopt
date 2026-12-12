@@ -89,7 +89,7 @@ import re
 import sys
 import time
 import warnings
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from datetime import datetime
@@ -432,8 +432,11 @@ _TERMINATION_TEXT = {
 _MINIMUM_GRAB_PIXELS = 8.0
 # Prefix of the identifier (gid) of a requirement class collection; the requirement number follows.
 _REQUIREMENT_GID = "xray-requirement-"
-# Identifier (gid) of the valid (or good) class collection, whose label a domain can configure.
+# Identifiers (gid) of the valid (or good), physically infeasible, and model-rejected class
+# collections, whose labels a domain can configure.
 _VALID_GID = "xray-valid"
+_INFEASIBLE_GID = "xray-infeasible"
+_REJECTED_GID = "xray-rejected"
 # Axis length in pixels per tick interval on a long axis, and the largest interval count there.
 _PIXELS_PER_TICK = 60.0
 _MOST_TICK_INTERVALS = 10
@@ -2786,8 +2789,7 @@ class XRayController:
         of the upper triangle its class hatches and the shade levels, without counts. The note
         below the image states the box bounds; see :meth:`_sampling_note`. Above
         ``_DENSE_SAMPLES`` marks, the marks overlap, so a scatter key ends with the samples inside
-        the box and the share of each drawn class among them, as the key of a DesignOptRs export
-        does; see :meth:`_inside_counts`.
+        the box and the share of each class among them; see :meth:`_inside_counts`.
         """
         axes = self.axes[pair]
         handles, labels = self._export_legend_entries()
@@ -2843,15 +2845,18 @@ class XRayController:
             inside, total = self._inside_counts(pair)
             noun = "point" if self._stored_source else "sample"
             name = "solution box" if self._single_box else "solid box"
-            kept_handles.append(Line2D([], [], linestyle="none", marker="none"))
+            blank = Line2D([], [], linestyle="none", marker="none")
+            kept_handles.append(blank)
             kept_labels.append(f"Inside the {name}: {total:,} {noun}{'' if total == 1 else 's'}")
-            for handle, label in zip(handles, labels, strict=True):
-                if isinstance(handle, PathCollection) and _class_key(handle) in inside and total:
-                    share = _share_text(inside[_class_key(handle)], total)
-                    text = f"{label.replace(chr(10), ' ')}:\x00{share}"
-                    kept_handles.append(handle)
+            physical = _box_counts(self._panel(pair))[2]
+            for key, handle, text in _share_classes(handles, labels, inside, physical):
+                if total:
+                    share = _share_text(inside.get(key, 0), total)
+                    kept_handles.append(blank if handle is None else handle)
                     kept_labels.append(
-                        wrap_text_to_limit(text, _LEGEND_CHARACTERS).replace("\x00", " ")
+                        wrap_text_to_limit(f"{text}:\x00{share}", _LEGEND_CHARACTERS).replace(
+                            "\x00", " "
+                        )
                     )
         return kept_handles, kept_labels
 
@@ -2920,7 +2925,7 @@ class XRayController:
         return any(self._dense_scatter(pair, max(side, 0.1)) for pair in self.axes)
 
     def _inside_counts(self, pair: tuple[int, int]) -> tuple[dict[str, int], int]:
-        """Count the drawn marks of each class, and the samples, inside the box of one projection.
+        """Count the samples inside the box of one projection by class.
 
         Parameters
         ----------
@@ -2930,42 +2935,70 @@ class XRayController:
         Returns
         -------
         tuple of (dict[str, int], int)
-            Marks inside or on the box, keyed by :func:`_class_key`, over every layer of a class,
-            and the number of samples inside or on the box (:func:`_box_counts`, as in the title).
-            Each class with a labeled layer in the projection has an entry, also with 0 marks.
+            Samples inside or on the box by class, and their number (:func:`_box_counts`, as in
+            the title). The performance classes give each sample one class: ``"good"`` (always
+            present), the identifier ``f"{_REQUIREMENT_GID}{k}"`` of each violated requirement
+            ``k``, and ``"rejected"`` (model rejected); their counts add up to the number of
+            samples. ``"infeasible"`` counts the physically infeasible samples of every class.
+            A class other than ``"good"`` has an entry only with at least one sample.
 
         Notes
         -----
-        The class counts come from the drawn marks, so a share always describes what the plot
-        shows. A physically infeasible sample that also violates a requirement, or is model
-        rejected, has two marks. It counts once in the sample count and once in each of its
-        classes, so the shares of one box can add up to more than 100 %.
+        A bad sample counts with the requirement that its mark shows (see
+        ``marker_colors_criterion``), so a share describes what the plot shows. A model-rejected
+        row has no model result, so it has no performance. Physical feasibility is a separate
+        question, so its share overlaps the others: a physically infeasible sample that is also
+        bad has a ring around its requirement mark.
         """
-        axes = self.axes[pair]
-        drawn = {
-            _class_key(collection)
-            for collection in axes.collections
-            if isinstance(collection, PathCollection)
-            and np.shape(collection.get_offsets())[0]
-            and not str(collection.get_label()).startswith("_")
-        }
-        box = self._panel(pair).solution_box
-        x, y = pair
-        inside = dict.fromkeys(drawn, 0)
-        for collection in axes.collections:
-            if not (isinstance(collection, PathCollection) and _class_key(collection) in drawn):
-                continue
-            points = np.asarray(collection.get_offsets())
-            if not len(points):
-                continue
-            within = (
-                (points[:, 0] >= box.lower[x])
-                & (points[:, 0] <= box.upper[x])
-                & (points[:, 1] >= box.lower[y])
-                & (points[:, 1] <= box.upper[y])
-            )
-            inside[_class_key(collection)] += int(np.count_nonzero(within))
-        return inside, _box_counts(self._panel(pair))[0]
+        projection = self._panel(pair)
+        inside = _inside_box(projection)
+        rejected = (
+            np.zeros(len(inside), dtype=bool)
+            if projection.model_rejected is None
+            else np.asarray(projection.model_rejected, dtype=bool)
+        )
+        good = np.asarray(projection.is_good, dtype=bool) & ~rejected
+        violated = np.asarray(projection.requirement_violated, dtype=int)
+        if self.domain.marker_colors_criterion is None:
+            violated = np.minimum(violated, 1)
+        # A bad sample without a requirement index counts with the first requirement.
+        requirement = np.where(good | rejected, 0, np.maximum(violated, 1))[inside]
+        counts = {"good": int(np.count_nonzero(inside & good))}
+        for number in np.unique(requirement[requirement > 0]):
+            counts[f"{_REQUIREMENT_GID}{number}"] = int(np.count_nonzero(requirement == number))
+        for key, mask in (
+            ("rejected", rejected),
+            ("infeasible", ~np.asarray(projection.is_feasible, dtype=bool)),
+        ):
+            if np.any(inside & mask):
+                counts[key] = int(np.count_nonzero(inside & mask))
+        return counts, int(np.count_nonzero(inside))
+
+    def _share_rule(self, pairs: Sequence[tuple[int, int]]) -> str:
+        """Return the note sentences that say which shares of :meth:`_inside_counts` add up.
+
+        Parameters
+        ----------
+        pairs : Sequence[tuple[int, int]]
+            Shown projections whose shares the key or the table lists.
+
+        Returns
+        -------
+        str
+            One or two sentences. The rejected class and the physically infeasible share are
+            named only when a listed projection has such a sample inside its box.
+        """
+        classes = {key for pair in pairs for key in self._inside_counts(pair)[0]}
+        parts = ["good", "the violated requirements"]
+        if "rejected" in classes:
+            parts.append("rejected rows" if self._stored_source else "model rejected")
+        total = (
+            " and ".join(parts) if len(parts) == 2 else ", ".join(parts[:-1]) + f", and {parts[-1]}"
+        )
+        rule = f"{total[:1].upper()}{total[1:]} add up to 100 %."
+        if "infeasible" in classes:
+            rule += " The physically infeasible share overlaps them."
+        return rule
 
     def _draw_share_table(self, axes: Axes) -> None:
         """Draw the share of each class inside the box of each projection as a table.
@@ -2980,22 +3013,21 @@ class XRayController:
         A dense projection hides the mix of its classes under overlapping marks. The table counts
         as the projection keys do (:meth:`_inside_counts`). It has one row per projection: its two
         variables, the samples inside the box, and the share of each class among them, in
-        percent. Each class column is headed by the legend mark of the class. The text takes the
-        legend font size and shrinks, to ``MINIMUM_TEXT_SIZE`` at least, until the table fits its
-        tile.
+        percent. The good column has a word as its heading; each other class column has the legend
+        mark of its class. The physically infeasible column comes last, after a wider gap,
+        because its share overlaps the others. The text takes the legend font size and shrinks,
+        to ``MINIMUM_TEXT_SIZE`` at least, until the table fits its tile.
         """
         axes.clear()
         axes.set_axis_off()
         axes.set_xlim(0.0, 1.0)
         axes.set_ylim(0.0, 1.0)
-        handles, _ = self._export_legend_entries()
+        handles, labels = self._export_legend_entries()
         counts = {pair: self._inside_counts(pair) for pair in self.axes}
-        drawn = {key for inside, _ in counts.values() for key in inside}
-        classes = [
-            handle
-            for handle in handles
-            if isinstance(handle, PathCollection) and _class_key(handle) in drawn
-        ]
+        physical = any(_box_counts(self._panel(pair))[2] for pair in self.axes)
+        classes = _share_classes(
+            handles, labels, {key for inside, _ in counts.values() for key in inside}, physical
+        )
 
         def name(label: str) -> str:
             # The axis label without its unit.
@@ -3006,16 +3038,17 @@ class XRayController:
             inside, total = counts[pair]
             # The heading names the unit, so a cell holds the number alone.
             shares = [
-                _share_text(inside.get(_class_key(handle), 0), total).removesuffix(" %")
-                if total
-                else ""
-                for handle in classes
+                _share_text(inside.get(key, 0), total).removesuffix(" %") if total else ""
+                for key, _, _ in classes
             ]
             pair_name = f"{name(projection.get_xlabel())}, {name(projection.get_ylabel())}"
             rows.append([pair_name, f"{total:,}", *shares])
         box = "solution box" if self._single_box else "solid box"
-        heading = f"Share (%) of each class inside the {box}"
-        header = ["Projection", "In box"]
+        heading = f"Share (%) of the samples inside the {box}"
+        # A class column without a mark has its name as the heading.
+        header = ["Projection", "In box"] + [
+            text if handle is None else "" for _, handle, text in classes
+        ]
         legend = self.legend_axes.get_legend() if self.legend_axes is not None else None
         largest = (
             legend.get_texts()[0].get_fontsize() if legend and legend.get_texts() else _KEY_SIZE
@@ -3037,10 +3070,16 @@ class XRayController:
             gap = 0.5 * size
             columns = [
                 max(width(text, size) for text in column)
-                for column in zip(header + [""] * len(classes), *rows, strict=True)
+                for column in zip(header, *rows, strict=True)
             ]
             # A class column is at least as wide as its header mark.
             columns[2:] = [max(column, size) for column in columns[2:]]
+            # gaps[index] lies before column index + 1. A wider gap sets the overlapping
+            # physically infeasible column apart.
+            gaps = [gap] * (len(columns) - 1)
+            for index, (key, _, _) in enumerate(classes):
+                if key == "infeasible":
+                    gaps[index + 1] = 2.0 * gap
             lines = (
                 heading
                 if width(heading, size) <= room_width
@@ -3048,12 +3087,12 @@ class XRayController:
             )
             pitch = 1.3 * size
             needed = (lines.count("\n") + 1.4 + len(rows) + 1) * pitch
-            if (
-                sum(columns) + gap * (len(columns) - 1) <= room_width and needed <= room_height
-            ) or size <= MINIMUM_TEXT_SIZE:
+            if (sum(columns) + sum(gaps) <= room_width and needed <= room_height) or (
+                size <= MINIMUM_TEXT_SIZE
+            ):
                 break
             size = max(size - 0.5, MINIMUM_TEXT_SIZE)
-        lefts = [sum(columns[:index]) + gap * index for index in range(len(columns))]
+        lefts = [sum(columns[:index]) + sum(gaps[:index]) for index in range(len(columns))]
         y = room_height
         axes.text(
             0.0,
@@ -3067,17 +3106,27 @@ class XRayController:
         )
         y -= (lines.count("\n") + 1.4) * pitch
         for index, text in enumerate(header):
-            right = index > 0
+            if not text:
+                continue
+            x, align = (
+                (lefts[0], "left")
+                if index == 0
+                else (lefts[1] + columns[1], "right")
+                if index == 1
+                else (lefts[index] + 0.5 * columns[index], "center")
+            )
             axes.text(
-                (lefts[index] + (columns[index] if right else 0.0)) / room_width,
+                x / room_width,
                 (y - 0.5 * pitch) / room_height,
                 text,
-                ha="right" if right else "left",
+                ha=align,
                 va="center",
                 fontsize=size,
             )
         area = _LEGEND_MARKER_AREA * (size / 9.0) ** 2
-        for index, handle in enumerate(classes):
+        for index, (_, handle, _) in enumerate(classes):
+            if handle is None:
+                continue
             center = lefts[index + 2] + 0.5 * columns[index + 2]
             mark = PathCollection(
                 handle.get_paths(),
@@ -5003,12 +5052,15 @@ class XRayController:
         # can rename a class, so the positions identify the classes.
         infeasible_artist, valid_artist = artists[0], artists[-1]
         valid_artist.set_gid(_VALID_GID)
+        infeasible_artist.set_gid(_INFEASIBLE_GID)
         rejected_rows = projection.model_rejected
         rejected_artist = (
             artists[-2]
             if rejected_rows is not None and bool(np.any(rejected_rows)) and len(artists) > 2
             else None
         )
+        if rejected_artist is not None:
+            rejected_artist.set_gid(_REJECTED_GID)
         if not _EDGE_COLOR_KEYS & set(self.domain.plot_options_valid):
             faces = np.atleast_2d(valid_artist.get_facecolor())
             # Unfilled valid markers have no face color to shade, so they keep their edge.
@@ -5995,13 +6047,13 @@ class XRayController:
             box = "solution box" if self._single_box else "solid box"
             note += (
                 f" The {shown:,} {noun}s overlap at this density; the legend lists the share of"
-                f" each class inside the {box}."
+                f" each class inside the {box}. {self._share_rule([pair])}"
             )
         elif pair is None and self._share_table_axes is not None:
             box = "solution box" if self._single_box else "solid box"
             note += (
                 " The marks overlap at this density; the table lists the share of each class"
-                f" inside the {box} of each projection."
+                f" inside the {box} of each projection. {self._share_rule(list(self.axes))}"
             )
         elif not cells and any(
             len(
@@ -7977,6 +8029,81 @@ def _share_text(part: int, whole: int) -> str:
     return f"{share:.0f} %"
 
 
+def _share_classes(
+    handles: Sequence[Any], labels: Sequence[str], classes: Iterable[str], physical: bool
+) -> list[tuple[str, PathCollection | None, str]]:
+    """Return the classes of a share list in display order, each with its legend mark and name.
+
+    Parameters
+    ----------
+    handles, labels : Sequence
+        Legend handles and their texts, as :meth:`XRayController._export_legend_entries` gives.
+    classes : Iterable[str]
+        Class keys of :meth:`XRayController._inside_counts`.
+    physical : bool
+        Whether the problem has physical feasibility requirements.
+
+    Returns
+    -------
+    list of tuple[str, PathCollection | None, str]
+        The class key, its legend mark, and its name on one line. ``"good"`` comes first, named
+        "Good". It takes the valid mark only without physical feasibility requirements, where a
+        good design is valid; else it has no mark. Then come the requirement classes in
+        requirement order, model rejected, and physically infeasible. A class without a legend
+        entry is left out.
+    """
+    marks: dict[str, tuple[PathCollection, str]] = {}
+    for handle, label in zip(handles, labels, strict=True):
+        if isinstance(handle, PathCollection):
+            gid = str(handle.get_gid() or "")
+            key = {_INFEASIBLE_GID: "infeasible", _REJECTED_GID: "rejected"}.get(gid, gid)
+            marks.setdefault(key, (handle, label.replace("\n", " ")))
+    wanted = set(classes)
+    requirements = sorted(
+        (key for key in wanted if key.startswith(_REQUIREMENT_GID)),
+        key=lambda key: int(key[len(_REQUIREMENT_GID) :]),
+    )
+    result: list[tuple[str, PathCollection | None, str]] = []
+    if "good" in wanted:
+        valid = marks.get(_VALID_GID)
+        result.append(("good", None if physical or valid is None else valid[0], "Good"))
+    for key in [*requirements, "rejected", "infeasible"]:
+        if key in wanted and key in marks:
+            result.append((key, *marks[key]))
+    return result
+
+
+def _inside_box(projection: ProjectionPanel) -> np.ndarray:
+    """Return which samples of one projection lie inside its solution box, bounds included.
+
+    Parameters
+    ----------
+    projection : ProjectionEvaluation or StoredProjectionEvaluation
+        Retained projection with its samples and the box that drew them.
+
+    Returns
+    -------
+    numpy.ndarray of bool
+        One entry per sample row: True when its two plotted coordinates lie inside the box. Its
+        other coordinates lie inside the box already: they were sampled there, or, for stored
+        data, the projection shows only such rows.
+    """
+    x, y = projection.dimensions
+    # A stored panel holds full-dimensional rows; a sampled projection can hold its pair only.
+    projected = (
+        not isinstance(projection, StoredProjectionEvaluation) and projection.samples_are_projected
+    )
+    sample_x, sample_y = (0, 1) if projected else (x, y)
+    box = projection.solution_box
+    points = projection.samples
+    return np.asarray(
+        (points[:, sample_x] >= box.lower[x])
+        & (points[:, sample_x] <= box.upper[x])
+        & (points[:, sample_y] >= box.lower[y])
+        & (points[:, sample_y] <= box.upper[y])
+    )
+
+
 def _box_counts(projection: ProjectionPanel) -> tuple[int, int, bool]:
     """Count the samples of one projection inside its solution box, and the accepted ones.
 
@@ -7995,26 +8122,11 @@ def _box_counts(projection: ProjectionPanel) -> tuple[int, int, bool]:
 
     Notes
     -----
-    A sample lies inside the box when its two plotted coordinates lie inside the box, bounds
-    included. Its other coordinates lie inside the box already: they were sampled there, or, for
-    stored data, the projection shows only such rows.
+    A sample lies inside the box as :func:`_inside_box` states.
     """
-    x, y = projection.dimensions
-    # A stored panel holds full-dimensional rows; a sampled projection can hold its pair only.
-    projected = (
-        not isinstance(projection, StoredProjectionEvaluation) and projection.samples_are_projected
-    )
-    sample_x, sample_y = (0, 1) if projected else (x, y)
-    box = projection.solution_box
-    points = projection.samples
-    inside = (
-        (points[:, sample_x] >= box.lower[x])
-        & (points[:, sample_x] <= box.upper[x])
-        & (points[:, sample_y] >= box.lower[y])
-        & (points[:, sample_y] <= box.upper[y])
-    )
+    inside = _inside_box(projection)
     rejected = (
-        np.zeros(len(points), dtype=bool)
+        np.zeros(len(inside), dtype=bool)
         if projection.model_rejected is None
         else projection.model_rejected
     )

@@ -128,7 +128,7 @@ def test_dense_projection_key_lists_the_class_shares_inside_the_box() -> None:
         _, labels = controller._projection_key_entries((0, 1))
         heading = labels.index(f"Inside the solid box: {total:,} samples")
         shares = [label.replace("\n", " ") for label in labels[heading + 1 :]]
-        assert shares[0] == f"Good design: {gui._share_text(good, total)}"
+        assert shares[0] == f"Good: {gui._share_text(good, total)}"
         assert shares[1].endswith(f": {gui._share_text(total - good, total)}")
         assert "the legend lists the share of each class" in controller._sampling_note((0, 1))
     finally:
@@ -165,34 +165,38 @@ def test_dense_box_shares_count_a_sample_with_two_marks_once() -> None:
         controller.close()
 
 
-def test_dense_combined_export_tables_the_class_shares_of_each_projection() -> None:
-    """A combined export of dense projections tables the class shares inside each box."""
+def test_dense_combined_export_tables_performance_shares_and_infeasible_share_apart() -> None:
+    """The share table gives good and bad shares that add up to 100 %, and the infeasible share."""
 
-    class LeftHalf:
-        """Accept designs whose first coordinate lies at or below one half."""
+    class LeftLower:
+        """Violate the requirement right of x = 0.5 and physical feasibility above y = 0.5."""
 
         def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
-            """Return the deficit ``x - 0.5`` and no physical feasibility columns."""
-            return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
+            """Return the deficits ``x - 0.5`` and ``y - 0.5``."""
+            return DesignEvaluation(samples[:, :1] - 0.5, samples[:, 1:2] - 0.5)
 
     variables = tuple(DesignVariable(name, 0, 1, 0.25, 0.75) for name in ("x", "y", "z"))
     domain = XRayDomain(
-        LeftHalf(), variables, (QuantityOfInterest("q", upper=0.0),), number_samples_per_plot=1000
+        LeftLower(), variables, (QuantityOfInterest("q", upper=0.0),), number_samples_per_plot=1000
     )
     controller = create_xray_gui(domain, show=False, rng=3)
     try:
         samples = controller._panel((0, 1)).samples
         inside = np.all((samples[:, :2] >= 0.25) & (samples[:, :2] <= 0.75), axis=1)
-        good = np.count_nonzero(inside & (samples[:, 0] <= 0.5))
         total = np.count_nonzero(inside)
+        good = np.count_nonzero(inside & (samples[:, 0] <= 0.5))
+        infeasible = np.count_nonzero(inside & (samples[:, 1] > 0.5))
         with controller._export_layout():
             table = controller._share_table_axes
             assert table is not None
             texts = [text.get_text() for text in table.texts]
             row = texts.index("x, y")
-            assert texts[row + 1 : row + 3] == [
+            # Good, the violated requirement, and then the physically infeasible column.
+            assert texts[row + 1 : row + 5] == [
                 f"{total:,}",
                 gui._share_text(good, total).removesuffix(" %"),
+                gui._share_text(total - good, total).removesuffix(" %"),
+                gui._share_text(infeasible, total).removesuffix(" %"),
             ]
             assert "the table lists the share of each class" in controller._sampling_note()
             # The full box stroke lies above the marks, as in a dense single image.
