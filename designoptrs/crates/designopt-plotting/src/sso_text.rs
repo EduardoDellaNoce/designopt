@@ -80,14 +80,56 @@ pub(crate) fn three_digits(value: f64) -> String {
 /// `1000` (for 999.5) by the four-digit rule, and `2.37 × 10^-5` or `1.23 × 10^4` outside the plain
 /// range. The figures draw `10^-5` as a superscript through `label_markup`.
 pub(crate) fn math_number(value: f64) -> String {
+    math_number_digits(value, 3)
+}
+
+/// Return [`math_number`] with `digits` significant digits (at least three).
+///
+/// A plain value whose rounding reaches `10^digits` is written as that whole number, never in e
+/// notation, as the four-digit rule does for three digits.
+pub(crate) fn math_number_digits(value: f64, digits: usize) -> String {
     if !value.is_finite() {
         return format_general(value, 3);
     }
+    let digits = digits.max(3);
+    let scientific = format!("{value:.*e}", digits - 1);
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .expect("Rust exponent formatting always writes an exponent");
+    let exponent: i32 = exponent
+        .parse()
+        .expect("Rust exponent formatting writes a decimal integer exponent");
     if value == 0.0 || (1e-3..1e4).contains(&value.abs()) {
-        return four_digits(value).unwrap_or_else(|| format_general(value, 3));
+        // `digits` is at most a few dozen here, so the conversion to `i32` is exact.
+        if exponent >= digits as i32 {
+            let rounded: f64 = scientific
+                .parse()
+                .expect("Rust exponent formatting writes a valid float");
+            return format!("{rounded:.0}");
+        }
+        return format_general(value, digits);
     }
-    let (mantissa, exponent) = mantissa_exponent(value);
     format!("{mantissa} × 10^{exponent}")
+}
+
+/// Return the [`math_number`] texts of two unequal finite values, with three significant digits
+/// or with the fewest more digits (at most 17, which tell any two `f64` values apart) at which the
+/// texts differ. A caption then never shows two unequal values as one number.
+pub(crate) fn distinct_math_numbers(first: f64, second: f64) -> (String, String) {
+    (3..=17)
+        .map(|digits| {
+            (
+                math_number_digits(first, digits),
+                math_number_digits(second, digits),
+            )
+        })
+        .find(|(a, b)| a != b)
+        .unwrap_or_else(|| {
+            (
+                math_number_digits(first, 17),
+                math_number_digits(second, 17),
+            )
+        })
 }
 
 /// Return the caption number of the comparison views: three significant digits with trailing

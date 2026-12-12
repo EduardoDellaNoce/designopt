@@ -310,11 +310,11 @@ pub fn sso_comparison_views(
     let (samples_note, constant_counts, varying) = ctx.samples_note();
     push("Measure", ctx.blocks.is_some().then_some(1.0), &|ctx| {
         ctx.history_view(&HistoryView {
-            ylabel: "measure V".into(),
+            ylabel: "measure $V$".into(),
             values: Box::new(|s: &Series<'_>| finite_or_nan(&s.history.measure_before_trim)),
             allow_break: true,
             log_rule: true,
-            notes: vec!["V: measure before trimming, in the units of the design space".into()],
+            notes: vec!["$V$: measure before trimming, in the units of the design space".into()],
             blocks: true,
             end_names: true,
             growth: false,
@@ -492,7 +492,7 @@ pub(crate) fn iteration_ticks(low: f64, high: f64, width: f64) -> TickSpec {
 ///
 /// Rule (Matplotlib `MaxNLocator(nbins, steps=[1, 2, 2.5, 5, 10])`): the step is the smallest of
 /// 1, 2, 2.5, 5, or 10 times a power of ten that is at least `(high - low) / bins`; the ticks are
-/// its multiples inside the range, written with one number of decimals.
+/// its multiples inside the range, written as [`crate::batch::tick_texts`] writes them.
 pub(crate) fn nice_ticks(low: f64, high: f64, bins: usize) -> TickSpec {
     let raw = (high - low) / bins.max(1) as f64;
     if !(raw.is_finite() && raw > 0.0) {
@@ -520,12 +520,13 @@ pub(crate) fn nice_ticks(low: f64, high: f64, bins: usize) -> TickSpec {
     TickSpec::Fixed(values.into_iter().zip(texts).collect())
 }
 
-/// Return the ticks of a sample purity axis from 0 to 1.05, written with one decimal.
+/// Return the ticks of a sample purity axis from 0 to 1.05: "0", "0.5", "1", as the tick rule of
+/// the module documentation of `frame` writes them.
 pub(crate) fn purity_ticks() -> TickSpec {
     TickSpec::Fixed(vec![
-        (0.0, "0.0".into()),
+        (0.0, "0".into()),
         (0.5, "0.5".into()),
-        (1.0, "1.0".into()),
+        (1.0, "1".into()),
     ])
 }
 
@@ -1034,6 +1035,7 @@ impl<'a> Ctx<'a> {
     /// one variant per row. A key glyph has the radius of the curve markers.
     fn legend(&self, line_only: bool) -> Vec<Key> {
         let key = |s: &Series<'_>, text: String| Key::Line {
+            casing: None,
             text,
             stroke: s.stroke(),
             glyph: (!line_only).then_some((s.marker, s.paint(false), CURVE_MARKER)),
@@ -1923,7 +1925,7 @@ impl<'a> Ctx<'a> {
         let detail_ticks = TickSpec::Fixed(vec![
             (0.90, "0.90".into()),
             (0.95, "0.95".into()),
-            (1.00, "1.00".into()),
+            (1.00, "1".into()),
         ]);
         let detail_height = 120.0 * self.height_scale;
         let mut detail_rows: Vec<(PanelRow, Vec<usize>)> = Vec::new();

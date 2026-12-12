@@ -14,7 +14,7 @@ use std::cell::{Cell, RefCell};
 use std::path::Path;
 
 /// The markup of the default measure name `$f_{1}$`: an italic f with the subscript 1.
-const F1: &str = "<tspan font-style=\"italic\">f</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">1</tspan>";
+const F1: &str = "<tspan font-style=\"italic\">f</tspan><tspan baseline-shift=\"-0.214em\" dx=\"0.081em\" font-size=\"70%\">1</tspan>";
 
 /// Prediction closure of a snapshot.
 type Model<'a> = Box<dyn FnMut(ArrayView2<'_, f64>) -> Result<Array2<f64>> + 'a>;
@@ -434,7 +434,7 @@ fn violation_area(svg: &str) -> f64 {
 /// Return the width and height in pixels of the closed frame rectangle of a map.
 fn frame_size(svg: &str) -> (f64, f64) {
     let end = svg
-        .find(" fill=\"none\" stroke=\"#444444\" stroke-width=\"1.11\"/>")
+        .find(" fill=\"none\" stroke=\"#000000\" stroke-width=\"1.11\"/>")
         .expect("closed map frame");
     let start = svg[..end].rfind("<rect").expect("frame rectangle");
     let attribute = |name: &str| -> f64 {

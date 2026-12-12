@@ -26,6 +26,8 @@ from designoptpy.sso import (
     OptimizationPhase,
 )
 from designoptpy.sso.batch_plotting import (
+    _count_hidden,
+    _outline,
     plot_batch_box_metrics,
     plot_batch_component_metrics,
     plot_sso_comparison_box_component_metrics,
@@ -311,6 +313,31 @@ def test_clipped_growth_rate_is_marked_in_the_sensitivity_view() -> None:
         cases, (box, honest), plot_families=("comparison", "sensitivity")
     )
     assert not any("clipped" in _caption_text(figure) for figure in figures)
+
+
+def test_run_under_the_reference_diamond_is_counted_with_its_fill() -> None:
+    """A run under the reference diamond gets a count that names it, with its value and fill."""
+    figure, axes = plt.subplots(3, figsize=(4.0, 3.0))
+    try:
+        for axis, limits in zip(axes, ((0.0, 400.0), (0.0, 10000.0), (0.0, 1.05)), strict=True):
+            axis.set_xlim(0.0, 0.3)
+            axis.set_ylim(*limits)
+        # Reference: growth 0.2, purity 1 (filled). The other run lies 0.02 below it in purity,
+        # about one point on these axes: inside the diamond.
+        shown = tuple(np.array([value]) for value in (0.2, 221.0, 8000.0, 1.0))
+        context = tuple(np.array([value]) for value in (0.2, 306.0, 8000.0, 0.98))
+        diamond = _outline({"marker": "D", "markersize": 6.0}, 1.2)
+        ring = _outline({"marker": "o", "markersize": 4.5}, 1.0)
+        counted, fills = _count_hidden(axes, shown, context, ([diamond], [ring]), "S001")
+        assert counted
+        assert fills == {"open"}
+        assert [text.get_text() for text in axes[0].texts] == []
+        assert [text.get_text() for text in axes[1].texts] == ["+1 hidden under S001 (1 open)"]
+        assert [text.get_text() for text in axes[2].texts] == [
+            "+1 hidden under S001: 0.980 (1 open)"
+        ]
+    finally:
+        plt.close(figure)
 
 
 def test_start_peak_stays_visible_above_an_axis_break() -> None:
@@ -626,6 +653,30 @@ def test_end_labels_keep_case_ids_that_contain_parentheses() -> None:
         assert {reference_id + r"$^{\circ}$", other_id + r"$^{\circ}$"} <= texts
 
 
+def test_cost_view_names_the_ringed_run_when_its_ring_encloses_a_dominated_run() -> None:
+    """A ring that encloses a dominated marker adds "(non-dominated)" to the ringed name."""
+    _, box, _ = _metric_fixture()
+
+    def run(last: float, cost: int) -> BoxRunMetrics:
+        return replace(
+            box,
+            measure_before_trim=np.array([1.0, last]),
+            cumulative_evaluations=np.array([4, cost]),
+        )
+
+    cases = tuple(BatchCase(name, "", {}) for name in ("a", "b", "c"))
+    # Run b lies just below run a at the same cost, inside the ring of a; run c is far away.
+    figures = plot_batch_box_metrics(
+        cases, (run(2.0, 10), run(1.995, 10), run(1.0, 20)), plot_families=("comparison",)
+    )
+    texts = " ".join(
+        text.get_text() for figure in figures for axis in figure.axes for text in axis.texts
+    )
+    assert "a (non-dominated)" in texts
+    assert "b (non-dominated)" not in texts
+    assert "c (non-dominated)" not in texts
+
+
 def test_cost_view_names_keep_clear_of_the_front_rings() -> None:
     """A name beside non-dominated runs keeps at least 2 points from each of their rings."""
     _, box, _ = _metric_fixture()
@@ -697,3 +748,13 @@ def test_box_component_views_count_a_missing_measure_but_no_consolidation_growth
         _caption_text(measure_view).split()
     )
     assert "shown:" not in _caption_text(growth_view)
+
+
+def test_fixed_tick_texts_write_whole_numbers_without_decimals() -> None:
+    """Tested-option and box-bound ticks write "0.05, 0.10, 1" and "0, 0.5, 1" (#36)."""
+    from designoptpy.sso.batch_plotting import _tick_texts
+    from designoptpy.sso.box_plotting import _distinct_tick_texts
+
+    assert _tick_texts(np.array([0.05, 0.1, 1.0])) == ["0.05", "0.10", "1"]
+    assert _tick_texts(np.array([-1.0, -0.5, -0.0])) == ["-1", "-0.5", "0"]
+    assert _distinct_tick_texts(np.array([0.0, 0.5, 1.0])) == ["0", "0.5", "1"]

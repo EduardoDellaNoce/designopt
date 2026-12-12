@@ -219,9 +219,9 @@ def test_scalarized_view_rejects_an_empty_name_tuple() -> None:
 
 
 def _stack_notes(plot: PlotResult) -> list[str]:
-    """Return the texts of the final-stack notes of a scalarized view."""
+    """Return the texts of the final-stack notes of a scalarized view, on one line each."""
     return [
-        text.get_text()
+        " ".join(text.get_text().split())
         for axis in plot.axes
         for text in axis.texts
         if text.get_gid() == "scalarized-final-stack"

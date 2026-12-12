@@ -26,16 +26,18 @@ use std::fmt::Write;
 /// off, so dense trusses stay legible (short dots of many bars break up into speckle).
 const DENSE_MEMBER_COUNT: usize = 60;
 /// Width factor of the undeformed reference layer: three quarters of the area-scaled widths, so
-/// the dots stay visible next to the deformed bars.
-const REFERENCE_WIDTH_FACTOR: f64 = 0.75;
+/// the dots stay visible next to the deformed bars. The other truss figures use the same factor.
+pub(crate) const REFERENCE_WIDTH_FACTOR: f64 = 0.75;
 /// Default width, in pixels, of the largest area of the initial truss (2 points at 1.4 pixels per
 /// point): thinner than the optimized and sampled trusses (3 points), so line width tells the
 /// initial truss apart also when the colors look alike (grayscale, color vision deficiency).
 const INITIAL_MAXIMUM_LINEWIDTH: f64 = 2.8;
-/// Node-marker radius, in pixels, of the displayed (result) layer of a truss.
-const RESULT_MARKER_RADIUS: f64 = 2.8;
-/// Node-marker radius, in pixels, of the undeformed reference layer.
-const REFERENCE_MARKER_RADIUS: f64 = 2.0;
+/// Node-marker radius, in pixels, of the displayed (result) layer of a truss: a 5-point disc, so
+/// a node stands out on a 3-point bar like the DesignOptPy marker (4 points plus a 1-point edge).
+const RESULT_MARKER_RADIUS: f64 = 3.5;
+/// Node-marker radius, in pixels, of the undeformed reference layer: 0.7 of the result radius,
+/// the factor of DesignOptPy.
+const REFERENCE_MARKER_RADIUS: f64 = 2.5;
 /// Share of the largest coordinate span added on each side of the automatic 2D ranges. The same
 /// length in both directions keeps thick bars at the outer nodes clear of the frame.
 const FRAME_MARGIN_FRACTION: f64 = 0.03;
@@ -81,6 +83,15 @@ const REGION_BOX_WIDTH: f64 = 2.8;
 /// Width, in pixels, of the same-color stroke around the triangles of a 2D region slice. It closes
 /// the anti-aliasing seams between neighboring triangles; it is not an edge in another color.
 const REGION_SEAM_WIDTH: f64 = 0.3;
+/// Width, in pixels, of a node-movement line ([`TrussStructureOptions::show_node_movement`]): a
+/// quarter of the default member width, so it never reads as a member.
+const MOVEMENT_WIDTH: f64 = 1.05;
+/// Width, in pixels, of the white casing on each side of a 2D node-movement line, so the line stays
+/// apart from a bar that it runs beside or crosses.
+const MOVEMENT_CASING: f64 = 1.0;
+/// Distance, as a fraction of the largest coordinate span, below which optimized nodes count as
+/// one point: their markers cover each other, so a label states their number.
+const COINCIDENT_FRACTION: f64 = 1e-3;
 
 /// One solution space layer of a truss structure figure, drawn in the coordinates of the movable
 /// nodes.
@@ -188,8 +199,10 @@ impl<'a> TrussStructureData<'a> {
 /// of the area-scaled widths, dotted for at most 60 members and solid for more, because short dots
 /// of many bars break up into speckle). Dotted marks every undeformed reference of the truss
 /// figures; dashed marks a negative member response in [`crate::truss_diagnostic_svg`]. The
-/// deformed layer is then the displayed truss (`BLUE`, area-scaled widths, solid). [`TrussLineStyle`] states how the layer, shared, and default values
-/// combine.
+/// deformed layer is then the displayed truss (`NEUTRAL_COLOR`, area-scaled widths, solid); it is
+/// dark grey, not blue, because blue means a negative response (compression) in the signed
+/// response panels of [`crate::truss_diagnostic_svg`]. [`TrussLineStyle`] states how the layer,
+/// shared, and default values combine.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrussDeformationOptions {
     /// Finite display magnification `s` of the displacements: the deformed layer shows
@@ -218,7 +231,7 @@ pub struct TrussDeformationOptions {
     /// Text style of the member numbers of this truss, in 2D and in 3D. Used and checked only with
     /// `show_bar_numbers`. Default: [`TrussTextStyle::default()`].
     pub bar_number_options: TrussTextStyle,
-    /// Draw node markers in the layer color: radius 2.8 pixels on the displayed layer and 2.0
+    /// Draw node markers in the layer color: radius 3.5 pixels on the displayed layer and 2.5
     /// pixels on the reference. A truss with more than 60 members gets no markers. Default:
     /// `true`.
     pub node_markers: bool,
@@ -311,6 +324,28 @@ pub struct TrussStructureOptions {
     /// panels of one truss. Not used on 2D axes. Default: `None`, which fits the box to the drawn
     /// primitives.
     pub scene_limits: Option<[[f64; 2]; 3]>,
+    /// On 2D axes, lower the figure height to the drawing: one screen scale on both axes leaves a
+    /// wide truss a lower data area, and the blank bands above and below it go. The width stays.
+    /// Use it for a figure that stands alone; a panel of a figure grid keeps its size. Not used
+    /// in 3D. Default: `false`.
+    pub fit_height: bool,
+    /// Response ranges `(low, high)` and labels of color keys whose room a 3D scene keeps right of
+    /// the truss without drawing them: the keys of
+    /// [`truss_diagnostic_svg`](crate::truss_diagnostic_svg) panels with these response extremes.
+    /// The room is that of the widest key. A figure grid sets the keys of its response panels on
+    /// its structure panel, so the scenes of the grid take one offset in their cells. Not used on
+    /// 2D axes. Default: empty.
+    pub key_room: Vec<((f64, f64), String)>,
+    /// With an initial and an optimized truss, join each node of the initial truss to the same
+    /// node of the optimized truss by a thin dark gray line, drawn above the initial truss and
+    /// below the optimized truss, so a reader can trace where each node moved. No truss uses the
+    /// gray, so a line never reads as a bar; in 2D, a white casing keeps it apart from the bars,
+    /// the line stops at the node markers at its ends, and a label such as "3 node markers
+    /// overlap" above the drawing, with a dotted leader, marks optimized nodes whose markers
+    /// cover each other. The vertical range grows until the label fits above the drawing, and the
+    /// label moves inward until its whole text lies inside the plot. Nodes
+    /// that do not move get no line. Without both trusses, nothing is added. Default: `false`.
+    pub show_node_movement: bool,
 }
 
 impl Default for TrussStructureOptions {
@@ -338,6 +373,9 @@ impl Default for TrussStructureOptions {
             legend_only: false,
             camera: None,
             scene_limits: None,
+            fit_height: false,
+            key_room: Vec::new(),
+            show_node_movement: false,
         }
     }
 }
@@ -413,13 +451,16 @@ impl Default for TrussStructureOptions {
 /// The legend (`show_legend`) lists only the drawn groups, in this order: "initial truss",
 /// "initial truss, deformed, displacement × s", "optimized truss", "optimized truss, deformed,
 /// displacement × s", "sampled trusses (n)", "sampled trusses, deformed, displacement × s",
-/// "support wall", "pinned support", "roller support", "applied load", then the entries of
-/// `extra_legend`. Here `s` is the deformation scale of that truss, and `n` is the sample count;
+/// "support wall", "pinned support", "roller support", "applied load", "node movement" (with
+/// `show_node_movement`), then the entries of `extra_legend`. Here `s` is the deformation scale of that truss, and `n` is the sample count;
 /// one sample reads "sampled truss". When only one truss is drawn, no second truss needs a name:
 /// its entries read "undeformed" and "deformed, displacement × s", or "truss" without
 /// displacements. The keys copy the effective color, the width of the first member, and the
-/// pattern of each layer. With `legend_only`, the figure holds the legend alone (see
-/// [`TrussStructureOptions::legend_only`]).
+/// pattern of each layer. A 2D legend fills rows of two entries, so the shape and the deformed
+/// shape of one truss share a row; a legend wider than the figure takes as many columns as fit.
+/// With `legend_only`, the figure holds the legend alone (see
+/// [`TrussStructureOptions::legend_only`]). Line widths and node markers take the width-class
+/// factor of `figure.column`, as the text does.
 ///
 /// In the returned [`SvgPlot`], `plotted` counts the member segments of the displayed layers of
 /// all drawn trusses, and `skipped` is 0. References, wall, arrows, supports, markers, and labels
@@ -561,11 +602,19 @@ pub fn truss_structure_with_regions_svg(
                 width: WALL_KEY_WIDTH,
                 dash: None,
                 marker: None,
+                open: false,
             }
         } else {
             wall_patch(style.camera.as_ref())
         };
-        let mut legend = legend_entries(&plan, data, style, wall);
+        let mut legend = legend_entries(
+            &plan,
+            data,
+            style,
+            wall,
+            figure.column.scale(),
+            LegendText::Markup,
+        );
         legend.extend(region_legend_entries(layers, plan.dimension == 3));
         return Ok(legend_panel(&legend, figure));
     }
@@ -624,11 +673,17 @@ pub fn truss_structure_scene(
     validate_layers(layers, data.node_positions)?;
     let (mut scene, _) = spatial_scene(&plan, data, style, layers, &FigureOptions::default());
     if style.show_legend {
-        let mut legend: Vec<SceneLegendEntry> =
-            legend_entries(&plan, data, style, wall_patch(style.camera.as_ref()))
-                .into_iter()
-                .filter_map(|entry| scene_legend_entry(&entry))
-                .collect();
+        let mut legend: Vec<SceneLegendEntry> = legend_entries(
+            &plan,
+            data,
+            style,
+            wall_patch(style.camera.as_ref()),
+            1.0,
+            LegendText::Plain,
+        )
+        .into_iter()
+        .filter_map(|entry| scene_legend_entry(&entry))
+        .collect();
         legend.append(&mut scene.legend);
         scene.legend = legend;
     } else {
@@ -776,8 +831,8 @@ fn wall_patch(camera: Option<&Camera3d>) -> Handle {
     }
 }
 
-/// Map one legend entry of the structure figure to a scene legend entry, for
-/// [`truss_structure_scene`]: a line key keeps its color and becomes a solid, dashed, or dotted
+/// Map one plain-text legend entry of the structure figure ([`LegendText::Plain`]) to a scene
+/// legend entry, for [`truss_structure_scene`]: a line key keeps its color and becomes a solid, dashed, or dotted
 /// line by its dash; the wall patch becomes a surface in `PHASE_COLOR`; the load arrow and a box
 /// outline become a line. A support key has no scene symbol and gives `None` (the scene holds no supports).
 fn scene_legend_entry(entry: &LegendEntry) -> Option<SceneLegendEntry> {
@@ -1305,22 +1360,28 @@ fn validate_deformation_options(options: &TrussDeformationOptions, displaced: bo
 
 /// Return the reference layer (only with displacements) and the displayed layer of one truss.
 ///
-/// Inputs: the truss, the optional areas, and the member count. Output: the effective styles of
-/// the layers. For each field, the layer option wins over the shared style, which wins over the
-/// layer default (see [`TrussDeformationOptions`]). An explicit width replaces every area-scaled
-/// width of its layer.
+/// Inputs: the truss, the optional areas, the member count, and the width-class factor
+/// ([`crate::style::FigureColumn::scale`]). Output: the effective styles of the layers. For each
+/// field, the layer option wins over the shared style, which wins over the layer default (see
+/// [`TrussDeformationOptions`]). An explicit width replaces every area-scaled width of its layer.
+/// The area-scaled widths and the node markers take the width-class factor, as the text does, so
+/// a single-column figure keeps the weight of its lines against its text.
 fn truss_layers<'g>(
     truss: &'g DrawnTruss<'_>,
     areas: Option<&[f64]>,
     members: usize,
+    scale: f64,
 ) -> (Option<Layer<'g>>, Layer<'g>) {
     let options = truss.options;
-    let widths = line_widths(
+    let widths: Vec<f64> = line_widths(
         areas,
         members,
         options.minimum_linewidth,
         options.maximum_linewidth,
-    );
+    )
+    .into_iter()
+    .map(|width| width * scale)
+    .collect();
     let undeformed = options.undeformed_options.over_shared(&truss.shared);
     let deformed = options.deformed_options.over_shared(&truss.shared);
     let markers = options.node_markers && members <= DENSE_MEMBER_COUNT;
@@ -1335,7 +1396,7 @@ fn truss_layers<'g>(
                 widths: explicit(&undeformed, widths),
                 color: undeformed.color.unwrap_or(BLUE),
                 pattern: undeformed.linestyle.unwrap_or(LinePattern::Solid),
-                marker_radius: markers.then_some(RESULT_MARKER_RADIUS),
+                marker_radius: markers.then_some(RESULT_MARKER_RADIUS * scale),
             },
         ),
         Some(moved) => {
@@ -1352,30 +1413,43 @@ fn truss_layers<'g>(
                         } else {
                             LinePattern::Dotted
                         }),
-                    marker_radius: markers.then_some(REFERENCE_MARKER_RADIUS),
+                    marker_radius: markers.then_some(REFERENCE_MARKER_RADIUS * scale),
                 }),
                 Layer {
                     coordinates: moved,
                     widths: explicit(&deformed, widths),
-                    color: deformed.color.unwrap_or(BLUE),
+                    color: deformed.color.unwrap_or(NEUTRAL_COLOR),
                     pattern: deformed.linestyle.unwrap_or(LinePattern::Solid),
-                    marker_radius: markers.then_some(RESULT_MARKER_RADIUS),
+                    marker_radius: markers.then_some(RESULT_MARKER_RADIUS * scale),
                 },
             )
         }
     }
 }
 
+/// The text form of the legend entries of [`legend_entries`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LegendText {
+    /// Escaped SVG markup, for the legend of a figure.
+    Markup,
+    /// Plain text, for a scene legend, which escapes the text and applies the markup of
+    /// `FigureOptions::interpreter` when drawn.
+    Plain,
+}
+
 /// Return the legend entries of the drawn groups, in the documented order.
 ///
-/// Inputs: the plan, the figure inputs, and the key of the wall (a line in 2D, a patch in 3D).
-/// Output: the entries of the initial, the optimized, and the first sampled truss, then the wall,
-/// the support kinds, and the loads, each only when drawn, then the `extra_legend` keys.
+/// Inputs: the plan, the figure inputs, the key of the wall (a line in 2D, a patch in 3D), the
+/// width-class factor of the line widths, and the text form of the entries. Output: the entries
+/// of the initial, the optimized, and the first sampled truss, then the wall, the support kinds,
+/// and the loads, each only when drawn, then the `extra_legend` keys.
 fn legend_entries(
     plan: &StructurePlan<'_>,
     data: &TrussStructureData<'_>,
     style: &TrussStructureOptions,
     wall_handle: Handle,
+    scale: f64,
+    form: LegendText,
 ) -> Vec<LegendEntry> {
     let members = data.connectivity.len();
     let samples = plan
@@ -1390,7 +1464,7 @@ fn legend_entries(
         let Some(truss) = plan.trusses.iter().find(|t| t.kind == kind) else {
             continue;
         };
-        let (reference, displayed) = truss_layers(truss, data.cross_section_areas, members);
+        let (reference, displayed) = truss_layers(truss, data.cross_section_areas, members, scale);
         let (label, name) = match kind {
             _ if single && reference.is_some() => ("undeformed".to_string(), ""),
             _ if single => ("truss".to_string(), ""),
@@ -1417,7 +1491,12 @@ fn legend_entries(
                 legend.push(LegendEntry {
                     text: format!(
                         "{name}deformed, displacement × {}",
-                        number(truss.options.deformation_scale)
+                        match form {
+                            LegendText::Markup => number(truss.options.deformation_scale),
+                            LegendText::Plain => {
+                                crate::field::number_text(truss.options.deformation_scale)
+                            }
+                        }
                     ),
                     handle: key(&displayed),
                 });
@@ -1446,12 +1525,25 @@ fn legend_entries(
             },
         });
     }
+    if let Some((_, color)) = node_movements(plan, style) {
+        legend.push(LegendEntry {
+            text: "node movement".into(),
+            handle: Handle::PatternLine {
+                color,
+                width: MOVEMENT_WIDTH * scale,
+                dash: None,
+            },
+        });
+    }
     legend.extend(
         style
             .extra_legend
             .iter()
             .map(|(text, color, pattern)| LegendEntry {
-                text: escape(text),
+                text: match form {
+                    LegendText::Markup => escape(text),
+                    LegendText::Plain => text.clone(),
+                },
                 handle: match pattern {
                     Some(pattern) => Handle::PatternLine {
                         color: *color,
@@ -1462,6 +1554,7 @@ fn legend_entries(
                         color: *color,
                         shape: Shape::Circle,
                         width: 1.2,
+                        radius: None,
                     },
                 },
             }),
@@ -1549,6 +1642,7 @@ fn region_legend_entries(layers: &[TrussRegionLayer], spatial: bool) -> Vec<Lege
             handle: if layer.slices.is_empty() {
                 Handle::Outline {
                     color: layer.color,
+                    width: 2.0,
                     dashed: false,
                 }
             } else if spatial {
@@ -1572,6 +1666,83 @@ fn region_legend_entries(layers: &[TrussRegionLayer], spatial: bool) -> Vec<Lege
 ///
 /// Inputs: the validated plan, the figure inputs, and the validated region layers. Output: the SVG
 /// figure in the paint order of [`truss_structure_with_regions_svg`].
+/// One node movement: the node coordinates in the initial and in the optimized truss.
+type NodeMovement = (Vec<f64>, Vec<f64>);
+
+/// Return the node movements of [`TrussStructureOptions::show_node_movement`] with their color.
+///
+/// Output: one `(initial, optimized)` coordinate pair per marked node that moves by more than
+/// 1e-9 of the largest coordinate span, and the neutral color, which no truss uses, so a movement
+/// line never reads as a bar; `None` without the option, without an initial and an optimized
+/// truss, or when no node moves.
+fn node_movements(
+    plan: &StructurePlan<'_>,
+    style: &TrussStructureOptions,
+) -> Option<(Vec<NodeMovement>, [u8; 3])> {
+    if !style.show_node_movement {
+        return None;
+    }
+    let find = |kind: TrussKind| plan.trusses.iter().find(|t| t.kind == kind);
+    let (initial, optimized) = (find(TrussKind::Initial)?, find(TrussKind::Optimized)?);
+    let tolerance = 1e-9 * largest_span(optimized.geometry.view());
+    let pairs: Vec<NodeMovement> = plan
+        .marked_nodes
+        .iter()
+        .map(|&node| {
+            (
+                initial.geometry.row(node).to_vec(),
+                optimized.geometry.row(node).to_vec(),
+            )
+        })
+        .filter(|(from, to)| {
+            from.iter()
+                .zip(to)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt()
+                > tolerance
+        })
+        .collect();
+    (!pairs.is_empty()).then_some((pairs, NEUTRAL_COLOR))
+}
+
+/// Return the groups of optimized nodes that lie at one point of a node-movement figure.
+///
+/// Output: for each group of two or more marked nodes of the optimized truss closer than
+/// [`COINCIDENT_FRACTION`] of the largest coordinate span to the first node of the group, the
+/// position of that node and the group size, in node order. Empty without node movements.
+fn coincident_nodes(
+    plan: &StructurePlan<'_>,
+    style: &TrussStructureOptions,
+) -> Vec<(Vec<f64>, usize)> {
+    if node_movements(plan, style).is_none() {
+        return Vec::new();
+    }
+    let Some(optimized) = plan.trusses.iter().find(|t| t.kind == TrussKind::Optimized) else {
+        return Vec::new();
+    };
+    let tolerance = COINCIDENT_FRACTION * largest_span(optimized.geometry.view());
+    let mut groups: Vec<(Vec<f64>, usize)> = Vec::new();
+    for &node in &plan.marked_nodes {
+        let point = optimized.geometry.row(node).to_vec();
+        let near = |other: &Vec<f64>| {
+            other
+                .iter()
+                .zip(&point)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt()
+                < tolerance
+        };
+        match groups.iter_mut().find(|(first, _)| near(first)) {
+            Some((_, count)) => *count += 1,
+            None => groups.push((point, 1)),
+        }
+    }
+    groups.retain(|(_, count)| *count > 1);
+    groups
+}
+
 fn draw_plane(
     plan: &StructurePlan<'_>,
     data: &TrussStructureData<'_>,
@@ -1584,7 +1755,7 @@ fn draw_plane(
     let layers: Vec<(Option<Layer<'_>>, Layer<'_>)> = plan
         .trusses
         .iter()
-        .map(|t| truss_layers(t, data.cross_section_areas, members))
+        .map(|t| truss_layers(t, data.cross_section_areas, members, figure.column.scale()))
         .collect();
     let reference = plan.reference();
     // Every drawn coordinate enters the automatic ranges.
@@ -1628,7 +1799,10 @@ fn draw_plane(
                 width: WALL_KEY_WIDTH,
                 dash: None,
                 marker: None,
+                open: false,
             },
+            figure.column.scale(),
+            LegendText::Markup,
         );
         legend.extend(region_legend_entries(regions, false));
         legend
@@ -1637,7 +1811,10 @@ fn draw_plane(
     };
     let decor = Decor {
         legend,
+        // Rows of two, so each truss has one row (undeformed, deformed), as in DesignOptPy.
+        legend_columns: Some(2),
         equal_aspect: true,
+        center_under_title: true,
         pad: false,
         axes: style.show_axes,
         // Without axes, no tick labels need a left band.
@@ -1645,7 +1822,54 @@ fn draw_plane(
         items: "members",
         ..Decor::default()
     };
-    let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
+    let build = |y: Axis| -> Result<Canvas> {
+        let canvas = Canvas::new(figure, axes, x, y, &decor)?;
+        // The data area of a wide truss is lower than its room; a fitted figure drops the
+        // difference.
+        let blank = (canvas.room_height - canvas.height).floor();
+        if style.fit_height && blank >= 1.0 {
+            let fitted = FigureOptions {
+                height: figure.height - blank as u32,
+                ..figure.clone()
+            };
+            return Canvas::new(&fitted, axes, x, y, &decor);
+        }
+        Ok(canvas)
+    };
+    let mut canvas = build(y)?;
+    // Optimized nodes at one point draw one marker. A label above the drawing states that their
+    // markers overlap, and a dotted leader joins it to that marker, so the label names that one
+    // marker and covers no bar or movement line.
+    let groups = coincident_nodes(plan, style);
+    // The pixel height of the label line above the highest node: half the widest bar, a gap of 3
+    // pixels, and the text.
+    let label_room = {
+        let half_bar = layers
+            .iter()
+            .flat_map(|(back, front)| back.iter().chain([front]))
+            .flat_map(|layer| layer.widths.iter().copied())
+            .fold(0.0, f64::max)
+            / 2.0;
+        half_bar + 3.0 * figure.column.scale() + figure.legend_font_size
+    };
+    let top_node = layers
+        .iter()
+        .flat_map(|(back, front)| back.iter().chain([front]))
+        .flat_map(|layer| layer.coordinates.column(1).to_vec())
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !groups.is_empty() && axes.y_limits.is_none() {
+        // The label lies inside the clipped data area, so the vertical range grows until the
+        // label fits below its top. A larger range shrinks the scale, so a few passes converge.
+        let mut y = y;
+        for _ in 0..4 {
+            let short = canvas.top - (canvas.point(0.0, top_node).1 - label_room);
+            if short <= 0.0 {
+                break;
+            }
+            y.high += (short + 1.0) * (y.high - y.low) / canvas.height;
+            canvas = build(y)?;
+        }
+    }
     if let Some(extent) = &plan.wall {
         let (wx, y1) = canvas.point(style.wall_position, extent[0][0]);
         let (_, y2) = canvas.point(style.wall_position, extent[0][1]);
@@ -1678,7 +1902,7 @@ fn draw_plane(
             write!(
                 canvas.svg,
                 "<g opacity=\"{}\"><path d=\"{path}\" fill=\"{color}\" fill-rule=\"nonzero\" stroke=\"{color}\" stroke-width=\"{REGION_SEAM_WIDTH}\" stroke-linejoin=\"round\"/></g>",
-                number(region.opacity)
+                region.opacity
             )
             .unwrap();
         }
@@ -1713,7 +1937,47 @@ fn draw_plane(
         let end = canvas.point(end[0], end[1]);
         load_arrow_svg(&mut canvas.svg, start, end, pull);
     }
-    for (_, front) in &layers {
+    let movements = node_movements(plan, style);
+    // Node-marker radius of the displayed layer of the initial and of the optimized truss.
+    let marker_of = |kind: TrussKind| {
+        plan.trusses
+            .iter()
+            .zip(&layers)
+            .find(|(truss, _)| truss.kind == kind)
+            .and_then(|(_, (_, front))| front.marker_radius)
+            .unwrap_or(0.0)
+    };
+    for (truss, (_, front)) in plan.trusses.iter().zip(&layers) {
+        // The movement lines lie above the initial truss and below the optimized truss. Each line
+        // stops at the edge of the node markers at its ends, so its casing cuts no marker: the
+        // whole markers give the line its direction, from the initial to the optimized node.
+        if truss.kind == TrussKind::Optimized
+            && let Some((pairs, color)) = &movements
+        {
+            let width = MOVEMENT_WIDTH * figure.column.scale();
+            let casing = width + 2.0 * MOVEMENT_CASING * figure.column.scale();
+            let ends = [
+                marker_of(TrussKind::Initial) + casing / 2.0,
+                marker_of(TrussKind::Optimized) + casing / 2.0,
+            ];
+            for (from, to) in pairs {
+                let (x1, y1) = canvas.point(from[0], from[1]);
+                let (x2, y2) = canvas.point(to[0], to[1]);
+                let length = (x2 - x1).hypot(y2 - y1);
+                if length <= ends[0] + ends[1] {
+                    continue;
+                }
+                let (ux, uy) = ((x2 - x1) / length, (y2 - y1) / length);
+                let (x1, y1) = (x1 + ux * ends[0], y1 + uy * ends[0]);
+                let (x2, y2) = (x2 - ux * ends[1], y2 - uy * ends[1]);
+                write!(
+                    canvas.svg,
+                    "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"#ffffff\" stroke-width=\"{casing:.2}\" fill=\"none\"/><path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"{width:.2}\" fill=\"none\"/>",
+                    hex(*color)
+                )
+                .unwrap();
+            }
+        }
         draw_plane_layer(
             &mut canvas,
             front,
@@ -1721,6 +1985,42 @@ fn draw_plane(
             &plan.marked_nodes,
             true,
         );
+    }
+    if !groups.is_empty() {
+        let size = figure.legend_font_size;
+        let scale = figure.column.scale();
+        let label_y = canvas.point(0.0, top_node).1 - label_room + 0.5 * size;
+        let radius = marker_of(TrussKind::Optimized);
+        // Dots of one line width with gaps of two, so the leader does not read as a solid
+        // movement line of the same width.
+        let width = MOVEMENT_WIDTH * scale;
+        for (point, count) in groups {
+            let (x, y) = canvas.point(point[0], point[1]);
+            write!(
+                canvas.svg,
+                "<path d=\"M{x:.3},{:.3}L{x:.3},{:.3}\" stroke=\"{}\" stroke-width=\"{width:.2}\" stroke-dasharray=\"{width:.2},{:.2}\" fill=\"none\"/>",
+                label_y + 0.5 * size,
+                y - radius - 1.0 * scale,
+                hex(NEUTRAL_COLOR),
+                2.0 * width
+            )
+            .unwrap();
+            // The label keeps its whole text inside the data area: near a side of the plot it
+            // moves inward, and the leader still meets it, because the node lies below the text.
+            // A label wider than the data area stays inside the figure. It is drawn outside the
+            // clipped data group, so no part of it is cut.
+            let text = format!("{count} node markers overlap");
+            let half = crate::fonts::text_width(&text, size) / 2.0;
+            let (low, high) = (canvas.left + half, canvas.left + canvas.width - half);
+            let center = if low <= high {
+                x.clamp(low, high)
+            } else {
+                x.clamp(half, (canvas.figure_width - half).max(half))
+            };
+            canvas.svg.push_str("</g>");
+            centered_label(&mut canvas.svg, center, label_y, &text, NEUTRAL_COLOR, size);
+            canvas.svg.push_str("<g clip-path=\"url(#data)\">");
+        }
     }
     for (truss, (_, front)) in plan.trusses.iter().zip(&layers) {
         if !truss.options.show_bar_numbers {
@@ -1886,11 +2186,16 @@ fn spatial_scene(
     // One text style per scene label, so each truss keeps its own member-number style.
     let mut label_styles = Vec::new();
     for truss in &plan.trusses {
-        let (back, front) = truss_layers(truss, data.cross_section_areas, members);
+        let (back, front) = truss_layers(
+            truss,
+            data.cross_section_areas,
+            members,
+            figure.column.scale(),
+        );
         // The undeformed truss under a deformed one is reference geometry.
         let layers = back
             .iter()
-            .map(|layer| (layer, LineLayer::Reference))
+            .map(|layer| (layer, LineLayer::ReferenceShape))
             .chain([(&front, LineLayer::Data)]);
         for (layer, line_layer) in layers {
             for (&[a, b], &width) in data.connectivity.iter().zip(&layer.widths) {
@@ -1931,6 +2236,19 @@ fn spatial_scene(
                 });
                 label_styles.push(label_style);
             }
+        }
+    }
+    if let Some((pairs, color)) = node_movements(plan, style) {
+        let width = MOVEMENT_WIDTH * figure.column.scale();
+        for (from, to) in pairs {
+            scene.lines.push(Line3d {
+                points: [[from[0], from[1], from[2]], [to[0], to[1], to[2]]],
+                color,
+                width,
+                pattern: LinePattern::Solid,
+                opacity: 1.0,
+                layer: LineLayer::Data,
+            });
         }
     }
     if let Some(extent) = &plan.wall {
@@ -2048,7 +2366,14 @@ fn draw_spatial(
     // scene symbol draws, so the region entries replace those of the scene legend.
     scene.legend.clear();
     let legend = if style.show_legend {
-        let mut legend = legend_entries(plan, data, style, wall_patch(style.camera.as_ref()));
+        let mut legend = legend_entries(
+            plan,
+            data,
+            style,
+            wall_patch(style.camera.as_ref()),
+            figure.column.scale(),
+            LegendText::Markup,
+        );
         legend.extend(region_legend_entries(regions, true));
         legend
     } else {
@@ -2063,6 +2388,7 @@ fn draw_spatial(
         axes,
         SceneRenderExtras {
             legend,
+            colorbar_room: crate::truss_diagnostic::room_keys(&style.key_room, figure),
             // A structure figure omits nothing, so it writes no count note.
             count_note: Some(String::new()),
             supports,

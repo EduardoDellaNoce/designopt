@@ -258,11 +258,10 @@ fn saved_run_writes_a_png_copy_of_each_figure() {
     assert!(index.contains("src=\"cases/figure.svg\""));
 }
 
-/// A PNG copy beyond the raster limits at scale 2 gets the largest scale that fits, named in its console line.
+/// Write one scatter figure of `width` x `height` SVG pixels with PNG copies; return its PNG size and console line.
 #[cfg(feature = "figure-export")]
-#[test]
-fn large_figure_gets_the_largest_png_scale_within_the_raster_limits() {
-    let parent = ScratchFolder::new("large-png");
+fn png_copy_of(name: &str, width: u32, height: u32) -> ((u32, u32), String) {
+    let parent = ScratchFolder::new(name);
     let mut options = RunOptions::new("lesson", FULL);
     options.results_folder = Some(parent.0.clone());
     let out = options
@@ -274,11 +273,9 @@ fn large_figure_gets_the_largest_png_scale_within_the_raster_limits() {
     let plot = scatter_svg(
         array![[0.0, 1.0], [1.0, 2.0]].view(),
         None,
-        // The size of the spatial truss figures of the 36-coordinate movable-node study. At scale 2,
-        // the copy needs 5120 x 3590 = 18,380,800 pixels, above the limit of 16,777,216 pixels.
         &FigureOptions {
-            width: 2560,
-            height: 1795,
+            width,
+            height,
             ..FigureOptions::default()
         },
         &AxesOptions::default(),
@@ -289,19 +286,38 @@ fn large_figure_gets_the_largest_png_scale_within_the_raster_limits() {
     let png = folder.join("large.png");
     let bytes = fs::read(&png).unwrap();
     let side = |offset: usize| u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap());
-    let (width, height) = (side(16), side(20));
-    // Scale 1.91 gives 16,767,810 pixels; scale 1.92 gives 4916 x 3447 = 16,945,452 pixels.
-    assert_eq!((width, height), (4890, 3429));
-    assert!(
-        width <= 16_384 && height <= 16_384 && u64::from(width) * u64::from(height) <= 16_777_216
-    );
-    assert!(designopt_plotting::png_raster_size([2560, 1795], 1.92).is_err());
     let record = fs::read_to_string(folder.join(CONSOLE_OUTPUT_FILE)).unwrap();
-    let line = format!(
-        "PNG: {} (4890x3429 pixels, scale 1.91: the raster limit)",
-        png.display()
+    let prefix = format!("PNG: {}", png.display());
+    let line = record
+        .lines()
+        .find(|text| text.starts_with(&prefix))
+        .unwrap_or_else(|| panic!("no PNG line in {record}"));
+    ((side(16), side(20)), line[prefix.len()..].to_string())
+}
+
+/// A PNG copy wider than 1920 pixels at scale 2 gets the largest scale within the width cap, named in its line.
+#[cfg(feature = "figure-export")]
+#[test]
+fn wide_figure_gets_the_largest_png_scale_within_the_width_cap() {
+    // The size of the spatial truss figures of the 36-coordinate movable-node study.
+    let (size, line) = png_copy_of("wide-png", 2560, 1795);
+    assert_eq!(size, (1920, 1347));
+    assert_eq!(
+        line,
+        " (1920x1347 pixels, scale 0.75: the 1920-pixel width cap)"
     );
-    assert!(record.lines().any(|text| text == line), "{record}");
+}
+
+/// A tall PNG copy keeps its width and gets the largest scale within the raster limits, named in its line.
+#[cfg(feature = "figure-export")]
+#[test]
+fn tall_figure_gets_the_largest_png_scale_within_the_raster_limits() {
+    // At scale 2 the copy needs 1280 x 16000 = 20,480,000 pixels, above the limit of 16,777,216 pixels.
+    let (size, line) = png_copy_of("tall-png", 640, 8000);
+    // Scale 1.80 gives 1152 x 14400 = 16,588,800 pixels; scale 1.81 gives 1159 x 14480 = 16,782,320 pixels.
+    assert_eq!(size, (1152, 14400));
+    assert!(designopt_plotting::png_raster_size([640, 8000], 1.81).is_err());
+    assert_eq!(line, " (1152x14400 pixels, scale 1.80: the raster limit)");
 }
 
 /// A text-only lesson saves its console record and writes no figure index.

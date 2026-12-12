@@ -14,11 +14,11 @@ use crate::{
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
-/// Width, in pixels, of the undeformed reference lines when no style sets one.
-const REFERENCE_WIDTH: f64 = 1.6;
-
 /// Radius, in pixels, of the open circle that [`TrussPlotOptions::mark_zero`] draws.
 const ZERO_MARKER_RADIUS: f64 = 3.5;
+
+/// Share of the figure height that the color key of a 3D truss scene takes at most.
+const KEY_SHARE_3D: f64 = 0.6;
 
 /// Return the count note of a truss diagram, or an empty note when every member has a response.
 /// Members without a finite response are drawn as dotted lines, so the note counts them as
@@ -197,6 +197,30 @@ pub struct TrussPlotOptions {
     /// when some member takes `negative_linestyle`. Set `false` when a shared figure
     /// key names the patterns. Default: `true`.
     pub sign_key: bool,
+    /// Response ranges `(low, high)` and labels of color keys whose room the figure keeps right of
+    /// the truss without drawing them. The room is that of the widest of these keys and the drawn
+    /// key. The panels of a figure grid with different keys pass each other's keys, so their
+    /// drawings take one offset in their cells. Default: empty.
+    pub key_room: Vec<((f64, f64), String)>,
+}
+
+/// Return the color keys of `rooms`, each a response range and a label, for a reserved key room
+/// ([`TrussPlotOptions::key_room`], [`crate::TrussStructureOptions::key_room`]).
+pub(crate) fn room_keys(rooms: &[((f64, f64), String)], figure: &FigureOptions) -> Vec<Colorbar> {
+    rooms
+        .iter()
+        .map(|((low, high), label)| {
+            let (axis, map) = scalar_key([*low, *high].into_iter(), None);
+            Colorbar {
+                axis,
+                label: figure.text().markup(label),
+                map,
+                integer: false,
+                data: None,
+                bands: None,
+            }
+        })
+        .collect()
 }
 
 impl Default for TrussPlotOptions {
@@ -220,6 +244,7 @@ impl Default for TrussPlotOptions {
             negative_linestyle: Some(LinePattern::Dashed),
             mark_zero: false,
             sign_key: true,
+            key_room: Vec::new(),
         }
     }
 }
@@ -241,9 +266,10 @@ impl Default for TrussPlotOptions {
 ///
 /// Without displacements, the undeformed layer is the displayed truss. With displacements, the
 /// deformed layer is the displayed truss, and the undeformed layer is the reference. The layer
-/// defaults are `BLUE`, area-scaled widths, and solid lines for the displayed truss, and
-/// `PHASE_COLOR`, 1.6 pixels, and dotted lines for the reference; dotted, because dashes mark
-/// negative responses (compression). [`TrussLineStyle`] fields
+/// defaults are area-scaled widths and solid lines for the displayed truss, in `BLUE` without
+/// displacements and in `NEUTRAL_COLOR` with them (blue would read as a negative response), and
+/// `PHASE_COLOR`, 0.75 times the widest displayed member, and dotted lines for the reference;
+/// dotted, because dashes mark negative responses (compression). [`TrussLineStyle`] fields
 /// replace these defaults. With responses, a member with a finite response keeps its response
 /// color, so a style color applies only to the reference. A member without a finite response is
 /// a dotted grey line: 1.2 pixels in 2D, and 2.2 pixels in 3D, where it sorts with the data so
@@ -254,9 +280,9 @@ impl Default for TrussPlotOptions {
 /// # Legend and counts
 ///
 /// With displacements, the legend names the reference ("undeformed") and the displayed truss
-/// ("deformed, displacement × s"). These keys copy the effective styles, with 1.6 and 3 pixels
-/// when no width is set. On 2D axes, "positive" and "negative" keys name the sign patterns (see
-/// [`TrussPlotOptions::sign_key`]). With unequal areas and no explicit width of the displayed truss, two keys
+/// ("deformed, displacement × s"). These keys copy the effective styles; the key of the displayed
+/// truss is 3 pixels wide when no width is set. On 2D axes, "positive" and "negative" keys name
+/// the sign patterns (see [`TrussPlotOptions::sign_key`]). With unequal areas and no explicit width of the displayed truss, two keys
 /// show the widths of the smallest and the largest area. A "response unavailable (k)" key counts
 /// the members without a finite response. In the returned [`SvgPlot`], `plotted` counts the
 /// members with a finite response (every member without responses), and `skipped` counts the
@@ -433,14 +459,17 @@ pub fn truss_diagnostic_svg(
     // undeformed layer is the reference; without one, the undeformed layer is displayed.
     let undeformed_style = style.undeformed_options.over_shared(&style.truss_options);
     let deformed_style = style.deformed_options.over_shared(&style.truss_options);
-    let displayed = if data.node_displacements.is_some() {
-        &deformed_style
+    let (displayed, displayed_color) = if data.node_displacements.is_some() {
+        (&deformed_style, NEUTRAL_COLOR)
     } else {
-        &undeformed_style
+        (&undeformed_style, BLUE)
     };
     // The undeformed reference, drawn only with a displacement.
     let reference_color = undeformed_style.color.unwrap_or(PHASE_COLOR);
-    let reference_width = undeformed_style.linewidth.unwrap_or(REFERENCE_WIDTH);
+    let reference_width = undeformed_style.linewidth.unwrap_or(
+        crate::truss_structure::REFERENCE_WIDTH_FACTOR
+            * displayed.linewidth.unwrap_or(style.maximum_linewidth),
+    );
     let reference_pattern = undeformed_style.linestyle.unwrap_or(LinePattern::Dotted);
     let displayed_pattern = displayed.linestyle.unwrap_or(LinePattern::Solid);
     // Pattern of each displayed member: negative responses beyond the zero tolerance
@@ -472,19 +501,19 @@ pub fn truss_diagnostic_svg(
         if data.element_response.is_some() {
             crate::frame::key_color(map, responses, response_of(i))
         } else {
-            displayed.color.unwrap_or(BLUE)
+            displayed.color.unwrap_or(displayed_color)
         }
     };
     let mut legend = Vec::new();
     if data.node_displacements.is_some() {
-        // The keys copy the effective styles. Without an explicit width they keep their own
-        // widths, 1.6 pixels for the reference and 3 pixels for the displayed truss.
+        // The keys copy the effective styles. Without an explicit width the displayed truss
+        // keeps a 3-pixel key.
         legend.push(LegendEntry {
             text: "undeformed".into(),
             handle: Handle::PatternLine {
                 color: reference_color,
-                width: undeformed_style.linewidth.unwrap_or(1.6),
-                dash: reference_pattern.dash_array(undeformed_style.linewidth.unwrap_or(1.6)),
+                width: reference_width,
+                dash: reference_pattern.dash_array(reference_width),
             },
         });
         let width = displayed.linewidth.unwrap_or(3.0);
@@ -499,7 +528,7 @@ pub fn truss_diagnostic_svg(
                 Handle::Ramp { map, width, dash }
             } else {
                 Handle::PatternLine {
-                    color: displayed.color.unwrap_or(BLUE),
+                    color: displayed.color.unwrap_or(displayed_color),
                     width,
                     dash,
                 }
@@ -536,6 +565,7 @@ pub fn truss_diagnostic_svg(
                     width: width_of(index),
                     dash: None,
                     marker: None,
+                    open: false,
                 },
             });
         }
@@ -605,8 +635,10 @@ pub fn truss_diagnostic_svg(
         let decor = crate::Decor {
             legend,
             colorbar,
+            colorbar_room: room_keys(&style.key_room, figure),
             note: escape(&note),
             equal_aspect: true,
+            center_under_title: true,
             items: "bars",
             ..crate::Decor::default()
         };
@@ -728,7 +760,7 @@ pub fn truss_diagnostic_svg(
                 width: reference_width,
                 pattern: reference_pattern,
                 opacity: 1.0,
-                layer: LineLayer::Reference,
+                layer: LineLayer::ReferenceShape,
             });
         }
         // Every drawn member gets its number, also a member without a response, as in 2D.
@@ -810,11 +842,16 @@ pub fn truss_diagnostic_svg(
         SceneRenderExtras {
             legend,
             colorbar,
+            colorbar_room: room_keys(&style.key_room, figure),
             extra_note: escape(&note),
             count_note: Some(count),
             label_font_size: Some(number_size),
             label_color: number_color,
             label_chip: style.bar_number_options.bbox,
+            // The scene box is much taller than a flat truss, so the key keeps to 0.6 of the
+            // figure height and stays about as long as the drawn truss, as the DesignOptPy key
+            // (`shrink=0.6`) does.
+            key_max_height: KEY_SHARE_3D * f64::from(figure.height),
             ..SceneRenderExtras::default()
         },
     )?;

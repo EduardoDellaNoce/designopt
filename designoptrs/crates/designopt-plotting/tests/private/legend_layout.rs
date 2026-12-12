@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{LegendGrid, handle_spots};
+use super::{Handle, LegendEntry, LegendGrid, handle_center, legend_grid_or_rows};
 use crate::svg_elements;
 
 /// A legend grid aligns the entries of each column, as a Matplotlib legend does.
@@ -30,12 +30,11 @@ fn legend_grid_packs_unequal_entries_when_the_grid_needs_more_rows() {
     assert_eq!(grid.rows, [vec![0], vec![1, 2, 3, 4, 5]]);
 }
 
-/// A key of a small marker draws three glyphs along the handle; a larger one draws one centered glyph.
+/// A legend key draws its glyph at the center of its handle.
 #[test]
-fn key_of_a_small_marker_draws_three_glyphs() {
-    // Legend size 10: the handle is 16 pixels long, and three glyphs start below a 1.575-pixel radius.
-    assert_eq!(handle_spots(0.0, 5.0, 1.0, 10.0).len(), 3);
-    assert_eq!(handle_spots(0.0, 5.0, 3.0, 10.0), [(8.0, 5.0)]);
+fn key_glyph_sits_at_the_handle_center() {
+    // Legend size 10: the handle is 16 pixels long.
+    assert_eq!(handle_center(0.0, 10.0), 8.0);
 }
 
 /// Assert that every horizontal text of `svg` that `checked` accepts lies inside `[0, width]`,
@@ -142,4 +141,26 @@ fn headed_comparison_legend_fits_a_single_column() {
     assert_texts_inside(&view.plot.svg, 340.0, |markup| {
         markup.ends_with("runs:") || markup == "iteration growth rate = 0.125"
     });
+}
+
+/// A grid of fixed columns that is too wide keeps the entry order, or the order of its column
+/// groups when its columns are groups.
+#[test]
+fn too_wide_column_grid_keeps_the_entry_order() {
+    let entries: Vec<LegendEntry> = (0..6)
+        .map(|k| LegendEntry {
+            text: format!("entry number {k}"),
+            handle: Handle::Marker {
+                color: [0, 0, 0],
+                shape: super::Shape::Circle,
+            },
+        })
+        .collect();
+    let order = |groups| -> Vec<usize> {
+        legend_grid_or_rows(&entries, 3, groups, 250.0, 12.0)
+            .rows
+            .concat()
+    };
+    assert_eq!(order(false), [0, 1, 2, 3, 4, 5]);
+    assert_eq!(order(true), [0, 3, 1, 4, 2, 5]);
 }

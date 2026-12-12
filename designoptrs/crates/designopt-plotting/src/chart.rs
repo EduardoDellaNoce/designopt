@@ -170,11 +170,14 @@ pub fn scatter_svg_colored_with_boxes(
             },
         })
         .collect();
+    // Dense samples are small and translucent, so a wide outline stays visible between them.
+    let outline_width = if finite.len() > 200 { 2.6 } else { 2.2 };
     for overlay in boxes.iter().filter(|b| !b.label.is_empty()) {
         legend.push(LegendEntry {
             text: figure.text().markup(&overlay.label),
             handle: Handle::Outline {
                 color: overlay.color,
+                width: outline_width,
                 dashed: overlay.dashed,
             },
         });
@@ -207,9 +210,7 @@ pub fn scatter_svg_colored_with_boxes(
             opacity,
         );
     }
-    // The rectangles lie under the samples, so no sample is hidden by an outline. Dense samples
-    // are small and translucent, so a wide outline stays visible between them.
-    let outline_width = if finite.len() > 200 { 2.6 } else { 2.2 };
+    // The rectangles lie under the samples, so no sample is hidden by an outline.
     for bounds in boxes {
         let (left, bottom) = canvas.point(bounds.lower[0], bounds.lower[1]);
         let (right, top) = canvas.point(bounds.upper[0], bounds.upper[1]);
@@ -945,6 +946,7 @@ pub fn boxes_svg(
                 width: 2.4,
                 dash: None,
                 marker: None,
+                open: false,
             },
         });
     }
@@ -1155,11 +1157,13 @@ pub(crate) fn missing_pattern(svg: &mut String) {
 
 /// Define the red hatch pattern `infeasible` of an infeasible region: a faint red fill under
 /// diagonal red lines 6 pixels apart across the lines (about 0.085 inch along a horizontal). The
-/// fine hatch reads as a texture, so it stays apart from contour lines when color is lost.
+/// fine hatch reads as a texture, so it stays apart from contour lines when color is lost. The
+/// fill opacity (0.08), line opacity (0.6), and line width (1 point) are those of DesignOptPy,
+/// so the region stays visible in print.
 pub(crate) fn infeasible_pattern(svg: &mut String) {
     write!(
         svg,
-        "<defs><pattern id=\"infeasible\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"6\" height=\"6\" fill=\"{red}\" fill-opacity=\"0.06\"/><path d=\"M0,0v6\" stroke=\"{red}\" stroke-opacity=\"0.45\" stroke-width=\"1.2\"/></pattern></defs>",
+        "<defs><pattern id=\"infeasible\" width=\"6\" height=\"6\" patternUnits=\"userSpaceOnUse\" patternTransform=\"rotate(45)\"><rect width=\"6\" height=\"6\" fill=\"{red}\" fill-opacity=\"0.08\"/><path d=\"M0,0v6\" stroke=\"{red}\" stroke-opacity=\"0.6\" stroke-width=\"1.4\"/></pattern></defs>",
         red = hex(crate::style::BAD_COLOR)
     )
     .unwrap();

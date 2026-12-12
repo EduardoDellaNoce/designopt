@@ -129,6 +129,10 @@ class StructureAndComponentFigureBehavior(unittest.TestCase):
         self.assertIn(">truss<", optimized.svg)
         self.assertNotIn("optimized truss", optimized.svg)
         self.assertIn("applied load", optimized.svg)
+        moved = truss_structure_svg(nodes, members, initial_design=[0.2], optimized_design=[0.5],
+                                    style={"show_node_movement": True, "fit_height": True})
+        unmoved = truss_structure_svg(nodes, members, initial_design=[0.2], optimized_design=[0.5])
+        self.assertNotEqual(moved.svg, unmoved.svg)
         samples = truss_structure_svg(nodes, members, initial_design=[0.2], sample_designs=[[0.3], [0.8]],
                                       style={"initial_options": {"truss_options": {"linestyle": "dashed"}}})
         self.assertEqual(samples.plotted, 6)

@@ -408,6 +408,40 @@ fn gradient_progress_omits_and_counts_a_nonfinite_gradient() {
     assert_eq!(root.group_count("search-direction-arrow"), 1);
 }
 
+/// A step length in power form reads as a power in the local-view note, not as escaped markup.
+#[test]
+fn gradient_progress_note_writes_a_small_step_length_as_a_power() {
+    let (start, end) = (array![0.0, 0.0], array![4.6e-5, 0.0]);
+    let (gradient, direction) = (array![-1.0, 0.0], array![1.0, 0.0]);
+    let steps = [GradientStep {
+        iteration: 1,
+        starting_point: start.view(),
+        point: end.view(),
+        gradient: gradient.view(),
+        search_direction: direction.view(),
+    }];
+    let (lower, upper) = (array![-1.0, -1.0], array![1.0, 1.0]);
+    let data = GradientProgressData {
+        initial_point: start.view(),
+        steps: &steps,
+        lower: lower.view(),
+        upper: upper.view(),
+        contour: None,
+    };
+    let plot = gradient_progress_svg(
+        &data,
+        Some(0),
+        &GradientProgressOptions::default(),
+        &FigureOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        !plot.svg.contains("&lt;tspan"),
+        "escaped markup in the note"
+    );
+    assert!(parse(&plot).all_text().contains("4.6×10"));
+}
+
 /// Every line search case of the reference vector gives the recorded selection and phases.
 #[test]
 fn line_search_selection_matches_reference_vectors() {
@@ -836,6 +870,35 @@ fn objective_progress_frames_reveal_designs_and_move_the_arrow() {
             );
         }
     }
+}
+
+/// `max_points` counts every population of the static view, but one population per frame.
+#[test]
+fn objective_progress_counts_every_static_population_against_max_points() {
+    let path = array![[0.8, 0.8], [0.4, 0.4], [0.0, 0.0]];
+    let population = Array2::<f64>::zeros((4, 2));
+    let populations = [population.view(), population.view(), population.view()];
+    let (lower, upper) = (array![-1.0, -1.0], array![1.0, 1.0]);
+    let data = ObjectiveProgressData {
+        path: path.view(),
+        iterations: &[0, 1, 2],
+        objective: &[1.0, 0.5, 0.1],
+        lower: lower.view(),
+        upper: upper.view(),
+        populations: Some(&populations),
+        contours: &[],
+    };
+    let options = ObjectiveProgressOptions::default();
+    // One pair panel: the static view needs 3 + 12 + 1 + 3 = 19 records, a frame 3 + 4 + 1 + 3 = 11.
+    let plot = FigureOptions {
+        max_points: 15,
+        ..FigureOptions::default()
+    };
+    assert!(matches!(
+        objective_progress_svg(&data, None, &options, &plot),
+        Err(DesignOptError::InvalidInput(_))
+    ));
+    assert!(objective_progress_svg(&data, Some(2), &options, &plot).is_ok());
 }
 
 /// Return the marks (child elements) of the groups of one role class in one panel.

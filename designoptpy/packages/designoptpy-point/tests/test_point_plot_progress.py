@@ -359,6 +359,20 @@ def test_objective_progress_accepts_11_variables() -> None:
     plt.close(plotted.figure)
 
 
+def test_single_column_objective_progress_stacks_its_panels() -> None:
+    """A single-column objective progress is 3.4 inches wide with the history below the path."""
+    plotted = plot_objective_value_progress_nd(
+        gradient_trace_result(), column="single", contour_resolution=5
+    )
+    assert not isinstance(plotted, AnimationController)
+    try:
+        assert plotted.figure.get_size_inches()[0] == pytest.approx(3.4)
+        path_box, history_box = (axis.get_position() for axis in plotted.axes)
+        assert history_box.y1 < path_box.y0
+    finally:
+        plt.close(plotted.figure)
+
+
 def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies() -> None:
     """Style, arrow, and animation options keep trajectory data and hide disabled arrows."""
 
@@ -430,6 +444,25 @@ def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies()
     )
     assert animated.current_frame == 2
     animated.figure.canvas.draw()
+
+
+def test_line_search_animation_frames_keep_the_ring_and_dot_key() -> None:
+    """An animated line search changes frames with its overlaid ring-and-dot legend key."""
+    problem = OptimizationProblem.from_bounds(
+        lambda points: (points[:, 0] - 0.25) ** 2 + (points[:, 1] + 0.1) ** 2,
+        [0.8, 0.8],
+        [-1.0, -1.0],
+        [1.0, 1.0],
+    )
+    result = steepest_descent(problem, options=LocalOptions(max_iterations=1))
+    animated = plot_point_line_search_progress(result, animate=True)
+    try:
+        assert isinstance(animated, AnimationController)
+        animated.set_frame(0)
+        animated.set_frame(animated.frame_count - 1)
+        animated.figure.canvas.draw()
+    finally:
+        plt.close(animated.figure)
 
 
 def test_stem_history_hides_future_segments() -> None:

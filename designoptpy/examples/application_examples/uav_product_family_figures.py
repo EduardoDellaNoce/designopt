@@ -76,6 +76,7 @@ from designoptpy.core.plotting.style import (
     figure_size,
     figure_style,
     nearest_shape_size,
+    text_size,
 )
 from designoptpy.sso import BoxRunMetrics, ComponentRunMetrics
 from designoptpy.sso.plotting import plot_box_metrics, plot_component_metrics
@@ -793,7 +794,15 @@ def _draw_run_distributions(
     for number, (values, label, best, median, bins) in enumerate(panels, start=1):
         axes = figure.add_subplot(1, len(panels), number)
         if values.size == 0:
-            axes.text(0.5, 0.5, "No finite results", ha="center", transform=axes.transAxes)
+            axes.text(
+                0.5,
+                0.5,
+                "No finite results",
+                ha="center",
+                transform=axes.transAxes,
+                color=NEUTRAL_COLOR,
+                fontsize=text_size("legend"),
+            )
             axes.set_axis_off()
             continue
         axes.hist(

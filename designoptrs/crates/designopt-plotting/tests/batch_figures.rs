@@ -73,9 +73,10 @@ fn history(measures: &[f64]) -> SsoRunHistory {
     }
 }
 
-/// Count the circle markers of panel `index` whose center lies inside its data clip rectangle.
+/// Count the filled circle markers whose center lies inside the data rectangle of panel `index`.
 fn circles_inside(svg: &str, index: usize) -> usize {
-    // The clip path hides a marker outside the rectangle. The 0.01-pixel margin covers rounding.
+    // A marker outside the rectangle is hidden or clipped; rings have no fill. The 0.01-pixel
+    // margin covers rounding.
     let number = |tag: &str, name: &str| -> f64 {
         let value = tag.split(&format!(" {name}=\"")).nth(1).expect(name);
         value.split('"').next().unwrap().parse().expect(name)
@@ -85,16 +86,10 @@ fn circles_inside(svg: &str, index: usize) -> usize {
         .nth(1)
         .expect("clip rectangle");
     let [x, y, width, height] = ["x", "y", "width", "height"].map(|name| number(clip, name));
-    let group = svg
-        .split(&format!("<g clip-path=\"url(#panel-{index})\">"))
-        .nth(1)
-        .expect("panel group");
-    group
-        .split("</g>")
-        .next()
-        .unwrap()
-        .split("<circle")
+    svg.split("<circle")
         .skip(1)
+        .map(|tag| tag.split('>').next().unwrap())
+        .filter(|tag| !tag.contains("fill=\"none\""))
         .filter(|tag| {
             let (cx, cy) = (number(tag, "cx"), number(tag, "cy"));
             (x - 0.01..=x + width + 0.01).contains(&cx)
@@ -200,6 +195,28 @@ fn tied_runs_are_both_non_dominated() {
     assert!(svg.contains(">other runs (5)</text>"));
 }
 
+#[test]
+fn cost_view_names_the_ringed_run_when_its_ring_encloses_a_dominated_run() {
+    // Run b lies just below run a at the same cost, inside the ring of a; run c is far away.
+    let ids = ["a", "b", "c"];
+    let runs = [
+        one_iteration(10, 1.0, 2.0),
+        one_iteration(10, 1.0, 1.995),
+        one_iteration(20, 1.0, 1.0),
+    ];
+    let views = batch_comparison_svgs(
+        &batch(&ids, &runs),
+        None,
+        &BatchMeasureScale::default(),
+        &BatchViewOptions::default(),
+    )
+    .unwrap();
+    let svg = parsed(&views[1].plot.svg);
+    assert!(svg.contains(">a (non-dominated)</text>"));
+    assert!(!svg.contains(">b (non-dominated)</text>"));
+    assert!(!svg.contains(">c (non-dominated)</text>"));
+}
+
 /// Return a sensitivity point of a run with the given option value and last values.
 fn point(value: f64, measure: f64, evaluations: f64, purity: f64) -> SensitivityPoint {
     SensitivityPoint {
@@ -244,6 +261,39 @@ fn sensitivity_view_draws_roles_and_the_value_source() {
         batch_sensitivity_svg(&view("requested"), &scale, &options),
         Err(DesignOptError::InvalidInput(_))
     ));
+}
+
+/// A run under the reference marker is counted under its name, with its fill when it differs.
+#[test]
+fn hidden_runs_state_their_count_and_their_other_fill() {
+    let reference = point(1.0, 2.0, 40.0, 1.0);
+    let individual = [reference, point(2.0, 2.5, 50.0, 1.0)];
+    // Same total as the reference, and a purity just below it: under the diamond in both panels.
+    let others = [point(1.0, 3.0, 40.0, 0.999)];
+    let view = SensitivityView {
+        option_name: "gain",
+        reference_id: "base",
+        value_source: "executed",
+        reference,
+        individual: &individual,
+        others: &others,
+    };
+    let plot = batch_sensitivity_svg(
+        &view,
+        &BatchMeasureScale::default(),
+        &BatchViewOptions::default(),
+    )
+    .unwrap();
+    let svg = parsed(&plot.svg);
+    assert!(
+        svg.contains("1 hidden under base (1 open)</text>"),
+        "evaluations count"
+    );
+    assert!(
+        svg.contains("1 hidden under base: 0.999 (1 open)</text>"),
+        "purity count"
+    );
+    assert!(svg.contains("(k open): k of the hidden runs have a last sample purity below 1"));
 }
 
 /// One tolerance decides both the line and the mark of a clipped growth rate.
@@ -364,7 +414,7 @@ fn export_component_matches_the_reference_vector() {
 fn cost_view_names_keep_clear_of_the_front_rings() {
     let ids = ["a", "b", "c"];
     // First, runs a and c are ringed apart. Second, runs a and b are ringed and close enough to
-    // share one label, although their centers differ.
+    // share one stacked label, one name per line, although their centers differ.
     let scenarios = [
         (
             [
@@ -380,7 +430,7 @@ fn cost_view_names_keep_clear_of_the_front_rings() {
                 one_iteration(10, 1.0, 1.505),
                 one_iteration(100, 1.0, 1.0),
             ],
-            vec![("A", 8.0)],
+            vec![("a", 5.0), ("b", 5.0)],
         ),
     ];
     for (runs, labels) in &scenarios {
@@ -441,9 +491,9 @@ fn cost_view_names_keep_clear_of_the_front_rings() {
     }
 }
 
-/// The line key of the small other-run markers draws three glyphs along its line.
+/// The line key of the small other-run markers draws one glyph on its line.
 #[test]
-fn other_runs_key_draws_three_small_glyphs() {
+fn other_runs_key_draws_one_glyph() {
     let ids = ["a", "b", "c", "d", "e", "f", "g", "h"];
     let histories: Vec<SsoRunHistory> = (0..8)
         .map(|i| {
@@ -478,5 +528,5 @@ fn other_runs_key_draws_three_small_glyphs() {
         .take_while(|e| e.name != "path")
         .filter(|e| e.name == "circle")
         .count();
-    assert_eq!(glyphs, 3);
+    assert_eq!(glyphs, 1);
 }

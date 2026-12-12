@@ -277,7 +277,9 @@ def run(
                     )
                     views.append(
                         plot_constraint_optimization_progress(
-                            sqp, optimization_method="SQP", animate=slider
+                            sqp,
+                            optimization_method="Sequential quadratic programming (SQP)",
+                            animate=slider,
                         )
                     )
                     views.append(plot_point_scalarized_objective_results(multiobjective))

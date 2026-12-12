@@ -9,13 +9,12 @@ use super::{
     coordinate_limits, draw_bounds_outline, entry, fitted_canvas, group, pair_panel_limits,
     panel_options, push_arrow_3d, shaped_cell, shown_frame, variable_names,
 };
-use crate::diagnostic::{halo_text, label_check};
-use crate::frame::{
-    Handle, ItemCount, Omission, OpenShape, Shape, marker_svg, number, open_shape_svg,
-};
+use crate::diagnostic::{halo_text, label_check, label_chip};
+use crate::frame::{Handle, ItemCount, Omission, OpenShape, Shape, marker_svg, open_shape_svg};
 use crate::landscape::ObjectiveBackground;
 use crate::style::{
-    BLUE, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, fitted_columns, hex, item_color,
+    BLUE, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, SPINE_PIXELS, TEXT, fitted_columns, hex,
+    item_color,
 };
 use crate::{
     Axis, Camera3d, Decor, FigureOptions, Label3d, Line3d, LineLayer, LinePattern, Point3d,
@@ -254,6 +253,11 @@ pub(crate) fn frame_geometry(
 
 /// Smallest width of a drawn local-view window, as a fraction of the larger whole-space span.
 const WINDOW_MIN_DRAWN: f64 = 0.02;
+
+/// Radius of the open start circle and its stroke width, in pixels.
+const START_RING: (f64, f64) = (5.0, 1.4);
+/// Radius-equivalent of the open final diamond and its stroke width, in pixels.
+const FINAL_DIAMOND: (f64, f64) = (6.0, 1.4);
 
 /// Draw the gradient and search-direction progress of a two- or three-variable gradient run.
 ///
@@ -498,14 +502,20 @@ fn legend_title(
     let mut lines = vec![
         format!("local view of iteration {}:", step.iteration),
         format!(
-            "‖∇$f$‖$_{{2}}$ = {}, ‖$d$‖$_{{2}}$ = {}, step length ‖α$d$‖$_{{2}}$ = {}",
-            number(norm(step.gradient.iter().copied())),
-            number(norm(step.search_direction.iter().copied())),
-            number(displacement)
+            "‖∇$f$‖$_{{2}}$ = {}, ‖$d$‖$_{{2}}$ = {}",
+            crate::field::number_text(norm(step.gradient.iter().copied())),
+            crate::field::number_text(norm(step.search_direction.iter().copied())),
+        ),
+        format!(
+            "step length ‖$α$$d$‖$_{{2}}$ = {}",
+            crate::field::number_text(displacement)
         ),
         match arrow_scale {
             None => "arrows: directions only, as long as the step".to_string(),
-            Some(scale) => format!("arrows drawn at {} × their vectors", number(scale)),
+            Some(scale) => format!(
+                "arrows drawn at {} × their vectors",
+                crate::field::number_text(scale)
+            ),
         },
     ];
     if reserve_grey {
@@ -565,6 +575,9 @@ fn local_panel(
         Handle::OpenShapeMarker {
             edge: NEUTRAL_COLOR,
             shape: OpenShape::Circle,
+            dash: None,
+            radius: START_RING.0,
+            width: START_RING.1,
         },
     )];
     if options.arrow_scale.is_some() {
@@ -575,6 +588,7 @@ fn local_panel(
                 width: 1.0,
                 dash: Some("5 3"),
                 marker: None,
+                open: false,
             },
         ));
     }
@@ -605,6 +619,9 @@ fn local_panel(
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
+                dash: None,
+                radius: FINAL_DIAMOND.0,
+                width: FINAL_DIAMOND.1,
             },
         ),
     ]);
@@ -652,6 +669,17 @@ fn local_panel(
         )
         .unwrap();
         contour.draw(&mut canvas, 1.0);
+        // The bands fill the whole data area of the local view and would cover the inner half
+        // of its axis lines, so the lines are drawn again on top.
+        write!(
+            canvas.svg,
+            "<path d=\"M{:.2},{:.2}V{:.2}H{:.2}\" stroke=\"{TEXT}\" stroke-width=\"{SPINE_PIXELS:.2}\" fill=\"none\"/>",
+            canvas.left,
+            canvas.top,
+            canvas.top + canvas.height,
+            canvas.left + canvas.width,
+        )
+        .unwrap();
     }
     let start = canvas.point(step.starting_point[0], step.starting_point[1]);
     let end = canvas.point(step.point[0], step.point[1]);
@@ -676,9 +704,9 @@ fn local_panel(
         OpenShape::Circle,
         start.0,
         start.1,
-        5.0,
+        START_RING.0,
         NEUTRAL_COLOR,
-        1.4,
+        START_RING.1,
     );
     group(&mut canvas.svg, "step-start", &marks);
     let mut marks = String::new();
@@ -699,9 +727,9 @@ fn local_panel(
             OpenShape::Diamond,
             end.0,
             end.1,
-            6.0,
+            FINAL_DIAMOND.0,
             NEUTRAL_COLOR,
-            1.4,
+            FINAL_DIAMOND.1,
         );
         group(&mut canvas.svg, "final-design", &marks);
     }
@@ -709,11 +737,11 @@ fn local_panel(
     for (index, (class, name, color, dash)) in [
         (
             "gradient-arrow",
-            "∇f",
+            "∇$f$",
             item_color(3),
             Some(GRADIENT_SHAFT_DASH),
         ),
-        ("search-direction-arrow", "d", item_color(0), None),
+        ("search-direction-arrow", "$d$", item_color(0), None),
     ]
     .into_iter()
     .enumerate()
@@ -747,12 +775,22 @@ fn local_panel(
             } else {
                 size * 4.0 / 12.0
             };
+            // The name stays 4 pixels inside the data area, so it never touches an axis line.
+            let width = crate::fonts::text_width(&name.replace('$', ""), size);
+            let shift = match anchor {
+                "start" => 0.0,
+                "end" => width,
+                _ => width / 2.0,
+            };
+            let left = (tip_screen.0 + 9.0 * ux - shift)
+                .min(canvas.left + canvas.width - 4.0 - width)
+                .max(canvas.left + 4.0);
             halo_text(
                 &mut arrow,
-                tip_screen.0 + 9.0 * ux,
+                left + shift,
                 tip_screen.1 + 9.0 * uy + baseline,
                 anchor,
-                name,
+                &crate::label_markup(name, crate::TextInterpreter::Tex),
                 color,
                 size,
             );
@@ -831,6 +869,7 @@ fn whole_panel(
                 width: if dense { 1.0 } else { 1.4 },
                 dash: None,
                 marker: None,
+                open: false,
             },
         ),
         entry(
@@ -838,6 +877,9 @@ fn whole_panel(
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Circle,
+                dash: None,
+                radius: START_RING.0,
+                width: START_RING.1,
             },
         ),
         entry(
@@ -853,6 +895,9 @@ fn whole_panel(
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
+                dash: None,
+                radius: FINAL_DIAMOND.0,
+                width: FINAL_DIAMOND.1,
             },
         ),
     ];
@@ -875,6 +920,8 @@ fn whole_panel(
         items: "records",
         // The figure writes one count note for all panels.
         count_note: crate::frame::CountNote::InFigure,
+        // Under equal scaling, seven bins on both design axes, as in DesignOptPy.
+        tick_count: equal.then_some(7),
         ..Decor::default()
     };
     let axis = |(low, high): (f64, f64)| Axis { low, high };
@@ -933,9 +980,9 @@ fn whole_panel(
         OpenShape::Circle,
         points[0].0,
         points[0].1,
-        5.0,
+        START_RING.0,
         NEUTRAL_COLOR,
-        1.4,
+        START_RING.1,
     );
     group(&mut canvas.svg, "start", &marks);
     // The step end of the local panel, so the current step can be found on the path.
@@ -960,9 +1007,9 @@ fn whole_panel(
             OpenShape::Diamond,
             px,
             py,
-            6.0,
+            FINAL_DIAMOND.0,
             NEUTRAL_COLOR,
-            1.4,
+            FINAL_DIAMOND.1,
         );
         group(&mut canvas.svg, "final-design", &marks);
     }
@@ -1029,7 +1076,7 @@ fn whole_panel(
         hex(NEUTRAL_COLOR)
     )
     .unwrap();
-    let size = canvas.text.text * 11.0 / 12.0;
+    let size = canvas.text.legend;
     // The local panel stands left of this panel, or above it in one column.
     let label = if fitted_columns(figure.width, 2) == 2 {
         "local view (left panel)"
@@ -1051,19 +1098,20 @@ fn whole_panel(
     } else {
         tip.1 + size * 0.8
     };
-    // The ascent of the text is about 0.8 and its descent about 0.25 of the font size.
-    let pad = 4.0;
+    // The ascent of the text is about 0.8 and its descent about 0.25 of the font size. The
+    // label stands on an opaque chip (3 pixels wider on each side), so no contour line shows
+    // between its words, and the chip keeps 4 pixels from the edges of the data area.
+    let pad = 7.0;
     let left = preferred
         .min(canvas.left + canvas.width - pad - label_width)
         .max(canvas.left + pad);
     let baseline = baseline
         .min(canvas.top + canvas.height - pad - 0.25 * size)
         .max(canvas.top + pad + 0.8 * size);
-    halo_text(
+    label_chip(
         &mut window,
-        left,
-        baseline,
-        "start",
+        left + label_width / 2.0,
+        baseline - 0.35 * size,
         label,
         NEUTRAL_COLOR,
         size,
@@ -1114,6 +1162,9 @@ fn start_entry(text: &str) -> crate::frame::LegendEntry {
         Handle::OpenShapeMarker {
             edge: NEUTRAL_COLOR,
             shape: OpenShape::Circle,
+            dash: None,
+            radius: START_RING.0,
+            width: START_RING.1,
         },
     )
 }
@@ -1130,6 +1181,9 @@ fn final_entry(animated: bool, shown: bool) -> crate::frame::LegendEntry {
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
+                dash: None,
+                radius: FINAL_DIAMOND.0,
+                width: FINAL_DIAMOND.1,
             },
         );
     }
@@ -1138,6 +1192,9 @@ fn final_entry(animated: bool, shown: bool) -> crate::frame::LegendEntry {
         handle: Handle::OpenShapeMarker {
             edge: [196, 196, 196],
             shape: OpenShape::Diamond,
+            dash: None,
+            radius: FINAL_DIAMOND.0,
+            width: FINAL_DIAMOND.1,
         },
     }
 }
@@ -1240,9 +1297,10 @@ fn local_scene(
     // The gradient shaft is short-dashed, as in the two-variable view. The dash applies on the
     // screen, after projection, so the dashes and gaps keep their length in every view direction.
     let mut line_dashes = Vec::new();
-    for (index, (name, color, dashed)) in [("∇f", item_color(3), true), ("d", item_color(0), false)]
-        .into_iter()
-        .enumerate()
+    for (index, (name, color, dashed)) in
+        [("∇$f$", item_color(3), true), ("$d$", item_color(0), false)]
+            .into_iter()
+            .enumerate()
     {
         let Some(tip) = &geometry.tips[index] else {
             skipped += 1;
@@ -1404,6 +1462,7 @@ fn whole_scene(
             width: 1.4,
             dash: None,
             marker: None,
+            open: false,
         },
     )];
     legend.push(start_entry("start"));

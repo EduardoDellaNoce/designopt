@@ -285,11 +285,14 @@ def run(
                     desired_pairs=PROJECTION_PAIRS,
                     number_samples=number_samples,
                     rng=generator,
-                    # Three pairs in a 2 x 2 grid: one row of three would be about 2.2:1.
-                    plot_grid=(2, 2),
+                    # Three pairs in one row: a 2 x 2 grid would leave one cell empty and make
+                    # each panel smaller.
+                    plot_grid=(1, 3),
                     axes_labels=("$x_1$", "$x_2$", "$x_3$"),
                     projection_options={
                         "plot_intervals": plot_intervals,
+                        # A fixed box, not a computed solution box: it holds bad designs.
+                        "box_label": "design box",
                         "requirement_labels": (
                             "outside the outer radius",
                             "inside the inner radius",

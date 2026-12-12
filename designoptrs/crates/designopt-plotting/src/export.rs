@@ -107,25 +107,29 @@ pub fn png_raster_size(size: [u32; 2], scale: f64) -> crate::Result<[u32; 2]> {
 }
 
 /// Return the largest PNG scale, up to `scale`, at which a copy of an SVG figure of `size` holds the raster limits
-/// and an optional cap on its long side.
+/// and an optional cap on its width.
 ///
 /// `size` is the SVG `[width, height]` in pixels (for example [`crate::SvgPlot::size`]); `scale` is the requested
-/// raster pixels per SVG pixel, finite in `(0, 8]`. `max_side` caps the longer raster side in pixels, for example
-/// 1920 for a copy that fits a common screen; `None` applies only the raster limits. The result is `scale` itself
-/// when [`png_raster_size`] accepts it and the long side is within `max_side`, so a figure that fits keeps the
+/// raster pixels per SVG pixel, finite in `(0, 8]`. `max_width` caps the raster width in pixels, for example 1920
+/// for a copy that fits the width of a common screen; `None` applies only the raster limits. The result is `scale`
+/// itself when [`png_raster_size`] accepts it and the width is within `max_width`, so a figure that fits keeps the
 /// requested resolution. Otherwise it is the largest multiple of 0.01 below `scale` that fits both.
 ///
+/// The cap acts on the width only: a reader scrolls a tall copy, such as a single-column stack of panels, but
+/// scales down a copy wider than the screen, which loses the resolution that a larger scale bought.
+///
 /// Tradeoff: a capped copy has fewer raster pixels per SVG pixel than a small figure, so its thin lines and small
-/// text are coarser when zoomed. The cap keeps large figures from growing without bound. For example, a 2560 x 1795 figure at scale 2 needs 5120 x 3590 =
-/// 18,380,800 pixels; the result 1.91 gives a 4890 x 3429 copy of 16,767,810 pixels. The result can be below 1 for a
-/// very large figure; the copy then has fewer raster pixels than the SVG has pixels.
+/// text are coarser when zoomed. The cap keeps large figures from growing without bound. For example, a 2560 x 1795
+/// figure at scale 2 needs 5120 x 3590 = 18,380,800 pixels; without a cap, the result 1.91 gives a 4890 x 3429 copy
+/// of 16,767,810 pixels. The result can be below 1 for a very large figure; the copy then has fewer raster pixels
+/// than the SVG has pixels.
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for a `scale` outside `(0, 8]`, a `max_side` of 0, or when no multiple
-/// of 0.01 fits: for a zero side, a side above 1,638,400 pixels (or `100 * max_side`), or an area above about
-/// 1.7 * 10^11 pixels. No figure of this crate is
-/// that large: a figure grid holds at most 64 panels of at most 8192 x 8192 pixels.
+/// [`crate::DesignOptError::InvalidInput`] for a `scale` outside `(0, 8]`, a `max_width` of 0, or when no multiple
+/// of 0.01 fits: for a zero side, a side above 1,638,400 pixels (or a width above `100 * max_width`), or an area
+/// above about 1.7 * 10^11 pixels. No figure of this crate is that large: a figure grid holds at most 64 panels of
+/// at most 8192 x 8192 pixels.
 ///
 /// # Notes
 ///
@@ -135,15 +139,14 @@ pub fn png_raster_size(size: [u32; 2], scale: f64) -> crate::Result<[u32; 2]> {
 /// `sqrt(16777216 / (width * height))` and `16384 / max(width, height)` ignore the round-up of each side, so the
 /// check of [`png_raster_size`] decides each candidate exactly. A multiple of 0.01 prints exactly with two decimals,
 /// so a message can state the scale of the copy.
-pub fn png_fitting_scale(size: [u32; 2], scale: f64, max_side: Option<u32>) -> crate::Result<f64> {
+pub fn png_fitting_scale(size: [u32; 2], scale: f64, max_width: Option<u32>) -> crate::Result<f64> {
     check_png_scale(scale)?;
-    if max_side == Some(0) {
-        return Err(crate::invalid("the PNG side cap must be positive"));
+    if max_width == Some(0) {
+        return Err(crate::invalid("the PNG width cap must be positive"));
     }
     let fits = |candidate: f64| {
-        png_raster_size(size, candidate).is_ok_and(|raster| {
-            max_side.is_none_or(|cap| raster.into_iter().max().is_some_and(|side| side <= cap))
-        })
+        png_raster_size(size, candidate)
+            .is_ok_and(|raster| max_width.is_none_or(|cap| raster[0] <= cap))
     };
     if fits(scale) {
         return Ok(scale);
@@ -245,7 +248,9 @@ mod raster {
             // The closure only reads the plot and the font database, and it owns the tree and the pixmap, which a
             // panic drops: no state that the exporter keeps is left half changed (hence `AssertUnwindSafe`).
             let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let tree = usvg::Tree::from_str(&plot.svg, &self.parser)
+                // The raster takes signs with a heavier rule (see `fonts::weight_signs`).
+                let svg = crate::fonts::weight_signs(plot.svg.clone());
+                let tree = usvg::Tree::from_str(&svg, &self.parser)
                     .map_err(|error| io("parse the SVG of PNG file", &error))?;
                 let mut pixmap = tiny_skia::Pixmap::new(raster[0], raster[1])
                     .ok_or_else(|| io("allocate PNG file", &"no pixmap of this size"))?;

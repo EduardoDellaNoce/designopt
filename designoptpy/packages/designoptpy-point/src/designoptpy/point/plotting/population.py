@@ -19,10 +19,11 @@ Zoom. A converged population fills a tiny part of the design space, so on the fu
 every panel shows one dot. A static figure therefore zooms each variable whose designs fill a
 small part of its axis range. It zooms by variable, not by panel, so panels that share a
 variable keep one scale. The central designs set the window, so a few far outliers of a large
-population do not block the zoom; such markers are clipped, marked by grey triangles on the
-nearest edge, and counted in the footnote. A variable whose designs have collapsed to a point
-keeps the full view, so operators that still reach far stay visible. Panels with equal scaling
-keep true arrow directions, so they zoom only when every shown variable zooms. The stages of
+population do not block the zoom; such markers are clipped, marked by small triangles on the
+nearest edge in the color of their marker, and counted in the footnote. A variable whose
+designs have collapsed to a point keeps the full view, so operators that still reach far stay
+visible. Panels with equal scaling keep true arrow directions, so they zoom only when every
+shown variable zooms. The stages of
 one coordinate pair then zoom on their own, so the parents and children of a converged genetic
 algorithm fill their panels; there, the candidates of other couples do not count, because far
 mutated candidates would hide the decision of the highlighted couple in one glyph. A figure of
@@ -47,12 +48,19 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
-from matplotlib.ticker import MaxNLocator, ScalarFormatter
+from matplotlib.ticker import ScalarFormatter
+from matplotlib.transforms import Bbox
 
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import ExactDecimalFormatter, ItemCount, set_omission_note
+from designoptpy.core.plotting.figures import (
+    ExactDecimalFormatter,
+    ItemCount,
+    set_omission_note,
+    tick_locator,
+)
 from designoptpy.core.plotting.style import (
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     FigureColumn,
     figure_size,
     item_color,
@@ -104,6 +112,7 @@ from .stages import (
     _STAGE_NAMES,
     _UNTITLED_HEIGHTS,
     HIGHLIGHT_GID,
+    ONE_BAND_NOTE,
     STACK_FOOTNOTE_GID,
     STACK_TOLERANCE,
     FrameUpdate,
@@ -113,6 +122,7 @@ from .stages import (
     _fit_stack_footnote,
     _marker_area,
     _member,
+    _move_crowded_names,
     _resolve_population_stage,
     _set_stage_title,
     _stage_panels,
@@ -123,6 +133,13 @@ ZOOM_SPAN = 1.0 / 3.0
 
 A third keeps a population that spreads over a fair part of the bounds in the full view, and
 zooms a swarm or a converged population that would otherwise fill a small corner of each panel.
+"""
+
+LAYOUT_PASSES = 4
+"""Largest number of name placements of a static stage figure.
+
+The layout can move the panels after a placement, because a frame changes the footnote and the
+legend. The names are placed again until the panels stay in place, or this many times.
 """
 
 MAX_MATRIX_VARIABLES = 6
@@ -636,74 +653,88 @@ def plot_population_progress(
             else [],
             equal_scale=resolved_stage in ("none", "particle_swarm"),
         )
+        _label_unshared_ticks(axes)
         # The title is final here. A one-column figure breaks it into lines and grows by its
         # height before the layout pass, so the panels keep their size and take their final
         # place.
         _set_stage_title(figure, figure.get_suptitle(), fit_height=True)
         # Names and counts are placed again in the zoomed panel geometry. The frame update
-        # writes its own title, so the fitted title is restored.
+        # writes its own title, so the fitted title is restored. The layout can move the
+        # panels after a placement, so the names are placed until the panels stay where the
+        # placement measured them.
         title = figure.get_suptitle()
         figure.draw_without_rendering()
-        update(len(frames) - 1)
-        _sync_legend_entries(figure, keep_slots=False)
-        _fit_stack_footnote(figure)
-        if title:
-            figure.suptitle(title)
+        for _ in range(LAYOUT_PASSES):
+            measured = np.array([axis.get_position().bounds for axis in figure.axes])
+            update(len(frames) - 1)
+            _sync_legend_entries(figure, keep_slots=False)
+            _fit_stack_footnote(figure)
+            if title:
+                figure.suptitle(title)
+            figure.draw_without_rendering()
+            drawn = np.array([axis.get_position().bounds for axis in figure.axes])
+            if drawn.shape == measured.shape and np.allclose(drawn, measured, atol=1e-4):
+                break
+        # A name without a free position would cover a mark or a link; its legend entry
+        # carries it instead.
+        _move_crowded_names(figure, column)
     return _finalize_plot(PlotResult(figure, axes), plot_options, default_filename)
 
 
 def _edge_glyphs(
     axis: Axes,
-    points: np.ndarray,
+    groups: Sequence[tuple[np.ndarray, PathCollection]],
     x_window: tuple[float, float],
     y_window: tuple[float, float],
 ) -> None:
-    """Mark designs outside a zoomed window with grey triangles on the nearest edge.
+    """Mark designs outside a zoomed window with small triangles on the nearest edge.
 
     Each point moves onto the window edge and shows as a small triangle that points outward: left
-    or right when x is outside, otherwise down or up.
+    or right when x is outside, otherwise down or up. A triangle takes the color of its marker:
+    filled for a filled marker, open for an open marker, so each counted legend entry keeps a
+    visible mark.
 
     Parameters
     ----------
     axis : Axes
         Zoomed panel.
-    points : np.ndarray
-        Marker positions outside the window, shape (n_points, 2).
+    groups : Sequence[tuple[np.ndarray, PathCollection]]
+        Marker positions outside the window, shape (n_points, 2), and the marker set that draws
+        them.
     x_window, y_window : tuple[float, float]
         Shown limits of the panel.
     """
-    if points.size == 0:
-        return
-    clamped = np.column_stack((np.clip(points[:, 0], *x_window), np.clip(points[:, 1], *y_window)))
-    sides = (
-        (points[:, 0] < x_window[0], "<"),
-        (points[:, 0] > x_window[1], ">"),
-        (
-            (points[:, 0] >= x_window[0])
-            & (points[:, 0] <= x_window[1])
-            & (points[:, 1] < y_window[0]),
-            "v",
-        ),
-        (
-            (points[:, 0] >= x_window[0])
-            & (points[:, 0] <= x_window[1])
-            & (points[:, 1] > y_window[1]),
-            "^",
-        ),
-    )
-    for mask, marker in sides:
-        if np.any(mask):
-            axis.scatter(
-                clamped[mask, 0],
-                clamped[mask, 1],
-                marker=marker,
-                s=22.0,
-                color=NEUTRAL_COLOR,
-                linewidths=0.0,
-                zorder=4.5,
-                clip_on=False,
-                in_layout=False,
-            )
+    for points, collection in groups:
+        if points.size == 0:
+            continue
+        faces = np.asarray(collection.get_facecolor(), dtype=np.float64).reshape(-1, 4)
+        edges = np.asarray(collection.get_edgecolor(), dtype=np.float64).reshape(-1, 4)
+        filled = faces.shape[0] > 0 and faces[0, 3] > 0.0
+        color = faces[0] if filled else edges[0] if edges.shape[0] else NEUTRAL_COLOR
+        clamped = np.column_stack(
+            (np.clip(points[:, 0], *x_window), np.clip(points[:, 1], *y_window))
+        )
+        inside_x = (points[:, 0] >= x_window[0]) & (points[:, 0] <= x_window[1])
+        sides = (
+            (points[:, 0] < x_window[0], "<"),
+            (points[:, 0] > x_window[1], ">"),
+            (inside_x & (points[:, 1] < y_window[0]), "v"),
+            (inside_x & (points[:, 1] > y_window[1]), "^"),
+        )
+        for mask, marker in sides:
+            if np.any(mask):
+                axis.scatter(
+                    clamped[mask, 0],
+                    clamped[mask, 1],
+                    marker=marker,
+                    s=22.0,
+                    facecolors=color if filled else "white",
+                    edgecolors=color,
+                    linewidths=0.0 if filled else 0.9,
+                    zorder=4.5,
+                    clip_on=False,
+                    in_layout=False,
+                )
 
 
 def _central_span(values: np.ndarray) -> tuple[float, float]:
@@ -853,7 +884,7 @@ def _apply_zoom(
         if axis.get_xlabel() in zoomed or axis.get_ylabel() in zoomed:
             x_window = zoomed.get(axis.get_xlabel(), axis.get_xlim())
             y_window = zoomed.get(axis.get_ylabel(), axis.get_ylim())
-            beyond: list[np.ndarray] = []
+            beyond: list[tuple[np.ndarray, PathCollection]] = []
             for collection in list(axis.collections):
                 if isinstance(collection, PathCollection) and collection.get_visible():
                     # Markers outside the window are clipped at the axes; an edge glyph shows
@@ -868,10 +899,8 @@ def _apply_zoom(
                         | (offsets[:, 1] > y_window[1])
                     )
                     outside += int(np.count_nonzero(mask))
-                    beyond.append(offsets[mask])
-            _edge_glyphs(
-                axis, np.vstack(beyond) if beyond else np.empty((0, 2)), x_window, y_window
-            )
+                    beyond.append((offsets[mask], collection))
+            _edge_glyphs(axis, beyond, x_window, y_window)
         for name, coordinate_axis, set_limits in (
             (axis.get_xlabel(), axis.xaxis, axis.set_xlim),
             (axis.get_ylabel(), axis.yaxis, axis.set_ylim),
@@ -883,13 +912,50 @@ def _apply_zoom(
                 # full-width panel takes at least three ticks, the small panels of a one-column
                 # figure two.
                 coordinate_axis.set_major_locator(
-                    MaxNLocator(2) if figure in _UNTITLED_HEIGHTS else MaxNLocator(3, min_n_ticks=3)
+                    tick_locator(2)
+                    if figure in _UNTITLED_HEIGHTS
+                    else tick_locator(3, min_n_ticks=3)
                 )
                 if isinstance(coordinate_axis.get_major_formatter(), ScalarFormatter):
                     formatter = ExactDecimalFormatter(useOffset=False)
                     formatter.set_scientific(False)
                     coordinate_axis.set_major_formatter(formatter)
     return outside, any(axis.axison and axis.get_aspect() != 1.0 for axis in equal)
+
+
+def _label_unshared_ticks(axes: Sequence[Axes]) -> None:
+    """Show the hidden tick and axis labels of a panel whose limits differ from its neighbor.
+
+    A one-column stage grid hides the y tick labels of its right column and the x tick labels of
+    the upper row of each pair, because these panels read their values on the left or lower
+    panel. A zoom of one stage gives the panel its own limits; it then labels its own ticks and
+    names its axis, so no reader takes the values of the neighbor.
+
+    Parameters
+    ----------
+    axes : Sequence[Axes]
+        Panels of one grid, in any order.
+    """
+    cells: dict[tuple[int, int], Axes] = {}
+    for axis in axes:
+        spec = axis.get_subplotspec()
+        if spec is not None and axis.axison:
+            cells[spec.rowspan.start, spec.colspan.start] = axis
+    for (row, column), axis in cells.items():
+        left = cells.get((row, 0))
+        if (
+            column
+            and left is not None
+            and not np.allclose(axis.get_ylim(), left.get_ylim(), rtol=1e-9, atol=0.0)
+        ):
+            axis.tick_params(labelleft=True)
+            axis.yaxis.label.set_visible(True)
+        below = cells.get((row + 1, column))
+        if below is not None and not np.allclose(
+            axis.get_xlim(), below.get_xlim(), rtol=1e-9, atol=0.0
+        ):
+            axis.tick_params(labelbottom=True)
+            axis.xaxis.label.set_visible(True)
 
 
 def _joined_names(names: Iterable[str]) -> str:
@@ -958,30 +1024,55 @@ def _zoom_to_designs(
                 unequal = unequal or lost
     else:
         outside, unequal = _apply_zoom(figure, axes, zoomed, equal_scale)
-    # Stages with the same further-zoomed variables and the same rule share one note.
-    by_names: dict[tuple[str, bool], list[str]] = {}
-    for number, (windows, partial) in enumerate(
-        zip(extra, without_candidates, strict=True), start=1
-    ):
-        if windows:
-            by_names.setdefault((_joined_names(windows), partial), []).append(str(number))
-    zoom_notes = [
-        f"axes zoomed to the designs in {_joined_names(zoomed)} (not the bounds)" if zoomed else "",
-        *(
-            f"{'stage' if len(numbers) == 1 else 'stages'} {', '.join(numbers)}: axes zoomed to "
-            f"the designs of {'this stage' if len(numbers) == 1 else 'these stages'} in {names}"
-            + (", without the candidates of other couples" if partial else "")
-            for (names, partial), numbers in by_names.items()
-        ),
-    ]
+    # One statement per group of stages that zoom in the same variables: a panel of a stage
+    # with its own window shows the designs of that stage, and the others the designs of the
+    # figure.
+    if not stage_groups or not any(extra):
+        zoom_notes = [f"axes zoomed to the designs in {_joined_names(zoomed)} (not the bounds)"]
+    else:
+        groups: dict[str, list[int]] = {}
+        for number, windows in enumerate(extra, start=1):
+            merged = {**zoomed, **windows}
+            if merged:
+                groups.setdefault(_joined_names(merged), []).append(number)
+        zoom_notes = []
+        for names, numbers in groups.items():
+            own = all(extra[number - 1] for number in numbers)
+            lead = (
+                "each panel"
+                if len(groups) == 1
+                else f"{'stage' if len(numbers) == 1 else 'stages'} "
+                f"{', '.join(map(str, numbers))}: each panel"
+            )
+            zoom_notes.append(
+                f"{lead} zoomed in {names} to the designs of "
+                f"{'its stage' if own else 'the figure'} (not the bounds)"
+            )
+        without = [
+            str(number)
+            for number, (windows, partial) in enumerate(
+                zip(extra, without_candidates, strict=True), start=1
+            )
+            if windows and partial
+        ]
+        if without:
+            # "and" before the last number, so a line break never splits the list.
+            stages = (
+                f"stage {without[0]}"
+                if len(without) == 1
+                else f"stages {', '.join(without[:-1])} and {without[-1]}"
+            )
+            zoom_notes[-1] += f"; the zoom of {stages} does not use the candidates of other couples"
+    # One sentence per line. The count of markers outside the views comes first: it is the
+    # truthful signal of the note.
     notes = [
-        "; ".join(note for note in zoom_notes if note),
-        f"{outside} markers outside the views in total (grey triangles at the edges)"
+        f"{outside} markers outside the views: triangles at the edges, in the marker color"
         if outside
         else "",
+        *zoom_notes,
         "some panels not to scale" if unequal else "",
     ]
-    _add_footnote(figure, ", ".join(note for note in notes if note))
+    _add_footnote(figure, "\n".join(note for note in notes if note))
     _note_single_band(
         figure,
         [
@@ -1017,24 +1108,26 @@ def _note_single_band(figure: Figure, axes: Sequence[Axes]) -> None:
         return
     for axis, contours in filled:
         (x_low, x_high), (y_low, y_high) = axis.get_xlim(), axis.get_ylim()
-        bands = 0
-        for path in contours.get_paths():
-            vertices = np.asarray(path.vertices, dtype=np.float64)
-            if vertices.size and np.any(
-                (vertices[:, 0] >= x_low)
-                & (vertices[:, 0] <= x_high)
-                & (vertices[:, 1] >= y_low)
-                & (vertices[:, 1] <= y_high)
-            ):
-                bands += 1
-        if bands:
+        window = Bbox.from_extents(
+            min(x_low, x_high), min(y_low, y_high), max(x_low, x_high), max(y_low, y_high)
+        )
+        # Each path is one filled band. A level line can cross the window with no band vertex
+        # inside it, so the test counts the bands whose area meets the window.
+        bands = len(
+            [
+                path
+                for path in contours.get_paths()
+                if np.asarray(path.vertices).size and path.intersects_bbox(window, filled=True)
+            ]
+        )
+        if bands >= 2:
             # A level boundary crosses the window, so two or more bands show.
             return
     notes, stack = _FOOTNOTE_LINES.get(figure, ("", ""))
-    lines = notes.split("\n")
-    if lines[0].startswith("shaded bands"):
-        lines[0] = "shaded bands: objective contours; the zoomed views lie inside one band"
-        _FOOTNOTE_LINES[figure] = ("\n".join(lines), stack)
+    lines = [
+        ONE_BAND_NOTE if line.startswith("shaded bands") else line for line in notes.split("\n")
+    ]
+    _FOOTNOTE_LINES[figure] = ("\n".join(lines), stack)
 
 
 def _progress_figure(
@@ -1336,6 +1429,7 @@ def _current_next_panels(
         contour_note,
         fontsize=text_size("note"),
         color=NEUTRAL_COLOR,
+        linespacing=NOTE_LINE_SPACING,
         gid=STACK_FOOTNOTE_GID,
         visible=bool(contour_note),
         in_layout=bool(contour_note),

@@ -21,20 +21,19 @@
 //! fewer than two decades the ticks are `1, 2, 5 × 10^k`, and with fewer than two of those the
 //! linear rule applies. Symmetric logarithmic axes ([`AxisScale::SymmetricLog`]) put ticks at 0
 //! and at `±10^k` beyond the threshold, thinned with one stride on both signs. Where neighboring
-//! labeled decades are one decade apart, unlabeled 3-pixel minor ticks without grid lines mark
-//! `2, ..., 9 × 10^k` (on a symmetric logarithmic axis only beyond the threshold). A logarithmic
-//! axis has no shared power-of-ten factor.
+//! labeled decades of a logarithmic axis are one decade apart, unlabeled 3-pixel minor ticks
+//! without grid lines mark `2, ..., 9 × 10^k`. A symmetric logarithmic axis has no minor ticks,
+//! as in Matplotlib: its decades lie close together, so minor ticks would merge into a thick
+//! line. A logarithmic axis has no shared power-of-ten factor.
 
 use crate::fonts::text_width;
 use crate::panels::{COUNT_LINE_GAP, count_lines, write_count_lines};
 use crate::style::{
     AXIS, BACKGROUND, FONT_FAMILY, GRID, GRID_PIXELS, LEGEND_COLUMN_GAP, LEGEND_HANDLE_GAP,
-    LEGEND_HANDLE_LENGTH, LEGEND_ROW_GAP, MUTED_TEXT, MarkerShape, SPINE_PIXELS, TEXT, hex,
-    is_light_color,
+    LEGEND_HANDLE_LENGTH, LEGEND_LINE_STEP, LEGEND_ROW_GAP, MUTED_TEXT, MarkerShape, SPINE_PIXELS,
+    TEXT, hex, is_light_color,
 };
-use crate::{
-    AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, escape, invalid,
-};
+use crate::{AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, invalid};
 use std::fmt::Write;
 
 // Text sizes come from `FigureOptions` through `FigureText`: tick labels and the root group take
@@ -65,6 +64,9 @@ pub(crate) enum Shape {
     /// A filled five-pointed star (inner radius 0.382 of the outer radius). The population stage
     /// views mark donor vectors, offspring, and the global best position with it.
     Star,
+    /// A filled diagonal cross: the [`Shape::Plus`] turned by 45 degrees. The progress views mark
+    /// infeasible designs with it, with a darker edge, as DesignOptPy draws its "X" marker.
+    FilledCross,
 }
 
 impl Shape {
@@ -73,33 +75,75 @@ impl Shape {
     pub(crate) fn of_series(index: usize) -> Self {
         [Self::Circle, Self::Square, Self::Diamond, Self::Triangle][index % 4]
     }
+
+    /// Return the largest extent of the shape above or below its center, in radii, without the
+    /// edge stroke: the half height of the shape that [`marker_svg`] draws for a radius of 1.
+    pub(crate) fn reach(self) -> f64 {
+        match self {
+            Self::Circle => 1.0,
+            Self::Square => 0.886,
+            Self::Diamond => 1.253,
+            // Two thirds of the height of a triangle of side 2.694.
+            Self::Triangle | Self::Gap => 1.555,
+            // The arm of 0.95 radii and the round cap of its stroke.
+            Self::Cross => 1.225,
+            Self::Plus => 1.189,
+            Self::FilledCross => 1.121,
+            Self::Star => 1.673,
+        }
+    }
 }
 
 /// One legend sample: what the reader matches with the data.
 #[derive(Clone, Debug)]
 pub(crate) enum Handle {
-    /// A short line with an optional dash pattern and optional marker, drawn as
-    /// [`handle_spots`] places it.
+    /// A short line with an optional dash pattern and an optional marker at its middle; `open`
+    /// draws the marker as an open outline, as [`open_marker_svg`] draws the markers of a line that
+    /// covers another one.
     Line {
         color: [u8; 3],
         width: f64,
         dash: Option<&'static str>,
         marker: Option<Shape>,
+        open: bool,
     },
     /// A marker alone.
     Marker { color: [u8; 3], shape: Shape },
+    /// The SVG of one plotted mark drawn around the point (0, 0), placed at the handle center,
+    /// so the key is the mark as the plot draws it: size, fill, and edge. `half_height` is the
+    /// extent of the mark above and below (0, 0) in pixels, stroke included; a mark taller than
+    /// the key limit ([`KEY_HALF_HEIGHT`]) is scaled down to it.
+    Mark { markup: String, half_height: f64 },
     /// A marker with a darker outline of its own color, whatever its lightness.
     OutlinedMarker { color: [u8; 3], shape: Shape },
+    /// A translucent marker: a face of `color` at `opacity` with a 1-pixel `edge`, for a marker
+    /// that lets the marks under it show, such as the new design of a Bayesian frame.
+    TintedMarker {
+        color: [u8; 3],
+        opacity: f64,
+        edge: [u8; 3],
+        shape: Shape,
+    },
     /// An open marker: a colored outline of `width` pixels around an empty center, as
-    /// [`open_marker_svg`] draws it.
+    /// [`open_marker_svg`] draws it. `radius` is the plotted radius in pixels, which the key
+    /// copies up to the key limit ([`open_key_radius`]); `None` takes the table marker radius, for
+    /// markers that the plot draws at several sizes.
     OpenMarker {
         color: [u8; 3],
         shape: Shape,
         width: f64,
+        radius: Option<f64>,
+    },
+    /// An open circle `scale` times the legend-marker radius, for a ring that a plot draws
+    /// around its data markers, such as the ring of a support vector.
+    RingAround {
+        color: [u8; 3],
+        width: f64,
+        scale: f64,
     },
     /// A short arrow with a filled head, as [`arrow_svg`] draws it.
     Arrow { color: [u8; 3] },
-    /// A marker with a vertical error bar, for values with an uncertainty interval.
+    /// An open circle with a vertical error bar over it, for values with an uncertainty interval.
     ErrorBar { color: [u8; 3] },
     /// A line in three tones of a color map, for lines colored by value, such as truss members,
     /// with an optional dash pattern.
@@ -110,8 +154,13 @@ pub(crate) enum Handle {
     },
     /// A near-black ring around an empty center, for samples marked by a ring.
     Ring,
-    /// An unfilled rectangle outline, for box overlays, solid or dashed as drawn.
-    Outline { color: [u8; 3], dashed: bool },
+    /// An unfilled rectangle outline, for box overlays, solid or dashed as drawn, with the
+    /// stroke `width` in pixels of the plotted outline.
+    Outline {
+        color: [u8; 3],
+        width: f64,
+        dashed: bool,
+    },
     /// A filled patch, for bands, regions, and boxes.
     Patch {
         fill: String,
@@ -119,8 +168,16 @@ pub(crate) enum Handle {
         stroke: Option<[u8; 3]>,
     },
     /// An open marker of an [`OpenShape`] (white inside, colored outline), for start and final
-    /// designs, as [`open_shape_svg`] draws it.
-    OpenShapeMarker { edge: [u8; 3], shape: OpenShape },
+    /// designs, as [`open_shape_svg`] draws it. `radius` and `width` are the plotted radius and
+    /// stroke width in pixels, which the key copies up to the key limit ([`open_key_radius`]);
+    /// `dash` is the SVG dash array of the plotted outline (`None` is solid), scaled with the key.
+    OpenShapeMarker {
+        edge: [u8; 3],
+        shape: OpenShape,
+        dash: Option<&'static str>,
+        radius: f64,
+        width: f64,
+    },
     /// A short arrow pointing right, for vector arrows such as gradients: a 20-pixel shaft with the
     /// SVG dash array `dash` (`None` is solid) and a filled 9-pixel head.
     VectorArrow {
@@ -128,7 +185,7 @@ pub(crate) enum Handle {
         dash: Option<&'static str>,
     },
     /// A support triangle with its apex up, as [`support_svg`] draws it at a supported node:
-    /// filled for a pinned support, white inside for a roller support.
+    /// light gray inside for a pinned support, white inside for a roller support.
     Support { filled: bool },
     /// A filled patch with an optional outline of a given width and dash array, for overlay
     /// polygons ([`crate::overlay_svg`]): `fill_opacity` zero draws no fill, `outline` `None` no outline.
@@ -171,6 +228,18 @@ pub(crate) enum OpenShape {
     Up,
     /// An open triangle pointing down, for a value below the axis range.
     Down,
+}
+
+impl OpenShape {
+    /// Return the largest extent of the shape above or below its center, in radii, without the
+    /// stroke (as [`Shape::reach`]).
+    pub(crate) fn reach(self) -> f64 {
+        match self {
+            Self::Circle => 1.0,
+            Self::Diamond => 1.253,
+            Self::Up | Self::Down => 1.555,
+        }
+    }
 }
 
 /// Draw one open marker of radius-equivalent `radius`: white fill and an outline of `width`
@@ -464,14 +533,19 @@ pub(crate) struct Decor {
     pub(crate) legend: Vec<LegendEntry>,
     /// Optional color key right of the data area.
     pub(crate) colorbar: Option<Colorbar>,
-    /// Color key whose band the frame reserves right of the data area without drawing it, when
-    /// `colorbar` is `None`. The panels of a grid that share one key, drawn beside one of them,
-    /// reserve it, so every panel keeps the same data width.
-    pub(crate) colorbar_room: Option<Colorbar>,
+    /// Color keys whose band the frame reserves right of the data area without drawing them. The
+    /// band is as wide as the widest of these keys and `colorbar`. The panels of a grid that
+    /// share one key, drawn beside one of them, reserve it, so every panel keeps the same data
+    /// width; panels with keys of different widths reserve each other's keys.
+    pub(crate) colorbar_room: Vec<Colorbar>,
     /// Equal screen scale on both axes, for geometry in one physical unit.
     pub(crate) equal_aspect: bool,
     /// Add 4 % of the span on each side of automatic axes, so edge markers stay whole.
     pub(crate) pad: bool,
+    /// Smallest room in pixels between an end value of a padded automatic vertical axis and the
+    /// data-area edge, for marks larger than the 4 % pad, such as the feasibility rings of a
+    /// history. Zero keeps the 4 % pad.
+    pub(crate) y_pad_pixels: f64,
     /// Draw ticks, tick labels, grid, axis lines, and axis labels. False for 3D scenes.
     pub(crate) axes: bool,
     /// Draw the vertical axis. False when the vertical coordinate carries no meaning.
@@ -486,18 +560,30 @@ pub(crate) struct Decor {
     /// Draw the vertical tick labels. False for inner columns of a matrix that share the vertical
     /// axis of the first column; the tick marks stay.
     pub(crate) y_tick_labels: bool,
-    /// Legend columns of a regular grid ([`LegendGrid`]) whose columns are groups, such as region
-    /// keys and mark keys; a grid wider than the figure lists its groups one after the other (see
-    /// [`legend_groups`]). `None` takes the most columns that fit the figure width.
+    /// Legend columns of a regular grid ([`LegendGrid`]), filled row by row; a grid wider than
+    /// the figure takes the automatic layout (see [`legend_grid_or_rows`]). `None` takes the most
+    /// columns that fit the figure width.
     pub(crate) legend_columns: Option<usize>,
-    /// Radius and opacity of the plotted scatter markers. Legend markers copy them exactly; a
-    /// small radius draws three markers (see [`handle_spots`]). `None` draws opaque legend markers
-    /// of the table radius of the legend size.
+    /// The columns of the `legend_columns` grid are groups, such as region keys and mark keys:
+    /// the automatic layout then lists the groups one after the other (see [`column_groups`]),
+    /// not the entries row by row.
+    pub(crate) legend_column_groups: bool,
+    /// Radius and opacity of the plotted scatter markers. Legend markers copy them exactly, one
+    /// marker per key (see [`handle_center`]). `None` draws opaque legend markers of the table
+    /// radius of the legend size.
     pub(crate) legend_marker: Option<(f64, f64)>,
     /// Bin count of both axes (see [`Ticks::new`]), instead of the automatic count of
     /// [`auto_bins`]. Matrix panels use it, so one variable has the same ticks as a row and as a
     /// column.
     pub(crate) tick_count: Option<usize>,
+    /// Bin count of the horizontal axis only, in place of `tick_count` there.
+    pub(crate) x_tick_count: Option<usize>,
+    /// Smallest number of automatic ticks on a linear vertical axis, as the `min_n_ticks` of
+    /// Matplotlib's `MaxNLocator`: while fewer ticks fit, the axis takes one bin more, up to 9
+    /// bins. A flat history needs three, so the reader can read its start and final values.
+    pub(crate) min_y_ticks: usize,
+    /// Bin count of the vertical axis only, in place of `tick_count` there.
+    pub(crate) y_tick_count: Option<usize>,
     /// Escaped method note below the title. Empty means no note. A note wider than the figure
     /// wraps at its "; " separators, and a "\n" always starts a new line.
     pub(crate) note: String,
@@ -506,6 +592,10 @@ pub(crate) struct Decor {
     /// parts; otherwise the note line decides. A rotation frame passes its note with the widest
     /// azimuth text, so every frame of a turn wraps alike.
     pub(crate) note_wrap_text: Option<String>,
+    /// Draw the note as a heading of the legend: in the text color at the axis-label size, not
+    /// muted at the legend size. For a note that names what the panel shows, such as one
+    /// iteration of a line search.
+    pub(crate) note_heading: bool,
     /// Upper bound of the data-area height in pixels; the figure becomes shorter. For views
     /// whose vertical extent carries little information, such as a few interval rows.
     pub(crate) max_data_height: Option<f64>,
@@ -534,6 +624,19 @@ pub(crate) struct Decor {
     /// Reserve the band of the title also when the title is empty, so the panels of one stack,
     /// of which only the first carries the title, get the same data height.
     pub(crate) reserve_title: bool,
+    /// Put a narrow equal-aspect data area under the title, at the figure center as far as the
+    /// margins allow, instead of centered between the margins. A panel of a figure grid with a
+    /// color key then keeps its title over its axes.
+    pub(crate) center_under_title: bool,
+    /// Horizontal data value over which the title is centered, as far as the figure edges allow.
+    /// A 3D scene passes the center of its projected content, so its title stays over the scene
+    /// and not over the room of its axis names and color key, as a Matplotlib axes title does.
+    /// `None` centers the title on the figure.
+    pub(crate) title_center: Option<f64>,
+    /// Center the title and the legend over the data area, as far as the figure edges allow,
+    /// not over the figure. A panel with a wide left gutter then keeps its title and legend over
+    /// its axes, as a Matplotlib axes title and an axes-centered legend do.
+    pub(crate) center_over_data: bool,
     /// Upper bound of the color-key height in pixels; a shorter key is centered beside the data
     /// area. For 3D scenes, whose data area is much taller than the drawn structure.
     pub(crate) colorbar_max_height: Option<f64>,
@@ -550,16 +653,37 @@ pub(crate) struct Decor {
     /// logarithmic axis) is left out. The history views use it for a capped set of retained
     /// iteration numbers (as a Matplotlib `FixedLocator` does).
     pub(crate) x_ticks: Option<Vec<f64>>,
+    /// Explicit vertical tick values on a linear axis, at least two and ascending, or `None` for
+    /// automatic ticks. Their labels follow the automatic rule at the step of the smallest gap
+    /// (as a Matplotlib `FixedLocator` does). The violation panel uses it for zero and the
+    /// tolerance.
+    pub(crate) y_ticks: Option<Vec<f64>>,
+    /// Plain name of the root `<title>` of an untitled panel, such as "fold 2: predicted f₁
+    /// against observed f₁". `None` takes [`crate::axes_name`] of the visible axis labels, which
+    /// is incomplete when a shared axis hides a label.
+    pub(crate) name: Option<String>,
+    /// Narrow outer margins: 4 pixels left of the vertical-axis label, 6 pixels between that label
+    /// and the tick labels, and [`COMPACT_RIGHT_MARGIN`] right of the data area. For the panels of
+    /// a single-column grid, whose neighbor columns hold no text at these edges.
+    pub(crate) compact: bool,
 }
+
+/// Right margin in pixels of a data area without a color key.
+pub(crate) const RIGHT_MARGIN: f64 = 24.0;
+
+/// Right margin in pixels of a data area without a color key under [`Decor::compact`]: room for
+/// half of the last horizontal tick label.
+pub(crate) const COMPACT_RIGHT_MARGIN: f64 = 12.0;
 
 impl Default for Decor {
     fn default() -> Self {
         Self {
             legend: Vec::new(),
             colorbar: None,
-            colorbar_room: None,
+            colorbar_room: Vec::new(),
             equal_aspect: false,
             pad: true,
+            y_pad_pixels: 0.0,
             axes: true,
             vertical_axis: true,
             integer_y: false,
@@ -567,10 +691,15 @@ impl Default for Decor {
             x_tick_labels: true,
             y_tick_labels: true,
             legend_columns: None,
+            legend_column_groups: false,
             legend_marker: None,
             tick_count: None,
+            x_tick_count: None,
+            min_y_ticks: 2,
+            y_tick_count: None,
             note: String::new(),
             note_wrap_text: None,
+            note_heading: false,
             max_data_height: None,
             snap_capped_height: false,
             left_margin: None,
@@ -580,10 +709,16 @@ impl Default for Decor {
             reserve_x_label: false,
             reserved_note: None,
             reserve_title: false,
+            center_under_title: false,
+            title_center: None,
+            center_over_data: false,
             colorbar_max_height: None,
             grid: true,
             axis_scales: false,
             x_ticks: None,
+            y_ticks: None,
+            name: None,
+            compact: false,
         }
     }
 }
@@ -904,7 +1039,8 @@ impl Canvas {
     /// empty bands above and below it. Unless both ranges are explicit, the data area keeps at
     /// least the height that it has in a 200-pixel figure (and 110 pixels beside a color key),
     /// and the vertical range grows to fill it. Tall content gets a narrower data area, centered
-    /// between the margins, so text keeps one size in every figure of the same width. The tick
+    /// between the margins (or under the title with [`Decor::center_under_title`]), so text keeps
+    /// one size in every figure of the same width. The tick
     /// labels and axis labels move with the data area; the title, method note, and legend stay at
     /// the top, and the count note at the bottom. `max_data_height` caps the data area and makes
     /// the figure lower than `figure.height`. With `snap_capped_height`, the lower figure then
@@ -943,6 +1079,11 @@ impl Canvas {
         // empty one, so views whose note changes from frame to frame can keep one line count.
         // The widths come from the same line of `note_wrap_text` when given.
         let mut note_lines: Vec<(f64, String)> = Vec::new();
+        let (note_size, note_color) = if decor.note_heading {
+            (text.label, TEXT)
+        } else {
+            (text.legend, MUTED_TEXT)
+        };
         if !decor.note.is_empty() {
             let wrap_lines: Vec<&str> = decor
                 .note_wrap_text
@@ -969,7 +1110,7 @@ impl Canvas {
                 let mut pieces: Vec<(&str, &str, &str)> = Vec::new();
                 for (k, (part, measure)) in parts.iter().zip(&measured).enumerate() {
                     let separator = if k == 0 { "" } else { "; " };
-                    if part == measure && text_width(part, text.legend) > limit {
+                    if part == measure && text_width(part, note_size) > limit {
                         for (w, word) in markup_words(part).into_iter().enumerate() {
                             pieces.push((if w == 0 { separator } else { " " }, word, word));
                         }
@@ -981,8 +1122,8 @@ impl Canvas {
                 let mut line_measure = String::new();
                 for (separator, piece, measure) in pieces {
                     let joined_measure = format!("{line_measure}{separator}{measure}");
-                    if !line.is_empty() && text_width(&joined_measure, text.legend) > limit {
-                        top += text.legend + 4.0;
+                    if !line.is_empty() && text_width(&joined_measure, note_size) > limit {
+                        top += note_size + 4.0;
                         note_lines.push((top, std::mem::take(&mut line)));
                         line = piece.to_string();
                         line_measure = measure.to_string();
@@ -991,27 +1132,47 @@ impl Canvas {
                         line_measure = joined_measure;
                     }
                 }
-                top += text.legend + 4.0;
+                top += note_size + 4.0;
                 note_lines.push((top, line));
             }
         }
         let rows = match decor.legend_columns {
-            Some(count) => legend_groups(&decor.legend, count, figure_width - 40.0, text.legend),
+            Some(count) => legend_grid_or_rows(
+                &decor.legend,
+                count,
+                decor.legend_column_groups,
+                figure_width - 40.0,
+                text.legend,
+            ),
             None => legend_rows(&decor.legend, figure_width - 40.0, text.legend),
         };
         let legend_top = top + 6.0;
         let legend_bottom = legend_top + legend_height(&decor.legend, &rows.rows, text.legend);
         top = legend_bottom + if decor.axes { 12.0 } else { 6.0 };
-        // The key that sets the layout: the drawn key, or the reserved one.
-        let key_layout = decor.colorbar.as_ref().or(decor.colorbar_room.as_ref());
+        // The keys that set the layout: the drawn key and the reserved ones.
+        let key_layouts: Vec<&Colorbar> =
+            decor.colorbar.iter().chain(&decor.colorbar_room).collect();
+        let has_key = !key_layouts.is_empty();
         // A continuous key with a factor writes the factor above its top end label, so the band
         // above the data area holds the factor text, one tick-label size high, and 4 pixels.
         // The drawn key chooses its bin count later, from 1 to 9; any of them can be drawn.
-        let key_factor = key_layout
+        let key_factor = key_layouts
+            .iter()
             .filter(|c| c.bands.is_none())
-            .and_then(|c| (1..=9).find_map(|count| Ticks::new(c.axis, count, c.integer).factor));
+            .find_map(|c| (1..=9).find_map(|count| Ticks::new(c.axis, count, c.integer).factor));
         if key_factor.is_some() {
             top = top.max(legend_bottom + 4.0 + key_factor_baseline(text.axes) + text.axes);
+        }
+        // A linear vertical axis with a factor writes it above the data area, on the line 4
+        // pixels above it, so the band holds one tick-label size more, and the factor keeps 4
+        // pixels below the legend. The tick count is chosen later; any count can give the factor.
+        let y_factor = decor.axes
+            && decor.vertical_axis
+            && decor.y_tick_labels
+            && y_scale == AxisScale::Linear
+            && (1..=9).any(|count| Ticks::new(y, count, false).factor.is_some());
+        if y_factor {
+            top = top.max(legend_bottom + 8.0 + text.axes);
         }
         if let Some(band) = decor.top_band {
             top = top.max(band);
@@ -1036,6 +1197,9 @@ impl Canvas {
                 8.0
             };
             tick_band + if label_band { text.label + 10.0 } else { 0.0 } + count_band
+        } else if has_key {
+            // A color key as tall as the data area centers its lowest label on the lower edge.
+            count_band + 6.0 + text.axes / 2.0
         } else {
             count_band + 6.0
         } + decor.reserved_note.as_ref().map_or(0.0, |note| {
@@ -1045,12 +1209,12 @@ impl Canvas {
         // Horizontal layout: the color key on the right of the data area. Left of the bar, a mark
         // column holds the labels of the data extremes inside the key ("min −1.75"); right of
         // the bar, the label column holds the tick labels and the end labels.
-        let colorbar_columns = key_layout.map(|c| {
+        let key_columns = |c: &Colorbar| {
             if let Some(edges) = &c.bands {
                 // A banded key labels its edges and has no data marks on its left.
-                let width = edges
+                let width = level_labels(edges)
                     .iter()
-                    .map(|&edge| text_width(&number(edge), text.axes))
+                    .map(|label| text_width(label, text.axes))
                     .fold(0.0, f64::max);
                 return (width, 0.0);
             }
@@ -1074,15 +1238,27 @@ impl Canvas {
                 .map(|(_, label)| text_width(label, text.axes) - 4.0)
                 .fold(0.0, f64::max);
             (width, marks)
+        };
+        // The widest columns of all layout keys.
+        let colorbar_columns = has_key.then(|| {
+            key_layouts
+                .iter()
+                .map(|c| key_columns(c))
+                .fold((0.0, 0.0), |(w, m), (cw, cm)| {
+                    (f64::max(w, cw), f64::max(m, cm))
+                })
         });
         let right = match &colorbar_columns {
             Some((width, marks)) => {
-                let lines = key_layout
-                    .map_or(1, |c| key_title_lines(&c.label, 120.0, text.label).len())
-                    as f64;
+                let lines = key_layouts
+                    .iter()
+                    .map(|c| key_title_lines(&c.label, 120.0, text.label).len())
+                    .max()
+                    .unwrap_or(1) as f64;
                 18.0 + marks + 14.0 + 7.0 + width + 10.0 + lines * (text.label + 2.0) + 10.0
             }
-            None => 24.0,
+            None if decor.compact => COMPACT_RIGHT_MARGIN,
+            None => RIGHT_MARGIN,
         };
         let mut height = figure_height - top - bottom;
         if let Some(cap) = decor.max_data_height {
@@ -1115,17 +1291,27 @@ impl Canvas {
                 "figure is too small for its title, legend, and axes: increase the height or use a figure grid",
             ));
         }
-        let pad = |axis: Axis, explicit: bool| {
+        let pad = |axis: Axis, explicit: bool, pixels: f64| {
             if decor.pad && !explicit {
-                axis.padded(0.04)
+                // A pad of `f` times the span on each side leaves f / (1 + 2 f) of the data
+                // height, so `pixels` needs f = pixels / (height - 2 pixels).
+                let room = height - 2.0 * pixels;
+                let fraction = if pixels > 0.0 && room > 0.0 {
+                    (pixels / room).max(0.04)
+                } else {
+                    0.04
+                };
+                axis.padded(fraction)
             } else {
                 axis
             }
         };
-        let base_x = pad(x, axes.x_limits.is_some());
-        let base_y = pad(y, axes.y_limits.is_some());
+        let base_x = pad(x, axes.x_limits.is_some(), 0.0);
+        let base_y = pad(y, axes.y_limits.is_some(), decor.y_pad_pixels);
         let (mut x, mut y) = (base_x, base_y);
-        let mut left = 70.0;
+        // A first guess of the left margin; the passes below measure it. Compact margins start
+        // lower, so a narrow panel is not rejected before its margin is measured.
+        let mut left = if decor.compact { 50.0 } else { 70.0 };
         let mut y_ticks = Ticks::for_scale(y_scale, y, 6, decor.integer_y);
         for pass in 0..5 {
             let width = figure_width - left - right;
@@ -1143,7 +1329,7 @@ impl Canvas {
                     let units_per_pixel = (base_x.high / width - base_x.low / width).abs();
                     let content = (base_y.high - base_y.low) / units_per_pixel;
                     // A color key needs some height to stay readable.
-                    let key = if key_layout.is_some() { 110.0 } else { 60.0 };
+                    let key = if has_key { 110.0 } else { 60.0 };
                     let lowest = (MIN_FIGURE_HEIGHT - top - bottom).max(key);
                     // With both ranges given, no floor applies: a floor would break the scale.
                     if both && content.is_finite() && content < 1.0 {
@@ -1170,18 +1356,47 @@ impl Canvas {
                 ((height / 15.0).floor() as usize).clamp(2, 40)
             } else {
                 decor
-                    .tick_count
+                    .y_tick_count
+                    .or(decor.tick_count)
                     .unwrap_or_else(|| auto_bins(height, 2.0 * text.axes))
             };
-            y_ticks = Ticks::for_scale(y_scale, y, count, decor.integer_y);
+            y_ticks = match &decor.y_ticks {
+                Some(values) if y_scale == AxisScale::Linear && values.len() >= 2 => {
+                    let step = values
+                        .windows(2)
+                        .map(|pair| pair[1] - pair[0])
+                        .fold(f64::INFINITY, f64::min);
+                    Ticks::labeled(y, values.clone(), step, decor.integer_y)
+                }
+                _ => {
+                    let mut ticks = Ticks::for_scale(y_scale, y, count, decor.integer_y);
+                    if y_scale == AxisScale::Linear {
+                        for more in count + 1..=9 {
+                            if ticks.values.len() >= decor.min_y_ticks {
+                                break;
+                            }
+                            ticks = Ticks::new(y, more, decor.integer_y);
+                        }
+                    }
+                    ticks
+                }
+            };
             left = if let Some(margin) = decor.left_margin {
                 margin
             } else if !decor.axes {
                 // A 3D scene keeps this margin for its orientation triad.
                 150.0
             } else if decor.vertical_axis {
-                14.0 + if has_y_label { text.label + 10.0 } else { 0.0 }
-                    + y_ticks.max_width(text.axes)
+                let (edge, label_gap) = if decor.compact {
+                    (4.0, 6.0)
+                } else {
+                    (14.0, 10.0)
+                };
+                edge + if has_y_label {
+                    text.label + label_gap
+                } else {
+                    0.0
+                } + y_ticks.max_width(text.axes)
                     + 10.0
             } else {
                 24.0
@@ -1210,15 +1425,23 @@ impl Canvas {
                     ));
                 }
                 let narrowest = if both { content } else { 80.0 };
-                left += (width - content.max(narrowest)) / 2.0;
-                width = content.max(narrowest);
+                let drawn = content.max(narrowest);
+                left = if decor.center_under_title {
+                    // Under the title, as far as the margins allow; otherwise at the margin on
+                    // the side that limits it.
+                    ((figure_width - drawn) / 2.0).clamp(left, left + width - drawn)
+                } else {
+                    left + (width - drawn) / 2.0
+                };
+                width = drawn;
                 if !both {
                     x = base_x.around_center(units_per_pixel * width);
                 }
             }
         }
         let mut x_bins = decor
-            .tick_count
+            .x_tick_count
+            .or(decor.tick_count)
             .unwrap_or_else(|| auto_bins(width, 3.0 * text.axes));
         let mut x_ticks = match &decor.x_ticks {
             Some(values) => explicit_ticks(x_scale, x, values),
@@ -1249,14 +1472,16 @@ impl Canvas {
             }
         }
         // Equal screen scales share one tick step, so equal distances look equal on both axes.
-        // The shared step starts at the coarser automatic step of the two axes, so both keep the
-        // density rule. A step whose horizontal labels leave less than 16 pixels moves up to the
-        // next nice step; a step that leaves an axis fewer than two ticks moves down, as
-        // Matplotlib's `MaxNLocator` does. Every tick is labeled. When no step meets both
-        // conditions, each axis keeps its own step. Explicit horizontal ticks keep their values.
+        // The shared step starts at the finer automatic step of the two axes, as the DesignOptPy
+        // geometry lessons choose it, so the axis with more room keeps its density. A step whose
+        // horizontal labels leave less than 16 pixels moves up to the next nice step; a step that
+        // leaves an axis fewer than two ticks moves down, as Matplotlib's `MaxNLocator` does.
+        // Every tick is labeled. When no step meets both conditions, the vertical axis takes the
+        // step of the horizontal axis, whose labels already fit. Explicit horizontal ticks keep
+        // their values.
         if decor.equal_aspect && decor.axes && decor.x_ticks.is_none() {
             let pixels_per_unit = width / (x.high - x.low);
-            let start = x_ticks.step.max(y_ticks.step);
+            let start = x_ticks.step.min(y_ticks.step);
             let steps = nice_steps(x_ticks.step.min(y_ticks.step) / 10.0, start * 10.0);
             let first = steps
                 .iter()
@@ -1273,6 +1498,8 @@ impl Canvas {
             if let Some((xs, ys)) = shared {
                 x_ticks = xs;
                 y_ticks = ys;
+            } else if let Some(ys) = Ticks::with_step(y, x_ticks.step, false) {
+                y_ticks = ys;
             }
         }
         let mut svg = format!(
@@ -1281,27 +1508,54 @@ impl Canvas {
             figure_height,
             figure.width,
             figure_height,
-            escape(&figure.title),
+            crate::figure_name(&figure.title, || {
+                decor
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| crate::axes_name(&axes.y_label, &axes.x_label))
+            }),
             text.axes,
         );
         if let Some(baseline) = title_y {
+            let markup = text.markup(&figure.title);
+            let center = match decor.title_center {
+                Some(value) => {
+                    let half = crate::fonts::text_width(&markup, text.title) / 2.0;
+                    let edge = (crate::scene::TEXT_EDGE + half).min(figure_width / 2.0);
+                    (left + width * x.fraction(value)).clamp(edge, figure_width - edge)
+                }
+                None if decor.center_over_data => {
+                    let half = crate::fonts::text_width(&markup, text.title) / 2.0;
+                    let edge = (crate::scene::TEXT_EDGE + half).min(figure_width / 2.0);
+                    (left + width / 2.0).clamp(edge, figure_width - edge)
+                }
+                None => figure_width / 2.0,
+            };
             write!(
                 svg,
-                "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
-                figure_width / 2.0,
+                "<text x=\"{center:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{markup}</text>",
                 text.title,
-                text.markup(&figure.title)
             )
             .unwrap();
         }
         for (baseline, line) in &note_lines {
             write!(
                 svg,
-                "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{line}</text>",
+                "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{note_size}\" fill=\"{note_color}\">{line}</text>",
                 figure_width / 2.0,
-                text.legend
             )
             .unwrap();
+        }
+        // A legend over the data area moves by the offset of the data center from the figure
+        // center, as far as the figure edges allow.
+        let legend_shift = if decor.center_over_data {
+            let room = ((figure_width - rows.width) / 2.0).max(0.0);
+            (left + width / 2.0 - figure_width / 2.0).clamp(-room, room)
+        } else {
+            0.0
+        };
+        if legend_shift != 0.0 {
+            write!(svg, "<g transform=\"translate({legend_shift:.2},0)\">").unwrap();
         }
         draw_legend(
             &mut svg,
@@ -1312,6 +1566,9 @@ impl Canvas {
             decor.legend_marker,
             text.legend,
         );
+        if legend_shift != 0.0 {
+            svg.push_str("</g>");
+        }
         write!(
             svg,
             "<defs><clipPath id=\"data\"><rect x=\"{left:.3}\" y=\"{top:.3}\" width=\"{width:.3}\" height=\"{height:.3}\"/></clipPath></defs>"
@@ -1423,7 +1680,9 @@ impl Canvas {
                 write!(
                     svg,
                     "<text transform=\"translate({:.2},{:.2}) rotate(-90)\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
-                    left - y_ticks.max_width(text.axes) - 19.0 - text.label * 0.2,
+                    left - y_ticks.max_width(text.axes)
+                        - if decor.compact { 15.0 } else { 19.0 }
+                        - text.label * 0.2,
                     top + height / 2.0,
                     text.label,
                     text.markup(&axes.y_label)
@@ -1710,13 +1969,13 @@ pub(crate) struct Ticks {
 impl Ticks {
     /// Choose the ticks of `scale` for `count` bins inside `axis`, whose ends are scaled values.
     ///
-    /// `Linear` gives [`Ticks::new`]. `Log` gives the decades `10^k`, thinned to at most `count`
-    /// by the smallest stride of exponents that fits (at least two ticks), with minor ticks at
+    /// `Linear` gives [`Ticks::new`]. `Log` gives the decades `10^k`, thinned to at most
+    /// `count + 1` by the smallest stride of exponents of 1, 2, or 5 times a power of ten that
+    /// fits (at least two ticks), at exponents that are multiples of the stride, with minor ticks at
     /// `2, ..., 9 × 10^k` for stride one; with fewer than two decades, the values `1, 2, 5 × 10^k`;
     /// with fewer than two of those, the linear rule on the data range. `SymmetricLog` gives 0
     /// and `±10^k` for `10^k` at or above the threshold, thinned with one stride on both signs,
-    /// with minor ticks beyond the threshold for stride one; with fewer than two such ticks, the
-    /// linear rule on the data range. `integer` keeps only zero and values of magnitude at least 1.
+    /// without minor ticks; with fewer than two such ticks, the linear rule on the data range. `integer` keeps only zero and values of magnitude at least 1.
     pub(crate) fn for_scale(scale: AxisScale, axis: Axis, count: usize, integer: bool) -> Self {
         match scale {
             AxisScale::Linear => Self::new(axis, count, integer),
@@ -1906,7 +2165,10 @@ fn logarithmic_ticks(scale: AxisScale, axis: Axis, count: usize, integer: bool) 
     }
     let decade_count = decades.len() + usize::from(zero);
     if decade_count >= 2 {
-        // The smallest stride of exponents that keeps at most `count` ticks, and at least two.
+        // The smallest stride of exponents, 1, 2, or 5 times a power of ten, that keeps at most
+        // `count + 1` ticks (as the linear rule keeps at most `count + 1` for `count` bins), and
+        // at least two. Exponents at multiples of the stride give a round anchor: 10^0, 10^-2,
+        // 10^-4, never 10^1, 10^-2, 10^-5.
         let kept = |stride: i32| -> Vec<(f64, i32, bool)> {
             decades
                 .iter()
@@ -1916,8 +2178,9 @@ fn logarithmic_ticks(scale: AxisScale, axis: Axis, count: usize, integer: bool) 
         };
         let mut stride = 1;
         let mut chosen = decades.clone();
-        for candidate in 2..=(last - first + 1).max(1) {
-            if chosen.len() + usize::from(zero) <= count {
+        let strides = (0..9).flat_map(|power| [2, 5, 10].map(|factor| factor * 10i32.pow(power)));
+        for candidate in strides.take_while(|&s| s <= (last - first + 1).max(1)) {
+            if chosen.len() + usize::from(zero) <= count + 1 {
                 break;
             }
             let next = kept(candidate);
@@ -1941,34 +2204,16 @@ fn logarithmic_ticks(scale: AxisScale, axis: Axis, count: usize, integer: bool) 
         if zero {
             ticks.push((0.0, "0".into()));
         }
-        // Minor ticks at 2..9 × 10^k, beyond the threshold of a symmetric logarithmic axis, when
-        // the labeled decades are one decade apart.
+        // Minor ticks at 2..9 × 10^k of a logarithmic axis, when the labeled decades are one
+        // decade apart.
         let mut minor = Vec::new();
-        if stride == 1 {
-            let threshold = match scale {
-                AxisScale::SymmetricLog { linear_threshold } => linear_threshold,
-                _ => 0.0,
-            };
+        if stride == 1 && scale == AxisScale::Log {
             for k in (first - 1)..=last {
                 for j in 2..=9 {
                     let value = f64::from(j) * 10f64.powi(k);
-                    if !value.is_finite() || value <= threshold || !allowed(value) {
-                        continue;
-                    }
-                    let signs: &[f64] = if scale == AxisScale::Log {
-                        &[1.0]
-                    } else {
-                        &[-1.0, 1.0]
-                    };
-                    for &sign in signs {
-                        let position = if scale == AxisScale::Log {
-                            Some(f64::from(k) + f64::from(j).log10())
-                        } else {
-                            scale.scaled(sign * value)
-                        };
-                        if let Some(s) = position.filter(|&s| inside(s)) {
-                            minor.push(s);
-                        }
+                    let position = f64::from(k) + f64::from(j).log10();
+                    if value.is_finite() && allowed(value) && inside(position) {
+                        minor.push(position);
                     }
                 }
             }
@@ -2289,19 +2534,32 @@ pub(crate) fn legend_columns(entries: &[LegendEntry], count: usize, size: f64) -
     )
 }
 
-/// Arrange legend entries in a [`LegendGrid`] of `count` columns whose columns are groups, for
-/// entry text of `size` pixels. When that grid is wider than `available` pixels, the groups
-/// follow one another in the grid of [`legend_rows`], without the entries of empty text that
-/// only hold a place (see [`column_groups`]).
-fn legend_groups(entries: &[LegendEntry], count: usize, available: f64, size: f64) -> LegendGrid {
+/// Arrange legend entries in a [`LegendGrid`] of `count` columns, filled row by row, for entry
+/// text of `size` pixels. When that grid is wider than `available` pixels, the entries take the
+/// grid of [`legend_rows`] without the entries of empty text that only hold a place: in their
+/// given order, or column after column when the columns are `groups` (see [`column_groups`]).
+fn legend_grid_or_rows(
+    entries: &[LegendEntry],
+    count: usize,
+    groups: bool,
+    available: f64,
+    size: f64,
+) -> LegendGrid {
     let grid = legend_columns(entries, count, size);
     if grid.width <= available {
         return grid;
     }
-    let items = column_groups(&legend_items(entries, size), count, |index| {
-        entries[index].text.is_empty()
-    });
-    LegendGrid::new(&items.concat(), available, LEGEND_COLUMN_GAP * size)
+    let filler = |index: usize| entries[index].text.is_empty();
+    let items = legend_items(entries, size);
+    let items: Vec<(usize, f64)> = if groups {
+        column_groups(&items, count, filler).concat()
+    } else {
+        items
+            .into_iter()
+            .filter(|&(index, _)| !filler(index))
+            .collect()
+    };
+    LegendGrid::new(&items, available, LEGEND_COLUMN_GAP * size)
 }
 
 /// Return the columns of a grid of `count` columns, filled row by row, as groups: the items of
@@ -2337,26 +2595,73 @@ pub(crate) fn handle_width(size: f64) -> f64 {
     LEGEND_HANDLE_LENGTH * size
 }
 
-/// Return the centers of the marker glyphs of a legend handle at `x`, centered on `middle`, for
-/// markers of `radius` pixels and entry text of `size` pixels.
+/// Return the horizontal center of a legend handle at `x` for entry text of `size` pixels, where
+/// a key draws its one marker glyph.
 ///
-/// A key copies the radius of its plotted markers. A radius under 0.7 of the table marker radius
-/// of the legend size (0.225 legend sizes, the ratio of the full-width table) draws three glyphs
-/// along the handle, as the dense data show them, so the key of a small marker stays legible.
-pub(crate) fn handle_spots(x: f64, middle: f64, radius: f64, size: f64) -> Vec<(f64, f64)> {
-    let length = handle_width(size);
-    if radius < 0.7 * TABLE_KEY_RADIUS * size {
-        [1.0, 3.0, 5.0]
-            .map(|sixths| (x + length * sixths / 6.0, middle))
-            .to_vec()
+/// Every marker key shows one glyph, as one plotted marker is one item. A key with several glyphs
+/// would suggest a count or a line style that the data do not have.
+pub(crate) fn handle_center(x: f64, size: f64) -> f64 {
+    x + handle_width(size) / 2.0
+}
+
+/// Return the start offset, the drawn length, and the SVG dash pattern of a dashed key line in a
+/// handle of `length` pixels, for an SVG dash pattern `dash` ("6 3" or "1.3,2.6").
+///
+/// The drawn line holds whole dash periods and ends on a dash, centered in the handle, so the key
+/// shows no short dash fragment that reads as another line style. A key shows at least two whole
+/// dashes, so it reads as dashed and not as a short solid line: when two periods do not fit, the
+/// pattern shrinks, with the same ratio of dash to gap, until two dashes fill the handle. A
+/// pattern without a positive period keeps the full handle and the pattern.
+pub(crate) fn dashed_key_span(length: f64, dash: &str) -> (f64, f64, String) {
+    let mut values: Vec<f64> = dash
+        .split([' ', ','])
+        .filter_map(|v| v.trim().parse().ok())
+        .collect();
+    // SVG repeats an odd list to make it even.
+    if values.len() % 2 == 1 {
+        values.extend(values.clone());
+    }
+    let period: f64 = values.iter().sum();
+    let last_gap = values.last().copied().unwrap_or(0.0);
+    // With every value finite and nonnegative, the period is finite and at least zero.
+    if values.iter().any(|v| !v.is_finite() || *v < 0.0) || period <= 0.0 {
+        return (0.0, length, dash.to_string());
+    }
+    let periods = ((length + last_gap) / period).floor();
+    if periods < 2.0 {
+        let scale = length / (2.0 * period - last_gap);
+        let scaled: Vec<String> = values.iter().map(|v| format!("{:.2}", v * scale)).collect();
+        return (0.0, length, scaled.join(" "));
+    }
+    let drawn = periods * period - last_gap;
+    ((length - drawn) / 2.0, drawn, dash.to_string())
+}
+
+/// Return the attribute ` stroke-dasharray="pattern"`, or nothing for an empty pattern.
+fn dash_attribute(pattern: &str) -> String {
+    if pattern.is_empty() {
+        String::new()
     } else {
-        vec![(x + length / 2.0, middle)]
+        format!(" stroke-dasharray=\"{pattern}\"")
     }
 }
 
 /// Radius of a legend marker without plotted markers to copy, in legend sizes: the marker of the
 /// full-width size table (4.5 points across) at its legend size (10 points).
 pub(crate) const TABLE_KEY_RADIUS: f64 = 0.225;
+
+/// Largest extent of a marker key above and below its row middle, in legend sizes: half of a text
+/// line of 1.1 legend sizes. A key that copies a larger plotted marker is drawn at this size, so
+/// no key is taller than its text line or reaches into the next row. The radius of a marker shape
+/// is limited to this extent over 1.25, the largest extent of a shape of that radius (a diamond).
+pub(crate) const KEY_HALF_HEIGHT: f64 = 0.55;
+
+/// Return the radius of an open-marker key for text of `size` pixels: the plotted `radius` of a
+/// shape of `reach` radii (see [`Shape::reach`]) with a stroke of `width` pixels, reduced so the
+/// key reaches at most [`KEY_HALF_HEIGHT`] legend sizes above and below its row middle.
+pub(crate) fn open_key_radius(radius: f64, reach: f64, width: f64, size: f64) -> f64 {
+    radius.min((KEY_HALF_HEIGHT * size - width / 2.0) / reach)
+}
 
 /// Return the text lines of a legend entry: its markup split at line breaks. An abbreviated label
 /// (its complete text in a `<title>` element) stays one line, so the element stays whole.
@@ -2378,26 +2683,32 @@ fn entry_width(entry: &LegendEntry, size: f64) -> f64 {
     handle_width(size) + LEGEND_HANDLE_GAP * size + text
 }
 
-/// Return the height of legend rows for entry text of `size` pixels: each row takes one row
-/// height (`1 + LEGEND_ROW_GAP` times `size`) per line of its entry with the most lines, so a row
-/// of one-line entries is one row height high.
+/// Return the height of legend rows for entry text of `size` pixels: a row of one-line entries is
+/// one row height (`1 + LEGEND_ROW_GAP` times `size`) high, and each further line of its entry
+/// with the most lines adds [`LEGEND_LINE_STEP`] times `size`.
 pub(crate) fn legend_height(entries: &[LegendEntry], rows: &[Vec<usize>], size: f64) -> f64 {
     rows.iter()
         .map(|row| {
-            row.iter()
+            let lines = row
+                .iter()
                 .map(|&i| entry_lines(&entries[i]).len())
                 .max()
-                .unwrap_or(1) as f64
-                * (1.0 + LEGEND_ROW_GAP)
-                * size
+                .unwrap_or(1);
+            entry_height(lines, size)
         })
         .sum()
 }
 
+/// Return the height in pixels of a legend entry of `lines` text lines of `size` pixels (see
+/// [`legend_height`]).
+fn entry_height(lines: usize, size: f64) -> f64 {
+    (1.0 + LEGEND_ROW_GAP) * size + lines.saturating_sub(1) as f64 * LEGEND_LINE_STEP * size
+}
+
 /// Draw a legend grid centered in `figure_width` pixels from `top`, with entry text of `size`
-/// pixels (the legend size of [`FigureOptions`]), written as an explicit `font-size`. An entry
-/// with a line break in its text writes one line per row height (`1 + LEGEND_ROW_GAP` times
-/// `size`), with its handle at the middle of its lines.
+/// pixels (the legend size of [`FigureOptions`]), written as an explicit `font-size`. The lines
+/// of an entry with a line break in its text are [`LEGEND_LINE_STEP`] times `size` apart, with
+/// its handle at the middle of its lines.
 pub(crate) fn draw_legend(
     svg: &mut String,
     entries: &[LegendEntry],
@@ -2415,14 +2726,17 @@ pub(crate) fn draw_legend(
             let x = left + entry_left;
             let entry = &entries[index];
             let lines = entry_lines(entry);
-            let middle = row_top + lines.len() as f64 * row_height / 2.0;
+            let middle = row_top + entry_height(lines.len(), size) / 2.0;
             draw_handle(svg, &entry.handle, x, middle, marker, size);
             for (line_index, line) in lines.iter().enumerate() {
                 write!(
                     svg,
                     "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{line}</text>",
                     x + handle_width(size) + LEGEND_HANDLE_GAP * size,
-                    row_top + (line_index as f64 + 0.5) * row_height + size * 0.35,
+                    row_top
+                        + 0.5 * row_height
+                        + line_index as f64 * LEGEND_LINE_STEP * size
+                        + size * 0.35,
                 )
                 .unwrap();
             }
@@ -2444,39 +2758,51 @@ fn draw_handle(
 ) {
     // Every handle spans the legend handle length; a single marker sits at its middle. Keys copy
     // the plotted markers exactly; without plotted markers, a key takes the table marker of its
-    // legend size (see `handle_spots`).
+    // legend size.
     let length = handle_width(size);
-    let center = x + length / 2.0;
+    let center = handle_center(x, size);
     let table_radius = TABLE_KEY_RADIUS * size;
     let (radius, alpha) = marker.unwrap_or((table_radius, 1.0));
-    let spots = handle_spots(x, middle, radius, size);
+    let radius = radius.min(KEY_HALF_HEIGHT * size / 1.25);
     match handle {
         Handle::Line {
             color,
             width,
             dash,
             marker,
+            open,
         } => {
+            let (offset, drawn, pattern) =
+                dash.map_or((0.0, length, String::new()), |d| dashed_key_span(length, d));
             write!(
                 svg,
-                "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
+                "<path d=\"M{:.2},{middle:.2}h{drawn:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
+                x + offset,
                 hex(line_color(*color)),
-                dash.map(|d| format!(" stroke-dasharray=\"{d}\""))
-                    .unwrap_or_default()
+                dash_attribute(&pattern)
             )
             .unwrap();
-            if let Some(shape) = marker {
-                for &(sx, sy) in &spots {
-                    marker_svg(svg, *shape, sx, sy, radius, *color, 1.0);
+            match marker {
+                Some(shape) if *open => {
+                    open_marker_svg(svg, *shape, center, middle, radius, *color, 1.2, None, 1.0)
                 }
+                Some(shape) => marker_svg(svg, *shape, center, middle, radius, *color, 1.0),
+                None => {}
             }
         }
-        Handle::Outline { color, dashed } => {
+        Handle::Outline {
+            color,
+            width,
+            dashed,
+        } => {
+            // A rectangle of the Matplotlib patch handle height (0.7 legend sizes), with the
+            // stroke of the plotted outline.
+            let height = 0.7 * size;
             write!(
                 svg,
-                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"12\" fill=\"none\" stroke=\"{}\" stroke-width=\"2\"{}/>",
+                "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{height:.2}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{width}\"{}/>",
                 x + 1.0,
-                middle - 6.0,
+                middle - height / 2.0,
                 length - 2.0,
                 hex(*color),
                 if *dashed {
@@ -2488,24 +2814,40 @@ fn draw_handle(
             .unwrap();
         }
         Handle::Ramp { map, width, dash } => {
+            let third = length / 3.0;
+            let (offset, drawn, pattern) = dash
+                .as_ref()
+                .map_or((0.0, third, String::new()), |d| dashed_key_span(third, d));
             for (i, fraction) in [0.1, 0.5, 0.9].into_iter().enumerate() {
                 write!(
                     svg,
                     "<path d=\"M{:.2},{middle:.2}h{:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
-                    x + length / 3.0 * i as f64,
-                    length / 3.0,
+                    x + third * i as f64 + offset,
+                    drawn,
                     hex(map.color(fraction)),
-                    dash.as_ref()
-                        .map(|d| format!(" stroke-dasharray=\"{d}\""))
-                        .unwrap_or_default()
+                    dash_attribute(&pattern)
                 )
                 .unwrap();
             }
         }
         Handle::Marker { color, shape } => {
-            for &(sx, sy) in &spots {
-                marker_svg(svg, *shape, sx, sy, radius, *color, alpha);
-            }
+            marker_svg(svg, *shape, center, middle, radius, *color, alpha);
+        }
+        Handle::Mark {
+            markup,
+            half_height,
+        } => {
+            let limit = KEY_HALF_HEIGHT * size;
+            let scale = if *half_height > limit {
+                format!(" scale({:.3})", limit / half_height)
+            } else {
+                String::new()
+            };
+            write!(
+                svg,
+                "<g transform=\"translate({center:.2},{middle:.2}){scale}\">{markup}</g>"
+            )
+            .unwrap();
         }
         Handle::Ring => {
             write!(
@@ -2518,21 +2860,47 @@ fn draw_handle(
         }
         Handle::OutlinedMarker { color, shape } => {
             let edge = Some(crate::style::darker_color(*color, 0.6));
-            for &(sx, sy) in &spots {
-                marker_with_edge(svg, *shape, sx, sy, radius, *color, alpha, edge);
-            }
+            marker_with_edge(svg, *shape, center, middle, radius, *color, alpha, edge);
+        }
+        Handle::TintedMarker {
+            color,
+            opacity,
+            edge,
+            shape,
+        } => {
+            write!(
+                svg,
+                "<path d=\"{}\" fill=\"{}\" fill-opacity=\"{opacity:.2}\" stroke=\"{}\" stroke-width=\"1.0\"/>",
+                polygon_path(*shape, center, middle, radius),
+                hex(*color),
+                hex(*edge)
+            )
+            .unwrap();
         }
         Handle::OpenMarker {
             color,
             shape,
             width,
+            radius,
+        } => {
+            let radius = radius.map_or(table_radius, |r| {
+                open_key_radius(r, shape.reach(), *width, size)
+            });
+            open_marker_svg(
+                svg, *shape, center, middle, radius, *color, *width, None, 1.0,
+            );
+        }
+        Handle::RingAround {
+            color,
+            width,
+            scale,
         } => {
             open_marker_svg(
                 svg,
-                *shape,
+                Shape::Circle,
                 center,
                 middle,
-                table_radius,
+                (radius * scale).min(KEY_HALF_HEIGHT * size),
                 *color,
                 *width,
                 None,
@@ -2549,6 +2917,17 @@ fn draw_handle(
             );
         }
         Handle::ErrorBar { color } => {
+            open_marker_svg(
+                svg,
+                Shape::Circle,
+                center,
+                middle,
+                radius.min(4.0),
+                *color,
+                1.2,
+                None,
+                alpha,
+            );
             write!(
                 svg,
                 "<path d=\"M{:.2},{:.2}v18\" stroke=\"{}\" stroke-width=\"1.1\"/>",
@@ -2557,15 +2936,6 @@ fn draw_handle(
                 hex(*color)
             )
             .unwrap();
-            marker_svg(
-                svg,
-                Shape::Circle,
-                center,
-                middle,
-                radius.min(4.0),
-                *color,
-                alpha,
-            );
         }
         Handle::Patch {
             fill,
@@ -2582,8 +2952,32 @@ fn draw_handle(
             )
             .unwrap();
         }
-        Handle::OpenShapeMarker { edge, shape } => {
-            open_shape_svg(svg, *shape, center, middle, table_radius, *edge, 1.4);
+        Handle::OpenShapeMarker {
+            edge,
+            shape,
+            dash,
+            radius,
+            width,
+        } => {
+            let key_radius = open_key_radius(*radius, shape.reach(), *width, size);
+            let mut key = String::new();
+            open_shape_svg(&mut key, *shape, center, middle, key_radius, *edge, *width);
+            // Each open shape is one element, so the dash array goes before its end. The dashes
+            // shrink with the key, so the key shows as many dashes per turn as the plot.
+            if let Some(dash) = dash {
+                let scale = key_radius / radius;
+                let dash: Vec<String> = dash
+                    .split_whitespace()
+                    .filter_map(|d| d.parse::<f64>().ok())
+                    .map(|d| format!("{:.2}", d * scale))
+                    .collect();
+                key = key.replacen(
+                    "/>",
+                    &format!(" stroke-dasharray=\"{}\"/>", dash.join(" ")),
+                    1,
+                );
+            }
+            svg.push_str(&key);
         }
         Handle::VectorArrow { color, dash } => {
             let stroke = hex(*color);
@@ -2637,13 +3031,15 @@ fn draw_handle(
             } else {
                 line_color(*color)
             };
+            let (offset, drawn, pattern) = dash
+                .as_ref()
+                .map_or((0.0, length, String::new()), |d| dashed_key_span(length, d));
             write!(
                 svg,
-                "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
+                "<path d=\"M{:.2},{middle:.2}h{drawn:.2}\" stroke=\"{}\" stroke-width=\"{width}\" fill=\"none\"{}/>",
+                x + offset,
                 hex(stroke),
-                dash.as_ref()
-                    .map(|d| format!(" stroke-dasharray=\"{d}\""))
-                    .unwrap_or_default()
+                dash_attribute(&pattern)
             )
             .unwrap();
         }
@@ -2662,15 +3058,16 @@ pub(crate) const SUPPORT_WIDTH: f64 = 9.2;
 /// [`SUPPORT_HEIGHT`] pixels below, [`SUPPORT_WIDTH`] pixels wide, with a 1.4-pixel
 /// `NEUTRAL_COLOR` outline.
 ///
-/// A pinned support (every coordinate of the node prescribed) is `filled` with `NEUTRAL_COLOR`; a
-/// roller support (only some coordinates prescribed) is white inside. The fill tells the two
-/// kinds apart also in grayscale. The triangle hangs below the node, so the node and its bars
+/// A pinned support (every coordinate of the node prescribed) is `filled` with the light gray
+/// `PHASE_COLOR`; a roller support (only some coordinates prescribed) is white inside. The fill
+/// tells the two kinds apart also in grayscale. A light fill keeps a pinned support apart from a
+/// dark gray deformed truss. The triangle hangs below the node, so the node and its bars
 /// stay visible. The marker is 5.5 points high and 6.6 points wide (an 11-point marker whose path
 /// is normalized to half its size), times 1.4 pixels per point.
 pub(crate) fn support_svg(svg: &mut String, x: f64, y: f64, filled: bool) {
     let edge = hex(crate::style::NEUTRAL_COLOR);
     let fill = if filled {
-        edge.clone()
+        hex(crate::style::PHASE_COLOR)
     } else {
         BACKGROUND.into()
     };
@@ -2826,7 +3223,7 @@ fn draw_colorbar(
             taken.push(y);
             write!(
                 svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\" fill=\"{MUTED_TEXT}\">{label}</text>",
+                "<text x=\"{:.2}\" y=\"{:.2}\">{label}</text>",
                 x + 21.0,
                 y + text.axes * 0.35
             )
@@ -2850,7 +3247,7 @@ fn draw_colorbar(
             }
             write!(
                 svg,
-                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\" fill=\"{MUTED_TEXT}\">{label}</text>",
+                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\">{label}</text>",
                 x - 7.0,
                 label_y + text.axes * 0.35
             )
@@ -2912,6 +3309,90 @@ fn draw_colorbar(
     }
 }
 
+/// Return the labels of the levels of a banded key with one decimal count.
+///
+/// Each label keeps the three significant digits of [`number`], and all labels take the largest
+/// decimal count of them, so a key reads "−1.94, −2.80, −10.90" and not "−1.94, −2.8, −10.9".
+/// A whole level has no decimals ("2" beside "2.25"), as on the tick labels. The extra digits
+/// are those of the level value, so every label stays true. A key with a value that [`number`]
+/// writes in power form, or a nonfinite value, keeps [`number`] for each label. If two different
+/// levels would get the same label, all labels take more digits until they differ, so levels on
+/// a large offset, such as 1000001 and 1000002, keep distinct labels. Levels that 16 decimals do
+/// not tell apart take the power form with up to 17 significant digits.
+fn level_labels(values: &[f64]) -> Vec<String> {
+    let magnitudes: Vec<f64> = values
+        .iter()
+        .map(|v| format!("{v:.2e}").parse::<f64>().map_or(f64::NAN, f64::abs))
+        .collect();
+    if magnitudes.iter().any(|&m| !m.is_finite()) {
+        return values.iter().map(|&v| number(v)).collect();
+    }
+    let distinct = |labels: &[String]| {
+        labels
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+    };
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted.dedup();
+    let levels = sorted.len();
+    let power_form = magnitudes
+        .iter()
+        .any(|&m| m != 0.0 && !(1e-3..1e5).contains(&m));
+    if !power_form {
+        let fixed = |decimals: usize| -> Vec<String> {
+            values
+                .iter()
+                .map(|&v| {
+                    let text = signed(v, decimals);
+                    let whole = text
+                        .split_once('.')
+                        .is_none_or(|(_, f)| f.trim_matches('0').is_empty());
+                    if whole { signed(v, 0) } else { text }
+                })
+                .collect()
+        };
+        let mut decimals = magnitudes
+            .iter()
+            .filter(|&&m| m != 0.0)
+            .map(|&m| (2 - m.log10().floor() as i32).max(0) as usize)
+            .max()
+            .unwrap_or(0);
+        while decimals < 16 && distinct(&fixed(decimals)) < levels {
+            decimals += 1;
+        }
+        let labels = fixed(decimals);
+        if distinct(&labels) == levels {
+            return labels;
+        }
+    }
+    // Power form; 17 significant digits tell every two different finite floats apart.
+    let power = |precision: usize| -> Vec<String> {
+        values
+            .iter()
+            .map(|&v| {
+                if v == 0.0 {
+                    return "0".into();
+                }
+                let text = format!("{v:.precision$e}");
+                let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+                let mantissa = mantissa.trim_end_matches('0').trim_end_matches('.');
+                let exponent = exponent.parse::<f64>().unwrap_or(0.0);
+                power_markup(&mantissa.replace('-', "−"), &signed(exponent, 0))
+            })
+            .collect()
+    };
+    let mut precision = 2;
+    while precision < 16 && distinct(&power(precision)) < levels {
+        precision += 1;
+    }
+    if precision == 2 {
+        return values.iter().map(|&v| number(v)).collect();
+    }
+    power(precision)
+}
+
 /// Draw the blocks, inner edge lines, and edge labels of a banded key (see [`Colorbar::bands`]).
 ///
 /// Every band has the same height. Band `b` of `B` takes `map.color(b / max(B - 1, 1))`. Each
@@ -2920,7 +3401,8 @@ fn draw_colorbar(
 /// when the edges are one text line apart, otherwise every second edge or the smallest larger
 /// stride that keeps one text line between labels. A text line is the tick-label size `size`
 /// plus 4 pixels. The highest edge is always labeled; a strided label closer to it than one text
-/// line is left out. Tick marks go to `path`.
+/// line is left out. The labels share one decimal count ([`level_labels`]). Tick marks go to
+/// `path`.
 #[allow(
     clippy::too_many_arguments,
     reason = "The output buffers, the map, the edges, the key rectangle, and the text size are distinct inputs of one key."
@@ -2984,20 +3466,20 @@ fn draw_bands(
     let spacing = size + 4.0;
     let stride = ((spacing / block).ceil() as usize).max(1);
     let last = edges.len().saturating_sub(1);
-    for (index, &edge) in edges.iter().enumerate() {
-        let labeled =
-            index == last || (index % stride == 0 && (last - index) as f64 * block >= spacing);
-        if !labeled {
-            continue;
-        }
+    let labeled: Vec<usize> = (0..edges.len())
+        .filter(|&index| {
+            index == last || (index % stride == 0 && (last - index) as f64 * block >= spacing)
+        })
+        .collect();
+    let values: Vec<f64> = labeled.iter().map(|&index| edges[index]).collect();
+    for (&index, label) in labeled.iter().zip(level_labels(&values)) {
         let y = top + height - index as f64 * block;
         write!(path, "M{:.2},{y:.2}h4", x + 14.0).unwrap();
         write!(
             svg,
-            "<text x=\"{:.2}\" y=\"{:.2}\">{}</text>",
+            "<text x=\"{:.2}\" y=\"{:.2}\">{label}</text>",
             x + 21.0,
-            y + size * 0.35,
-            number(edge)
+            y + size * 0.35
         )
         .unwrap();
     }
@@ -3136,7 +3618,7 @@ pub(crate) fn marker_with_edge(
                 y - h / 3.0
             )
         }
-        Shape::Plus | Shape::Star => write!(
+        Shape::Plus | Shape::Star | Shape::FilledCross => write!(
             svg,
             "<path d=\"{}\" fill=\"{fill}\"{edge}{alpha}/>",
             polygon_path(shape, x, y, radius)
@@ -3391,7 +3873,7 @@ pub(crate) fn polygon_path(shape: Shape, x: f64, y: f64, radius: f64) -> String 
                 corner(i, x + dx, y + dy);
             }
         }
-        Shape::Plus => {
+        Shape::Plus | Shape::FilledCross => {
             let long = radius * 1.189;
             let half = long / 3.0;
             let outline = [
@@ -3408,7 +3890,14 @@ pub(crate) fn polygon_path(shape: Shape, x: f64, y: f64, radius: f64) -> String 
                 (-long, -half),
                 (-half, -half),
             ];
+            // The cross turns each corner by 45 degrees.
+            let c = std::f64::consts::FRAC_1_SQRT_2;
             for (i, (dx, dy)) in outline.into_iter().enumerate() {
+                let (dx, dy) = if shape == Shape::FilledCross {
+                    (c * (dx - dy), c * (dx + dy))
+                } else {
+                    (dx, dy)
+                };
                 corner(i, x + dx, y + dy);
             }
         }

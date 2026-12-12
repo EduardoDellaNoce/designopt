@@ -339,6 +339,7 @@ pub fn contour_svg(
         } else {
             format!("contour levels of {}", figure.text().markup(color_label))
         },
+        footer: String::new(),
         equal_aspect: crate::frame::spatial_equal_aspect(axes),
         line_width: Some(1.5),
         labels,
@@ -356,9 +357,11 @@ pub fn contour_svg(
         gap_marks: false,
         gap_legend: false,
         missing_cells: data.omitted_cells.clone(),
+        nested_markers: false,
         left_margin: None,
         max_data_height: None,
         integer_x: false,
+        tick_count: None,
         x_tick_labels: true,
         // Contours draw linear axes only; a scale that is not linear is an input error.
         axis_scales: false,
@@ -650,7 +653,7 @@ fn validate_grid(
 }
 
 /// Intersect an edge with a finite scalar level using scaled scalar differences.
-fn interpolate<const N: usize>(
+pub(crate) fn interpolate<const N: usize>(
     a: [f64; N],
     b: [f64; N],
     va: f64,

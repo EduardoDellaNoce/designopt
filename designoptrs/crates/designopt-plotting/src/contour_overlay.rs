@@ -34,10 +34,17 @@ pub struct ContourLayer<'a> {
 /// draws only the series. `series` follow the [`Series2d`] rules of [`crate::diagnostic_svg`].
 /// Every coordinate is in the units of the axis labels. The axes cover `axes.x_limits` and
 /// `axes.y_limits`, or else every layer point and finite series record with 4 % margins; the
-/// screen scale follows the spatial-view rule of [`AxesOptions::equal_aspect`]. The legend above
-/// the axes lists the labeled layers as line keys in input order, then the labeled series. Each
-/// layer is one SVG `path` element in the exact layer color, with its label as a `title`. Omitted
+/// screen scale follows the spatial-view rule of [`AxesOptions::equal_aspect`]. Each axis has at
+/// most five tick intervals. The legend above the axes lists the labeled layers as line keys in
+/// input order, then the labeled series. Each layer is one SVG `path` element in the exact layer
+/// color, with its label as a `title`. Omitted
 /// cells of the layer fields get a grey hatch and the legend entry "no finite value (N cells)".
+/// `key_title`, when not empty, is a muted line under the figure title, above the legend, that
+/// says what a series marker is (for example "marker: best design of an iteration").
+///
+/// The markers of each line-and-markers series are larger than those of the series after it, by a
+/// half the base radius per later series. Paths of several runs often end at one design;
+/// their markers then stay visible as nested shapes. The legend keys keep the base size.
 ///
 /// `plotted` and `skipped` count the series records only, with the rules of
 /// [`crate::diagnostic_svg`]. A contour segment is geometry derived from a sampled field, not a
@@ -50,7 +57,7 @@ pub struct ContourLayer<'a> {
 /// [`crate::DesignOptError::InvalidInput`] for:
 /// - invalid `figure` or `axes`, or a scale that is not linear;
 /// - more than 64 layers and series together;
-/// - a label longer than 4096 bytes or with invalid XML characters;
+/// - a label or `key_title` longer than 4096 bytes or with invalid XML characters;
 /// - a `line_width` that is not finite in `(0, 32]`;
 /// - a nonfinite segment level or endpoint, or an omitted cell that is not a finite ordered
 ///   rectangle;
@@ -62,9 +69,11 @@ pub fn contour_overlay_svg(
     series: &[Series2d],
     figure: &FigureOptions,
     axes: &AxesOptions,
+    key_title: &str,
 ) -> Result<SvgPlot> {
     figure.validate()?;
     axes.validate()?;
+    label_check(key_title)?;
     if layers.len().saturating_add(series.len()) > 64 {
         return Err(invalid(
             "a contour overlay accepts at most 64 layers and series together",
@@ -130,6 +139,12 @@ pub fn contour_overlay_svg(
             layers: lines,
             equal_aspect: crate::frame::spatial_equal_aspect(axes),
             missing_cells: omitted,
+            note: figure.text().markup(key_title),
+            nested_markers: true,
+            // At most five tick intervals on both axes, as the DesignOptPy contour view
+            // (`plot_point_optimization_contour_2d`) sets them: a square design box keeps
+            // one coarse step, such as 2 on [-4, 4], and its contours stay uncluttered.
+            tick_count: Some(5),
             ..DiagnosticExtras::default()
         },
     )

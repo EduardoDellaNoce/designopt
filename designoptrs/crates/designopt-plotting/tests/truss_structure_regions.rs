@@ -268,3 +268,78 @@ fn truss_structure_scene_holds_region_triangles() {
         Err(DesignOptError::InvalidInput(_))
     ));
 }
+
+/// A scene legend writes a power-form deformation scale as a superscript and caller text escaped once.
+#[test]
+fn truss_scene_legend_writes_numbers_and_caller_text_once() {
+    let truss = TwelveBar::new();
+    let mut displacements = Array2::zeros((7, 3));
+    displacements[[6, 2]] = -0.01;
+    let data = TrussStructureData {
+        node_forces: Some(truss.forces.view()),
+        initial_design: Some(&TWELVE_BAR_DESIGN),
+        initial_displacements: Some(displacements.view()),
+        ..TrussStructureData::new(truss.nodes.view(), &truss.members)
+    };
+    let style = TrussStructureOptions {
+        show_legend: true,
+        initial_options: TrussDeformationOptions {
+            deformation_scale: 4.6e-5,
+            ..TrussDeformationOptions::default()
+        },
+        extra_legend: vec![(
+            "tension & compression".into(),
+            PURPLE,
+            Some(LinePattern::Dashed),
+        )],
+        ..TrussStructureOptions::default()
+    };
+    let scene = truss_structure_scene(&data, &style, &[]).unwrap();
+    let plot = scene3d_svg(
+        &scene,
+        &Camera3d::default(),
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
+    check_xml(&plot);
+    assert!(!plot.svg.contains("&lt;"));
+    assert!(!plot.svg.contains("&amp;amp;"));
+    assert!(plot.svg.contains("tension &amp; compression"));
+    assert!(plot.svg.contains("displacement × 4.6×10<tspan"));
+}
+
+/// A small valid region opacity writes a numeric opacity attribute.
+#[test]
+fn small_region_opacity_writes_a_numeric_attribute() {
+    let truss = FourBar::new();
+    let layer = TrussRegionLayer {
+        label: "region".into(),
+        color: PURPLE,
+        opacity: 4.6e-5,
+        boxes: Vec::new(),
+        slices: vec![box_slice(&[1.0, 0.5], 0.1, 0.25)],
+    };
+    let plot = truss_structure_with_regions_svg(
+        &truss.data(),
+        &TrussStructureOptions::default(),
+        &[layer],
+        &FigureOptions::default(),
+        &AxesOptions::default(),
+    )
+    .unwrap();
+    let mut reader = quick_xml::Reader::from_str(&plot.svg);
+    let mut opacities = Vec::new();
+    loop {
+        match reader.read_event().unwrap() {
+            quick_xml::events::Event::Start(element) if element.name().as_ref() == b"g" => {
+                if let Some(value) = element.try_get_attribute("opacity").unwrap() {
+                    opacities.push(value.unescape_value().unwrap().parse::<f64>().unwrap());
+                }
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    assert!(opacities.iter().any(|&o| (o - 4.6e-5).abs() < 1e-9));
+}

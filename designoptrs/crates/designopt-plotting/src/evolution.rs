@@ -136,8 +136,18 @@ impl EvolutionSampleClass {
     }
 
     /// Return the paint of the class in a color: filled circles and squares (the square with a
-    /// darker edge), crosses, and an open triangle. Red marks get a thin white outline.
+    /// darker edge), crosses, and an open triangle. A filled red mark gets a thin white outline
+    /// instead. The panels and the legend keys take this one paint, so a key is the plotted mark.
     fn paint(self, color: [u8; 3]) -> GlyphPaint {
+        let mut paint = self.class_paint(color);
+        if color == crate::style::BAD_COLOR && paint.fill.is_some() {
+            paint.edge = Some(([0xFF; 3], 0.5));
+        }
+        paint
+    }
+
+    /// Return the paint of the class in a color before the outline rule of [`Self::paint`].
+    fn class_paint(self, color: [u8; 3]) -> GlyphPaint {
         match self {
             Self::Acceptable => GlyphPaint {
                 fill: Some(color),
@@ -281,10 +291,32 @@ pub struct EvolutionLegend {
     pub states: Option<Vec<RegionState>>,
     /// Classes to name; `None` names the classes drawn in this panel. Default: `None`.
     pub classes: Option<Vec<EvolutionSampleClass>>,
-    /// One key under this label for every drawn region, in place of the state keys, such as
-    /// "candidate region" for a figure whose panel titles name the region stage. The key takes the
-    /// style of the first drawn region of two coordinates. `None` names the states. Default: `None`.
-    pub region_label: Option<String>,
+    /// Keys of the region layers, in place of the state keys: entry `i` names the region at
+    /// index `i` of the panels, such as "candidate region" for a figure whose panel titles name
+    /// the region stage, and "previous stage" for an outline of the region before the stage. Each
+    /// key takes the style of the first panel of two coordinates that draws a region at that
+    /// index. Empty names the states. Default: empty.
+    pub region_labels: Vec<String>,
+    /// Labels that replace the default label of a class, such as a stage figure whose region is
+    /// not a trimmed region. A class without an entry keys with [`EvolutionSampleClass::label`].
+    /// Default: none.
+    pub class_labels: Vec<(EvolutionSampleClass, String)>,
+    /// Notes below the panels, in the note style of the figure, such as the label rule of the
+    /// samples. A note wraps at the figure width; a line break starts a new line. Notes are drawn
+    /// also when `show` is false. Default: none.
+    pub notes: Vec<String>,
+}
+
+impl EvolutionLegend {
+    /// Check every text of the legend: the title, the region and class labels, and the notes.
+    fn validate(&self) -> Result<()> {
+        [&self.title]
+            .into_iter()
+            .chain(&self.region_labels)
+            .chain(self.class_labels.iter().map(|(_, label)| label))
+            .chain(&self.notes)
+            .try_for_each(|text| crate::diagnostic::label_check(text))
+    }
 }
 
 /// Validate a panel for `coordinates` displayed coordinates.
@@ -451,6 +483,15 @@ fn region_keys(
     keys
 }
 
+/// Return the legend label of a class: the replacement of the legend, or the class default.
+fn class_label(legend: &EvolutionLegend, class: EvolutionSampleClass) -> String {
+    legend
+        .class_labels
+        .iter()
+        .find(|(key, _)| *key == class)
+        .map_or_else(|| class.label().to_owned(), |(_, label)| label.clone())
+}
+
 /// Return the legend sample classes of the panels of one figure.
 fn class_keys(panels: &[EvolutionPanel], legend: &EvolutionLegend) -> Vec<EvolutionSampleClass> {
     match &legend.classes {
@@ -518,6 +559,8 @@ fn class_color(panels: &[EvolutionPanel], class: EvolutionSampleClass) -> [u8; 3
 ///   class and color per sample; a point size that is not finite and positive; a style opacity
 ///   outside `[0, 1]` or an edge width that is not positive; a label over 4096 bytes or with a
 ///   character that XML 1.0 forbids;
+/// - a legend title, region label, class label, or note over 4096 bytes or with a character that
+///   XML 1.0 forbids;
 /// - more sample rows than `figure.max_points` or invalid `figure`;
 /// - text sizes whose margins leave no data area inside the figure width or make the figure
 ///   taller than 4294967295 pixels ("figure is too small for its text sizes").
@@ -572,7 +615,7 @@ impl EvolutionPanel {
                 "an evolution grid needs one to 64 panels and a column count in 1..=panels",
             ));
         }
-        crate::diagnostic::label_check(&legend.title)?;
+        legend.validate()?;
         let mut k = 0;
         for panel in panels {
             let count = validate_panel(panel)?;
@@ -637,7 +680,7 @@ impl EvolutionPanel {
             title: figure.title.clone(),
             legend: legend_keys(panels, legend, k == 2, figure),
             rows: panel_rows,
-            notes: Vec::new(),
+            notes: legend.notes.clone(),
             // Panels can show the same samples again (one batch at several stages), so the sum
             // over the panels counts drawn marks, not distinct samples.
             items: "marks",
@@ -647,7 +690,7 @@ impl EvolutionPanel {
             text: figure.text(),
             options: Default::default(),
         };
-        crate::projection::render_square_grid(&spec)
+        crate::projection::render_square_grid(&spec, false)
     }
 }
 
@@ -694,7 +737,7 @@ fn validate_svg_inputs(
             "use component_evolution_scene for three coordinates",
         ));
     }
-    crate::diagnostic::label_check(&legend.title)?;
+    legend.validate()?;
     if panel.sample_points.nrows() > figure.max_points {
         return Err(invalid("evolution samples exceed max_points"));
     }
@@ -729,22 +772,25 @@ fn legend_keys(
         }
     }
     // The rows of one coordinate name the region states, so its legend lists no region key.
-    let region_label = legend.region_label.as_ref().filter(|_| two);
-    if let Some(label) = region_label
-        && let Some(region) = panels.iter().find_map(|panel| panel.regions.first())
-    {
-        keys.push(Key::Patch {
-            text: label.clone(),
-            fill: Fill {
-                color: (region.style.fill_alpha > 0.0).then_some(region.style.fill),
-                opacity: region.style.fill_alpha.max(0.0),
-                hatch: None,
-                hatch_color: region.style.edge,
-                edge: Some(edge_stroke(&region.style)),
-            },
-        });
+    let layer_keys = two && !legend.region_labels.is_empty();
+    if layer_keys {
+        for (index, label) in legend.region_labels.iter().enumerate() {
+            let Some(region) = panels.iter().find_map(|panel| panel.regions.get(index)) else {
+                continue;
+            };
+            keys.push(Key::Patch {
+                text: label.clone(),
+                fill: Fill {
+                    color: (region.style.fill_alpha > 0.0).then_some(region.style.fill),
+                    opacity: region.style.fill_alpha.max(0.0),
+                    hatch: None,
+                    hatch_color: region.style.edge,
+                    edge: Some(edge_stroke(&region.style)),
+                },
+            });
+        }
     }
-    if two && region_label.is_none() {
+    if two && !layer_keys {
         for (text, style) in region_keys(panels, legend, two) {
             keys.push(Key::Patch {
                 text,
@@ -759,7 +805,7 @@ fn legend_keys(
         }
     }
     // A single region key shares its row with the sample classes.
-    if two && region_label.is_none() {
+    if two && !layer_keys {
         keys.push(Key::Break);
     }
     // A key glyph has the size of the markers of the first panel.
@@ -767,7 +813,7 @@ fn legend_keys(
     for class in class_keys(panels, legend) {
         let (shape, factor) = class.marker();
         keys.push(Key::Glyph {
-            text: class.label().into(),
+            text: class_label(legend, class),
             shape,
             paint: class.paint(class_color(panels, class)),
             radius: radius_of(
@@ -998,10 +1044,7 @@ fn sample_marks(
         {
             let (shape, factor) = class.marker();
             let color = panel.sample_colors[row];
-            let mut paint = class.paint(color);
-            if color == crate::style::BAD_COLOR && paint.fill.is_some() {
-                paint.edge = Some(([0xFF; 3], 0.5));
-            }
+            let paint = class.paint(color);
             let radius = radius_of(
                 panel.point_size * factor * crate::projection::matplotlib_area_factor(shape),
             );
@@ -1065,7 +1108,7 @@ fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64)
         );
         // Labels with a shared power-of-ten factor keep the automatic rule.
         if ticks.factor.is_none() {
-            axis.ticks = TickSpec::Fixed(ticks.values.into_iter().zip(ticks.labels).collect());
+            axis.ticks = TickSpec::Fixed(crate::sso_frame::fixed_ticks(ticks));
         }
     }
     for region in &panel.regions {
@@ -1239,7 +1282,8 @@ fn one_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64)
 /// # Errors
 ///
 /// [`crate::DesignOptError::InvalidInput`] for one or two coordinates (use
-/// [`component_evolution_svg`]) and for the panel validation of [`component_evolution_svg`].
+/// [`component_evolution_svg`]) and for the panel and legend validation of
+/// [`component_evolution_svg`].
 pub fn component_evolution_scene(
     panel: &EvolutionPanel,
     legend: &EvolutionLegend,
@@ -1250,7 +1294,7 @@ pub fn component_evolution_scene(
             "use component_evolution_svg for one or two coordinates",
         ));
     }
-    crate::diagnostic::label_check(&legend.title)?;
+    legend.validate()?;
     // The box axes span the design-space ranges, so every iteration keeps one frame. The panel
     // title is the title of the scene.
     let mut scene = Scene3d {
@@ -1311,7 +1355,7 @@ pub fn component_evolution_scene(
         }
         for class in class_keys(std::slice::from_ref(panel), legend) {
             scene.legend.push(SceneLegendEntry {
-                label: class.label().into(),
+                label: class_label(legend, class),
                 color: class_color(std::slice::from_ref(panel), class),
                 symbol: SceneSymbol::Point,
                 count: true,

@@ -136,6 +136,9 @@ const TOP_BAND: u32 = 26;
 const BOTTOM_BAND: u32 = 72;
 /// Pixels below the data area of an upper-row panel: the tick marks (8) and the count-note line (18).
 const INNER_BAND: u32 = 26;
+/// Distance in pixels from the baseline of the last line of a panel title of the
+/// cross-validation view to the top of its data area.
+const TITLE_GAP: f64 = 8.0;
 /// Height of the count-note line at the bottom of every panel. The grid crops it.
 const NOTE_LINE: f64 = 18.0;
 /// Left margin of a panel that is not in the first column: the tick marks only.
@@ -482,6 +485,16 @@ fn section_grid(
     let grid_width =
         f64::from(options.panel_width) + (sections.len() - 1) as f64 * f64::from(inner_width);
 
+    // Training points take the size and opacity of the held-out predictions, as in DesignOptPy.
+    // Projected points are context, not data on the section, so they stay quieter than the line;
+    // without other variables they are the data themselves and stay opaque.
+    let (radius, opacity) = held_out_marker(rows, text);
+    let (radius, opacity) = if projected {
+        (radius, opacity * 0.7)
+    } else {
+        (radius.max(text.marker_radius()), 0.9)
+    };
+
     // Legend above the grid, in the order line, band, training data.
     let line_text = if projected {
         "prediction, other variables at the training mean"
@@ -495,6 +508,7 @@ fn section_grid(
             width: SECTION_LINE_WIDTH,
             dash: None,
             marker: None,
+            open: false,
         },
     }];
     if first_band {
@@ -514,9 +528,22 @@ fn section_grid(
             "training data"
         }
         .into(),
-        handle: Handle::Marker {
-            color: NEUTRAL_COLOR,
-            shape: Shape::Circle,
+        // The key is a training point as the panels draw it: size, color, and opacity.
+        handle: Handle::Mark {
+            markup: {
+                let mut mark = String::new();
+                marker_svg(
+                    &mut mark,
+                    Shape::Circle,
+                    0.0,
+                    0.0,
+                    radius,
+                    NEUTRAL_COLOR,
+                    opacity,
+                );
+                mark
+            },
+            half_height: radius,
         },
     });
     // The training data are finite, so nothing is omitted and the figure has no count note. The
@@ -601,16 +628,6 @@ fn section_grid(
         data_height
     };
 
-    // Training points: smaller than in a full scatter (a fifth, as in the scatter matrix).
-    // Projected points are context, not data on the section, so they stay quieter than the line.
-    let (radius, opacity) = scatter_marker(rows, text);
-    let radius = radius * 0.65;
-    let opacity = if projected {
-        opacity * 0.5
-    } else {
-        opacity.min(0.6)
-    };
-
     // Draw each panel as a document of its own, then place it in the grid.
     let mut placed: Vec<PlacedPanel> = Vec::new();
     let mut top = 0.0;
@@ -653,6 +670,10 @@ fn section_grid(
                 reserve_x_label: bottom,
                 tick_count: Some(TICKS),
                 items: "training points",
+                name: Some(crate::axes_name(
+                    &y_names[measure],
+                    &x_names[section.variable],
+                )),
                 ..Decor::default()
             };
             let mut canvas = Canvas::new(
@@ -1258,6 +1279,10 @@ const MIN_HATCH_DISTANCE: f64 = 9.6;
 /// view relative to the figure.
 const BOUNDARY_WIDTH: f64 = 2.5;
 
+/// Radius of the ring around a support vector, in class-marker radii; its legend key has the
+/// same size.
+const SUPPORT_RING_SCALE: f64 = 1.8;
+
 /// Return legend entries in the row order of a two-column grid: `left` in the first column and
 /// `right` in the second. An invisible entry fills a missing place, so each entry keeps its
 /// column.
@@ -1409,14 +1434,17 @@ pub fn classifier_training_svg(
                     width: BOUNDARY_WIDTH,
                     dash: None,
                     marker: None,
+                    open: false,
                 },
             ),
             (
                 "predicted accepted (score above 0)",
+                // The pale tint has a thin grey edge, so its key stays visible in a grey print;
+                // the hatch marks the rejected key.
                 Handle::Patch {
                     fill: rgb(accepted_tint()),
                     opacity: 1.0,
-                    stroke: None,
+                    stroke: Some(PHASE_EDGE_COLOR),
                 },
             ),
             (
@@ -1465,23 +1493,26 @@ pub fn classifier_training_svg(
     if support.is_some() {
         legend.push(LegendEntry {
             text: format!("support vector ({support_count})"),
-            handle: Handle::OpenMarker {
+            handle: Handle::RingAround {
                 color: ring_color,
-                shape: Shape::Circle,
                 width: ring_width,
+                scale: SUPPORT_RING_SCALE,
             },
         });
     }
     // With a region, the region keys take the first legend column and the design marks the
-    // second, as in the Python view.
+    // second, as in the Python view. A single-column figure stacks them in one column.
     let (legend, legend_columns) = if regions.is_empty() {
         (legend, None)
+    } else if figure.column == crate::style::FigureColumn::Single {
+        (regions.into_iter().chain(legend).collect(), Some(1))
     } else {
         (two_column_legend(regions, legend), Some(2))
     };
     let decor = Decor {
         legend,
         legend_columns,
+        legend_column_groups: true,
         // The keys copy the plotted class radius; they stay opaque, so the key of a faint dense
         // class stays legible.
         legend_marker: Some((radius, 1.0)),
@@ -1523,7 +1554,7 @@ pub fn classifier_training_svg(
                 Shape::Circle,
                 px,
                 py,
-                1.8 * radius,
+                SUPPORT_RING_SCALE * radius,
                 ring_color,
                 ring_width,
                 None,
@@ -1605,7 +1636,7 @@ pub fn classifier_training_scene(
             .extend(vectors.rows().into_iter().map(|row| Point3d {
                 position: position(row),
                 color: ring_color,
-                radius: 1.8 * radius,
+                radius: SUPPORT_RING_SCALE * radius,
                 opacity: 1.0,
                 marker: SceneMarker::Ring,
                 role: PointRole::Mark,
@@ -1712,8 +1743,9 @@ pub struct CrossValidationPlotOptions {
     /// Largest number of panels per row, at least 1: measures with `Pooled`, folds with `PerFold`,
     /// where each measure starts a new row. Default: `5`, so five folds take one row per measure.
     pub max_columns: usize,
-    /// Width in pixels of one panel, at least 240. The data area is the largest square that fits
-    /// the panel. Default: `360`.
+    /// Width in pixels of one panel, at least 180. The data area is the largest square that fits
+    /// the panel, beside the tick labels (about 80 pixels) and the right margin (24 pixels).
+    /// Default: `360`.
     pub panel_width: u32,
     /// Height in pixels of one comparison panel, at least 200; a residual panel adds about half of
     /// the data height below it. Default: `360`.
@@ -1746,16 +1778,16 @@ impl CrossValidationPlotOptions {
     ///
     /// # Errors
     ///
-    /// [`DesignOptError::InvalidInput`] for a zero column limit, a panel narrower than 240 or
+    /// [`DesignOptError::InvalidInput`] for a zero column limit, a panel narrower than 180 or
     /// lower than 200 pixels, a zero marker limit, or a name longer than 4096 bytes or with a
     /// character that XML forbids.
     pub fn validate(&self) -> Result<()> {
         if self.max_columns == 0 {
             return Err(invalid("max_columns must be positive"));
         }
-        if self.panel_width < 240 || self.panel_height < 200 {
+        if self.panel_width < 180 || self.panel_height < 200 {
             return Err(invalid(
-                "panel_width must be at least 240 and panel_height at least 200",
+                "panel_width must be at least 180 and panel_height at least 200",
             ));
         }
         if self.max_points == 0 {
@@ -1832,7 +1864,8 @@ fn held_out_marker(count: usize, text: FigureText) -> (f64, f64) {
 /// `None` fold record reads `unavailable`. Without `show_metrics`, a `PerFold` panel title is
 /// `fold <k + 1>`, and a `Pooled` panel has none. With `PerFold` and `show_metrics`, a note line
 /// under the panels gives the pooled metrics of each measure:
-/// `all folds pooled: <name>: R² = ..., RMSE = ...; ...`. The count note below the panels appears only when a marker was omitted. The axes read
+/// `all folds pooled: <name>: R² = ..., RMSE = ...; ...`. With `show_metrics`, the note line
+/// `RMSE: root-mean-square error` follows. The count note below the panels appears only when a marker was omitted. The axes read
 /// `predicted <name>` and
 /// `observed <name>`. The legend reads `held-out prediction (<n> samples, <K> folds)` and, with
 /// the identity line, `predicted = observed`.
@@ -2030,14 +2063,15 @@ pub fn cross_validation_svg(
     // row of five folds keeps the panel width of a smaller grid.
     let grid_columns = cells.iter().map(|cell| cell.column + 1).max().unwrap_or(1);
     let two_line = options.show_metrics && grid_columns >= 4;
-    // The fit title uses the tick-label size, so the fold metrics read as well as the axes.
+    // The fit title is a panel caption, at the axis-label size, as in DesignOptPy. Its last line
+    // stands `TITLE_GAP` pixels above the data area, so the title groups with its own plot and not
+    // with the axis label of the plot above it.
     let title_lines = if two_line { 2.0 } else { 1.0 };
-    let top_band = f64::from(TOP_BAND)
-        + if titled {
-            title_lines * (text.axes + 4.0)
-        } else {
-            0.0
-        };
+    let top_band = if titled {
+        TITLE_GAP + title_lines * (text.label + 4.0) + 4.0
+    } else {
+        f64::from(TOP_BAND)
+    };
     let bottom_band = f64::from(if residuals { INNER_BAND } else { BOTTOM_BAND });
     let side = (f64::from(options.panel_width) - gutter - RIGHT_MARGIN)
         .min(f64::from(options.panel_height) - top_band - bottom_band)
@@ -2089,6 +2123,9 @@ pub fn cross_validation_svg(
             ),
             (Some(fold), false) => format!("fold {}", fold + 1),
         };
+        let fold_name = cell
+            .fold
+            .map_or_else(String::new, |fold| format!("fold {}: ", fold + 1));
         let panel = FigureOptions {
             title: String::new(),
             width: cell_width,
@@ -2120,19 +2157,28 @@ pub fn cross_validation_svg(
             reserve_x_label: !residuals,
             tick_count: Some(TICKS),
             top_band: Some(top_band),
+            // Observed and predicted share one range and one screen scale, so the reference
+            // line has slope 45 degrees and a vertical error has its true length.
+            equal_aspect: true,
             items,
+            name: Some(format!(
+                "{fold_name}predicted {name} against observed {name}"
+            )),
+            // The figure writes one count note under all panels.
+            count_note: crate::frame::CountNote::InFigure,
             ..Decor::default()
         };
         let mut canvas = Canvas::new(&panel, &panel_axes, axis, axis, &decor)?;
         let mut title = String::new();
-        let title_lines = note.split('\n').filter(|_| !note.is_empty());
-        for (line, text_line) in title_lines.enumerate() {
+        let title_lines: Vec<&str> = note.split('\n').filter(|_| !note.is_empty()).collect();
+        let lines = title_lines.len();
+        for (line, text_line) in title_lines.into_iter().enumerate() {
             write!(
                 title,
                 "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
                 canvas.left + canvas.width / 2.0,
-                8.0 + (line as f64 + 1.0) * (canvas.text.text + 4.0),
-                canvas.text.text,
+                canvas.top - TITLE_GAP - (lines - 1 - line) as f64 * (canvas.text.label + 4.0),
+                canvas.text.label,
                 text.markup(text_line)
             )
             .unwrap();
@@ -2164,10 +2210,10 @@ pub fn cross_validation_svg(
                 omitted += 1;
             }
         }
-        let height = canvas.figure_height - NOTE_LINE;
+        let height = canvas.figure_height;
         let plot = canvas.finish(drawn, omitted);
         let mut stack = vec![GridCell {
-            content: panel_content(&plot, &count_note(items, drawn, omitted)) + &title,
+            content: panel_content(&plot, "") + &title,
             left: 0.0,
             top: 0.0,
             width: panel.width,
@@ -2203,6 +2249,10 @@ pub fn cross_validation_svg(
                 reserve_x_label: true,
                 tick_count: Some(TICKS),
                 items,
+                name: Some(format!(
+                    "{fold_name}error in {name} against observed {name}"
+                )),
+                count_note: crate::frame::CountNote::InFigure,
                 ..Decor::default()
             };
             let mut canvas = Canvas::new(&panel, &panel_axes, axis, errors, &decor)?;
@@ -2229,10 +2279,10 @@ pub fn cross_validation_svg(
                     omitted += 1;
                 }
             }
-            let height = canvas.figure_height - NOTE_LINE;
+            let height = canvas.figure_height;
             let plot = canvas.finish(drawn, omitted);
             stack.push(GridCell {
-                content: panel_content(&plot, &count_note(items, drawn, omitted)),
+                content: panel_content(&plot, ""),
                 left: 0.0,
                 top: f64::from(stack[0].height),
                 width: panel.width,
@@ -2286,6 +2336,7 @@ pub fn cross_validation_svg(
                 width: 1.4,
                 dash: Some("1.5 3"),
                 marker: None,
+                open: false,
             },
         });
     }
@@ -2308,6 +2359,10 @@ pub fn cross_validation_svg(
                 .collect::<Vec<_>>()
                 .join("; ")
         )));
+    }
+    if options.show_metrics {
+        // The panel titles use the abbreviation; it is defined once, under the panels.
+        footer.push("RMSE: root-mean-square error".into());
     }
     if residuals {
         footer.push("error = held-out prediction − observation".into());
@@ -2347,28 +2402,41 @@ fn fit_text(metrics: Option<(f64, f64)>) -> String {
     let (r_squared, rmse) = metrics.unwrap_or((f64::NAN, f64::NAN));
     // Near a perfect fit, R² rounds to 1; one minus the gap keeps the digits of the gap.
     let fit = if (0.995..1.0).contains(&r_squared) {
-        format!("R² = 1 − {}", significant(1.0 - r_squared))
+        format!("$R^{{2}}$ = 1 − {}", significant(1.0 - r_squared))
     } else {
-        format!("R² = {}", significant(r_squared))
+        format!("$R^{{2}}$ = {}", significant(r_squared))
     };
     format!("{fit}, RMSE = {}", significant(rmse))
 }
 
-/// Return a value with three significant digits and its trailing zeros, such as `0.900` or `3.40`.
+/// Return a value with three significant digits and its trailing zeros, such as `0.900`, `3.40`,
+/// or `1.50×10^−5`.
 ///
-/// Values from 0.001 to below 100000 are written in fixed notation; others, zero, and nonfinite
-/// values as [`number`] writes them. A fixed number keeps its zeros, so the metrics of all panels
-/// have the same precision, as in the Python view.
+/// The value is rounded first, and the rounded value decides the form, as in [`number`]: from
+/// 0.001 to below 100000 it is written in fixed notation, otherwise as a power. Zero reads `0`
+/// and a nonfinite value `unavailable`. The text is plain, because the captions convert it as
+/// label text, which writes the power with a superscript. Every number keeps its zeros, so the
+/// metrics of all panels have the same precision, as in the Python view.
 fn significant(value: f64) -> String {
     if !value.is_finite() || value == 0.0 {
-        return number(value);
+        return crate::field::number_text(value);
     }
-    let exponent = value.abs().log10().floor() as i32;
-    if !(-3..5).contains(&exponent) {
-        return number(value);
+    let scientific = format!("{value:.2e}");
+    let (mantissa, exponent) = scientific
+        .split_once('e')
+        .expect("Rust exponent formatting always writes an exponent");
+    let exponent: i32 = exponent
+        .parse()
+        .expect("Rust exponent formatting writes a decimal integer exponent");
+    if (-3..5).contains(&exponent) {
+        let decimals = (2 - exponent).max(0) as usize;
+        return format!("{value:.decimals$}").replace('-', "−");
     }
-    let decimals = (2 - exponent).max(0) as usize;
-    format!("{value:.decimals$}").replace('-', "−")
+    format!(
+        "{}×10^{}",
+        mantissa.replace('-', "−"),
+        crate::frame::signed(f64::from(exponent), 0)
+    )
 }
 
 /// Return whether one row and measure of a cross-validation figure draws its comparison marker and

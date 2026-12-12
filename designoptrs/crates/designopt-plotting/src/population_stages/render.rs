@@ -5,22 +5,22 @@
 
 use super::{
     Fill, LayerStyle, LegendSymbol, ObjectiveGrid, PopulationStage, PopulationStageHistory,
-    PopulationStageOptions, RingRole, StageLegendEntry, StagePanel, StageView, build,
-    check_history, join_names, record_notes, record_title, resolve_pairs,
+    PopulationStageOptions, RingRole, StageLegendEntry, StageView, build, check_history,
+    join_names, record_notes, record_title, resolve_pairs,
 };
 use crate::field::FieldLimits;
 use crate::fonts::text_width;
 use crate::frame::{
-    Canvas, Decor, Shape, handle_spots, handle_width, marker_with_edge, open_marker_svg,
+    Canvas, Decor, Shape, handle_center, handle_width, marker_with_edge, open_marker_svg,
 };
 use crate::landscape::{LandscapeGrid, ObjectiveBackground};
 use crate::style::{
-    BACKGROUND, BACKGROUND_COLOR, FONT_FAMILY, HIGHLIGHT_COLOR, LEGEND_COLUMN_GAP,
+    BACKGROUND, BACKGROUND_COLOR, FONT_FAMILY, FigureColumn, HIGHLIGHT_COLOR, LEGEND_COLUMN_GAP,
     LEGEND_HANDLE_GAP, MEMBER_EDGE_COLOR, MUTED_TEXT, NEUTRAL_COLOR, PHASE_COLOR, TEXT, hex,
 };
 use crate::{
     AxesOptions, Axis, AxisScale, FigureOptions, FigureText, Result, SvgPlot, TextInterpreter,
-    escape, invalid,
+    invalid,
 };
 use std::fmt::Write;
 
@@ -73,10 +73,16 @@ impl StageText {
 }
 /// Ring area as a multiple of the base marker area.
 const RING_AREA: f64 = 3.2;
+/// Distance between the baselines of a two-line ring name, in font sizes.
+const NOTE_LINE_STEP: f64 = 1.15;
 /// Opacity of a legend entry that has no marker in the shown frame.
 const ABSENT_ENTRY_ALPHA: f64 = 0.3;
 /// Footnote of a view with an objective landscape: what the bands mean.
 const CONTOUR_NOTE: &str = "shaded bands: objective contours, lighter = lower objective";
+
+/// Contour note when no level line crosses a panel, so every panel shows one uniform band.
+const ONE_BAND_NOTE: &str =
+    "no contour line in the zoomed views: each lies inside one objective band";
 /// Note of an animation frame with faded legend entries.
 const FADED_NOTE: &str = "faded legend entries: not drawn in this frame";
 /// Height in pixels by which a legend band overlaps the empty top margin of the panels below it,
@@ -86,10 +92,18 @@ const LEGEND_OVERLAP: f64 = 14.0;
 const RING_DASHED: &str = "4.3 2.6";
 /// Dash array of dotted rings (donor, child), in pixels.
 const RING_DOTTED: &str = "1.7 2.3";
-/// Stroke width in pixels of the leaders from names and counts to their marks, in the grey of the
-/// connectors: thinner than the 0.8-pixel connector lines, so a leader does not read as a data
-/// line.
-const LEADER_WIDTH: f64 = 0.55;
+/// Stroke width in pixels of the leaders from names and counts to their marks, in the dark grey of
+/// the notes: a light grey leader vanishes on the contour fill. Thinner than the 0.8-pixel grey
+/// connector lines, so a leader does not read as a data line.
+const LEADER_WIDTH: f64 = 0.7;
+/// Smallest grid cell height in pixels.
+const MIN_CELL_HEIGHT: f64 = 200.0;
+/// Smallest grid cell height in pixels at `FigureColumn::Single`, whose panels take compact
+/// margins ([`Decor::compact`]).
+const MIN_COMPACT_CELL_HEIGHT: f64 = 150.0;
+/// Smallest grid column in pixels at `FigureColumn::Single`: two columns fit one column of a
+/// page, as in the 2 x 2 grid of DesignOptPy.
+const MIN_COMPACT_COLUMN_WIDTH: u32 = 150;
 
 /// Draw a population stage view as one SVG figure.
 ///
@@ -104,14 +118,22 @@ const LEADER_WIDTH: f64 = 0.55;
 ///   pixels). The final height follows the content: the title lines, legend bands, panel rows,
 ///   and footnotes add to the cell heights, so a stacked view is much taller than
 ///   `figure.height`. When a column would be narrower than 300 pixels, the panels take fewer
-///   columns in the same order, so a single-column figure stacks the stages. A grid that
+///   columns in the same order. At `FigureColumn::Single`, the panels take compact margins, a
+///   column may be 150 pixels wide (so the four stages form a 2 x 2 grid in 340 pixels), a cell
+///   at least 120 pixels high, and the data areas grow or shrink so that the view is
+///   `figure.width` wide; no figure shape applies. A grid that
 ///   `options.number_of_rows` or `options.number_of_columns` sets keeps its columns. A grid of
 ///   `m > 2` rows scales the cell height by `2.5 / m`, so a large grid keeps legible text when the
 ///   figure is fit to a screen. A panel with one screen scale on both axes drops the empty side
 ///   bands of its data area, so each grid column is as wide as its panels and its stage legend
 ///   need, and two panels are apart by the label margin only. A particle-swarm legend wider than
-///   these columns widens the two outer margins equally, not the columns. The panel height then
-///   changes so that the whole view takes the nearest figure shape
+///   these columns widens the two outer margins equally, not the columns. At full width, a view of
+///   two or more grid columns has the DesignOptPy width, unless `figure.width` is wider: 760
+///   pixels for two by two stage panels, and 360 pixels per column otherwise. Its data areas grow
+///   or shrink until the columns fill that width, and the height follows, up to the portrait
+///   shape of height / width √2. Above it, panels without one screen scale keep their width and
+///   lose height; a view with one screen scale keeps its height. In a view of one grid column, the panel
+///   height changes so that the whole view takes the nearest figure shape
 ///   ([`crate::style::nearest_shape_height`]).
 /// - `figure.max_points` bounds the total design markers of the figure.
 /// - `figure.title`, when not empty, replaces the first title line (method, pair note, iteration,
@@ -128,11 +150,12 @@ const LEADER_WIDTH: f64 = 0.55;
 /// appears below the footnotes.
 ///
 /// Drawing: the title lines on top; the legends (one column above each stage panel of the first
-/// pair, from the left edge of its axes, or one legend above all particle-swarm panels, in up to
+/// pair, centered over its data area, or one legend above all particle-swarm panels, in up to
 /// two columns filled top to bottom, from the left edge of the first axes); the panel grid; then
-/// the footnotes (`shaded bands: objective contours, lighter = lower objective` with a contour, the lines of
-/// [`PopulationStageData::notes`](super::PopulationStageData::notes), and the stack-count
-/// definition) and the count note. Each panel draws, from back to front: the objective background
+/// the footnotes (the lines of [`PopulationStageData::notes`](super::PopulationStageData::notes),
+/// then `shaded bands: objective contours, lighter = lower objective` with a contour, or `no
+/// contour line in the zoomed views: each lies inside one objective band` when no level line
+/// crosses a panel, and the stack-count definition) and the count note. Each panel draws, from back to front: the objective background
 /// of `contour` (grey bands at half opacity under thin level lines, as
 /// [`ObjectiveBackground`](crate::ObjectiveBackground) describes; six levels at the quantiles of
 /// the grid values, three significant digits; without two distinct inner levels, six evenly
@@ -144,16 +167,18 @@ const LEADER_WIDTH: f64 = 0.55;
 /// again (so a ring does not hide it), the stack note, and the grey edge triangles of a zoom. The
 /// halo of one ring therefore hides neither a marker nor another outline. Rings closer than two
 /// thirds of their diameter shrink to the marker size, so two outlines do not merge into one
-/// glyph, and rings that overlap share one name. A donor ring on its base member x_r1 hides the
+/// glyph, and rings that overlap share one name. A stack note at a named ring is the last line of
+/// that name. A donor ring on its base member x_r1 hides the
 /// step, so its name gives the step in the two panel coordinates (`r1, donor: step (+0.05,
-/// −0.04)`). Trial vectors and candidates are upward triangles, and stars are as large
+/// −0.04)`). A static view omits the legend entry of a step or of dashed links shorter than a
+/// ring diameter, because the rings hide them. Trial vectors and candidates are upward triangles, and stars are as large
 /// as the Matplotlib stars of DesignOptPy. Green filled markers are kept designs and red open markers discarded
 /// designs. Unlike the red crosses of the other figures, the stage views keep the role shape
 /// (circle for a member, triangle for a candidate) as the second cue, because the shape tells
-/// which design of a decision it is. Ring names and stack notes take the candidate position of
-/// lowest cost around their design (see `place_note`): they avoid the panel edges, the rings, the
-/// texts and leaders placed before, the markers, and the highlighted and grey lines, and their
-/// leaders avoid the markers. Rings of one role that
+/// which design of a decision it is. Ring names and the stack note are placed together, each at
+/// the nearest free position (see `place_labels`): its text covers no marker, ring, highlighted
+/// link, arrow, other label, or the axes, and its leader crosses no marker, ring, label, or other
+/// leader. Rings of one role that
 /// coincide on the screen are drawn once. Each data group
 /// carries a `class` attribute: its role in lowercase with hyphens (`population-member`,
 /// `donor-members-joined`, `velocity-displacement`), and `highlight-link`, `highlight-step`,
@@ -168,7 +193,7 @@ const LEADER_WIDTH: f64 = 0.55;
 /// `|k| population_stage_svg(&history, Some(k), contour, &options, &figure)` to
 /// [`write_frame_sequence`](crate::animation::write_frame_sequence) to write an animation.
 ///
-/// Limits: markers outside the axis limits are clipped.
+/// Limits: markers outside the axis limits are not drawn; a marker on a limit is drawn whole.
 ///
 /// # Errors
 ///
@@ -188,13 +213,32 @@ pub fn population_stage_svg(
     // matrix does, so its text stays legible when the figure is fit to a screen.
     let (stage, d) = check_history(history)?;
     let (_, grid, _) = resolve_pairs(stage, d, options)?;
-    let grid = drawn_grid(grid, figure.width, options);
+    let grid = drawn_grid(grid, figure, options);
+    let min_cell = if figure.column == FigureColumn::Single {
+        MIN_COMPACT_CELL_HEIGHT
+    } else {
+        MIN_CELL_HEIGHT
+    };
     let rows = if grid[0] > 2 {
         grid[0] as f64 / 2.5
     } else {
         1.0
     };
-    let height = ((f64::from(figure.height) / grid[1] as f64 / rows).round() as u32).max(200);
+    let height =
+        ((f64::from(figure.height) / grid[1] as f64 / rows).round() as u32).max(min_cell as u32);
+    // At full width, a grid of two or more columns takes the DesignOptPy figure width when it is
+    // wider: 7.6 inches (760 pixels) for two by two stage panels, each under its own legend, and
+    // 3.6 inches per column otherwise.
+    let view_width = if figure.column == FigureColumn::Full && grid[1] > 1 {
+        let natural = if grid == [2, 2] && stage != PopulationStage::ParticleSwarm {
+            760.0
+        } else {
+            360.0 * grid[1] as f64
+        };
+        f64::from(figure.width).max(natural)
+    } else {
+        f64::from(figure.width)
+    };
     let cell = FigureOptions {
         width: figure.width / grid[1] as u32,
         height,
@@ -216,10 +260,55 @@ pub fn population_stage_svg(
     // `figure` and no cell gets empty side bands.
     let width_at = |d: f64| first.width_at(d);
     let height_at = |d: f64| height + rows * (d - d0);
+    let draw = |cell: f64, columns: &[f64], margin: f64| {
+        let snapped = FigureOptions {
+            height: cell.max(min_cell) as u32,
+            ..figure.clone()
+        };
+        stage_svg_at(
+            history,
+            frame,
+            contour,
+            options,
+            &snapped,
+            grid,
+            Some((columns, margin)),
+        )
+    };
+    // A single-column figure and a view of two or more grid columns keep their width, as
+    // DesignOptPy does: the data areas grow or shrink until the columns fill `view_width`, and
+    // the height follows. No figure shape applies to them.
+    let scaled = first.scalable.iter().filter(|&&s| s).count();
+    if (figure.column == FigureColumn::Single || grid[1] > 1) && scaled > 0 {
+        // The width is piecewise linear in `d`; a few secant steps reach the target, and the
+        // last steps down keep the view inside it. A cell is at least `min_cell` pixels high.
+        let lowest = d0 + min_cell - f64::from(figure.height);
+        let mut d = d0;
+        for _ in 0..4 {
+            d = (d + (view_width - width_at(d)) / scaled as f64).max(lowest);
+        }
+        d = d.floor();
+        while width_at(d) > view_width && d > lowest {
+            d -= 1.0;
+        }
+        let margin = ((view_width - width_at(d)) / 2.0).max(0.0).floor();
+        // A view of two or more grid columns at full width is at most as high as the portrait
+        // shape of height / width √2 (7.6 x 10.75 inches for the two by two stage panels), as in
+        // DesignOptPy. Panels without one screen scale keep the column widths and only lose
+        // height, so their data areas become wider than high. A view with one screen scale keeps
+        // its data areas and can be taller, because shorter panels would leave empty bands.
+        let mut height_d = d;
+        if figure.column == FigureColumn::Full && grid[1] > 1 && !first.one_scale {
+            let highest = view_width * std::f64::consts::SQRT_2;
+            height_d = d.min((d0 + (highest - height) / rows).floor()).max(lowest);
+        }
+        let cell = f64::from(figure.height) + height_d - d0;
+        return Ok(draw(cell, &first.widths_at(d), margin)?.plot);
+    }
     // The width has a floor (the legend) in some columns, so `d` is scanned down from `d0` in
     // one-pixel steps; the first sign change of the shape gap gives the largest `d`. The cell
     // height has a floor of 200 pixels, so `d` does not go below the data height of that cell.
-    let d_floor = (d0 - (f64::from(figure.height) - 200.0)).max(0.5 * d0);
+    let d_floor = (d0 - (f64::from(figure.height) - min_cell)).max(0.5 * d0);
     let solve = |ratio: f64| {
         let gap = |d: f64| width_at(d) - ratio * height_at(d);
         let mut upper = d0;
@@ -247,21 +336,6 @@ pub fn population_stage_svg(
         ),
         None => (f64::from(figure.height), first.widths_at(d0)),
     };
-    let draw = |cell: f64, columns: &[f64], margin: f64| {
-        let snapped = FigureOptions {
-            height: cell.max(200.0) as u32,
-            ..figure.clone()
-        };
-        stage_svg_at(
-            history,
-            frame,
-            contour,
-            options,
-            &snapped,
-            grid,
-            Some((columns, margin)),
-        )
-    };
     let second = draw(cell, &columns, 0.0)?;
     // Without a solution, or when a legend wraps into another number of rows, the cell height
     // takes the rest of the way to a shape. A taller figure leaves empty bands above and below
@@ -281,7 +355,7 @@ pub fn population_stage_svg(
     let cost = |t: f64| {
         if t >= height {
             Some(t - height)
-        } else if (height - t) / rows <= cell - 200.0 {
+        } else if (height - t) / rows <= cell - min_cell {
             Some(scaled * (height - t) / rows)
         } else {
             None
@@ -323,6 +397,8 @@ struct StageLayout {
     /// Whether the panels of each column have one screen scale and drop their side bands, so
     /// their width grows with the data height.
     scalable: Vec<bool>,
+    /// Whether some panel of the view has one screen scale on both axes.
+    one_scale: bool,
     /// Height of the data areas in pixels.
     data_height: f64,
     /// Smallest figure width in pixels: the particle-swarm legend in its columns (0 otherwise).
@@ -359,17 +435,25 @@ fn legend_margin(columns: f64, floor: f64) -> f64 {
     ((floor - columns) / 2.0).max(0.0).ceil()
 }
 
-/// Return the drawn panel grid `[rows, columns]` of the data grid `grid` in a figure `width`
-/// pixels wide.
+/// Return the drawn panel grid `[rows, columns]` of the data grid `grid` in the figure `figure`.
 ///
 /// The panels keep their row-major order. The grid takes the columns of
-/// [`fitted_columns`](crate::style::fitted_columns), so a narrow figure stacks the stages. A grid
-/// that `options` sets keeps its columns.
-fn drawn_grid(grid: [usize; 2], width: u32, options: &PopulationStageOptions) -> [usize; 2] {
+/// [`fitted_columns`](crate::style::fitted_columns), so a narrow figure stacks the stages; at
+/// `FigureColumn::Single`, columns of [`MIN_COMPACT_COLUMN_WIDTH`] pixels. A grid that `options`
+/// sets keeps its columns.
+fn drawn_grid(
+    grid: [usize; 2],
+    figure: &FigureOptions,
+    options: &PopulationStageOptions,
+) -> [usize; 2] {
     if options.number_of_rows.is_some() || options.number_of_columns.is_some() {
         return grid;
     }
-    let columns = crate::style::fitted_columns(width, grid[1]);
+    let columns = if figure.column == FigureColumn::Single {
+        ((figure.width / MIN_COMPACT_COLUMN_WIDTH) as usize).clamp(1, grid[1].max(1))
+    } else {
+        crate::style::fitted_columns(figure.width, grid[1])
+    };
     [(grid[0] * grid[1]).div_ceil(columns), columns]
 }
 
@@ -433,37 +517,92 @@ fn stage_svg_at(
         skipped += body.skipped;
         drawn.push(body);
     }
+    // The legend texts of each panel, `None` for an entry that the view omits. A ring name that
+    // found no free position in its panel joins the entry of its ring role. A static view omits
+    // the entry of a step or of dashed links that the rings hide.
+    let texts: Vec<Vec<Option<String>>> = data
+        .panels
+        .iter()
+        .zip(&drawn)
+        .enumerate()
+        .map(|(index, (panel, body))| {
+            panel
+                .legend
+                .iter()
+                .enumerate()
+                .map(|(i, entry)| {
+                    let hidden = match view.legend_symbols[index][i] {
+                        LegendSymbol::Step => body.hidden_step,
+                        LegendSymbol::Links { dashed: true } => body.hidden_links,
+                        _ => false,
+                    };
+                    if hidden {
+                        return None;
+                    }
+                    let names: Vec<&str> = body
+                        .moved_names
+                        .iter()
+                        .filter(|(role, _)| {
+                            matches!(view.legend_symbols[index][i], LegendSymbol::Ring(r) if r == *role)
+                        })
+                        .map(|(_, name)| name.as_str())
+                        .collect();
+                    Some(
+                        if names.is_empty() {
+                            entry.text.clone()
+                        } else {
+                            named_entry(&entry.text, &join_names(&names))
+                        },
+                    )
+                })
+                .collect()
+        })
+        .collect();
     // A survivor count is measured with as many digits as the population size, so every frame
     // of an animation gets the same column widths.
     let digits = data.population_size.max(1).to_string().len();
-    // Width of the heading and stage legend of a panel.
-    let legend_width = |panel: &StagePanel| {
-        let heading = panel.heading.as_deref().unwrap_or_default();
-        panel
-            .legend
-            .iter()
-            .map(|e| {
-                text_offset(sizes.entry)
-                    + text_width(
-                        &sizes.markup(&counted_width_text(&e.text, digits)),
-                        sizes.entry,
-                    )
-            })
-            .fold(text_width(&sizes.markup(heading), sizes.heading), f64::max)
+    // At `FigureColumn::Single`, a stage legend keeps to its grid column: a wider entry breaks
+    // into lines at spaces (`wrap_entry`), as in DesignOptPy.
+    let entry_room = (figure.column == FigureColumn::Single)
+        .then(|| f64::from(figure.width) - 24.0 - text_offset(sizes.entry));
+    let entry_lines = |text: &str| -> Vec<String> {
+        entry_room.map_or_else(
+            || vec![text.to_string()],
+            |room| wrap_entry(text, room, digits, sizes),
+        )
     };
+    // Widest legend text of a panel, measured with the survivor counts at their widest.
+    let entries_width = |index: usize| {
+        texts[index]
+            .iter()
+            .flatten()
+            .flat_map(|text| entry_lines(&counted_width_text(text, digits)))
+            .map(|line| text_offset(sizes.entry) + text_width(&sizes.markup(&line), sizes.entry))
+            .fold(0.0, f64::max)
+    };
+    // Width of the heading and stage legend of a panel.
+    let legend_width = |index: usize| {
+        let heading = data.panels[index].heading.as_deref().unwrap_or_default();
+        entries_width(index).max(text_width(&sizes.markup(heading), sizes.heading))
+    };
+    // Height of a legend entry of `lines` lines: one legend row and a note line per extra line.
+    let entry_height =
+        |lines: usize| sizes.legend_row + (lines.max(1) - 1) as f64 * NOTE_LINE_STEP * sizes.entry;
     // Each column needs the width of its widest panel and of its stage legend. The legend starts
     // at the left edge of the axes and moves left in a narrow column.
     let mut panel_part = vec![0.0f64; columns];
     let mut legend_part = vec![0.0f64; columns];
     let mut scalable = vec![true; columns];
+    let mut one_scale = false;
     let mut data_height = 0.0f64;
-    for (panel, body) in data.panels.iter().zip(&drawn) {
+    for (index, (panel, body)) in data.panels.iter().zip(&drawn).enumerate() {
         let c = panel.cell % columns;
         panel_part[c] = panel_part[c].max(body.width);
         scalable[c] &= body.fitted;
+        one_scale |= body.one_scale;
         data_height = data_height.max(body.data_height);
         if panel.heading.is_some() {
-            legend_part[c] = legend_part[c].max(legend_width(panel) + 24.0);
+            legend_part[c] = legend_part[c].max(legend_width(index) + 24.0);
         }
     }
     // The particle-swarm legend needs room for two columns when the cells give it, else for one.
@@ -587,7 +726,7 @@ fn stage_svg_at(
                     &view,
                     (0, i),
                     (x, middle),
-                    !first.legend[i].present,
+                    (&[first.legend[i].text.clone()], !first.legend[i].present),
                     sizes,
                 );
             }
@@ -597,32 +736,37 @@ fn stage_svg_at(
             y += rows as f64 * sizes.legend_row + 8.0 - LEGEND_OVERLAP;
         }
     }
-    // Stage legends: one column above each stage panel of the first pair, all of one height.
-    let band_rows = if swarm {
-        0
-    } else {
-        data.panels
-            .iter()
-            .filter(|p| p.heading.is_some())
-            .map(|p| p.legend.len() + 1)
-            .max()
-            .unwrap_or(0)
+    // Stage legends: one column above each stage panel of the first pair. The legends of one
+    // panel row have one height, the height of the tallest.
+    let legend_height = |index: usize| {
+        sizes.legend_row
+            + texts[index]
+                .iter()
+                .flatten()
+                .map(|text| entry_height(entry_lines(text).len()))
+                .sum::<f64>()
     };
     let band = |r: usize| {
-        let has = data
-            .panels
-            .iter()
-            .any(|p| p.heading.is_some() && p.cell / columns == r);
-        if has {
-            band_rows as f64 * sizes.legend_row + 6.0
-        } else {
-            0.0
+        if swarm {
+            return 0.0;
         }
+        (0..data.panels.len())
+            .filter(|&k| data.panels[k].heading.is_some() && data.panels[k].cell / columns == r)
+            .map(legend_height)
+            .fold(None, |top: Option<f64>, h| {
+                Some(top.map_or(h, |t| t.max(h)))
+            })
+            .map_or(0.0, |h| h + 6.0)
     };
     let mut band_top = Vec::with_capacity(rows);
     let mut row_top = Vec::with_capacity(rows);
     for (r, height) in row_height.iter().enumerate() {
         let overlap = if band(r) > 0.0 { LEGEND_OVERLAP } else { 0.0 };
+        // One heading line of space under the axis label of the row above, so a stage heading
+        // does not read as part of the panel above it.
+        if r > 0 && band(r) > 0.0 {
+            y += sizes.heading;
+        }
         band_top.push(y);
         row_top.push(y + band(r) - overlap);
         y += band(r) - overlap + height;
@@ -639,32 +783,43 @@ fn stage_svg_at(
             (body.width as u32, body.height as u32),
             (body.width as u32, body.height as u32),
         );
-        // The heading and the legend start at the left edge of the axes. A column of fixed width
-        // can center a narrower data area and move that edge to the right; the legend then
-        // moves left until it fits its column.
-        let room = column_width[panel.cell % columns] - legend_width(panel) - 12.0;
-        let axes_left = x + body.axes_left.min(room).max(12.0_f64.min(body.axes_left));
+        // The heading and the legend block are centered over the data area, as in DesignOptPy,
+        // and move inward until they fit their column with 12 pixels to spare.
+        let entries = entries_width(index);
+        let (column_left, column_right) = (x, x + column_width[panel.cell % columns]);
+        let fit = |center: f64, width: f64| {
+            (center - width / 2.0)
+                .min(column_right - 12.0 - width)
+                .max(column_left + 12.0)
+                + width / 2.0
+        };
+        let center = x + body.axes_left + body.data_width / 2.0;
+        let axes_left = fit(center, entries) - entries / 2.0;
         if let Some(heading) = &panel.heading {
             let top = band_top[r];
+            let heading_width = text_width(&sizes.markup(heading), sizes.heading);
             write!(
                 legends,
-                "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{}\">{}</text>",
-                axes_left,
+                "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
+                fit(center, heading_width),
                 top + sizes.legend_row / 2.0 + sizes.heading * 0.35,
                 sizes.heading,
                 sizes.markup(heading)
             )
             .unwrap();
-            for (i, entry) in panel.legend.iter().enumerate() {
-                let middle = top + (i + 1) as f64 * sizes.legend_row + sizes.legend_row / 2.0;
+            let mut entry_top = top + sizes.legend_row;
+            for (i, (entry, text)) in panel.legend.iter().zip(&texts[index]).enumerate() {
+                let Some(text) = text else { continue };
+                let lines = entry_lines(text);
                 draw_entry(
                     &mut legends,
                     &view,
                     (index, i),
-                    (axes_left, middle),
-                    !entry.present,
+                    (axes_left, entry_top + sizes.legend_row / 2.0),
+                    (&lines, !entry.present),
                     sizes,
                 );
+                entry_top += entry_height(lines.len());
             }
         }
     }
@@ -675,21 +830,15 @@ fn stage_svg_at(
             .panels
             .iter()
             .any(|p| p.legend.iter().any(|e| !e.present));
-    // Footnotes: the contour note, the notes of the record, the stack-count definition, and in
+    // Footnotes: the notes of the record, the contour note, the stack-count definition, and in
     // frames a reserved line for the faded-entry note, drawn only when this frame fades an entry.
     // Frames also reserve the lines of the longest notes of all records.
     let mut lines: Vec<(String, bool)> = Vec::new();
-    if contour.is_some() {
-        lines.extend(
-            wrap(CONTOUR_NOTE, text_room, sizes.note, sizes.interpreter)
-                .into_iter()
-                .map(|l| (l, true)),
-        );
-    }
     let record_lines = |notes: &[String]| -> Vec<String> {
         notes
             .iter()
-            .flat_map(|note| wrap(note, text_room, sizes.note, sizes.interpreter))
+            .flat_map(|note| note.split('\n'))
+            .flat_map(|line| wrap(line, text_room, sizes.note, sizes.interpreter))
             .collect()
     };
     let shown_notes = record_lines(&data.notes);
@@ -706,6 +855,20 @@ fn stage_svg_at(
     };
     lines.extend(shown_notes.into_iter().map(|l| (l, true)));
     lines.extend((0..blank).map(|_| (String::new(), false)));
+    // The contour line explains the background, so it follows the notes about the marks.
+    if let Some(backgrounds) = &backgrounds {
+        // Without a level line in any panel, the light-to-dark rule describes nothing visible.
+        let crossed = data.panels.iter().any(|panel| {
+            backgrounds[usize::from(panel.pair[0] != 0)]
+                .level_inside(panel.x_limits, panel.y_limits)
+        });
+        let note = if crossed { CONTOUR_NOTE } else { ONE_BAND_NOTE };
+        lines.extend(
+            wrap(note, text_room, sizes.note, sizes.interpreter)
+                .into_iter()
+                .map(|l| (l, true)),
+        );
+    }
     if let Some(footnote) = &data.footnote {
         lines.extend(
             wrap(footnote, text_room, sizes.note, sizes.interpreter)
@@ -755,7 +918,9 @@ fn stage_svg_at(
     }
     let document = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">{svg}{foot}</g></svg>",
-        escape(title.first().map_or("", String::as_str)),
+        crate::figure_name(title.first().map_or("", String::as_str), || {
+            "Population stages".into()
+        }),
         sizes.axes,
         w = figure_width,
     );
@@ -771,6 +936,7 @@ fn stage_svg_at(
         panel_part,
         legend_part,
         scalable,
+        one_scale,
         data_height,
         legend_floor,
     })
@@ -788,13 +954,25 @@ struct DrawnPanel {
     axes_left: f64,
     /// Height of the data area in pixels.
     data_height: f64,
+    /// Width of the data area in pixels.
+    data_width: f64,
     /// True when the panel has one screen scale or a square zoomed data area, so its width
     /// follows its data height.
     fitted: bool,
+    /// True when the panel has one screen scale on both axes.
+    one_scale: bool,
     /// Finite drawn markers.
     plotted: usize,
     /// Markers with a nonfinite coordinate.
     skipped: usize,
+    /// Ring names without a free position in a static view, with the ring role: the legend entry
+    /// of the role carries them instead of the panel.
+    moved_names: Vec<(RingRole, String)>,
+    /// True in a static view when the step arrow is shorter than a ring diameter, so the rings
+    /// hide it.
+    hidden_step: bool,
+    /// True in a static view when every dashed link is shorter than a ring diameter.
+    hidden_links: bool,
 }
 
 /// Break a line into lines of at most `width` pixels in a serif font of `size`. A line breaks
@@ -900,6 +1078,35 @@ fn counted_width_text(text: &str, digits: usize) -> String {
         }
         _ => text.to_string(),
     }
+}
+
+/// Break legend entry `text` into lines of at most `width` pixels at spaces, for entry text of
+/// `sizes`. The breaks are those of the text whose survivor count has `digits` digits
+/// ([`counted_width_text`]), so every frame of an animation breaks an entry at the same words.
+fn wrap_entry(text: &str, width: f64, digits: usize, sizes: StageText) -> Vec<String> {
+    let measured = wrap_words(
+        &counted_width_text(text, digits),
+        width,
+        sizes.entry,
+        sizes.interpreter,
+    );
+    let mut words = text.split(' ');
+    let mut lines: Vec<String> = measured
+        .iter()
+        .map(|line| {
+            line.split(' ')
+                .filter_map(|_| words.next())
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+        .collect();
+    if let Some(last) = lines.last_mut() {
+        for word in words {
+            last.push(' ');
+            last.push_str(word);
+        }
+    }
+    lines
 }
 
 /// Return the legend width of one entry with the text markup `text` of `size` pixels: symbol, gap,
@@ -1023,6 +1230,14 @@ fn draw_mark(svg: &mut String, style: &LayerStyle, x: f64, y: f64, radius: f64) 
         return;
     }
     match style.fill {
+        // A faded marker keeps its edge at full opacity, so it stays visible on a dark band.
+        Fill::Filled {
+            color,
+            edge: Some(edge),
+        } if style.opacity < 1.0 => {
+            marker_with_edge(svg, style.shape, x, y, radius, color, style.opacity, None);
+            open_marker_svg(svg, style.shape, x, y, radius, edge, 0.8, None, 1.0);
+        }
         Fill::Filled { color, edge } => {
             marker_with_edge(svg, style.shape, x, y, radius, color, style.opacity, edge);
         }
@@ -1097,15 +1312,6 @@ fn signed(value: f64) -> String {
     text.replace('-', "−")
 }
 
-/// Return whether the segment `a`-`b` properly crosses the segment `c`-`d`; segments that only
-/// touch at an end point (two leaders from one ring) do not cross.
-fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
-    let side = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
-        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
-    };
-    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
-}
-
 /// Draw an arrow from `start` to `end` in screen coordinates with a filled head of `head` pixels.
 /// An arrow shorter than half a pixel draws nothing.
 fn draw_arrow(
@@ -1150,18 +1356,21 @@ fn draw_arrow(
 }
 
 /// Draw legend entry `entry` of panel `panel` (`(panel, entry)`) with its symbol at `x` and its
-/// text of `size` pixels after it, centered on `middle` (`(x, middle)`); a faded entry takes the
-/// opacity of an absent entry. The symbol is [`handle_width`] long; a marker or ring symbol has
-/// the radius of its plotted marks, and a small marker draws three glyphs ([`handle_spots`]).
+/// text `lines` of `size` pixels after it, the first line centered on `middle` (`(x, middle)`);
+/// the symbol is centered on all lines. A faded entry takes the opacity of an absent entry. The
+/// symbol is [`handle_width`] long; a marker or ring symbol has the radius of its plotted marks,
+/// one glyph at the handle center ([`handle_center`]).
 fn draw_entry(
     svg: &mut String,
     view: &StageView,
     (panel, entry): (usize, usize),
-    (x, middle): (f64, f64),
-    faded: bool,
+    (x, first): (f64, f64),
+    (lines, faded): (&[String], bool),
     sizes: StageText,
 ) {
     let size = sizes.entry;
+    let step = NOTE_LINE_STEP * size;
+    let middle = first + (lines.len().max(1) - 1) as f64 * step / 2.0;
     let length = handle_width(size);
     if faded {
         write!(svg, "<g opacity=\"{ABSENT_ENTRY_ALPHA:.2}\">").unwrap();
@@ -1171,9 +1380,7 @@ fn draw_entry(
         LegendSymbol::Layer(i) => {
             let style = &styles[i];
             let radius = view.base_radius * style.area.sqrt();
-            for (spot_x, spot_y) in handle_spots(x, middle, radius, size) {
-                draw_mark(svg, style, spot_x, spot_y, radius);
-            }
+            draw_mark(svg, style, handle_center(x, size), middle, radius);
         }
         LegendSymbol::Connector { dashed } => write!(
             svg,
@@ -1224,14 +1431,16 @@ fn draw_entry(
             1.0,
         ),
     }
-    write!(
-        svg,
-        "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{}</text>",
-        x + text_offset(size),
-        middle + size * 0.35,
-        sizes.markup(&view.data.panels[panel].legend[entry].text)
-    )
-    .unwrap();
+    for (k, line) in lines.iter().enumerate() {
+        write!(
+            svg,
+            "<text x=\"{:.2}\" y=\"{:.2}\" font-size=\"{size}\">{}</text>",
+            x + text_offset(size),
+            first + k as f64 * step + size * 0.35,
+            sizes.markup(line)
+        )
+        .unwrap();
+    }
     if faded {
         svg.push_str("</g>");
     }
@@ -1257,18 +1466,96 @@ type Rect = [f64; 4];
 /// A leader in page pixels: from its mark to the nearest point of its text box.
 type Leader = [(f64, f64); 2];
 
-/// Candidate distances in pixels from a ring to its name, nearest first.
-const NAME_DISTANCES: [f64; 5] = [9.0, 16.0, 24.0, 34.0, 48.0];
+/// Distances in pixels from a ring or stack to its label, nearest first. A grid over the panel
+/// follows them (see [`place_labels`]).
+const LABEL_DISTANCES: [f64; 7] = [8.0, 14.0, 21.0, 30.0, 42.0, 56.0, 72.0];
 
-/// Candidate distances in pixels from a stack to its count note, nearest first.
-const STACK_DISTANCES: [f64; 6] = [14.0, 20.0, 28.0, 40.0, 55.0, 75.0];
+/// Distance in pixels that a name or count keeps from the axes edges and the edge triangles.
+const LABEL_INSET: f64 = 4.0;
 
-/// Position of a placed note: anchor x, baseline y, `text-anchor` value, and text box.
-struct NoteSpot {
-    x: f64,
-    baseline: f64,
-    anchor: &'static str,
+/// Clear space between two labels, in font sizes, so two names never read as one phrase.
+const LABEL_GAP: f64 = 0.6;
+
+/// Distance in pixels between the points sampled along a line obstacle.
+const SAMPLE_SPACING: f64 = 3.0;
+
+/// Page-space obstacles of the labels of one panel, in pixels.
+#[derive(Default)]
+struct Obstacles {
+    /// Center and outer radius of each drawn marker and edge triangle.
+    marks: Vec<[f64; 3]>,
+    /// Center and radius of each highlight ring or square.
+    rings: Vec<[f64; 3]>,
+    /// Points along the lines that a label must not cover: highlight links, the step and
+    /// velocity arrows, the bounds outline, and the leaders placed before.
+    lines: Vec<(f64, f64)>,
+    /// Points along the grey connector lines. A label covers them only when no position is free
+    /// of them.
+    soft: Vec<(f64, f64)>,
+}
+
+/// Append points every [`SAMPLE_SPACING`] pixels along the segment from `a` to `b`.
+fn sample_line(out: &mut Vec<(f64, f64)>, a: (f64, f64), b: (f64, f64)) {
+    let length = (b.0 - a.0).hypot(b.1 - a.1);
+    if !length.is_finite() {
+        return;
+    }
+    let steps = ((length / SAMPLE_SPACING).ceil() as usize).clamp(1, 2000);
+    out.extend((0..=steps).map(|k| {
+        let t = k as f64 / steps as f64;
+        (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+    }));
+}
+
+/// One label of a panel: the point it names, and its text forms, fewest lines first, with the
+/// width of each.
+struct Label {
+    point: (f64, f64),
+    forms: Vec<Vec<String>>,
+    widths: Vec<f64>,
+}
+
+/// The chosen position of a label: its text form and text box, and whether it is free (no
+/// conflict, see [`place_labels`]).
+#[derive(Clone, Copy)]
+struct Spot {
+    form: usize,
     rect: Rect,
+    free: bool,
+}
+
+/// Split `text` at the space nearest its middle into two lines; a text without a space stays one line.
+fn two_lines(text: &str) -> Vec<&str> {
+    let middle = text.len() / 2;
+    text.match_indices(' ')
+        .map(|(at, _)| at)
+        .min_by_key(|at| at.abs_diff(middle))
+        .map_or_else(|| vec![text], |at| vec![&text[..at], &text[at + 1..]])
+}
+
+/// Return the text forms of a label, fewest lines first: the text on one line, then a list of
+/// names one name per line (a numbered group such as "members 1, 2" stays whole), or another
+/// text of three or more words at the space nearest its middle.
+fn text_forms(text: &str) -> Vec<Vec<String>> {
+    let mut forms = vec![vec![text.to_string()]];
+    let breaks: Vec<usize> = text
+        .match_indices(", ")
+        .map(|(at, _)| at)
+        .filter(|&at| text[at + 2..].starts_with(|c: char| c.is_alphabetic()))
+        .collect();
+    if !breaks.is_empty() {
+        let mut lines = Vec::new();
+        let mut start = 0;
+        for at in breaks {
+            lines.push(text[start..=at].to_string());
+            start = at + 2;
+        }
+        lines.push(text[start..].to_string());
+        forms.push(lines);
+    } else if text.matches(' ').count() >= 2 {
+        forms.push(two_lines(text).into_iter().map(String::from).collect());
+    }
+    forms
 }
 
 /// Return the point of `rect` nearest to `point`.
@@ -1279,184 +1566,306 @@ fn nearest_on(rect: Rect, point: (f64, f64)) -> (f64, f64) {
     )
 }
 
-/// Place a one-line note of `width` pixels and font `size` beside `point` at the candidate
-/// position of lowest cost.
-///
-/// At each distance of `distances`, the candidates are the two diagonal positions, the centered
-/// position, and two positions beside the vertical through the point, below and above the point.
-/// `inward` (`right`, `top`) names the side tried first: a note toward the right or top of
-/// `point` when true. The cost adds, in square pixels: a very large cost per pixel outside
-/// `area`; a hundred times the area shared with `placed`, each box widened by one character width,
-/// so two notes never touch and read as one phrase, and ten times that again for the area shared
-/// without the widening, so two texts never print over each other; a marker footprint times the weight of each
-/// of `marks` (`(x, y, weight)`) under the text, where a mark counts as under the text when the
-/// text box widened by `reach` pixels (the marker radius) holds it; half that footprint per weight
-/// of each mark within `reach` of the leader (the segment from `point` to the nearest point of the
-/// text box), except the marks within `skip` pixels of `point` (its own ring or stack), and two
-/// footprints per 4 pixels of leader inside a box of `placed` that does not hold `point` (a leader
-/// through another name or ring); a hundred times one square text height per crossing with one
-/// of `leaders` (segments placed before), so two leaders do not form an X that swaps their names;
-/// four footprints times
-/// the squared excess, in text heights, of a leader longer than three text heights, so a long
-/// leader does not read as a data line; and half the squared distance, so a near position wins
-/// when the other costs are equal. `placed` and `leaders` come as one pair.
-#[allow(clippy::too_many_arguments)]
-fn place_note(
-    point: (f64, f64),
-    width: f64,
-    size: f64,
-    inward: (bool, bool),
-    distances: &[f64],
-    area: Rect,
-    (placed, leaders): (&[Rect], &[Leader]),
-    marks: &[(f64, f64, f64)],
-    (reach, skip): (f64, f64),
-) -> NoteSpot {
-    let (ascent, descent) = (0.8 * size, 0.25 * size);
-    let gap = 0.6 * size;
-    let footprint = 5.0 * size * size;
-    let mut best: Option<(f64, NoteSpot)> = None;
-    for &distance in distances {
-        for up in [inward.1, !inward.1] {
-            // Screen y grows downward: a note above the point ends `distance` above it.
-            let baseline = if up {
-                point.1 - distance - descent
-            } else {
-                point.1 + distance + ascent
-            };
-            for (dx, right) in [
-                (distance, inward.0),
-                (distance, !inward.0),
-                (0.0, true),
-                (3.0, inward.0),
-                (3.0, !inward.0),
+/// Return the distance from `p` to the segment from `a` to `b`.
+fn segment_distance(a: (f64, f64), b: (f64, f64), p: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let length2 = (dx * dx + dy * dy).max(1e-12);
+    let t = (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / length2).clamp(0.0, 1.0);
+    (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+}
+
+/// Return whether the segment from `a` to `b` passes through `rect` (Liang-Barsky clipping).
+fn segment_enters(a: (f64, f64), b: (f64, f64), rect: &Rect) -> bool {
+    let (mut low, mut high) = (0.0f64, 1.0f64);
+    for (start, step, lower, upper) in [
+        (a.0, b.0 - a.0, rect[0], rect[2]),
+        (a.1, b.1 - a.1, rect[1], rect[3]),
+    ] {
+        if step.abs() < 1e-12 {
+            if start < lower || start > upper {
+                return false;
+            }
+        } else {
+            let (t0, t1) = ((lower - start) / step, (upper - start) / step);
+            low = low.max(t0.min(t1));
+            high = high.min(t0.max(t1));
+        }
+    }
+    low < high
+}
+
+/// Return whether the segment `a`-`b` properly crosses the segment `c`-`d`; segments that only
+/// touch at an end point (two leaders from one ring) do not cross.
+fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) -> bool {
+    let side = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| {
+        (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0)
+    };
+    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
+}
+
+/// Return the candidate text boxes of `label` in font `size`, with their text form and whether
+/// they come from the grid: around the point, at each of [`LABEL_DISTANCES`], right, left, above,
+/// below, the four diagonals, and four places above or below beside the vertical through the
+/// point; then a grid over `area`, one text height apart.
+fn label_candidates(label: &Label, size: f64, area: Rect) -> Vec<(Rect, usize, bool)> {
+    let (px, py) = label.point;
+    let mut out = Vec::new();
+    for (form, (lines, &width)) in label.forms.iter().zip(&label.widths).enumerate() {
+        let height = (lines.len() as f64 - 1.0) * NOTE_LINE_STEP * size + 1.05 * size;
+        let mut corner = |x: f64, y: f64, grid: bool| {
+            out.push(([x, y, x + width, y + height], form, grid));
+        };
+        for distance in LABEL_DISTANCES {
+            let diagonal = distance * std::f64::consts::FRAC_1_SQRT_2;
+            // Screen y grows downward: a box above the point ends `distance` above it.
+            for (x, y) in [
+                (px + distance, py - 0.5 * height),
+                (px - distance - width, py - 0.5 * height),
+                (px - 0.5 * width, py - distance - height),
+                (px - 0.5 * width, py + distance),
+                (px + diagonal, py - diagonal - height),
+                (px - diagonal - width, py - diagonal - height),
+                (px + diagonal, py + diagonal),
+                (px - diagonal - width, py + diagonal),
+                (px + 2.0, py - distance - height),
+                (px - 2.0 - width, py - distance - height),
+                (px + 2.0, py + distance),
+                (px - 2.0 - width, py + distance),
             ] {
-                let (x, anchor, left) = if dx == 0.0 {
-                    (point.0, "middle", point.0 - 0.5 * width)
-                } else if right {
-                    (point.0 + dx, "start", point.0 + dx)
-                } else {
-                    (point.0 - dx, "end", point.0 - dx - width)
-                };
-                let rect = [left, baseline - ascent, left + width, baseline + descent];
-                let outside = (area[0] - rect[0]).max(0.0)
-                    + (rect[2] - area[2]).max(0.0)
-                    + (area[1] - rect[1]).max(0.0)
-                    + (rect[3] - area[3]).max(0.0);
-                let shared: f64 = placed
-                    .iter()
-                    .map(|other| {
-                        let w = (rect[2] + gap).min(other[2]) - (rect[0] - gap).max(other[0]);
-                        let h = (rect[3] + gap).min(other[3]) - (rect[1] - gap).max(other[1]);
-                        w.max(0.0) * h.max(0.0)
-                    })
-                    .sum();
-                // Text on text (without the widening) costs ten times more again.
-                let collided: f64 = placed
-                    .iter()
-                    .map(|other| {
-                        let w = rect[2].min(other[2]) - rect[0].max(other[0]);
-                        let h = rect[3].min(other[3]) - rect[1].max(other[1]);
-                        w.max(0.0) * h.max(0.0)
-                    })
-                    .sum();
-                let covered: f64 = marks
-                    .iter()
-                    .filter(|(mx, my, _)| {
-                        *mx >= rect[0] - reach
-                            && *mx <= rect[2] + reach
-                            && *my >= rect[1] - reach
-                            && *my <= rect[3] + reach
-                    })
-                    .map(|(_, _, weight)| weight)
-                    .sum();
-                let end = nearest_on(rect, point);
-                let (lx, ly) = (end.0 - point.0, end.1 - point.1);
-                let length2 = lx * lx + ly * ly;
-                let crossed: f64 = if length2 > skip * skip {
-                    let near: f64 = marks
-                        .iter()
-                        .filter(|(mx, my, _)| {
-                            let (px, py) = (mx - point.0, my - point.1);
-                            let t = ((px * lx + py * ly) / length2).clamp(0.0, 1.0);
-                            px.hypot(py) > skip && (px - t * lx).hypot(py - t * ly) <= reach
-                        })
-                        .map(|(_, _, weight)| weight)
-                        .sum();
-                    let inside = |r: &Rect, (x, y): (f64, f64)| {
-                        x >= r[0] && x <= r[2] && y >= r[1] && y <= r[3]
-                    };
-                    let length = length2.sqrt();
-                    let steps = (length / 4.0).ceil() as usize;
-                    let through = (1..steps)
-                        .map(|k| k as f64 / steps as f64)
-                        .filter(|t| t * length > skip)
-                        .filter(|t| {
-                            let at = (point.0 + t * lx, point.1 + t * ly);
-                            placed.iter().any(|r| !inside(r, point) && inside(r, at))
-                        })
-                        .count();
-                    0.5 * near + 2.0 * through as f64
-                } else {
-                    0.0
-                };
-                let crossings = leaders
-                    .iter()
-                    .filter(|[a, b]| segments_cross(point, end, *a, *b))
-                    .count() as f64;
-                let excess = ((length2.sqrt() - 3.0 * size) / size).max(0.0);
-                let cost = 1.0e6 * outside
-                    + 100.0 * (shared + 10.0 * collided + size * size * crossings)
-                    + footprint * (covered + crossed + 4.0 * excess * excess)
-                    + 0.5 * (dx * dx + distance * distance);
-                if best.as_ref().is_none_or(|(c, _)| cost < *c) {
-                    best = Some((
-                        cost,
-                        NoteSpot {
-                            x,
-                            baseline,
-                            anchor,
-                            rect,
-                        },
-                    ));
+                corner(x, y, false);
+            }
+        }
+        let (free_x, free_y) = (area[2] - area[0] - width, area[3] - area[1] - height);
+        if free_x > 0.0 && free_y > 0.0 {
+            let columns = ((free_x / height) as usize + 1).max(2);
+            let rows = ((free_y / height) as usize + 1).max(2);
+            for i in 0..columns {
+                for j in 0..rows {
+                    corner(
+                        area[0] + free_x * i as f64 / (columns - 1) as f64,
+                        area[1] + free_y * j as f64 / (rows - 1) as f64,
+                        true,
+                    );
                 }
             }
         }
     }
-    best.map(|(_, spot)| spot)
-        .expect("at least one candidate distance")
+    out
 }
 
-/// Return the panel corner `(right, top)` with the fewest markers, where a stack note points:
-/// corner zones of 65 % of the width and 20 % of the height; rings weigh 100 markers; ties keep
-/// the order upper left, lower left, upper right, lower right.
-fn emptiest_corner(panel: &StagePanel) -> (bool, bool) {
-    let (x0, x1) = panel.x_limits;
-    let (y0, y1) = panel.y_limits;
-    let marks = panel
-        .layers
+/// Return the conflicts and the ranking score of text box `rect` (text form `form`) of a label
+/// at `point` in font `size`. The conflicts weigh what the label must not touch (see
+/// [`place_labels`]); zero means a free position. The score is the leader length, plus half a
+/// text height per covered point of a grey connector and per extra text line.
+fn label_cost(
+    (rect, form): (Rect, usize),
+    point: (f64, f64),
+    size: f64,
+    obstacles: &Obstacles,
+    area: Rect,
+    (placed, leaders): (&[Rect], &[Leader]),
+) -> (f64, f64) {
+    let pad = 0.15 * size;
+    let outside = (area[0] - rect[0]).max(0.0)
+        + (rect[2] - area[2]).max(0.0)
+        + (area[1] - rect[1]).max(0.0)
+        + (rect[3] - area[3]).max(0.0);
+    let gap = LABEL_GAP * size;
+    let labels = placed
         .iter()
-        .flat_map(|l| l.points.iter().map(|p| (*p, 1.0)))
-        .chain(panel.highlight.rings.iter().map(|r| (r.point, 100.0)));
-    let mut weights = [0.0f64; 4];
-    let corners = [(false, true), (false, false), (true, true), (true, false)];
-    for (p, weight) in marks {
-        let (rx, ry) = ((p[0] - x0) / (x1 - x0), (p[1] - y0) / (y1 - y0));
-        for (k, &(right, top)) in corners.iter().enumerate() {
-            let in_x = if right { rx >= 0.35 } else { rx <= 0.65 };
-            let in_y = if top { ry >= 0.80 } else { ry <= 0.20 };
-            if in_x && in_y {
-                weights[k] += weight;
+        .filter(|o| {
+            (rect[2] + gap).min(o[2]) > (rect[0] - gap).max(o[0])
+                && (rect[3] + gap).min(o[3]) > (rect[1] - gap).max(o[1])
+        })
+        .count() as f64;
+    let circles_under = |circles: &[[f64; 3]]| {
+        circles
+            .iter()
+            .filter(|c| {
+                let dx = (rect[0] - c[0]).max(0.0).max(c[0] - rect[2]);
+                let dy = (rect[1] - c[1]).max(0.0).max(c[1] - rect[3]);
+                dx * dx + dy * dy < (c[2] + pad).powi(2)
+            })
+            .count() as f64
+    };
+    let points_under = |points: &[(f64, f64)]| {
+        points
+            .iter()
+            .filter(|(x, y)| {
+                *x >= rect[0] - pad
+                    && *x <= rect[2] + pad
+                    && *y >= rect[1] - pad
+                    && *y <= rect[3] + pad
+            })
+            .count() as f64
+    };
+    // Conflict weights rank the positions of a label without a free position: text on text
+    // first, then text on a ring, a leader through a label or ring, crossing leaders, text on a
+    // marker, text on a line, a leader across a marker, and last a thin leader across a line.
+    let mut conflicts = 1000.0 * (outside + labels)
+        + 300.0 * circles_under(&obstacles.rings)
+        + 50.0 * circles_under(&obstacles.marks)
+        + 20.0 * points_under(&obstacles.lines);
+    let end = nearest_on(rect, point);
+    let length = (end.0 - point.0).hypot(end.1 - point.1);
+    let score = length + 0.5 * size * (points_under(&obstacles.soft) + form as f64);
+    // The marks and rings that cover the point belong to it: the leader starts beyond them.
+    let skip = obstacles
+        .marks
+        .iter()
+        .chain(&obstacles.rings)
+        .map(|c| ((c[0] - point.0).hypot(c[1] - point.1), c[2]))
+        .filter(|(d, r)| d < r)
+        .map(|(d, r)| d + r)
+        .fold(2.0 * pad, f64::max);
+    if length > skip + 1.0 {
+        let start = (
+            point.0 + (end.0 - point.0) * skip / length,
+            point.1 + (end.1 - point.1) * skip / length,
+        );
+        for (circles, weight) in [(&obstacles.marks, 30.0), (&obstacles.rings, 200.0)] {
+            conflicts += weight
+                * circles
+                    .iter()
+                    .filter(|c| {
+                        (c[0] - point.0).hypot(c[1] - point.1) >= skip
+                            && segment_distance(start, end, (c[0], c[1])) < c[2] + 0.5
+                    })
+                    .count() as f64;
+        }
+        // Line points lie one sample spacing apart, so a crossing leader passes within half a
+        // spacing of one of them.
+        conflicts += 10.0
+            * obstacles
+                .lines
+                .iter()
+                .filter(|&&p| segment_distance(start, end, p) < 0.5 * SAMPLE_SPACING + 0.5)
+                .count() as f64;
+        conflicts += 200.0
+            * placed
+                .iter()
+                .filter(|r| segment_enters(start, end, r))
+                .count() as f64;
+        conflicts += 150.0
+            * leaders
+                .iter()
+                .filter(|[a, b]| segments_cross(start, end, *a, *b))
+                .count() as f64;
+    }
+    (conflicts, score)
+}
+
+/// Place the labels of one panel together, each at a free position near its point, in font
+/// `size` inside the data area `area` (inset by [`LABEL_INSET`] here). Return the chosen spot of
+/// each label, in label order, and the number of labels without a free position; each of these
+/// takes its position of fewest conflicts.
+///
+/// A position is free when the text box, widened by its white halo, lies inside the area, keeps
+/// [`LABEL_GAP`] from every other label, and covers no marker, ring, highlight link, arrow, or
+/// bounds outline; and when its leader, beyond the marks of its own point, crosses no marker,
+/// ring, highlight link, label, or leader. Free positions rank by leader length; covered grey
+/// connectors and extra text lines add to it. The positions near the point come first, and the
+/// grid over the panel only when none of them is free. The labels are placed one by one. When a
+/// label finds no free position, it moves to the front and the placement starts again, so the
+/// most constrained label chooses first.
+fn place_labels(
+    labels: &[Label],
+    size: f64,
+    area: Rect,
+    obstacles: &Obstacles,
+) -> (Vec<Spot>, usize) {
+    let area = [
+        area[0] + LABEL_INSET,
+        area[1] + LABEL_INSET,
+        area[2] - LABEL_INSET,
+        area[3] - LABEL_INSET,
+    ];
+    let candidates: Vec<Vec<(Rect, usize, bool)>> = labels
+        .iter()
+        .map(|label| label_candidates(label, size, area))
+        .collect();
+    // One pass in `order`: the failures, the total cost, the spots, and the first failed label.
+    let attempt = |order: &[usize]| {
+        let mut spots = vec![
+            Spot {
+                form: 0,
+                rect: [0.0; 4],
+                free: true,
+            };
+            labels.len()
+        ];
+        let (mut placed, mut leaders): (Vec<Rect>, Vec<Leader>) = (Vec::new(), Vec::new());
+        let mut lines = Obstacles {
+            marks: obstacles.marks.clone(),
+            rings: obstacles.rings.clone(),
+            lines: obstacles.lines.clone(),
+            soft: obstacles.soft.clone(),
+        };
+        let (mut failed, mut total, mut first_failed) = (0usize, 0.0f64, None);
+        for &index in order {
+            let point = labels[index].point;
+            let best = |grid: bool| {
+                candidates[index]
+                    .iter()
+                    .filter(|(_, _, g)| grid || !g)
+                    .map(|&(rect, form, _)| {
+                        let (conflicts, score) = label_cost(
+                            (rect, form),
+                            point,
+                            size,
+                            &lines,
+                            area,
+                            (&placed, &leaders),
+                        );
+                        (
+                            conflicts,
+                            conflicts * 1.0e6 + score,
+                            Spot {
+                                form,
+                                rect,
+                                free: conflicts == 0.0,
+                            },
+                        )
+                    })
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+            };
+            let mut choice = best(false);
+            if choice.as_ref().is_none_or(|c| c.0 > 0.0) {
+                choice = best(true);
             }
+            let Some((conflicts, cost, spot)) = choice else {
+                continue;
+            };
+            if conflicts > 0.0 {
+                failed += 1;
+                first_failed.get_or_insert(index);
+            }
+            total += cost;
+            spots[index] = spot;
+            let end = nearest_on(spot.rect, point);
+            placed.push(spot.rect);
+            leaders.push([point, end]);
+            // Later labels do not cover this leader.
+            sample_line(&mut lines.lines, point, end);
+        }
+        (failed, total, spots, first_failed)
+    };
+    let mut order: Vec<usize> = (0..labels.len()).collect();
+    let mut current = attempt(&order);
+    let mut best = (current.0, current.1, current.2.clone());
+    for _ in 1..labels.len() {
+        let Some(failed) = current.3 else { break };
+        if order[0] == failed {
+            break;
+        }
+        order.retain(|&k| k != failed);
+        order.insert(0, failed);
+        current = attempt(&order);
+        if (current.0, current.1) < (best.0, best.1) {
+            best = (current.0, current.1, current.2.clone());
         }
     }
-    let mut best = 0;
-    for k in 1..4 {
-        if weights[k] < weights[best] {
-            best = k;
-        }
-    }
-    corners[best]
+    (best.2, best.0)
 }
 
 /// Draw one panel of a view as its own SVG document and return its content and counts. `sizes`
@@ -1487,6 +1896,7 @@ fn draw_panel(
         x_scale: AxisScale::Linear,
         y_scale: AxisScale::Linear,
         equal_aspect: Some(panel.equal_aspect),
+        legend_columns: None,
     };
     let decor = Decor {
         equal_aspect: panel.equal_aspect,
@@ -1498,6 +1908,7 @@ fn draw_panel(
         // About three ticks on zoomed axes, whose long numbers need room, and five on the bounds,
         // so no axis gets minor-looking steps of half a unit.
         tick_count: Some(if panel.zoomed { 3 } else { 5 }),
+        compact: figure.column == FigureColumn::Single,
         ..Decor::default()
     };
     let x_axis = Axis {
@@ -1514,13 +1925,19 @@ fn draw_panel(
     let square = !panel.equal_aspect && panel.zoomed;
     if fit && (panel.equal_aspect || square) {
         // One screen scale centers a narrow data area between empty side bands. The panel then
-        // drops these bands: its width is the left margin, the data area, and the 24-pixel right
+        // drops these bands: its width is the left margin, the data area, and the right
         // margin. Centering adds half the free width to the left margin, so the left margin
-        // without it is `2 left + width + 24 - cell width`.
-        let needed = if square {
-            (canvas.left + canvas.height + 24.0).ceil()
+        // without it is `2 left + width + right - cell width`.
+        let right = if decor.compact {
+            crate::frame::COMPACT_RIGHT_MARGIN
         } else {
-            (2.0 * canvas.left + 2.0 * canvas.width + 48.0 - f64::from(panel_options.width)).ceil()
+            crate::frame::RIGHT_MARGIN
+        };
+        let needed = if square {
+            (canvas.left + canvas.height + right).ceil()
+        } else {
+            (2.0 * canvas.left + 2.0 * canvas.width + 2.0 * right - f64::from(panel_options.width))
+                .ceil()
         };
         if needed + 1.0 < f64::from(panel_options.width) {
             panel_options.width = needed as u32;
@@ -1585,6 +2002,17 @@ fn draw_panel(
         svg.push_str("</g>");
     }
     let (mut plotted, mut skipped) = (0usize, 0usize);
+    // The markers lie outside the clip path, so a design on a bound draws a whole marker, not a
+    // half marker cut by the panel edge, as in DesignOptPy. A marker outside the limits (a zoom
+    // window) is not drawn.
+    let inside = |p: &[f64; 2]| {
+        let within = |v: f64, (low, high): (f64, f64)| {
+            let tolerance = 1e-9 * (high - low).abs();
+            v >= low - tolerance && v <= high + tolerance
+        };
+        within(p[0], panel.x_limits) && within(p[1], panel.y_limits)
+    };
+    svg.push_str("</g><g class=\"markers\">");
     // Kept designs and the global best lie on top, so discarded neighbors do not hide them.
     for top in [false, true] {
         for (layer, style) in panel
@@ -1597,8 +2025,10 @@ fn draw_panel(
             let radius = view.base_radius * style.area.sqrt();
             for p in &layer.points {
                 if p[0].is_finite() && p[1].is_finite() {
-                    let (x, y) = canvas.point(p[0], p[1]);
-                    draw_mark(&mut svg, style, x, y, radius);
+                    if inside(p) {
+                        let (x, y) = canvas.point(p[0], p[1]);
+                        draw_mark(&mut svg, style, x, y, radius);
+                    }
                     plotted += 1;
                 } else {
                     skipped += 1;
@@ -1607,6 +2037,7 @@ fn draw_panel(
             svg.push_str("</g>");
         }
     }
+    svg.push_str("</g><g clip-path=\"url(#data)\">");
     let highlight = &panel.highlight;
     let mut path = String::new();
     for line in &highlight.links {
@@ -1632,6 +2063,19 @@ fn draw_panel(
     ];
     let ring_radius = view.base_radius * RING_AREA.sqrt();
     let finite = |p: &[f64; 2]| p[0].is_finite() && p[1].is_finite();
+    // A step or a dashed link shorter than a ring diameter lies under the rings at its ends.
+    let short = |a: &[f64; 2], b: &[f64; 2]| {
+        let (p, q) = (canvas.point(a[0], a[1]), canvas.point(b[0], b[1]));
+        (p.0 - q.0).hypot(p.1 - q.1) < 2.0 * ring_radius
+    };
+    let hidden_step = !view.animated && highlight.step.is_some_and(|[a, b]| short(&a, &b));
+    let hidden_links = !view.animated
+        && highlight.dashed_links
+        && !highlight.links.is_empty()
+        && highlight
+            .links
+            .iter()
+            .all(|line| line.windows(2).all(|w| short(&w[0], &w[1])));
     let mut drawn_rings: Vec<(RingRole, (f64, f64), f64)> = Vec::new();
     for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
         let at = canvas.point(ring.point[0], ring.point[1]);
@@ -1735,73 +2179,76 @@ fn draw_panel(
             }
         }
     }
-    svg.push_str("<g class=\"ring-name\">");
-    // Names and the stack note are placed one by one (rings first, then the stack note) at the
-    // candidate position of lowest cost (see `place_note`). The rings and the marks are
-    // obstacles, and so is each text placed before.
+    // Names and the stack count are placed together (see `place_labels`). The markers, edge
+    // triangles, rings, highlighted links, arrows, and the bounds outline are obstacles; the grey
+    // connectors are covered only when no position is free of them.
     let area = [
         canvas.left,
         canvas.top,
         canvas.left + canvas.width,
         canvas.top + canvas.height,
     ];
-    // Obstacles of the names: every marker (weight 1), and points every 4 pixels along the
-    // highlighted links and the step (weight 1) and along the grey connectors (weight 0.2), so a
-    // name does not sit on a line that it would hide.
-    let mut marks: Vec<(f64, f64, f64)> = panel
-        .layers
-        .iter()
-        .flat_map(|layer| layer.points.iter())
-        .filter(|p| finite(p))
-        .map(|p| {
+    let mut obstacles = Obstacles::default();
+    for (layer, style) in panel.layers.iter().zip(styles) {
+        // The outer radius of the drawn shape: a triangle reaches farther than a circle of the
+        // same area.
+        let reach = match style.shape {
+            Shape::Circle => 1.0,
+            Shape::Triangle => 1.55,
+            _ => 1.3,
+        };
+        let radius = reach * view.base_radius * style.area.sqrt();
+        for p in layer.points.iter().filter(|p| finite(p) && inside(p)) {
             let (x, y) = canvas.point(p[0], p[1]);
-            (x, y, 1.0)
-        })
+            obstacles.marks.push([x, y, radius]);
+        }
+    }
+    for p in panel.outside.iter().filter(|p| finite(p)) {
+        let (x, y) = canvas.point(
+            p[0].clamp(panel.x_limits.0, panel.x_limits.1),
+            p[1].clamp(panel.y_limits.0, panel.y_limits.1),
+        );
+        obstacles.marks.push([x, y, 5.0]);
+    }
+    obstacles.rings = drawn_rings
+        .iter()
+        .map(|&(_, (x, y), radius)| [x, y, radius])
         .collect();
-    let mut sample = |line: &[[f64; 2]], weight: f64| {
+    let polyline = |out: &mut Vec<(f64, f64)>, line: &[[f64; 2]]| {
         for pair in line.windows(2) {
-            if !(finite(&pair[0]) && finite(&pair[1])) {
-                continue;
-            }
-            let (a, b) = (
-                canvas.point(pair[0][0], pair[0][1]),
-                canvas.point(pair[1][0], pair[1][1]),
-            );
-            let steps = ((b.0 - a.0).hypot(b.1 - a.1) / 4.0)
-                .ceil()
-                .clamp(1.0, 500.0) as usize;
-            for k in 1..steps {
-                let t = k as f64 / steps as f64;
-                marks.push((a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1), weight));
+            if finite(&pair[0]) && finite(&pair[1]) {
+                sample_line(
+                    out,
+                    canvas.point(pair[0][0], pair[0][1]),
+                    canvas.point(pair[1][0], pair[1][1]),
+                );
             }
         }
     };
     for line in &highlight.links {
-        sample(line, 1.0);
+        polyline(&mut obstacles.lines, line);
     }
     if let Some(step) = highlight.step {
-        sample(&step, 1.0);
+        polyline(&mut obstacles.lines, &step);
+    }
+    for set in &panel.arrows {
+        for arrow in &set.arrows {
+            polyline(&mut obstacles.lines, arrow);
+        }
+    }
+    if view.design_limits {
+        let (la, ua) = view.bounds[a];
+        let (lb, ub) = view.bounds[b];
+        polyline(
+            &mut obstacles.lines,
+            &[[la, lb], [ua, lb], [ua, ub], [la, ub], [la, lb]],
+        );
     }
     for set in &panel.connectors {
         for line in &set.polylines {
-            sample(line, 0.2);
+            polyline(&mut obstacles.soft, line);
         }
     }
-    let reach = view.base_radius;
-    let mut placed: Vec<Rect> = highlight
-        .rings
-        .iter()
-        .filter(|r| finite(&r.point))
-        .map(|ring| {
-            let (x, y) = canvas.point(ring.point[0], ring.point[1]);
-            [
-                x - ring_radius,
-                y - ring_radius,
-                x + ring_radius,
-                y + ring_radius,
-            ]
-        })
-        .collect();
     let font = sizes.note;
     // Rings that overlap on the screen (centers closer than one ring diameter) share one name, so
     // two leaders do not end at one spot.
@@ -1810,12 +2257,14 @@ fn draw_panel(
         let (a, b) = (at(p), at(q));
         (a.0 - b.0).hypot(a.1 - b.1) < 2.0 * ring_radius
     };
-    let mut named: Vec<([f64; 2], Vec<String>)> = Vec::new();
+    // Each name keeps the role of its own ring, so a moved shared name joins the right entry.
+    type RingNames = Vec<(String, RingRole)>;
+    let mut named: Vec<([f64; 2], RingNames, RingRole)> = Vec::new();
     for ring in highlight.rings.iter().filter(|r| finite(&r.point)) {
         let Some(name) = &ring.name else { continue };
-        match named.iter_mut().find(|(p, _)| overlap(p, &ring.point)) {
-            Some((_, names)) => names.push(name.clone()),
-            None => named.push((ring.point, vec![name.clone()])),
+        match named.iter_mut().find(|(p, _, _)| overlap(p, &ring.point)) {
+            Some((_, names, _)) => names.push((name.clone(), ring.role)),
+            None => named.push((ring.point, vec![(name.clone(), ring.role)], ring.role)),
         }
     }
     // The donor panel of differential evolution rings x_r1, x_r2, x_r3 (members, in this order)
@@ -1827,136 +2276,227 @@ fn draw_panel(
             .find(|ring| ring.role == role && finite(&ring.point))
             .map(|ring| ring.point)
     };
-    let mut leaders: Vec<Leader> = Vec::new();
-    for (point_data, names) in &named {
-        let parts: Vec<&str> = names.iter().map(String::as_str).collect();
+    // A stack count at a named ring is the last line of that name, so the two labels of one
+    // point do not compete for space. A count breaks after its comma when it is wide.
+    let stack_note = panel.stack_note.as_ref().filter(|note| finite(&note.at));
+    let joined =
+        stack_note.and_then(|note| named.iter().position(|(p, _, _)| overlap(p, &note.at)));
+    let count_forms: Vec<Vec<String>> = stack_note.map_or_else(Vec::new, |note| {
+        let text = note.text.as_str();
+        let mut forms = vec![vec![text.to_string()]];
+        if let Some(at) = text.find(", ") {
+            forms.push(vec![text[..=at].to_string(), text[at + 2..].to_string()]);
+        }
+        forms
+    });
+    let width_of = |lines: &[String]| {
+        lines
+            .iter()
+            .map(|line| text_width(&sizes.markup(line), font))
+            .fold(0.0, f64::max)
+    };
+    let mut labels: Vec<Label> = Vec::new();
+    // The ring names of each label with their roles; empty for a stack count.
+    let mut label_names: Vec<Vec<(RingRole, String)>> = Vec::new();
+    for (index, (point_data, names, role)) in named.iter().enumerate() {
+        let parts: Vec<&str> = names.iter().map(|(name, _)| name.as_str()).collect();
+        let mut own: Vec<(RingRole, String)> = names
+            .iter()
+            .map(|(name, role)| (*role, name.clone()))
+            .collect();
         let mut name = join_names(&parts);
+        let mut forms = text_forms(&name);
         if let (Some(base), Some(donor)) = (ring_of(RingRole::Member), ring_of(RingRole::Donor))
             && overlap(&base, &donor)
             && overlap(point_data, &donor)
         {
             // A donor ring on its base member x_r1 hides the step arrow, so the name gives the
-            // step from x_r1 to the donor vector in the two panel coordinates.
-            name = format!(
-                "r1, donor: step ({}, {})",
+            // step from x_r1 to the donor vector in the two panel coordinates. Its two-line form
+            // keeps the step whole.
+            let step = format!(
+                "step ({}, {})",
                 signed(donor[0] - base[0]),
                 signed(donor[1] - base[1])
             );
+            name = format!("r1, donor: {step}");
+            own = vec![(*role, name.clone())];
+            forms = vec![vec![name.clone()], vec!["r1, donor:".to_string(), step]];
         }
-        let name = &name;
-        let ring_point = *point_data;
-        // The name tries the side toward the panel center first, with a thin leader to its ring.
-        let inward = (
-            ring_point[0] - panel.x_limits.0 <= 0.5 * spans[0],
-            ring_point[1] - panel.y_limits.0 <= 0.5 * spans[1],
-        );
-        let point = canvas.point(ring_point[0], ring_point[1]);
-        let width = text_width(&sizes.markup(name), font);
-        let spot = place_note(
-            point,
-            width,
-            font,
-            inward,
-            &NAME_DISTANCES,
-            area,
-            (&placed, &leaders),
-            &marks,
-            (reach, ring_radius + 2.0),
-        );
-        placed.push(spot.rect);
-        leaders.push([point, nearest_on(spot.rect, point)]);
-        // The leader runs from the ring edge to the nearest point of the text box.
+        if joined == Some(index) {
+            forms = forms
+                .iter()
+                .flat_map(|form| {
+                    count_forms
+                        .iter()
+                        .map(move |count| [form.clone(), count.clone()].concat())
+                })
+                .collect();
+        }
+        let widths = forms.iter().map(|form| width_of(form)).collect();
+        labels.push(Label {
+            point: at(point_data),
+            forms,
+            widths,
+        });
+        // A name that carries a stack count stays in the panel, so the count stays too.
+        label_names.push(if joined == Some(index) {
+            Vec::new()
+        } else {
+            own
+        });
+    }
+    let mut stack_label = stack_note.filter(|_| joined.is_none()).map(|note| {
+        labels.push(Label {
+            point: at(&note.at),
+            widths: count_forms.iter().map(|form| width_of(form)).collect(),
+            forms: count_forms.clone(),
+        });
+        label_names.push(Vec::new());
+        labels.len() - 1
+    });
+    let (mut spots, _) = place_labels(&labels, font, area, &obstacles);
+    // In a static view, a ring name without a free position would cover a mark or a link. The
+    // stage legend entry of its ring role carries it instead, and the other labels are placed
+    // again without it. The shared legend of particle swarm takes no names.
+    let mut moved_names = Vec::new();
+    if !view.animated && view.data.stage != PopulationStage::ParticleSwarm {
+        let has_entry = |role: RingRole| {
+            view.legend_symbols[index]
+                .iter()
+                .any(|symbol| matches!(symbol, LegendSymbol::Ring(r) if *r == role))
+        };
+        // When one name of a role has no free position, every name of that role moves, so the
+        // entry names all of them ("candidates 1, 2 of ...") and not one of two equal symbols.
+        // A label moves only when every one of its names has an entry.
+        let movable = |k: usize| {
+            !label_names[k].is_empty() && label_names[k].iter().all(|(role, _)| has_entry(*role))
+        };
+        let crowded: Vec<RingRole> = (0..labels.len())
+            .filter(|&k| !spots[k].free && movable(k))
+            .flat_map(|k| label_names[k].iter().map(|(role, _)| *role))
+            .collect();
+        let moved: Vec<usize> = (0..labels.len())
+            .filter(|&k| {
+                movable(k)
+                    && label_names[k]
+                        .iter()
+                        .any(|(role, _)| crowded.contains(role))
+            })
+            .collect();
+        if !moved.is_empty() {
+            let mut kept_labels = Vec::new();
+            let mut kept_stack = None;
+            for (k, label) in labels.into_iter().enumerate() {
+                if moved.contains(&k) {
+                    moved_names.extend(label_names[k].iter().cloned());
+                } else {
+                    if stack_label == Some(k) {
+                        kept_stack = Some(kept_labels.len());
+                    }
+                    kept_labels.push(label);
+                }
+            }
+            labels = kept_labels;
+            stack_label = kept_stack;
+            spots = place_labels(&labels, font, area, &obstacles).0;
+        }
+    }
+    let mut stack_svg = String::new();
+    svg.push_str("<g class=\"ring-name\">");
+    for (index, (label, spot)) in labels.iter().zip(&spots).enumerate() {
+        let point = label.point;
         let end = nearest_on(spot.rect, point);
         let length = (end.0 - point.0).hypot(end.1 - point.1);
-        if length > ring_radius + 2.0 {
-            let start = (
-                point.0 + (end.0 - point.0) * ring_radius / length,
-                point.1 + (end.1 - point.1) * ring_radius / length,
-            );
-            // Later names and the stack note avoid this leader.
-            let steps = (length / 4.0).ceil().clamp(1.0, 500.0) as usize;
-            marks.extend((1..steps).map(|k| {
-                let t = k as f64 / steps as f64;
-                (
-                    start.0 + t * (end.0 - start.0),
-                    start.1 + t * (end.1 - start.1),
-                    1.0,
-                )
-            }));
+        let lines = &label.forms[spot.form];
+        // Text left of the point aligns at its end, text across the point at its middle, so the
+        // lines of a multi-line label justify toward the point.
+        let (x, anchor) = if spot.rect[2] <= point.0 + 1.0 {
+            (spot.rect[2], "end")
+        } else if spot.rect[0] >= point.0 - 1.0 {
+            (spot.rect[0], "start")
+        } else {
+            (0.5 * (spot.rect[0] + spot.rect[2]), "middle")
+        };
+        let text = format!(
+            "<text x=\"{x:.2}\" y=\"{:.2}\" text-anchor=\"{anchor}\" font-size=\"{font}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text>",
+            spot.rect[1] + 0.8 * font,
+            if lines.len() == 1 {
+                sizes.markup(&lines[0])
+            } else {
+                lines
+                    .iter()
+                    .enumerate()
+                    .map(|(k, line)| {
+                        format!(
+                            "<tspan x=\"{x:.2}\" dy=\"{:.2}\">{}</tspan>",
+                            if k == 0 { 0.0 } else { NOTE_LINE_STEP * font },
+                            sizes.markup(line)
+                        )
+                    })
+                    .collect::<String>()
+            },
+            h = hex(HIGHLIGHT_COLOR),
+        );
+        if stack_label == Some(index) {
+            // The count leader ends in a dot at the counted point.
+            write!(
+                stack_svg,
+                "<g class=\"stack-note\"><path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{l}\" stroke-width=\"{LEADER_WIDTH}\"/><circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"1.6\" fill=\"{n}\" stroke=\"{BACKGROUND}\" stroke-width=\"0.5\"/>{text}</g>",
+                point.0,
+                point.1,
+                end.0,
+                end.1,
+                point.0,
+                point.1,
+                n = hex(NEUTRAL_COLOR),
+                l = hex(NEUTRAL_COLOR),
+            )
+            .unwrap();
+            continue;
+        }
+        // The leader runs from the ring edge to the nearest point of the text box.
+        let radius = drawn_rings
+            .iter()
+            .find(|(_, p, _)| (p.0 - point.0).hypot(p.1 - point.1) <= 2.0)
+            .map_or(ring_radius, |(_, _, r)| *r);
+        if length > radius + 2.0 {
             write!(
                 svg,
                 "<path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{}\" stroke-width=\"{LEADER_WIDTH}\"/>",
-                start.0,
-                start.1,
+                point.0 + (end.0 - point.0) * radius / length,
+                point.1 + (end.1 - point.1) * radius / length,
                 end.0,
                 end.1,
-                hex(PHASE_COLOR),
+                hex(NEUTRAL_COLOR),
             )
             .unwrap();
         }
-        write!(
-            svg,
-            "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text>",
-            spot.x,
-            spot.baseline,
-            spot.anchor,
-            font,
-            sizes.markup(name),
-            h = hex(HIGHLIGHT_COLOR),
-        )
-        .unwrap();
+        svg.push_str(&text);
     }
     svg.push_str("</g>");
-    if let Some(note) = &panel.stack_note
-        && finite(&note.at)
-    {
-        // The count first tries the side toward the panel corner with the fewest markers.
-        let (right, top) = emptiest_corner(panel);
-        let point = canvas.point(note.at[0], note.at[1]);
-        let width = text_width(&sizes.markup(&note.text), font);
-        let spot = place_note(
-            point,
-            width,
-            font,
-            (right, top),
-            &STACK_DISTANCES,
-            area,
-            (&placed, &leaders),
-            &marks,
-            (reach, 2.0 * reach),
-        );
-        let end = nearest_on(spot.rect, point);
-        write!(
-            svg,
-            "<g class=\"stack-note\"><path d=\"M{:.2},{:.2}L{:.2},{:.2}\" stroke=\"{l}\" stroke-width=\"{LEADER_WIDTH}\"/><circle cx=\"{:.2}\" cy=\"{:.2}\" r=\"1.6\" fill=\"{n}\" stroke=\"{BACKGROUND}\" stroke-width=\"0.5\"/><text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"{}\" font-size=\"{}\" fill=\"{h}\" stroke=\"{BACKGROUND}\" stroke-width=\"2.5\" stroke-linejoin=\"round\" paint-order=\"stroke\">{}</text></g>",
-            point.0,
-            point.1,
-            end.0,
-            end.1,
-            point.0,
-            point.1,
-            spot.x,
-            spot.baseline,
-            spot.anchor,
-            font,
-            sizes.markup(&note.text),
-            h = hex(HIGHLIGHT_COLOR),
-            n = hex(NEUTRAL_COLOR),
-            l = hex(PHASE_COLOR),
-        )
-        .unwrap();
-    }
+    svg.push_str(&stack_svg);
+    // An edge glyph takes the drawing of the marker that it stands for (the first layer that
+    // holds the position), so a counted legend entry keeps a visible mark.
+    let ink = |p: &[f64; 2]| {
+        panel
+            .layers
+            .iter()
+            .zip(styles)
+            .find(|(layer, _)| layer.points.contains(p))
+            .map(|(_, style)| style.fill)
+    };
     edge_glyphs_svg(
         &mut svg,
         &canvas,
         &panel.outside,
-        panel.x_limits,
-        panel.y_limits,
+        (panel.x_limits, panel.y_limits),
+        &ink,
     );
     canvas.svg.push_str(&svg);
     let height = canvas.figure_height;
     let axes_left = canvas.left;
     let data_height = canvas.height;
+    let data_width = canvas.width;
     let finished = canvas.finish_with_note("", plotted, skipped);
     let start = finished
         .svg
@@ -1968,23 +2508,30 @@ fn draw_panel(
         height,
         axes_left,
         data_height,
+        data_width,
         fitted: panel.equal_aspect || square,
+        one_scale: panel.equal_aspect,
         plotted,
         skipped,
+        moved_names,
+        hidden_step,
+        hidden_links,
     })
 }
 
-/// Draw one group of class `edge-glyph`: for each finite design of `outside`, a small grey
-/// triangle on the nearest edge of the zoom window `x_limits` by `y_limits`, pointing outward (left
-/// or right when x is outside, otherwise down or up). Nothing is drawn without such a design.
-/// Glyphs are not records and add no count; the stage views and the generic population view share
-/// this drawing.
+/// Draw one group of class `edge-glyph`: for each finite design of `outside`, a small triangle on
+/// the nearest edge of the zoom window `x_limits` by `y_limits`, pointing outward (left or right
+/// when x is outside, otherwise down or up). `ink` gives the drawing of the marker at a position:
+/// a filled marker gives a triangle filled in its color, an open marker an open triangle in its
+/// outline color, and `None` a grey triangle. Nothing is drawn without such a design. Glyphs are
+/// not records and add no count; the stage views and the generic population view share this
+/// drawing.
 pub(crate) fn edge_glyphs_svg(
     svg: &mut String,
     canvas: &Canvas,
     outside: &[[f64; 2]],
-    x_limits: (f64, f64),
-    y_limits: (f64, f64),
+    (x_limits, y_limits): ((f64, f64), (f64, f64)),
+    ink: &dyn Fn(&[f64; 2]) -> Option<Fill>,
 ) {
     if outside.is_empty() {
         return;
@@ -2007,18 +2554,56 @@ pub(crate) fn edge_glyphs_svg(
             (0.0, -1.0)
         };
         let (h, w) = (5.0, 3.5);
+        let paint = match ink(p) {
+            Some(Fill::Filled { color, .. }) => format!("fill=\"{}\"", hex(color)),
+            Some(Fill::Open { color, .. }) => format!(
+                "fill=\"{}\" stroke=\"{}\" stroke-width=\"1.2\" stroke-linejoin=\"round\"",
+                hex(BACKGROUND_COLOR),
+                hex(color)
+            ),
+            None => format!("fill=\"{}\"", hex(NEUTRAL_COLOR)),
+        };
         write!(
             svg,
-            "<path d=\"M{:.2},{:.2}L{:.2},{:.2}L{:.2},{:.2}Z\" fill=\"{}\"/>",
+            "<path d=\"M{:.2},{:.2}L{:.2},{:.2}L{:.2},{:.2}Z\" {paint}/>",
             x + dx * h,
             y + dy * h,
             x - dy * w,
             y + dx * w,
             x + dy * w,
             y - dx * w,
-            hex(NEUTRAL_COLOR)
         )
         .unwrap();
     }
     svg.push_str("</g>");
+}
+
+#[cfg(test)]
+#[path = "../../tests/private/stage_label_placement.rs"]
+mod stage_label_placement;
+
+/// Return the legend entry `entry` with the ring names `name` that the panel could not place.
+///
+/// The numbers follow the word of the entry that names the role of the ring, in the number of
+/// the names: "competing members" and "members 1, 2" give "competing members 1, 2", and
+/// "candidates of the highlighted couple" and "candidate 2" give "candidate 2 of the highlighted
+/// couple". An entry without such a word takes the names in parentheses.
+fn named_entry(entry: &str, name: &str) -> String {
+    /// Return the singular of a ring role word, such as "child" for "children".
+    fn singular(word: &str) -> &str {
+        if word == "children" {
+            "child"
+        } else {
+            word.strip_suffix('s').unwrap_or(word)
+        }
+    }
+    if let Some((word, numbers)) = name.split_once(' ') {
+        let words: Vec<&str> = entry.split(' ').collect();
+        if let Some(index) = words.iter().position(|w| singular(w) == singular(word)) {
+            let mut named: Vec<String> = words.iter().map(|w| (*w).to_string()).collect();
+            named[index] = format!("{word} {numbers}");
+            return named.join(" ");
+        }
+    }
+    format!("{entry} ({name})")
 }

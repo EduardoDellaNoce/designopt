@@ -45,7 +45,7 @@ use designopt_plotting::{
     SsoRunKind, SsoStage, StageTimeSeries, candidate_slice, component_evolution_legend_height,
     component_evolution_scene, component_evolution_svg, contours_2d, scene3d_svg, svg_grid,
 };
-use designopt_regions::{CandidateRegion, Region};
+use designopt_regions::{CandidateRegion, CornerRemovalRegion, Region};
 use designopt_sso::batch::{
     BoxRunMetrics, ComponentRunMetrics, postprocess_box, postprocess_components,
 };
@@ -103,15 +103,10 @@ fn stage_series(kind: SsoRunKind, timings: &[&IterationTimings]) -> Vec<StageTim
         .collect()
 }
 
-/// Return the display name of a zero-based design variable: "x" with the one-based index in Unicode subscript
-/// digits, such as "x₁" for index 0, as the Python figures write `$x_1$`.
+/// Return the display name of a zero-based design variable in the TeX markup of the figures: an italic "x" with
+/// the one-based index as a subscript, such as `$x_{1}$` for index 0, as the Python figures write `$x_1$`.
 pub fn variable_name(index: usize) -> String {
-    let digits: String = (index + 1)
-        .to_string()
-        .chars()
-        .map(|digit| char::from_u32(0x2080 + digit.to_digit(10).unwrap_or(0)).unwrap_or(digit))
-        .collect();
-    format!("x{digits}")
+    format!("$x_{{{}}}$", index + 1)
 }
 
 /// Return the height of a figure of [`designopt_plotting::EvolutionPanel::grid_svg`] at the nearest figure shape.
@@ -119,7 +114,7 @@ pub fn variable_name(index: usize) -> String {
 /// Inputs: the first panel and the legend of the figure, which give the legend rows
 /// ([`component_evolution_legend_height`] at the figure width), the panel count, the column count (positive), and
 /// the figure width in pixels. The natural height holds the legend, then per row the panel title, a data area, and
-/// the axis bands, then the count note. A data area of two coordinates is a square of the cell width less the axis
+/// the axis bands, then the notes of the legend and the count note. A data area of two coordinates is a square of the cell width less the axis
 /// margins (at least 120 pixels); one of one coordinate is 200 pixels high. The result is the height of the figure
 /// shape nearest to that natural height (`nearest_shape_height`), so every panel keeps about its natural size.
 ///
@@ -147,8 +142,23 @@ pub fn evolution_grid_height(
     } else {
         (f64::from(width) / columns.max(1) as f64 - 80.0).max(120.0)
     };
-    // Bands: 16 pixels above the legend, a title band and the axis bands (77 pixels) per row, and the count note.
-    let natural = 16.0 + legend_rows + rows * (data + 77.0) + 26.0;
+    // Notes: an estimate of the wrapped lines at an average glyph width of half the note size, each line 4 pixels
+    // higher than the size. The shape rounding absorbs the error of the estimate.
+    let size = FigureOptions::default().legend_font_size;
+    let notes: f64 = legend
+        .notes
+        .iter()
+        .flat_map(|note| note.split('\n'))
+        .map(|line| {
+            (0.5 * size * line.chars().count() as f64 / (f64::from(width) - 16.0))
+                .ceil()
+                .max(1.0)
+        })
+        .sum::<f64>()
+        * (size + 4.0);
+    // Bands: 16 pixels above the legend, a title band and the axis bands (77 pixels) per row, the notes, and the
+    // count note.
+    let natural = 16.0 + legend_rows + rows * (data + 77.0) + notes + 26.0;
     Ok(nearest_shape_height(width, natural))
 }
 
@@ -508,7 +518,7 @@ pub struct ComponentEvolutionOptions {
     /// Positive maximum number of panel columns of a series; one coordinate uses one column. Default 3: six
     /// iterations then fill a 3 x 2 grid near the golden ratio.
     pub columns: usize,
-    /// Labels by design variable; `None` gives [`variable_name`] ("x₁" for index 0). They must cover every selected
+    /// Labels by design variable; `None` gives [`variable_name`] (`$x_{1}$` for index 0). They must cover every selected
     /// coordinate. Default `None`.
     pub variable_names: Option<Vec<String>>,
     /// Draw the retained samples of each iteration. Default true.
@@ -695,7 +705,9 @@ fn acceptability_rule(space: RequirementSpace) -> &'static str {
 /// (`CandidateRegion::plot_envelope`) when `envelope` is `None`. Each axis has
 /// `ceil(1 / step_size)` equal segments. The region's own `classify` labels every grid node and
 /// gives the signed score that places the boundary between two nodes (`candidate_slice` with
-/// `CandidatePlotOptions { step_size: Some(step_size), ..Default::default() }`). A shared
+/// `CandidatePlotOptions { step_size: Some(step_size), ..Default::default() }`). A
+/// two-coordinate corner-removal region gets exact filled triangles instead: its edges lie on its
+/// cut coordinates, so the outline has right angles at the cut anchors. A shared
 /// envelope lets several regions use one grid and therefore one set of axes; it need not lie
 /// inside the bounds of the region, because only fixed coordinates must, and this slice fixes
 /// none.
@@ -733,16 +745,27 @@ pub fn region_slice(
         .zip(plot.upper())
         .map(|(lower, upper)| 0.5 * (lower + upper))
         .collect();
+    // A corner-removal region is rectilinear: its edges lie on its cut coordinates. Its scores
+    // are not affine across a cut, so an interpolated crossing can move by up to one grid step and
+    // tilt a straight edge. Scores of -1 inside and +1 outside put every crossing halfway between
+    // two nodes, so each edge stays straight, within half a grid step of the cut.
+    let rectilinear = matches!(region, Region::CornerRemoval(_));
     let mut classifier = |rows: ArrayView2<'_, f64>| -> Result<(Vec<bool>, Vec<f64>)> {
         let classification = region.classify(rows).map_err(|error| {
             DesignOptError::Evaluation(format!("region classification failed: {error}"))
         })?;
-        Ok((
-            classification.is_inside.to_vec(),
-            classification.score.to_vec(),
-        ))
+        let scores = if rectilinear {
+            classification
+                .is_inside
+                .iter()
+                .map(|&inside| if inside { -1.0 } else { 1.0 })
+                .collect()
+        } else {
+            classification.score.to_vec()
+        };
+        Ok((classification.is_inside.to_vec(), scores))
     };
-    candidate_slice(
+    let mut slice = candidate_slice(
         region.bounds(),
         plot,
         &displayed,
@@ -752,7 +775,67 @@ pub fn region_slice(
             step_size: Some(step_size),
             ..CandidatePlotOptions::default()
         },
-    )
+    )?;
+    if let Region::CornerRemoval(corner) = region
+        && dimension == 2
+    {
+        slice.filled_triangles = rectilinear_triangles(region, corner, plot)?;
+    }
+    Ok(slice)
+}
+
+/// Return the exact filled triangles of a two-coordinate corner-removal region inside `plot`.
+///
+/// A corner-removal region is the bounds box without open axis-aligned corners, so every edge
+/// lies on a bound or on a cut-anchor coordinate. These coordinates split the box into cells that
+/// lie wholly inside or wholly outside; the region classifies the center of each cell, and each
+/// inside cell gives two triangles. Neighbor cells share their corner coordinates exactly, so
+/// the outline of the triangles is the exact region boundary. Errors: `Evaluation` when the region
+/// cannot classify a cell center.
+fn rectilinear_triangles(
+    region: &Region,
+    corner: &CornerRemovalRegion,
+    plot: &DesignBox,
+) -> Result<Vec<[[f64; 2]; 3]>> {
+    let bounds = region.bounds();
+    let edges = |axis: usize| -> Vec<f64> {
+        let low = bounds.lower()[axis].max(plot.lower()[axis]);
+        let high = bounds.upper()[axis].min(plot.upper()[axis]);
+        let mut values: Vec<f64> = corner
+            .cuts()
+            .iter()
+            .map(|cut| cut.anchor()[axis])
+            .filter(|&value| low < value && value < high)
+            .chain([low, high])
+            .collect();
+        values.sort_by(f64::total_cmp);
+        values.dedup();
+        values
+    };
+    let (xs, ys) = (edges(0), edges(1));
+    let cells: Vec<(usize, usize)> = (1..xs.len())
+        .flat_map(|i| (1..ys.len()).map(move |j| (i, j)))
+        .collect();
+    let centers = Array2::from_shape_fn((cells.len(), 2), |(row, axis)| {
+        let (i, j) = cells[row];
+        if axis == 0 {
+            0.5 * (xs[i - 1] + xs[i])
+        } else {
+            0.5 * (ys[j - 1] + ys[j])
+        }
+    });
+    let inside = region.classify(centers.view()).map_err(|error| {
+        DesignOptError::Evaluation(format!("region classification failed: {error}"))
+    })?;
+    let mut triangles = Vec::new();
+    for (&(i, j), &is_inside) in cells.iter().zip(&inside.is_inside) {
+        if is_inside {
+            let (x0, x1, y0, y1) = (xs[i - 1], xs[i], ys[j - 1], ys[j]);
+            triangles.push([[x0, y0], [x1, y0], [x1, y1]]);
+            triangles.push([[x0, y0], [x1, y1], [x0, y1]]);
+        }
+    }
+    Ok(triangles)
 }
 
 /// Return the outline of a two-coordinate candidate region as polylines, for figures that draw
@@ -1331,7 +1414,9 @@ pub fn component_evolution(
                         title: title_rule.clone(),
                         states: None,
                         classes: None,
-                        region_label: None,
+                        region_labels: Vec::new(),
+                        class_labels: Vec::new(),
+                        notes: Vec::new(),
                     };
                     let plot = draw_separate(result, panel, &legend, options, (j, *i), &mut work)?;
                     figures.plots.push(NamedPlot {
@@ -1415,7 +1500,9 @@ pub fn component_evolution(
                     title: series_title.clone(),
                     states: Some(states.clone()),
                     classes: Some(classes.clone()),
-                    region_label: None,
+                    region_labels: Vec::new(),
+                    class_labels: Vec::new(),
+                    notes: Vec::new(),
                 };
                 let columns = if d == 1 {
                     1

@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    Captions, DENSE_POINTS, Placed, arrow_svg, at_end, bottom_aligned, check_records, compose,
-    draw_bounds_outline, draw_unavailable_pattern, end_result, entry, fitted_canvas, group,
-    pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame, snapped_cell,
-    unavailable_entry, variable_names,
+    BOUNDS_OUTLINE_COLOR, Captions, DENSE_POINTS, FigureKey, Placed, arrow_svg, at_end,
+    bottom_aligned, check_records, compose, draw_bounds_outline, draw_unavailable_pattern,
+    end_result, entry, fitted_canvas, group, pair_panel_limits, panel_options, ring_svg,
+    shaped_cell, shown_frame, snapped_cell, unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::frame::{
@@ -16,7 +16,7 @@ use crate::frame::{
 };
 use crate::landscape::ObjectiveBackground;
 use crate::style::{
-    BLUE, FigureShape, NEUTRAL_COLOR, darker_color, fitted_columns, hex, item_color,
+    BLUE, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, darker_color, fitted_columns, hex, item_color,
 };
 use crate::{
     AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, HistoryLine, HistoryRenderer,
@@ -355,7 +355,9 @@ pub(crate) fn objective_scales(
 /// landscape (sqrt 2), or double portrait when the two panels stack, which sets the cell height. A
 /// grid cell is never lower than the legends of the first pair panel and of the objective panel
 /// need in the static view and in every frame, with 60 pixels of data room; the figure is then
-/// taller than its shape. The triangle has square cells. `figure.max_points` bounds the drawn
+/// taller than its shape. The triangle has one key below the title, over all cells, in up to three
+/// aligned columns, as in DesignOptPy; its square figure gives the key height to the cells.
+/// `figure.max_points` bounds the drawn
 /// records, and a nonempty `figure.title` replaces the generated title. Each panel names, limits, and scales
 /// its own axes. The [crate docs](crate) state the rules that all progress views share.
 ///
@@ -366,11 +368,15 @@ pub(crate) fn objective_scales(
 /// objective history in the upper-right block, when each of the `n - 1` triangle columns is at
 /// least 300 pixels wide. Otherwise a grid of up to three columns holds the pairs, and the
 /// objective history takes the rest of the last row.
-/// - Pair panel, from bottom to top: the contour slice; the blue "design path" ("best-design
-///   path" for population results) with a white casing; the "final population" (open grey
-///   circles with transparent interiors, so the casing does not cut them); the open "start" circle; the recorded designs,
-///   colored from light to dark by iteration ("recorded design", or "1 of every {stride}" above
-///   40 designs); the open "final design" diamond; and an arrow on the last step. A background
+/// - Pair panel, from bottom to top: the contour slice; the thin grey outline of the "design
+///   bounds" (finite bounds with `use_design_space_as_axis_limits`); in the static view of a
+///   population result, the "earlier populations" (small light grey dots, every population
+///   before the last), so the panels show the population converge; the blue "design path"
+///   ("best-design path" for population results) with a white casing; the "final population"
+///   (open grey circles with transparent interiors, so the casing does not cut them); the open
+///   "start" circle; the recorded designs,
+///   colored from light to dark by iteration ("recorded design", "best design of an iteration"
+///   for population results, with ", 1 of every {stride}" above 40 designs); the open "final design" diamond; and an arrow on the last step. A background
 ///   with unavailable values adds the legend entry "objective unavailable" for its grey hatch.
 /// - Objective panel: the objective against the iteration with the renderer `line_type`, in the
 ///   same iteration colors, and the dotted line "final value, {v}". `Stem` draws a stem from 0 to
@@ -395,8 +401,8 @@ pub(crate) fn objective_scales(
 ///
 /// # Counts
 ///
-/// Each pair panel counts its revealed path rows, its drawn population members, and its drawn
-/// arrow; the objective panel counts its drawn rows. Nonfinite objectives and population members,
+/// Each pair panel counts its revealed path rows, its drawn population members (in the static
+/// view, of every population), and its drawn arrow; the objective panel counts its drawn rows. Nonfinite objectives and population members,
 /// and rows that a logarithmic axis cannot place, are counted as skipped. The one count note of
 /// the figure counts each record and population member once, also when several panels draw it.
 ///
@@ -486,11 +492,21 @@ pub fn objective_progress_svg(
         }
     }
     let names = variable_names(n, options.variable_names.as_deref(), "variable_names")?;
-    let population_size = data
-        .populations
-        .map_or(0, |p| p.iter().map(|m| m.nrows()).max().unwrap_or(0));
+    // The static view draws every population in each pair panel; a frame draws one population.
+    // Saturating sums keep a huge record count above any budget instead of wrapping.
+    let population_records = data.populations.map_or(0, |p| {
+        let sizes = p.iter().map(|m| m.nrows());
+        if frame.is_none() {
+            sizes.fold(0, usize::saturating_add)
+        } else {
+            sizes.max().unwrap_or(0)
+        }
+    });
     check_records(
-        pairs.len() * (rows + population_size + 1) + rows,
+        pairs
+            .len()
+            .saturating_mul(rows.saturating_add(population_records).saturating_add(1))
+            .saturating_add(rows),
         figure.max_points,
     )?;
     let k = shown_frame(frame, data.frame_count())?;
@@ -502,7 +518,8 @@ pub fn objective_progress_svg(
     let ((grid_rows, grid_columns), pair_cells, objective_cell) =
         layout(n, &pairs, triangle, fitted_columns(figure.width, 3));
     // The cells take the nearest figure shape, so a figure of several pair panels is not a free
-    // height. The triangle has square cells, so its square pair panels fill their cells.
+    // height. The triangle starts from square cells, so its square pair panels fill them; the key
+    // of the triangle then takes its height from the cells (below).
     let width = figure.width / grid_columns as u32;
     let cell = FigureOptions {
         width,
@@ -547,9 +564,17 @@ pub fn objective_progress_svg(
         }
         title
     };
+    // With populations, only the best designs carry the iteration color; the population points
+    // are gray (earlier) or white (final).
+    // The population key is shorter, so it stays on one line.
+    let color_key = if data.populations.is_some() {
+        "best-design color: light early, dark late"
+    } else {
+        "point color: iteration (light early, dark late)"
+    };
     let background = if !data.contours.is_empty() {
         Some(format!(
-            "background: {}{} (lighter = lower)\npoint color: iteration (light early, dark late)",
+            "background: {}{} (lighter = lower)\n{color_key}",
             crate::escape(&options.background_label),
             if n > 2 {
                 ", slice through the initial design"
@@ -558,7 +583,7 @@ pub fn objective_progress_svg(
             }
         ))
     } else if triangle {
-        Some("point color: iteration (light early, dark late)".to_string())
+        Some(color_key.to_string())
     } else {
         None
     };
@@ -578,11 +603,48 @@ pub fn objective_progress_svg(
             .iter()
             .any(|c| !c.lines().omitted_cells.is_empty()),
         triangle,
+        bounds_outline: false,
     };
+    // One legend entry names the bounds outline when a shown pair panel draws one.
+    let mut bounds_outline = false;
+    for &pair in &pairs {
+        bounds_outline |= pair_axes(&context, pair)?.2.is_some();
+    }
+    let context = Context {
+        bounds_outline,
+        ..context
+    };
+    // The triangle has one key over all cells, as in DesignOptPy: its columns stay aligned where
+    // the objective cell is too narrow for them. The cells give up its height, so the figure
+    // keeps its shape.
+    let (key_title, key_entries) = match objective_legend(&context, background.clone()) {
+        Some((entries, title)) if triangle => (
+            title
+                .map(|t| t.split('\n').map(String::from).collect())
+                .unwrap_or_default(),
+            entries,
+        ),
+        _ => (Vec::new(), Vec::new()),
+    };
+    let key = (!key_entries.is_empty()).then(|| FigureKey {
+        title: &key_title,
+        entries: &key_entries,
+        columns: 3,
+    });
     // A grid cell can be too low for the legend of the first pair panel or of the objective
     // panel. The cells then grow, so the content height exceeds the chosen shape.
     let figure = if triangle {
-        snapped.clone()
+        let room = key.map_or(0.0, |key| {
+            key.layout(
+                f64::from(snapped.width) * grid_columns as f64,
+                snapped.text(),
+            )
+            .1
+        });
+        FigureOptions {
+            height: ((f64::from(snapped.height) - room / grid_rows as f64).round() as u32).max(200),
+            ..snapped.clone()
+        }
     } else {
         let lowest = legend_cell_height(&context, pairs[0], &background, objective_cell.columns)?;
         FigureOptions {
@@ -645,7 +707,11 @@ pub fn objective_progress_svg(
             column: cell.column,
         });
     }
-    let objective_legend = objective_legend(&context, background);
+    let objective_legend = if triangle {
+        None
+    } else {
+        objective_legend(&context, background)
+    };
     let size = (
         figure.width * objective_cell.columns as u32,
         figure.height * objective_cell.rows as u32,
@@ -660,10 +726,11 @@ pub fn objective_progress_svg(
     let mut counts = vec![record_count(data, scales, k)];
     let mut bound = vec![record_count(data, scales, rows - 1)];
     if data.populations.is_some() {
-        counts.push(member_count(data, &pairs, k));
+        counts.push(member_count(data, &pairs, k, !animated));
         bound.push(
             (0..rows)
-                .map(|frame| member_count(data, &pairs, frame))
+                .map(|frame| member_count(data, &pairs, frame, false))
+                .chain(std::iter::once(member_count(data, &pairs, rows - 1, true)))
                 .reduce(ItemCount::max)
                 .expect("a run has at least one row"),
         );
@@ -673,6 +740,7 @@ pub fn objective_progress_svg(
         Captions {
             counts: &counts,
             bound: &bound,
+            key,
             ..Captions::default()
         },
         figure.text(),
@@ -707,13 +775,20 @@ fn record_count(
     ItemCount::of("records", &records, true)
 }
 
-/// Return the count of the members of population `k`, for the count note of the figure. A pair
-/// panel omits a member with a nonfinite coordinate of its pair. Needs `data.populations`.
-fn member_count(data: &ObjectiveProgressData<'_>, pairs: &[[usize; 2]], k: usize) -> ItemCount {
+/// Return the count of the members of population `k`, and with `earlier` of every population
+/// before it, for the count note of the figure. A pair panel omits a member with a nonfinite
+/// coordinate of its pair. Needs `data.populations`.
+fn member_count(
+    data: &ObjectiveProgressData<'_>,
+    pairs: &[[usize; 2]],
+    k: usize,
+    earlier: bool,
+) -> ItemCount {
     let populations = data.populations.expect("called with populations");
-    let members: Vec<Option<Omission>> = populations[k]
-        .rows()
-        .into_iter()
+    let first = if earlier { 0 } else { k };
+    let members: Vec<Option<Omission>> = populations[first..=k]
+        .iter()
+        .flat_map(|population| population.rows())
         .map(|member| {
             let finite = pairs.iter().flatten().all(|&c| member[c].is_finite());
             (!finite).then_some(Omission::Nonfinite)
@@ -722,8 +797,9 @@ fn member_count(data: &ObjectiveProgressData<'_>, pairs: &[[usize; 2]], k: usize
     ItemCount::of("population members", &members, pairs.len() > 1)
 }
 
-/// Return the legend of the objective panel and its title: in the triangle, the pair entries with
-/// the objective entries below the `background` title; in the grid, the objective entries only.
+/// Return a legend and its title: in the triangle, the key of the whole figure, with the pair
+/// entries and the objective entries below the `background` title; in the grid, the objective
+/// entries of the objective panel only.
 fn objective_legend(
     context: &Context<'_, '_>,
     background: Option<String>,
@@ -743,6 +819,7 @@ fn objective_legend(
                     width: 1.5,
                     dash: None,
                     marker: None,
+                    open: false,
                 },
             ),
         );
@@ -757,9 +834,10 @@ fn objective_legend(
                     width: 1.5,
                     dash: None,
                     marker: None,
+                    open: false,
                 },
             ),
-            recorded_entry(context.data.path.nrows()),
+            recorded_entry(context),
         ];
         entries.extend(objective_extras(context));
         Some((entries, None))
@@ -787,8 +865,10 @@ struct Context<'d, 'a> {
     scales: (AxisScale, AxisScale),
     /// Some shown background has cells with an unavailable value; the legend names their hatch.
     unavailable: bool,
-    /// The pairs form a triangular matrix, whose one legend sits above the objective panel.
+    /// The pairs form a triangular matrix, whose one key sits below the title, over all cells.
     triangle: bool,
+    /// Some shown pair panel draws the outline of the design bounds; the legend names it.
+    bounds_outline: bool,
 }
 
 impl Context<'_, '_> {
@@ -796,6 +876,15 @@ impl Context<'_, '_> {
     /// view.
     fn population(&self) -> Option<ArrayView2<'_, f64>> {
         self.data.populations.map(|p| p[self.k])
+    }
+
+    /// Return the populations drawn as earlier populations: every population before the last in
+    /// the static view of a population result; none in a frame, which shows one population.
+    fn earlier_populations(&self) -> &[ArrayView2<'_, f64>] {
+        match self.data.populations {
+            Some(populations) if !self.animated => &populations[..self.k],
+            _ => &[],
+        }
     }
 
     /// Return the value of the final-value line: the last objective when it is finite and the
@@ -806,20 +895,92 @@ impl Context<'_, '_> {
     }
 }
 
-/// Return the legend entry of the recorded designs.
-fn recorded_entry(rows: usize) -> LegendEntry {
-    let stride = super::gradient::landmark_stride(rows);
+/// Return the legend entry of the recorded designs: "best design of an iteration" for a
+/// population result, which records the best design of each generation.
+fn recorded_entry(context: &Context<'_, '_>) -> LegendEntry {
+    let stride = super::gradient::landmark_stride(context.data.path.nrows());
+    let name = if context.data.populations.is_some() {
+        "best design of an iteration"
+    } else {
+        "recorded design"
+    };
     entry(
         &if stride > 1 {
-            format!("recorded design, 1 of every {stride}")
+            format!("{name}, 1 of every {stride}")
         } else {
-            "recorded design".into()
+            name.into()
         },
-        Handle::OutlinedMarker {
-            color: ColorMap::Order.color(0.6),
-            shape: Shape::Circle,
-        },
+        mark(RECORDED_RADIUS + 0.5, |svg| {
+            recorded_mark(svg, 0.0, 0.0, ColorMap::Order.color(0.6))
+        }),
     )
+}
+
+/// Return the [`Handle::Mark`] key of a mark that `draw` draws around (0, 0), with its extent
+/// `half_height` above and below (0, 0) in pixels, stroke included.
+fn mark(half_height: f64, draw: impl FnOnce(&mut String)) -> Handle {
+    let mut markup = String::new();
+    draw(&mut markup);
+    Handle::Mark {
+        markup,
+        half_height,
+    }
+}
+
+/// Radius of a recorded design, in pixels.
+const RECORDED_RADIUS: f64 = 3.6;
+/// Radius of the start ring and its stroke width, in pixels.
+const START_RING: (f64, f64) = (5.5, 1.5);
+/// Radius-equivalent of the final diamond and its stroke width, in pixels; the diamond reaches
+/// 1.253 radii from its center.
+const FINAL_DIAMOND: (f64, f64) = (6.5, 1.6);
+
+/// Draw a recorded design at `(x, y)` in `color`, with the dark edge of the order scale.
+fn recorded_mark(svg: &mut String, x: f64, y: f64, color: [u8; 3]) {
+    marker_with_edge(
+        svg,
+        Shape::Circle,
+        x,
+        y,
+        RECORDED_RADIUS,
+        color,
+        1.0,
+        Some(ORDER_EDGE),
+    );
+}
+
+/// Draw the start ring at `(x, y)`: a heavy open circle, so it stays apart from the thin circles
+/// of the final population.
+fn start_mark(svg: &mut String, x: f64, y: f64) {
+    let (radius, width) = START_RING;
+    open_shape_svg(svg, OpenShape::Circle, x, y, radius, NEUTRAL_COLOR, width);
+}
+
+/// Draw the open diamond of the final design at `(x, y)`.
+fn final_mark(svg: &mut String, x: f64, y: f64) {
+    let (radius, width) = FINAL_DIAMOND;
+    open_shape_svg(svg, OpenShape::Diamond, x, y, radius, NEUTRAL_COLOR, width);
+}
+
+/// Draw one member of the final population at `(x, y)`: a thin open circle, whose transparent
+/// interior keeps the path visible.
+fn population_mark(svg: &mut String, x: f64, y: f64) {
+    write!(
+        svg,
+        "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"3.00\" fill=\"none\" stroke=\"{}\" stroke-width=\"0.90\"/>",
+        hex(NEUTRAL_COLOR)
+    )
+    .unwrap();
+}
+
+/// Draw one member of an earlier population at `(x, y)`: a small light grey dot.
+fn earlier_mark(svg: &mut String, x: f64, y: f64) {
+    write!(
+        svg,
+        "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"1.60\" fill=\"{}\"/>",
+        hex(PHASE_COLOR)
+    )
+    .unwrap();
 }
 
 /// Return the legend entries of the pair panels: path, recorded design, start, final, and the final
@@ -838,18 +999,16 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
                 width: 1.5,
                 dash: None,
                 marker: None,
+                open: false,
             },
         ),
-        recorded_entry(context.data.path.nrows()),
-        // A heavy outline for the start and a thin one for the final population, as the panels
-        // draw them, so the key tells the two open circles apart.
+        recorded_entry(context),
+        // Each key is the mark as the panels draw it.
         entry(
             "start",
-            Handle::OpenMarker {
-                color: NEUTRAL_COLOR,
-                shape: Shape::Circle,
-                width: 2.0,
-            },
+            mark(START_RING.0 + START_RING.1 / 2.0, |svg| {
+                start_mark(svg, 0.0, 0.0)
+            }),
         ),
         entry(
             &if context.animated {
@@ -857,19 +1016,30 @@ fn pair_entries(context: &Context<'_, '_>) -> Vec<LegendEntry> {
             } else {
                 "final design".into()
             },
-            Handle::OpenShapeMarker {
-                edge: NEUTRAL_COLOR,
-                shape: OpenShape::Diamond,
-            },
+            mark(FINAL_DIAMOND.0 * 1.253 + FINAL_DIAMOND.1 / 2.0, |svg| {
+                final_mark(svg, 0.0, 0.0)
+            }),
         ),
     ];
     if population {
         entries.push(entry(
             "final population",
-            Handle::OpenMarker {
-                color: NEUTRAL_COLOR,
-                shape: Shape::Circle,
+            mark(3.45, |svg| population_mark(svg, 0.0, 0.0)),
+        ));
+    }
+    if !context.earlier_populations().is_empty() {
+        entries.push(entry(
+            "earlier populations",
+            mark(1.6, |svg| earlier_mark(svg, 0.0, 0.0)),
+        ));
+    }
+    if context.bounds_outline {
+        entries.push(entry(
+            "design bounds",
+            Handle::Outline {
+                color: BOUNDS_OUTLINE_COLOR,
                 width: 0.8,
+                dashed: false,
             },
         ));
     }
@@ -897,6 +1067,7 @@ fn objective_extras(context: &Context<'_, '_>) -> Vec<LegendEntry> {
                 width: 1.0,
                 dash: Some("1.5 3"),
                 marker: None,
+                open: false,
             },
         });
     }
@@ -1070,6 +1241,23 @@ fn pair_panel(
         draw_bounds_outline(&mut canvas, outline);
     }
     let (mut plotted, mut skipped) = (0usize, 0usize);
+    // The earlier populations lie under the path in the light grey of de-emphasized data, so the
+    // spread of the first populations and its contraction show without hiding the path.
+    let earlier = context.earlier_populations();
+    if !earlier.is_empty() {
+        let mut marks = String::new();
+        for member in earlier.iter().flat_map(|population| population.rows()) {
+            let (u, v) = (member[a], member[b]);
+            if u.is_finite() && v.is_finite() {
+                let (px, py) = canvas.point(u, v);
+                earlier_mark(&mut marks, px, py);
+                plotted += 1;
+            } else {
+                skipped += 1;
+            }
+        }
+        group(&mut canvas.svg, "earlier-populations", &marks);
+    }
     let k = context.k;
     let points: Vec<(f64, f64)> = (0..rows)
         .map(|row| canvas.point(columns[0][row], columns[1][row]))
@@ -1109,13 +1297,7 @@ fn pair_panel(
             let (u, v) = (member[a], member[b]);
             if u.is_finite() && v.is_finite() {
                 let (px, py) = canvas.point(u, v);
-                // A transparent interior keeps the path visible through the circle.
-                write!(
-                    marks,
-                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"3.00\" fill=\"none\" stroke=\"{}\" stroke-width=\"0.90\"/>",
-                    hex(NEUTRAL_COLOR)
-                )
-                .unwrap();
+                population_mark(&mut marks, px, py);
                 plotted += 1;
             } else {
                 skipped += 1;
@@ -1125,42 +1307,17 @@ fn pair_panel(
     }
     // The start lies below the recorded designs, so the first (lightest) one shows inside it.
     let mut marks = String::new();
-    open_shape_svg(
-        &mut marks,
-        OpenShape::Circle,
-        points[0].0,
-        points[0].1,
-        5.5,
-        NEUTRAL_COLOR,
-        1.5,
-    );
+    start_mark(&mut marks, points[0].0, points[0].1);
     group(&mut canvas.svg, "start", &marks);
     let mut marks = String::new();
     for &row in context.marked.iter().filter(|&&row| row <= k) {
         let (px, py) = points[row];
-        marker_with_edge(
-            &mut marks,
-            Shape::Circle,
-            px,
-            py,
-            3.6,
-            order_color(row, rows),
-            1.0,
-            Some(ORDER_EDGE),
-        );
+        recorded_mark(&mut marks, px, py, order_color(row, rows));
     }
     group(&mut canvas.svg, "recorded-design", &marks);
     if k + 1 == rows {
         let mut marks = String::new();
-        open_shape_svg(
-            &mut marks,
-            OpenShape::Diamond,
-            points[k].0,
-            points[k].1,
-            6.5,
-            NEUTRAL_COLOR,
-            1.6,
-        );
+        final_mark(&mut marks, points[k].0, points[k].1);
         group(&mut canvas.svg, "final-design", &marks);
     }
     if context.options.include_arrow && k >= 1 {
@@ -1326,13 +1483,8 @@ fn objective_panel(
     let line = context.options.line_type.line();
     let y_scale = context.scales.1;
     let iterations: Vec<f64> = data.iterations.iter().map(|&i| i as f64).collect();
-    // The triangle layout lists the pair entries, with the unavailable-value hatch, here.
-    let names_unavailable = legend.is_some() && context.triangle && context.unavailable;
     let (panel, panel_axes, x, y, decor) = objective_frame(context, size, legend);
     let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
-    if names_unavailable {
-        draw_unavailable_pattern(&mut canvas, None);
-    }
     if let Some(last) = context.final_value() {
         let (_, py) = canvas.screen(x.low, y_scale.scaled(last).expect("checked position"));
         let mut line = String::new();
@@ -1422,16 +1574,7 @@ fn objective_panel(
     let mut marks = String::new();
     for &row in context.marked.iter().filter(|&&row| row <= k) {
         if let RowPlace::Drawn(px, py) = places[row] {
-            marker_with_edge(
-                &mut marks,
-                Shape::Circle,
-                px,
-                py,
-                3.6,
-                order_color(row, rows),
-                1.0,
-                Some(ORDER_EDGE),
-            );
+            recorded_mark(&mut marks, px, py, order_color(row, rows));
         }
     }
     group(&mut canvas.svg, "recorded-design", &marks);

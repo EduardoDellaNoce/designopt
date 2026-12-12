@@ -7,11 +7,13 @@ use crate::fonts::text_width;
 use crate::frame::{GlyphPaint, scale_by_power_of_ten};
 use crate::sso_frame::{
     Anchor, AxisSpec, DASHED, DOTTED, FigureSpec, Fill, Hatch, Key, LabelCenter, Mark, Panel,
-    PanelRow, Pos, Stroke, TickSpec, TopAxis, label_stack_height, render, shape_frame,
+    PanelRow, Pos, Stroke, TickSpec, TopAxis, data_areas, label_stack_height, render, shape_frame,
     spread_labels,
 };
 use crate::sso_history::validate_history;
-use crate::sso_text::{general, math_number, percent_text, thousands, three_digits, time_unit};
+use crate::sso_text::{
+    distinct_math_numbers, general, math_number, percent_text, thousands, three_digits, time_unit,
+};
 use crate::style::{
     BAD_COLOR, BLUE, FigureColumn, GOOD_COLOR, ITEM_COLORS, ITEMS_PER_LINE_STYLE, MarkerShape,
     NEUTRAL_COLOR, PHASE_COLOR, PHASE_EDGE_COLOR, PURPLE, UNATTRIBUTED_COLOR, YELLOW, darker_color,
@@ -81,6 +83,14 @@ const LINE: f64 = 1.8;
 /// Radius in pixels of the primary marker, against which the views state each marker radius (see
 /// [`Run::marker_radius`]).
 const MARKER: f64 = 3.3;
+/// Radius in pixels of the ring around the last-iteration point of `TotalMeasure`.
+const RING_RADIUS: f64 = 5.5;
+/// Color of the result values written in a plot (callouts, intervals, times): the text color,
+/// as in DesignOptPy. The muted gray is for notes.
+const VALUE_COLOR: [u8; 3] = [0x00; 3];
+
+/// Primary radius of the diamond of the returned measure (scaled as [`MARKER`]).
+const RETURNED_MARKER: f64 = 4.2;
 /// Natural data-area height of a single-axes view at full width, in pixels. Every view is then
 /// fitted to a shape frame (see [`sso_metric_views`]), so this height sets only the first layout
 /// pass and, for views with three or more rows, the shape that the rows are nearest to.
@@ -110,7 +120,8 @@ const FULL_AXES_RATIO: f64 = 1.5 / 6.4;
 /// items into stacked panels of at most six, so no item color repeats in a panel.
 /// `NormalizedMeasureSample` uses the logarithmic range rule of `TotalMeasure` (at most 8
 /// decades); a point below the axis is marked on the bottom edge, with a label of its iterations
-/// beside the mark, and named in a caption note.
+/// beside the mark, and named in a caption note. A callout of a point that several iterations
+/// share names them all ("last, k = 35 to 40").
 ///
 /// Every view over the iterations shades the consolidation phase. Dashed lines with open markers
 /// mean "before trimming", and solid lines with filled markers mean "after trimming". Green and
@@ -213,14 +224,44 @@ pub fn sso_metric_views(
             }
         };
         axes_floor(&mut figure);
+        let mut fitted = None;
         if let Some((height, factor)) = shape_frame(&figure, options.column, content_height) {
-            let fitted = Run {
+            let shaped = Run {
                 height_scale: run.height_scale * factor,
                 ..run.clone()
             };
-            figure = build(&fitted).unwrap_or(figure);
+            figure = build(&shaped).unwrap_or(figure);
             axes_floor(&mut figure);
             figure.fixed_height = Some(height);
+            fitted = Some(shaped);
+        }
+        if matches!(name, "IntervalSizeNormalized" | "ComponentMeasures") {
+            // The nested markers keep their clearance in pixels of the final layout: the view is
+            // built again with the data areas of its layout. Its caption can change with the
+            // markers and so change the row heights; a further pass then takes the smaller
+            // areas, which every outcome reaches.
+            let mut scaled = fitted.unwrap_or_else(|| run.clone());
+            let mut areas = data_areas(&figure);
+            for _ in 0..3 {
+                scaled.data_areas = areas.clone();
+                let Some(mut next) = build(&scaled) else {
+                    break;
+                };
+                axes_floor(&mut next);
+                next.fixed_height = figure.fixed_height;
+                let laid_out = data_areas(&next);
+                figure = next;
+                if laid_out
+                    .iter()
+                    .zip(&areas)
+                    .all(|(new, old)| new[0] >= old[0] && new[1] >= old[1])
+                {
+                    break;
+                }
+                for (old, new) in areas.iter_mut().zip(&laid_out) {
+                    *old = [old[0].min(new[0]), old[1].min(new[1])];
+                }
+            }
         }
         if figure.plotted + figure.skipped > limit {
             return Err(invalid("view records exceed max_points"));
@@ -327,6 +368,9 @@ pub(crate) struct Run<'a> {
     /// Factor of every row height: the height scale of the width class, times the factor of the
     /// shape frame when a view is built for it.
     pub(crate) height_scale: f64,
+    /// Data width and height in pixels of each panel row, from a layout of the same view; empty
+    /// before the first layout. The nested markers of [`item_view`] read it for their clearance.
+    pub(crate) data_areas: Vec<[f64; 2]>,
 }
 
 /// Replace infinite values by NaN, so they read as unavailable.
@@ -381,7 +425,14 @@ impl<'a> Run<'a> {
         let before = finite_or_nan(&history.measure_before_trim);
         let after = finite_or_nan(&history.measure_after_trim);
         let purity = finite_or_nan(&history.purity);
-        let pad = (0.025 * n as f64).max(0.8);
+        // The end marks (the ring of the last iteration and the returned-box diamond reach 6.1
+        // pixels from their center) keep 3.6 pixels of room to the axis line: with `u` data
+        // units per pixel, `pad >= 9.7 u` and `u = (n - 1 + 2 pad) / data width` give the pad
+        // below. The data width is the estimate of `iteration_ticks`.
+        let data_width = f64::from(column.width()) - 110.0;
+        let pad = (0.025 * n as f64)
+            .max(0.8)
+            .max(9.7 * (n as f64 - 1.0) / (data_width - 19.4).max(1.0));
         let exploration_end = history
             .phase
             .iter()
@@ -427,6 +478,7 @@ impl<'a> Run<'a> {
             width: f64::from(column.width()),
             text: FigureText::for_column(column),
             height_scale: column.height_scale(),
+            data_areas: Vec::new(),
         }
     }
 
@@ -455,18 +507,14 @@ impl<'a> Run<'a> {
                 count,
                 true,
             );
-            let widest = ticks
-                .labels
-                .iter()
-                .map(|t| text_width(t, self.text.axes))
-                .fold(0.0, f64::max);
             let spacing = data_width * ticks.step / (self.x_range[1] - self.x_range[0]);
-            let kept: Vec<(f64, String)> = ticks
-                .values
-                .into_iter()
-                .zip(ticks.labels)
-                .filter(|(value, _)| *value >= 1.0)
-                .collect();
+            let all = crate::sso_frame::fixed_ticks(ticks);
+            let widest = all
+                .iter()
+                .map(|(_, t)| text_width(t, self.text.axes))
+                .fold(0.0, f64::max);
+            let kept: Vec<(f64, String)> =
+                all.into_iter().filter(|(value, _)| *value >= 1.0).collect();
             (kept, spacing >= widest + 12.0)
         };
         let mut count = ((data_width / 70.0).floor() as usize).clamp(2, 10);
@@ -711,6 +759,10 @@ fn top_from(values: impl IntoIterator<Item = f64>) -> f64 {
     }
 }
 
+/// Grey level of the first and of the last segment of the size-purity path, as in DesignOptPy.
+const PATH_LIGHTEST: f64 = 0.65;
+const PATH_DARKEST: f64 = 0.15;
+
 /// Return the top of the `TotalMeasure` axis when an early measure peak would squeeze the run.
 ///
 /// An early peak far above every later measure would push the run to the floor of the axes:
@@ -896,12 +948,13 @@ fn any_missing(matrix: &ndarray::Array2<f64>) -> Vec<f64> {
         .collect()
 }
 
-/// Ticks of a fraction axis from 0 to 1, with one decimal on every label.
+/// Ticks of a fraction axis from 0 to 1: "0", "0.5", "1", as the tick rule of the module
+/// documentation of `frame` writes them.
 fn fraction_ticks() -> TickSpec {
     TickSpec::Fixed(vec![
-        (0.0, "0.0".into()),
+        (0.0, "0".into()),
         (0.5, "0.5".into()),
-        (1.0, "1.0".into()),
+        (1.0, "1".into()),
     ])
 }
 
@@ -937,8 +990,8 @@ const MEASURE_DECADES: i32 = 8;
 pub(crate) struct LogRange {
     /// Lower and upper limit; the upper limit is a power of ten.
     pub(crate) limits: [f64; 2],
-    /// Decade ticks from the upper limit down, every decade up to four decades, else every
-    /// second decade, each written as a power of ten.
+    /// Decade ticks from the upper limit down, every decade up to four decades, else the decades
+    /// with even exponents, each written as a power of ten.
     pub(crate) ticks: Vec<(f64, String)>,
     /// Decades between two ticks: 1 or 2.
     pub(crate) stride: i32,
@@ -948,8 +1001,9 @@ pub(crate) struct LogRange {
 
 /// Return the logarithmic range of `TotalMeasure` for positive finite `values` (at least one).
 ///
-/// The upper limit is the power of ten at or above the largest value, so a labeled tick lies at
-/// or above the peak. The range spans at most [`MEASURE_DECADES`] decades: the first iterations
+/// The upper limit is the power of ten at or above the largest value. Tick exponents are
+/// multiples of the stride, so the axis counts decades from a round anchor, as the point views
+/// do. The range spans at most [`MEASURE_DECADES`] decades: the first iterations
 /// of a run in many dimensions can lie twenty decades below the later boxes, and a range that
 /// holds them leaves the collapse and the convergence a thin strip. Values below the floor are
 /// marked off scale. A smaller range ends 5 % of its decades below the smallest value.
@@ -968,8 +1022,8 @@ pub(crate) fn measure_log_range(values: &[f64]) -> LogRange {
     let span = f64::from(top) - low.log10();
     let stride = if span <= 4.0 + 1e-9 { 1 } else { 2 };
     let ticks = (0..=MEASURE_DECADES)
-        .step_by(stride)
         .map(|step| top - step)
+        .filter(|k| k.rem_euclid(stride) == 0)
         .map(|k| (scale_by_power_of_ten(1.0, k), k))
         .filter(|(value, _)| *value >= low * (1.0 - 1e-9))
         .map(|(value, k)| (value, format!("10^{k}")))
@@ -977,7 +1031,7 @@ pub(crate) fn measure_log_range(values: &[f64]) -> LogRange {
     LogRange {
         limits: [low, scale_by_power_of_ten(1.0, top)],
         ticks,
-        stride: stride as i32,
+        stride,
         floor,
     }
 }
@@ -1003,7 +1057,8 @@ fn axis_power(top: f64) -> Option<i32> {
         .then(|| top.log10().floor() as i32)
 }
 
-/// View 1, `TotalMeasure`: the measure before and after trimming, the trimmed-away band, the
+/// View 1, `TotalMeasure`: the measure before and after trimming, the band of the decrease by
+/// each trim (not the removed volume when a box run weights its measures), the
 /// normalized right axis, the reference line, the measure cap with off-scale marks (or a
 /// logarithmic axis, see [`measure_log_scale`]), the final value, and the cost axis.
 fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -> FigureSpec {
@@ -1015,6 +1070,8 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
         measure_cap(run, reference)
     };
     let label = format!("{} measure $V$", run.region);
+    // The returned measure has its own mark, so the axis holds it as well.
+    let returned = run.history.final_measure.filter(|v| v.is_finite());
     let log_range = log.then(|| {
         let values: Vec<f64> = run
             .before
@@ -1022,6 +1079,7 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
             .chain(&run.after)
             .copied()
             .chain(reference)
+            .chain(returned)
             .collect();
         measure_log_range(&values)
     });
@@ -1048,6 +1106,9 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
         }
         if let Some(cap) = cap {
             top = cap;
+        }
+        if let Some(r) = returned {
+            top = top.max(1.05 * r);
         }
         AxisSpec::linear(0.0, top, &label)
     };
@@ -1151,22 +1212,41 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
             AxisSpec::linear(0.0, top * scale, normalized)
         });
     }
+    // The last iteration has a ring, and a returned measure that differs from it (after the final
+    // leanness, or without the useful-fraction weight) has a diamond: each mark has a legend key.
     let last = run.after[run.n - 1];
+    let mut final_keys = Vec::new();
+    // Only equal values are written once; unequal values take the digits that tell them apart.
+    let returned_differs = last.is_finite() && returned.is_some_and(|r| r != last);
     if last.is_finite() {
-        let returned = run.history.final_measure.filter(|v| v.is_finite());
-        let differs = returned.is_some_and(|r| math_number(r) != math_number(last));
+        let differs = returned_differs;
         let final_value = if differs {
             returned.unwrap_or(last)
         } else {
             last
         };
-        let mut lines = if differs {
-            vec![
-                format!("last iteration $V = {}$", math_number(last)),
-                format!("returned $V = {}$", math_number(final_value)),
-            ]
-        } else {
-            vec![format!("final $V = {}$", math_number(last))]
+        let (mut lines, ring_text) = match returned {
+            Some(r) if differs => {
+                let (last_text, returned_text) = distinct_math_numbers(last, r);
+                (
+                    vec![
+                        format!("last iteration $V = {last_text}$"),
+                        format!("returned $V = {returned_text}$"),
+                    ],
+                    "last iteration",
+                )
+            }
+            Some(_) => (
+                vec![format!(
+                    "returned $V = {}$ (= last iteration)",
+                    math_number(last)
+                )],
+                "last iteration = returned",
+            ),
+            None => (
+                vec![format!("last iteration $V = {}$", math_number(last))],
+                "last iteration",
+            ),
         };
         if let Some(scale) = run.scale {
             let line = lines.last_mut().expect("one line exists");
@@ -1177,19 +1257,44 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
         }
         panel.title_right = lines;
         panel.title_right_color = dark_blue;
+        // Annotation text, not a title: the general text size, as in DesignOptPy.
+        panel.title_right_size = Some(run.text.text);
         panel.marks.push(Mark::Ring {
             point: [run.n as f64, last],
-            radius: 5.5,
+            radius: RING_RADIUS,
             color: dark_blue,
         });
+        final_keys.push(Key::Glyph {
+            text: ring_text.into(),
+            shape: MarkerShape::Circle,
+            paint: open(dark_blue),
+            radius: RING_RADIUS,
+        });
+        if differs {
+            let radius = run.marker_radius(RETURNED_MARKER);
+            panel.marks.push(Mark::Glyphs {
+                points: vec![[run.n as f64, final_value]],
+                shape: MarkerShape::Diamond,
+                radius,
+                paint: filled(dark_blue),
+            });
+            final_keys.push(Key::Glyph {
+                text: "returned box".into(),
+                shape: MarkerShape::Diamond,
+                paint: filled(dark_blue),
+                radius,
+            });
+        }
     }
     panel.top = run.cost_axis();
     figure.legend.push(Key::Line {
+        casing: None,
         text: "before trimming".into(),
         stroke: before_stroke,
         glyph: (!run.dense).then_some((MarkerShape::Circle, open(BLUE), run.marker_radius(MARKER))),
     });
     figure.legend.push(Key::Line {
+        casing: None,
         text: "after trimming".into(),
         stroke: Stroke::solid(BLUE, run.line_width(1.8)),
         glyph: (!run.dense).then_some((
@@ -1198,12 +1303,17 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
             run.marker_radius(MARKER),
         )),
     });
+    // The marks of the last iteration and the returned box follow the series, as in DesignOptPy.
+    figure.legend.extend(final_keys);
+    // A box run weights V by a sampled useful fraction, so the band is the decrease in V by each
+    // trim, not the removed volume.
     figure.legend.push(Key::Patch {
-        text: "trimmed away".into(),
+        text: "decrease in $V$ by trimming".into(),
         fill: Fill::plain(BLUE, 0.22),
     });
     if let Some(r) = reference {
         figure.legend.push(Key::Line {
+            casing: None,
             text: format!("{reference_label}, $V = {}$", math_number(r)),
             stroke: Stroke::solid(NEUTRAL_COLOR, 1.3).dashed(&DOTTED),
             glyph: None,
@@ -1211,6 +1321,24 @@ fn total_measure(run: &Run<'_>, reference: Option<f64>, reference_label: &str) -
     }
     if let Some(key) = run.phase_key("consolidation phase") {
         figure.legend.push(key);
+    }
+    // The notes first say what V means, then define the symbols and count the values off the axis.
+    // A box run gives the configured measure the useful fraction of the sample, so V can rise in a
+    // trim. Component measures have no such weight.
+    if run.history.kind == SsoRunKind::Box && run.history.is_using_requirement_spaces {
+        figure.notes.push(
+            "iteration $V$: weighted by the sampled useful fraction, so trimming can raise it"
+                .into(),
+        );
+    }
+    if returned_differs {
+        figure.notes.push(match run.history.kind {
+            SsoRunKind::Box => "returned $V$: unweighted measure of the returned box".into(),
+            SsoRunKind::Component => "returned $V$: product of the returned region measures".into(),
+        });
+    }
+    if returned.is_none() {
+        figure.notes.push("returned $V$: not recorded".into());
     }
     if run.scale.is_some() {
         figure
@@ -1289,29 +1417,50 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             .map(|m| finite_or_nan(&m.column(j).to_vec()))
     };
     let largest = finite_max(present.iter().flat_map(|m| m.iter().copied())).unwrap_or(0.0);
-    // The axis fits the data: its top is the nice tick at or above 1.1 times the largest value,
-    // so narrow intervals do not lie in the lowest part of a fixed range. A fraction near 1
-    // keeps the whole range of the design space.
-    let top = if largest > 0.0 {
-        let fitted = nice_top(1.1 * largest);
+    // The axis fits the data: its top is the nice tick at or above the largest value, so narrow
+    // intervals do not lie in the lowest part of a fixed range. A largest value on that tick gets
+    // a little room above it for its marker: the axis then ends at 1.05 times the largest value,
+    // between ticks, so no empty tick interval compresses the lines. A fraction near 1 keeps the
+    // whole range of the design space.
+    // The ticks of a fitted top are its four-interval steps at every figure width, as in
+    // DesignOptPy (0.1 steps on [0, 0.42]).
+    let (top, ticks) = if largest > 0.0 {
+        let fitted = nice_top(largest);
         if series.normalized && fitted > 1.0 {
-            1.05 * largest.max(1.0)
+            (1.05 * largest.max(1.0), TickSpec::Auto)
         } else {
-            fitted
+            (
+                fitted.max(1.05 * largest),
+                crate::sso_comparison::nice_ticks(0.0, fitted, 4),
+            )
         }
     } else {
-        1.0
+        (1.0, TickSpec::Auto)
     };
     // Many items split into stacked panels of a few items each, so a reader can follow each
     // line; the panels share the iteration and width scales.
     let groups = item_groups(items);
     let split = groups.len() > 1;
+    // Whether a nested marker is drawn, so the caption explains it.
+    let mut nested_any = false;
+    // The scales of the nested-marker rule (see `push_nested_glyphs`), per panel: pixels per
+    // iteration and data height in pixels. They come from a layout of the view
+    // (`run.data_areas`); the first build estimates them from the figure width without the room
+    // of the line-end names.
+    let names_room = (0..items)
+        .map(|j| text_width(&(series.item_name)(j), run.text.text))
+        .fold(0.0, f64::max);
+    let span = run.x_range[1] - run.x_range[0];
     let height = if split {
         SPLIT_PANEL_HEIGHT * run.height_scale
     } else {
         run.axes_height()
     };
     for (g, group) in groups.iter().enumerate() {
+        let [pitch, data_height] = run.data_areas.get(g).map_or(
+            [(run.width - 110.0 - names_room) / span, height],
+            |[width, height]| [width / span, *height],
+        );
         let last_panel = g + 1 == groups.len();
         // Stacked panels share one label at the middle of the stack: on the middle panel of an
         // odd stack, else on the gap between the two middle panels.
@@ -1327,7 +1476,8 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     // Every panel keeps the room of the shared label, so the axes align.
                     " "
                 },
-            ),
+            )
+            .with_ticks(ticks.clone()),
         );
         if split && g == label_panel && groups.len().is_multiple_of(2) {
             panel.label_center = LabelCenter::GapBelow;
@@ -1335,6 +1485,42 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
         panel.marks.extend(run.shading());
         let mut ends: Vec<(f64, usize, f64)> = Vec::new();
         let mut keys: Vec<Key> = Vec::new();
+        // The lines and markers after trimming lie above every line and marker before trimming,
+        // as in DesignOptPy; between them lie the open markers drawn on top of a later item.
+        let mut filled_layer: Vec<Mark> = Vec::new();
+        let mut open_on_top: Vec<Mark> = Vec::new();
+        let mut filled_on_top: Vec<Mark> = Vec::new();
+        // Every drawn marker of the panel, for the space around enlarged markers.
+        let mut panel_markers: Vec<MarkerRow> = Vec::new();
+        if !run.dense {
+            for j in group.clone() {
+                let position = j - group.start;
+                let shape = ITEM_MARKERS[position % ITEM_MARKERS.len()];
+                for (after, matrix, radius, paint) in [
+                    (
+                        false,
+                        series.before,
+                        MARKER * 1.4,
+                        open(item_color(position)),
+                    ),
+                    (true, series.after, MARKER, filled(item_color(position))),
+                ] {
+                    if let Some(values) = column(matrix, j) {
+                        let outer = glyph_reach(shape, run.marker_radius(radius), 0.0)
+                            + 0.5 * glyph_edge_width(&paint);
+                        panel_markers.push(MarkerRow {
+                            item: j,
+                            after,
+                            points: run.points(&values),
+                            outer: values
+                                .iter()
+                                .map(|value| if value.is_finite() { outer } else { 0.0 })
+                                .collect(),
+                        });
+                    }
+                }
+            }
+        }
         for j in group.clone() {
             // Colors and markers follow the position in the panel: within a panel of up to four
             // items, every item has its own color and marker.
@@ -1356,6 +1542,15 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     Stroke::solid(edge, run.line_width(0.7))
                         .dashed(&DASHED)
                         .faded(0.45)
+                } else if light {
+                    // A light item keeps its own hue: a dark casing under a core in the exact
+                    // item color, both with the same dashes, as the line after trimming.
+                    let width = run.line_width(1.4);
+                    panel.marks.push(Mark::Line {
+                        points: run.points(values),
+                        stroke: Stroke::solid(edge, width + run.line_width(0.5)).dashed(&DASHED),
+                    });
+                    Stroke::exact(color, width).dashed(&DASHED)
                 } else {
                     Stroke::solid(edge, run.line_width(1.4)).dashed(&DASHED)
                 };
@@ -1364,12 +1559,31 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                     stroke,
                 });
                 if !run.dense {
-                    panel.marks.push(Mark::Glyphs {
-                        points: run.points(values),
+                    // A larger open marker than the filled one after trimming: where the two
+                    // values coincide, the open marker stays a ring around the filled one.
+                    let (nested, on_top) = push_nested_glyphs(
+                        &mut panel.marks,
+                        &mut panel_markers,
+                        &(j + 1..group.end)
+                            .filter_map(|k| {
+                                let shape = ITEM_MARKERS[(k - group.start) % ITEM_MARKERS.len()];
+                                let paint = open(item_color(k - group.start));
+                                column(series.before, k).map(|values| (values, shape, paint))
+                            })
+                            .collect::<Vec<_>>(),
+                        NestRule {
+                            pixels_per_unit: data_height / top,
+                            limit: 0.2,
+                            pitch,
+                            own: (j, false),
+                            own_other: after.as_deref(),
+                        },
                         shape,
-                        radius: run.marker_radius(MARKER * 0.95),
-                        paint: open(color),
-                    });
+                        run.marker_radius(MARKER * 1.4),
+                        open(color),
+                    );
+                    nested_any |= nested;
+                    open_on_top.extend(on_top);
                 }
                 count_into(&mut figure, values);
             }
@@ -1378,7 +1592,7 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 if light {
                     // A darker line 0.4 (long runs) or 0.5 pixels wider lies under a light line,
                     // so a dark edge outlines it on white and on the shading (as in DesignOptPy).
-                    panel.marks.push(Mark::Line {
+                    filled_layer.push(Mark::Line {
                         points: run.points(values),
                         stroke: Stroke::solid(
                             edge,
@@ -1386,25 +1600,51 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                         ),
                     });
                 }
-                panel.marks.push(Mark::Line {
+                // The core of a cased light line keeps the exact item color.
+                filled_layer.push(Mark::Line {
                     points: run.points(values),
-                    stroke: Stroke::solid(color, width),
+                    stroke: if light {
+                        Stroke::exact(color, width)
+                    } else {
+                        Stroke::solid(color, width)
+                    },
                 });
                 let points = run.points(values);
-                let marked: Vec<[f64; 2]> = if run.dense {
+                if run.dense {
                     // About five markers per line, staggered between the items of the panel.
                     let spacing = (run.n / 5).max(1);
                     let offset = position * spacing / group.len().max(1);
-                    points.into_iter().skip(offset).step_by(spacing).collect()
+                    filled_layer.push(Mark::Glyphs {
+                        points: points.into_iter().skip(offset).step_by(spacing).collect(),
+                        shape,
+                        radius: run.marker_radius(MARKER * 0.8),
+                        paint: filled(color),
+                    });
                 } else {
-                    points
-                };
-                panel.marks.push(Mark::Glyphs {
-                    points: marked,
-                    shape,
-                    radius: run.marker_radius(if run.dense { MARKER * 0.8 } else { MARKER }),
-                    paint: filled(color),
-                });
+                    let (nested, on_top) = push_nested_glyphs(
+                        &mut filled_layer,
+                        &mut panel_markers,
+                        &(j + 1..group.end)
+                            .filter_map(|k| {
+                                let shape = ITEM_MARKERS[(k - group.start) % ITEM_MARKERS.len()];
+                                let paint = filled(item_color(k - group.start));
+                                column(series.after, k).map(|values| (values, shape, paint))
+                            })
+                            .collect::<Vec<_>>(),
+                        NestRule {
+                            pixels_per_unit: data_height / top,
+                            limit: 0.3,
+                            pitch,
+                            own: (j, true),
+                            own_other: before.as_deref(),
+                        },
+                        shape,
+                        run.marker_radius(MARKER),
+                        filled(color),
+                    );
+                    nested_any |= nested;
+                    filled_on_top.extend(on_top);
+                }
                 count_into(&mut figure, values);
             }
             // Direct label at the last recorded value: the after line first, else the before
@@ -1416,11 +1656,18 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 }
             }
             let key_stroke = if after.is_some() {
-                Stroke::solid(color, run.line_width(1.8))
+                // The key shows the core color of the line, which a light item draws exactly.
+                Stroke {
+                    exact: light,
+                    ..Stroke::solid(color, run.line_width(1.8))
+                }
             } else {
                 Stroke::solid(edge, run.line_width(1.4)).dashed(&DASHED)
             };
             keys.push(Key::Line {
+                // A light line after trimming lies on a darker casing; its key shows the casing too.
+                casing: (light && after.is_some())
+                    .then(|| Stroke::solid(edge, run.line_width(1.8) + run.line_width(0.5))),
                 text: (series.item_name)(j),
                 stroke: key_stroke,
                 glyph: Some((
@@ -1434,6 +1681,9 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
                 )),
             });
         }
+        panel.marks.extend(open_on_top);
+        panel.marks.extend(filled_layer);
+        panel.marks.extend(filled_on_top);
         if split {
             // The key of the panel stands beside it, in place of line-end names.
             let [room, need] = crate::sso_frame::side_key_size(&keys, run.text);
@@ -1449,9 +1699,18 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
             ..PanelRow::single(height, panel)
         });
     }
+    // With markers drawn, the texts name the open and filled markers, which tell the states apart
+    // where the lines coincide; the keys have no marker, because marker shapes identify the
+    // series.
     if series.before.is_some() {
         figure.legend.push(Key::Line {
-            text: "before trimming".into(),
+            casing: None,
+            text: if run.dense {
+                "before trimming"
+            } else {
+                "before trimming (open markers)"
+            }
+            .into(),
             stroke: Stroke::solid(
                 NEUTRAL_COLOR,
                 run.line_width(if run.dense { 0.7 } else { 1.4 }),
@@ -1463,7 +1722,13 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
     }
     if series.after.is_some() {
         figure.legend.push(Key::Line {
-            text: "after trimming".into(),
+            casing: None,
+            text: if run.dense {
+                "after trimming"
+            } else {
+                "after trimming (filled markers)"
+            }
+            .into(),
             stroke: Stroke::solid(
                 NEUTRAL_COLOR,
                 run.line_width(if run.dense { 1.0 } else { 1.8 }),
@@ -1489,8 +1754,211 @@ fn item_view(run: &Run<'_>) -> Option<FigureSpec> {
         .filter_map(|(name, matrix)| matrix.map(|m| (name, any_missing(m))))
         .collect();
     let missing: Vec<(&str, &[f64])> = missing.iter().map(|(n, v)| (*n, v.as_slice())).collect();
+    if nested_any {
+        figure.notes.push(format!(
+            "enlarged marker: two {} at about the same value",
+            match h.kind {
+                SsoRunKind::Box => "variables",
+                SsoRunKind::Component => "components",
+            }
+        ));
+    }
     figure.notes.extend(missing_note(&missing));
     Some(figure)
+}
+
+/// The drawn markers of one item in one state.
+struct MarkerRow {
+    /// Index of the item.
+    item: usize,
+    /// Whether the markers show the state after trimming (filled markers).
+    after: bool,
+    /// Marker centers: iteration and value.
+    points: Vec<[f64; 2]>,
+    /// Pixels from each center to the farthest outline point, with half the edge width. Zero
+    /// where no marker is drawn; an enlarged marker updates its entry.
+    outer: Vec<f64>,
+}
+
+/// When a marker of an item is enlarged: the inputs of [`push_nested_glyphs`] besides the marker.
+struct NestRule<'a> {
+    /// Pixels per value unit of the vertical axis.
+    pixels_per_unit: f64,
+    /// Largest center gap of a hidden marker, in sizes (diameters) of the later marker: 0.2 for
+    /// open markers, whose larger ring shows its arcs early, and 0.3 for filled markers, whose
+    /// visible cap does not read as their shape.
+    limit: f64,
+    /// Pixels per iteration of the horizontal axis.
+    pitch: f64,
+    /// The item and whether its markers show the state after trimming.
+    own: (usize, bool),
+    /// The values of the markers of the same item in the other state.
+    own_other: Option<&'a [f64]>,
+}
+
+/// Push the markers of one item in one state (`rule.own`, a row of `panel_markers`); return whether a marker is enlarged, and the markers to draw on top of the
+/// later items.
+///
+/// Coincident markers: the marker of a later item hides the marker of this item at about the
+/// same value, as at the first iteration, where every component starts at one measure. This
+/// marker is then drawn larger, around the later one (nested markers), in place of its normal
+/// marker, so both items stay visible. Where an enlarged marker does not fit, the marker is drawn
+/// on top of the later one at its normal size (the returned mark, which the caller draws above the
+/// later items). Both centers stay at the recorded value. `later` holds the values, shapes, and
+/// paints of the later items of the panel in the same state, and `radius` is the marker radius of
+/// every item in this state.
+///
+/// A marker is hidden where a later center lies within `rule.limit` sizes. The enlarged marker
+/// contains every later marker up to that gap, with a clear gap of 1 pixel inside its edge. It does
+/// not fit where its outline comes within 1 pixel of the outline of a marker of the previous or
+/// next iteration in `panel_markers`, enlarged or not, so runs of close values form no chain of
+/// rings. Where the marker of
+/// this item in the other state (`rule.own_other`) lies within 0.3 sizes, the point is already a
+/// stack: the open marker rings the filled one and names the item. The markers there stay as
+/// they are, because a further ring or a marker on top would only add weight.
+fn push_nested_glyphs(
+    marks: &mut Vec<Mark>,
+    panel_markers: &mut [MarkerRow],
+    later: &[(Vec<f64>, MarkerShape, GlyphPaint)],
+    rule: NestRule<'_>,
+    shape: MarkerShape,
+    radius: f64,
+    paint: GlyphPaint,
+) -> (bool, Option<Mark>) {
+    let own = panel_markers
+        .iter()
+        .position(|row| (row.item, row.after) == rule.own)
+        .expect("the panel markers hold every drawn item and state");
+    let points = panel_markers[own].points.clone();
+    let size = 2.0 * radius;
+    let reach = later
+        .iter()
+        .map(|(_, later_shape, later_paint)| {
+            glyph_reach(*later_shape, radius, rule.limit * size)
+                + 0.5 * glyph_edge_width(later_paint)
+        })
+        .fold(0.0, f64::max);
+    let enlarged = (reach + 0.5 * glyph_edge_width(&paint) + 1.0) / glyph_inradius(shape);
+    let enlarged_outer = glyph_reach(shape, enlarged, 0.0) + 0.5 * glyph_edge_width(&paint);
+    let mut hidden = vec![false; points.len()];
+    for (values, ..) in later {
+        for (flag, (point, value)) in hidden.iter_mut().zip(points.iter().zip(values)) {
+            let gap = (value - point[1]).abs() * rule.pixels_per_unit;
+            *flag |= gap.is_finite() && gap < rule.limit * size;
+        }
+    }
+    if let Some(values) = rule.own_other {
+        for ((flag, point), value) in hidden.iter_mut().zip(&points).zip(values) {
+            if (value - point[1]).abs() * rule.pixels_per_unit < 0.3 * size {
+                *flag = false;
+            }
+        }
+    }
+    let mut nested = vec![false; points.len()];
+    for k in 0..points.len() {
+        if !hidden[k] {
+            continue;
+        }
+        let fits = [k.wrapping_sub(1), k + 1].into_iter().all(|j| {
+            panel_markers.iter().all(|row| {
+                let Some((neighbor, outer)) = row.points.get(j).zip(row.outer.get(j)) else {
+                    return true;
+                };
+                let run = (neighbor[0] - points[k][0]) * rule.pitch;
+                let rise = (neighbor[1] - points[k][1]) * rule.pixels_per_unit;
+                *outer == 0.0 || enlarged_outer + outer + 1.0 <= run.hypot(rise)
+            })
+        });
+        if fits {
+            nested[k] = true;
+            panel_markers[own].outer[k] = enlarged_outer;
+        }
+    }
+    let pick = |flags: &[bool], wanted: bool| -> Vec<[f64; 2]> {
+        points
+            .iter()
+            .zip(flags)
+            .filter(|(_, flag)| **flag == wanted)
+            .map(|(point, _)| *point)
+            .collect()
+    };
+    let inner = pick(&nested, true);
+    let any_nested = !inner.is_empty();
+    if any_nested {
+        // White inside an open marker, the item color inside a filled one.
+        marks.push(Mark::Glyphs {
+            points: inner,
+            shape,
+            radius: enlarged,
+            paint,
+        });
+    }
+    marks.push(Mark::Glyphs {
+        points: pick(&hidden, false),
+        shape,
+        radius,
+        paint,
+    });
+    let on_top: Vec<bool> = hidden.iter().zip(&nested).map(|(h, n)| *h && !n).collect();
+    let on_top = pick(&on_top, true);
+    (
+        any_nested,
+        (!on_top.is_empty()).then_some(Mark::Glyphs {
+            points: on_top,
+            shape,
+            radius,
+            paint,
+        }),
+    )
+}
+
+/// Return the edge width of a glyph paint in pixels, zero without an edge.
+fn glyph_edge_width(paint: &GlyphPaint) -> f64 {
+    paint.edge.map_or(0.0, |(_, width)| width)
+}
+
+/// Return the largest distance from a point to the outline of a glyph of radius `radius` whose
+/// center lies `offset` away along the vertical axis, without the edge width.
+///
+/// The circle and the square are exact; other shapes use their circumradius, an upper bound. The
+/// shape factors follow the glyph geometry of `frame.rs`.
+fn glyph_reach(shape: MarkerShape, radius: f64, offset: f64) -> f64 {
+    match shape {
+        MarkerShape::Circle => radius + offset,
+        MarkerShape::Dot => 0.5 * radius + offset,
+        MarkerShape::Square => {
+            let half = 0.886 * radius;
+            half.hypot(half + offset)
+        }
+        MarkerShape::Diamond => 1.253 * radius + offset,
+        MarkerShape::ThinDiamond => 1.618 * radius + offset,
+        MarkerShape::TriangleUp
+        | MarkerShape::TriangleDown
+        | MarkerShape::TriangleLeft
+        | MarkerShape::TriangleRight => 1.555 * radius + offset,
+        MarkerShape::Pentagon => 1.150 * radius + offset,
+        MarkerShape::Hexagon => 1.100 * radius + offset,
+        _ => 1.253 * radius + offset,
+    }
+}
+
+/// Return the radius of the largest circle about the center inside a glyph of radius 1.
+///
+/// The shape factors follow the glyph geometry of `frame.rs`.
+fn glyph_inradius(shape: MarkerShape) -> f64 {
+    match shape {
+        MarkerShape::Circle => 1.0,
+        MarkerShape::Dot => 0.5,
+        MarkerShape::Square | MarkerShape::Diamond => 0.886,
+        MarkerShape::ThinDiamond => 0.833,
+        MarkerShape::TriangleUp
+        | MarkerShape::TriangleDown
+        | MarkerShape::TriangleLeft
+        | MarkerShape::TriangleRight => 0.778,
+        MarkerShape::Pentagon => 0.930,
+        MarkerShape::Hexagon => 0.953,
+        _ => 0.396,
+    }
 }
 
 /// Most items in one panel of the item view: the item colors that stay apart by color alone, so no
@@ -1535,11 +2003,11 @@ fn name_line_ends(
     height: f64,
     item_name: fn(usize) -> String,
 ) {
-    // The series names at the line ends: 13/12 of the general text size, with the
+    // The series names at the line ends: the legend size, as in DesignOptPy, with the
     // baseline `dy` below the anchor, one font size of text above the baseline and a quarter
     // font size below it.
     let per_pixel = top / height;
-    let (size, dy) = (run.text.text * 13.0 / 12.0, 4.5);
+    let (size, dy) = (run.text.legend, 4.5);
     ends.sort_by(|a, b| a.0.total_cmp(&b.0));
     let extent = [size - dy, dy + 0.25 * size];
     // When the names do not fit beside the axes one line apart, only the lines that end highest
@@ -1596,7 +2064,9 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
     }
     let shown = variables.min(MAX_BOUND_PANELS);
     let mut figure = figure(run.width, run.text);
-    let height = 84.0 * run.height_scale;
+    // About 1.4 inches per panel at full width, as in DesignOptPy, so the bounds of one
+    // variable are not flattened; the figure takes the nearest shape that holds the panels.
+    let height = 140.0 * run.height_scale;
     let mut missing = vec![0.0; run.n];
     for j in 0..shown {
         let color = item_color(j);
@@ -1630,7 +2100,7 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
             });
         }
         // The part that trimming removed, between the bounds before and after trimming, in a
-        // lighter tint of the same color (the "trimmed away" band of TotalMeasure).
+        // lighter tint of the same color.
         for polygon in band_where_above(&run.steps, &upper_after, &upper_before)
             .into_iter()
             .chain(band_where_above(&run.steps, &lower_before, &lower_after))
@@ -1655,7 +2125,12 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
                     points: run.points(values),
                     shape: MarkerShape::Circle,
                     radius: run.marker_radius(2.2),
-                    paint: filled(color),
+                    // Solid in the line color for every variable, as in DesignOptPy.
+                    paint: GlyphPaint {
+                        fill: Some(line_color),
+                        edge: None,
+                        opacity: 1.0,
+                    },
                 });
             }
         }
@@ -1676,8 +2151,10 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
         panel.title_left = format!("$x_{{{}}}$", j + 1);
         let (low, high) = (lower_after[run.n - 1], upper_after[run.n - 1]);
         if low.is_finite() && high.is_finite() {
-            panel.title_right = vec![format!("final [{low:.2}, {high:.2}]")];
-            panel.title_right_color = NEUTRAL_COLOR;
+            panel.title_right = vec![format!("last iteration [{low:.2}, {high:.2}]")];
+            // A result value, not a note: in the text color, as in DesignOptPy.
+            panel.title_right_color = VALUE_COLOR;
+            panel.title_right_size = Some(run.text.text);
         }
         figure.rows.push(PanelRow {
             height,
@@ -1702,6 +2179,7 @@ fn interval_bounds(run: &Run<'_>) -> Option<FigureSpec> {
             .collect(),
     });
     figure.legend.push(Key::Line {
+        casing: None,
         text: "bounds before trimming".into(),
         stroke: Stroke::solid(NEUTRAL_COLOR, run.line_width(0.8)).dashed(&DASHED),
         glyph: None,
@@ -1834,6 +2312,7 @@ fn growth_rate(run: &Run<'_>, target: Option<f64>) -> FigureSpec {
         reference_keys.insert(
             0,
             Key::Line {
+                casing: None,
                 text: format!("target purity {}", general(t)),
                 stroke: Stroke::solid(NEUTRAL_COLOR, 1.5).dashed(&DOTTED),
                 glyph: None,
@@ -2098,6 +2577,7 @@ fn sample_counts(run: &Run<'_>) -> FigureSpec {
                     });
                 }
                 keys.push(Key::Line {
+                    casing: None,
                     text: label.into(),
                     stroke: Stroke::solid(color, run.line_width(1.8)),
                     glyph: (!run.dense).then_some((shape, paint, radius)),
@@ -2251,6 +2731,7 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
             });
         }
         figure.legend.push(Key::Line {
+            casing: None,
             text: label.into(),
             stroke,
             glyph: (!run.dense).then_some((shape, filled(color), radius)),
@@ -2262,6 +2743,7 @@ fn relative_change(run: &Run<'_>) -> FigureSpec {
         &run.steps, &off_scale, &drawn, top, BLUE, width,
     ));
     figure.legend.push(Key::Line {
+        casing: None,
         text: "references: change 0; kept fraction and purity 1".into(),
         stroke: Stroke::solid(NEUTRAL_COLOR, 1.2).dashed(&DOTTED),
         glyph: None,
@@ -2314,7 +2796,17 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         AxisSpec::log(range.limits[0], range.limits[1], label)
             .with_ticks(TickSpec::Fixed(range.ticks))
     } else {
-        AxisSpec::linear(0.0, top_from(values.iter().copied()), label)
+        let top = top_from(values.iter().copied());
+        // A point near zero carries a milestone ring (radius 6.5 pixels): the axis starts 10
+        // pixels below zero, so the ring stays whole above the axis line, as the detached axis
+        // of DesignOptPy keeps it.
+        let pad = 10.0 * top / run.axes_height();
+        let low = if finite.iter().any(|v| *v < pad) {
+            -pad
+        } else {
+            0.0
+        };
+        AxisSpec::linear(low, top, label)
     };
     // The purity axis fits the purities with 8 % of their range on each side, so the points
     // fill the width; a range under 0.1 is widened to 0.1 around its middle.
@@ -2356,14 +2848,16 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         } else {
             1.0
         };
-        let level = 0.65 + (0.15 - 0.65) * fraction;
+        let level = PATH_LIGHTEST + (PATH_DARKEST - PATH_LIGHTEST) * fraction;
         let grey = [(level * 255.0).round() as u8; 3];
         // Over many iterations the path is a thin grey line at half opacity: visible, but under
         // the points.
+        // The greys are exact: a light early grey is not darkened, so the ramp keeps the range
+        // of DesignOptPy and of its legend key.
         let stroke = if run.dense {
             Stroke::solid([0x80; 3], path_width).faded(0.5)
         } else {
-            Stroke::solid(grey, path_width)
+            Stroke::exact(grey, path_width)
         };
         panel.marks.push(Mark::Line {
             points: vec![points[k], points[k + 1]],
@@ -2433,6 +2927,8 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         clear: 2.25 + radius + 2.0,
     });
     let consolidation_color = darker_color(BLUE, 0.7);
+    // The consolidation squares of a short run, drawn after the loop in two passes.
+    let mut squares: Vec<[f64; 2]> = Vec::new();
     for (k, point) in points.iter().enumerate() {
         let phase = run.history.phase[k];
         let fraction = if run.n > 1 {
@@ -2463,20 +2959,64 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         } else if phase == SsoPhase::Exploration {
             (MarkerShape::Circle, filled(color))
         } else {
-            (
-                MarkerShape::Square,
-                GlyphPaint {
-                    fill: Some(color),
-                    edge: Some(([0xFF; 3], 0.8)),
-                    opacity: 1.0,
-                },
-            )
+            squares.push(*point);
+            continue;
         };
         panel.marks.push(Mark::Glyphs {
             points: vec![*point],
             shape,
             radius,
             paint,
+        });
+    }
+    // Two passes: first a white square under every consolidation point, then every fill. The
+    // white edge separates the squares from the dark path, and overlapping squares merge into one
+    // solid shape with one white outline, without stripes or path pieces in the narrow gaps
+    // between them. The visible fill equals a square with a white edge of 0.8 pixels.
+    if !squares.is_empty() {
+        // Two squares side by side with a gap of less than one square width between their white
+        // squares: a white band joins them, so no path piece shows in the gap. The pixel
+        // positions are estimates before the layout, from the data width without the margins.
+        let underlay = 0.886 * (radius + 0.8);
+        let pixels: Vec<Option<[f64; 2]>> = squares
+            .iter()
+            .map(|p| {
+                Some([
+                    panel.x.fraction(p[0])? * (run.width - 110.0),
+                    panel.y.fraction(p[1])? * run.axes_height(),
+                ])
+            })
+            .collect();
+        for (i, a) in pixels.iter().enumerate() {
+            for (j, b) in pixels.iter().enumerate().skip(i + 1) {
+                let (Some(a), Some(b)) = (a, b) else {
+                    continue;
+                };
+                let (dx, dy) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+                let gap = dx.max(dy) - 2.0 * underlay;
+                if dx.min(dy) < 2.0 * underlay && gap > 0.0 && gap < 2.0 * 0.886 * radius {
+                    panel.marks.push(Mark::Line {
+                        points: vec![squares[i], squares[j]],
+                        stroke: Stroke::exact([0xFF; 3], 2.0 * underlay),
+                    });
+                }
+            }
+        }
+        panel.marks.push(Mark::Glyphs {
+            points: squares.clone(),
+            shape: MarkerShape::Square,
+            radius: radius + 0.8,
+            paint: GlyphPaint {
+                fill: Some([0xFF; 3]),
+                edge: None,
+                opacity: 1.0,
+            },
+        });
+        panel.marks.push(Mark::Glyphs {
+            points: squares,
+            shape: MarkerShape::Square,
+            radius: radius - 0.4,
+            paint: filled(consolidation_color),
         });
     }
     // Milestones: one callout per point; the first named label wins. A point below the axis has
@@ -2500,11 +3040,46 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         {
             continue;
         }
+        if !run.dense {
+            // The marker of each callout point lies on top, with a white edge, so the ring shows
+            // which of two overlapping markers it names. The visible fill keeps the size of the
+            // other markers.
+            let (shape, color, size) = if run.history.phase[index] == SsoPhase::Exploration {
+                (MarkerShape::Circle, BLUE, radius + 0.4)
+            } else {
+                (MarkerShape::Square, consolidation_color, radius)
+            };
+            panel.marks.push(Mark::Glyphs {
+                points: vec![points[index]],
+                shape,
+                radius: size,
+                paint: GlyphPaint {
+                    fill: Some(color),
+                    edge: Some(([0xFF; 3], 0.8)),
+                    opacity: 1.0,
+                },
+            });
+        }
         panel.marks.push(Mark::Ring {
             point: points[index],
             radius: 6.5,
             color: NEUTRAL_COLOR,
         });
+        // Iterations at exactly the point of a callout draw as one marker: the callout names
+        // them all, so a reader sees that the run stayed there ("last, k = 35 to 40"; "(n
+        // iterations here)" when they are not consecutive).
+        let same: Vec<usize> = (0..points.len())
+            .filter(|&k| points[k] == points[index])
+            .collect();
+        let text = match (same.first(), same.last()) {
+            (Some(&low), Some(&high)) if same.len() > 1 && high - low == same.len() - 1 => text
+                .replace(
+                    &format!("$k = {}$", index + 1),
+                    &format!("$k = {}$ to ${}$", low + 1, high + 1),
+                ),
+            _ if same.len() > 1 => format!("{text} ({} iterations here)", same.len()),
+            _ => text,
+        };
         callouts.push((index, text));
     }
     panel.marks.push(Mark::Callouts {
@@ -2513,7 +3088,8 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         ring: 6.5,
         marker: radius,
         size: run.text.text,
-        color: NEUTRAL_COLOR,
+        // Result values, not notes: in the text color, as in DesignOptPy.
+        color: VALUE_COLOR,
     });
     figure.legend.push(Key::Arrow {
         text: if run.dense {
@@ -2521,11 +3097,16 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         } else {
             "path, early → late".into()
         },
+        // The key of the ramp: the first grey, then the last grey, as in DesignOptPy.
         stroke: if run.dense {
             Stroke::solid([0x80; 3], run.line_width(1.0)).faded(0.5)
         } else {
-            Stroke::solid([0x80; 3], run.line_width(1.4))
+            Stroke::exact(
+                [(PATH_LIGHTEST * 255.0).round() as u8; 3],
+                run.line_width(1.4),
+            )
         },
+        late: (!run.dense).then_some([(PATH_DARKEST * 255.0).round() as u8; 3]),
     });
     let key_color = |color: [u8; 3]| if run.dense { NEUTRAL_COLOR } else { color };
     figure.legend.push(Key::Glyph {
@@ -2556,6 +3137,28 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
     if !off.is_empty() {
         let below: Vec<(usize, f64)> = off.iter().map(|&k| (k + 1, values[k])).collect();
         figure.notes.push(off_scale_note(&below, "", true, label));
+    }
+    // Consolidation iterations often repeat a point, whose markers draw as one: the caption counts
+    // them, so a reader sees how long the run stayed, as in DesignOptPy.
+    let settled: Vec<[f64; 2]> = (0..run.n)
+        .filter(|&k| {
+            run.history.phase.get(k) == Some(&SsoPhase::Consolidation) && !off.contains(&k)
+        })
+        .map(|k| [run.purity[k], values[k]])
+        .filter(|p| p.iter().all(|v| v.is_finite()))
+        .collect();
+    let mut distinct: Vec<[f64; 2]> = Vec::new();
+    for point in &settled {
+        if !distinct.contains(point) {
+            distinct.push(*point);
+        }
+    }
+    if distinct.len() < settled.len() {
+        figure.notes.push(format!(
+            "consolidation: {} iterations at {} distinct points",
+            settled.len(),
+            distinct.len()
+        ));
     }
     figure.notes.extend(missing_note(&[
         (label, &values),
@@ -2729,7 +3332,8 @@ pub(crate) struct Timing {
     pub(crate) slots: Vec<usize>,
     /// Recorded time per iteration that no stage covers, when stacked; else zeros.
     pub(crate) unattributed: Vec<f64>,
-    /// The unattributed time is reported (its sum exceeds 0.1 % of the run time).
+    /// The unattributed time is reported: its sum exceeds a millionth of the run time (above the
+    /// rounding of the time sums), so the stage times add up to the stated run time.
     pub(crate) show_unattributed: bool,
     /// The unattributed time is a layer (its sum is at least 2 % of the run time).
     pub(crate) layer_unattributed: bool,
@@ -2816,7 +3420,7 @@ impl Timing {
             _ => vec![0.0; n],
         };
         let unattributed_sum: f64 = unattributed.iter().sum();
-        let show_unattributed = stacked && unattributed_sum > 0.001 * run_time;
+        let show_unattributed = stacked && unattributed_sum > 1e-6 * run_time;
         let (factor, unit) = time_unit(unattributed_sum);
         let unattributed_label = if show_unattributed {
             format!(
@@ -3021,6 +3625,7 @@ fn time_elapsed(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
                     });
                 }
                 figure.legend.push(Key::Line {
+                    casing: None,
                     text: (*label).into(),
                     stroke,
                     glyph: (!run.dense).then_some((
@@ -3213,6 +3818,7 @@ fn cumulative_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
         });
     }
     figure.legend.push(Key::Line {
+        casing: None,
         text: format!("total run time{total_text}"),
         stroke: Stroke::solid(NEUTRAL_COLOR, run.line_width(1.8)),
         glyph: Some((
@@ -3250,9 +3856,12 @@ pub(crate) struct TimeRows {
     pub(crate) small_unattributed: bool,
 }
 
+/// Row label of the time not attributed to a stage, in two lines, as in DesignOptPy.
+const UNATTRIBUTED_ROW: &str = "time not attributed\nto a stage";
+
 /// Return the grey row label of the summed small rows: "{s} minor stages" ("1 minor stage"),
-/// with "\nand not attributed" when the unattributed row is among them ("not attributed to a
-/// stage" when it is the only one).
+/// with " and\ntime not attributed" when the unattributed row is among them ("time not
+/// attributed\nto a stage" when it is the only one).
 pub(crate) fn other_stages_label(others: usize, unattributed: bool) -> String {
     let stages = if unattributed { others - 1 } else { others };
     let name = match stages {
@@ -3263,9 +3872,9 @@ pub(crate) fn other_stages_label(others: usize, unattributed: bool) -> String {
     if !unattributed {
         name
     } else if name.is_empty() {
-        "not attributed to a stage".into()
+        UNATTRIBUTED_ROW.into()
     } else {
-        format!("{name}\nand not attributed")
+        format!("{name} and\ntime not attributed")
     }
 }
 
@@ -3293,13 +3902,9 @@ pub(crate) fn time_rows(timing: &Timing) -> TimeRows {
         })
         .collect();
     let unattributed_major = timing.show_unattributed && timing.layer_unattributed;
-    let unattributed = timing.show_unattributed.then(|| {
-        row(
-            "not attributed\nto a stage",
-            &timing.unattributed,
-            unattributed_fill(),
-        )
-    });
+    let unattributed = timing
+        .show_unattributed
+        .then(|| row(UNATTRIBUTED_ROW, &timing.unattributed, unattributed_fill()));
     let small_unattributed = timing.show_unattributed && !unattributed_major;
     let minor_rows: Vec<TimeRow> = rows.split_off(timing.major);
     let mut large = rows;
@@ -3370,7 +3975,7 @@ fn time_panel(rows: &[TimeRow], run_time: f64, data_width: f64, sizes: FigureTex
     let ticks: Vec<(f64, String)> = rows
         .iter()
         .enumerate()
-        .map(|(index, r)| ((count - 1 - index) as f64, r.label.replace('\n', " ")))
+        .map(|(index, r)| ((count - 1 - index) as f64, r.label.clone()))
         .collect();
     let mut panel = Panel::new(
         AxisSpec::linear(0.0, top, &format!("total time over the run ({unit})")),
@@ -3395,7 +4000,7 @@ fn time_panel(rows: &[TimeRow], run_time: f64, data_width: f64, sizes: FigureTex
             dy: 4.5,
             text,
             anchor: Anchor::Start,
-            color: [0x22; 3],
+            color: VALUE_COLOR,
             size: sizes.text,
             clip: false,
         });
@@ -3403,10 +4008,11 @@ fn time_panel(rows: &[TimeRow], run_time: f64, data_width: f64, sizes: FigureTex
     panel
 }
 
-/// Return the width in pixels of the widest row label of time rows.
+/// Return the width in pixels of the widest line of the row labels of time rows.
 fn label_width(rows: &[TimeRow], text: FigureText) -> f64 {
     rows.iter()
-        .map(|r| text_width(&crate::escape(&r.label.replace('\n', " ")), text.axes))
+        .flat_map(|r| r.label.split('\n'))
+        .map(|line| text_width(&crate::escape(line), text.axes))
         .fold(0.0, f64::max)
 }
 
@@ -3417,6 +4023,8 @@ fn total_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
         return None;
     }
     let mut figure = figure(run.width, run.text);
+    // The first panel title is the note of the minor stages, not a name of the figure.
+    figure.options.description = "total time per stage over the run";
     let rows = time_rows(timing);
     let row_height = 30.0 * run.height_scale.max(0.8);
     let labels = label_width(&rows.top, run.text).max(
@@ -3458,7 +4066,8 @@ fn total_time(run: &Run<'_>, timing: &Timing) -> Option<FigureSpec> {
         let size = run.text.text;
         panel.title_left_size = Some(size);
         panel.title_left_color = Some(NEUTRAL_COLOR);
-        let lines = crate::sso_frame::wrap(&panel.title_left, room.max(120.0), size);
+        // The note breaks after its comma first, so each clause stays whole, as in DesignOptPy.
+        let lines = crate::sso_frame::clause_lines(&panel.title_left, room.max(120.0), size).0;
         panel.title_left = lines.join("\n");
         figure.rows.push(PanelRow {
             gap: 6.0,

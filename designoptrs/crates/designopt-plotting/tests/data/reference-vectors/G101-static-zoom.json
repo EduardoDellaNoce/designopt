@@ -467,7 +467,7 @@
     ]
    },
    "outside_markers": 4,
-   "zoom_line": "axes zoomed to the designs in x1, x2 (not the bounds), 4 markers outside the views in total (grey triangles at the edges)",
+   "zoom_line": "4 markers outside the views: triangles at the edges, in the marker color\naxes zoomed to the designs in x1, x2 (not the bounds)",
    "panel_limits": [
     [
      [

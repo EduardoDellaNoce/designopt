@@ -17,6 +17,7 @@ import pytest
 from matplotlib.collections import LineCollection, PathCollection
 from matplotlib.contour import QuadContourSet
 from matplotlib.quiver import Quiver
+from matplotlib.text import Text
 from PIL import Image
 from point_plot_assertions import assert_xy_data
 from point_plot_fixtures import (
@@ -592,6 +593,20 @@ def test_stage_artists_show_the_recorded_donor_and_trial_data() -> None:
         )
 
 
+def test_differential_evolution_faded_donor_keeps_the_caller_donor_hue() -> None:
+    """A caller donor color given as ``c`` draws; the faded recombination donor keeps its hue."""
+
+    plotted = plot_population_progress(
+        population_stage_result("differential_evolution"),
+        stage="differential_evolution",
+        show_contour=False,
+        style_options=_styles(donor_vector={"c": "red"}),
+    )
+    assert not isinstance(plotted, AnimationController)
+    faded = _scatter_by_id(plotted.axes[2], "recombination_donor").get_facecolor()[0]
+    np.testing.assert_allclose(faded, [1.0, 0.0, 0.0, 0.45])
+
+
 def test_differential_evolution_style_options_override_every_stage_marker() -> None:
     """Caller style options reach every differential evolution stage artist."""
 
@@ -998,3 +1013,97 @@ def test_stage_pair_selection_rejects_non_integer_coordinates(
             selected_pairs=selected_pairs,  # type: ignore[arg-type]
         )
     assert set(plt.get_fignums()) == before
+
+
+def test_stage_label_moves_off_markers_links_and_other_labels() -> None:
+    """A stage label takes a free position: no marker, link, or other label under its text."""
+    from designoptpy.point.plotting.stages import _Obstacles, _place_labels
+
+    figure, axis = plt.subplots(figsize=(3.0, 3.0))
+    try:
+        axis.set_xlim(0.0, 1.0)
+        axis.set_ylim(0.0, 1.0)
+        figure.canvas.draw()
+        # Markers fill the right half and a link crosses the lower left; the upper left is free.
+        grid = [[x, y] for x in np.linspace(0.55, 0.95, 9) for y in np.linspace(0.05, 0.95, 19)]
+        centers = axis.transData.transform(np.array(grid))
+        marks = np.column_stack((centers, np.full(centers.shape[0], 3.0 * figure.dpi / 72.0)))
+        lines = axis.transData.transform(
+            np.column_stack((np.linspace(0.0, 0.5, 60), np.full(60, 0.3)))
+        )
+        notes = [
+            axis.annotate(text, xy=(0.5, y), xytext=(0.0, 0.0), textcoords="offset points")
+            for text, y in (("member 1", 0.5), ("member 2", 0.55))
+        ]
+        obstacles = _Obstacles(marks, np.empty((0, 3)), lines, np.empty((0, 2)))
+        failed = _place_labels(notes, obstacles, (6.0, 10.0, 15.0, 22.0))
+        renderer = figure.canvas.get_renderer()
+        boxes = [note.get_window_extent(renderer) for note in notes]
+        assert failed == []
+        assert not boxes[0].overlaps(boxes[1])
+        for box in boxes:
+            for points in (centers, lines):
+                assert not any(box.contains(x, y) for x, y in points)
+    finally:
+        plt.close(figure)
+
+
+def test_stage_label_leader_does_not_cross_a_link_inside_the_ring() -> None:
+    """A drawn leader does not cross a highlight link that passes its point inside the ring."""
+    from designoptpy.point.plotting.stages import _Obstacles, _place_labels
+
+    figure, axis = plt.subplots(figsize=(3.0, 3.0))
+    try:
+        axis.set_xlim(0.0, 1.0)
+        axis.set_ylim(0.0, 1.0)
+        figure.canvas.draw()
+        point = axis.transData.transform((0.5, 0.5))
+        # A ring of 10 pixels around the point; a vertical link 5 pixels right of the point.
+        rings = np.array([[point[0], point[1], 10.0]])
+        link = np.array([[point[0] + 5.0, point[1] + 200.0], [point[0] + 5.0, point[1] - 200.0]])
+        lines = np.column_stack(
+            (np.full(200, link[0, 0]), np.linspace(link[1, 1], link[0, 1], 200))
+        )
+        note = axis.annotate(
+            "member 1",
+            xy=(0.5, 0.5),
+            xytext=(0.0, 0.0),
+            textcoords="offset points",
+            arrowprops={"arrowstyle": "-", "shrinkA": 1.0},
+        )
+        obstacles = _Obstacles(np.empty((0, 3)), rings, lines, np.empty((0, 2)), link.reshape(1, 4))
+        assert _place_labels([note], obstacles, (6.0, 10.0, 15.0, 22.0)) == []
+        box = Text.get_window_extent(note, figure.canvas.get_renderer())
+        assert box.x1 < point[0]
+    finally:
+        plt.close(figure)
+
+
+def test_moved_ring_names_follow_the_role_word_of_the_legend_entry() -> None:
+    """Moved ring names follow the role word of their legend entry."""
+    from designoptpy.point.plotting.stages import _named_entry
+
+    assert _named_entry("competing members", "members 1, 2") == "competing members 1, 2"
+    assert (
+        _named_entry("candidates of the highlighted couple", "candidates 1, 2")
+        == "candidates 1, 2 of the highlighted couple"
+    )
+
+
+def test_zoom_window_crossed_by_a_level_line_keeps_the_contour_note() -> None:
+    """A level line that crosses a zoom window with no band vertex inside it still counts."""
+    from designoptpy.point.plotting.population import _note_single_band
+    from designoptpy.point.plotting.stages import _FOOTNOTE_LINES
+
+    figure, axis = plt.subplots()
+    try:
+        grid = np.linspace(0.0, 1.0, 3)
+        across, up = np.meshgrid(grid, grid)
+        axis.contourf(across, up, across, levels=[0.0, 0.5, 1.0])
+        axis.set_xlim(0.45, 0.55)
+        axis.set_ylim(0.6, 0.9)
+        _FOOTNOTE_LINES[figure] = ("shaded bands: objective", "")
+        _note_single_band(figure, [axis])
+        assert _FOOTNOTE_LINES[figure] == ("shaded bands: objective", "")
+    finally:
+        plt.close(figure)

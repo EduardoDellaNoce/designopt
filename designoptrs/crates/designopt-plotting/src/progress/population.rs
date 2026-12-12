@@ -15,7 +15,7 @@ use crate::frame::{
     open_marker_svg,
 };
 use crate::landscape::ObjectiveBackground;
-use crate::population_stages::{ZoomPanel, edge_glyphs_svg, marker_area, zoom_panels};
+use crate::population_stages::{Fill, ZoomPanel, edge_glyphs_svg, marker_area, zoom_panels};
 use crate::style::{BACKGROUND, BLUE, FONT_FAMILY, MEMBER_EDGE_COLOR, TEXT};
 use crate::{Axis, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
 use ndarray::{ArrayView1, ArrayView2};
@@ -255,9 +255,9 @@ struct PanelPlan {
 /// shown members without the `floor(0.01 n)` smallest and largest of `n` values) span at most one
 /// third and at least `1e-5` of its display range, to 1.2 times that span, with the equal-scale
 /// rule of the stage views. It marks
-/// each member outside a zoom window with a grey edge triangle and adds the title line "axes zoomed
-/// to the designs in {names} (not the bounds)", with ", {m} markers outside the views in total
-/// (grey triangles at the edges)" when `m > 0`. Such a static
+/// each member outside a zoom window with an edge triangle in the drawing of its marker and adds
+/// the title line "axes zoomed to the designs in {names} (not the bounds)", with the line "{m}
+/// markers outside the views: triangles at the edges, in the marker color" when `m > 0`. Such a static
 /// view is taller than the frames by its caption lines.
 ///
 /// # Counts
@@ -363,13 +363,19 @@ pub fn population_progress_svg(
         .flatten();
     // The zoom caption breaks into lines that fit `width` pixels, less 24 pixels of margin.
     let caption_lines = |width: f64| {
-        zoom_caption.as_deref().map_or_else(Vec::new, |line| {
-            wrap_line(
-                line,
-                width - 24.0,
-                title_note_size(figure.text()),
-                figure.text(),
-            )
+        // Each sentence of the caption starts its own line.
+        zoom_caption.as_deref().map_or_else(Vec::new, |caption| {
+            caption
+                .split('\n')
+                .flat_map(|line| {
+                    wrap_line(
+                        line,
+                        width - 24.0,
+                        title_note_size(figure.text()),
+                        figure.text(),
+                    )
+                })
+                .collect()
         })
     };
     let area = marker_area(data.initial_population.nrows());
@@ -414,6 +420,7 @@ pub fn population_progress_svg(
                 color: MEMBER_EDGE_COLOR,
                 shape: Shape::Circle,
                 width: 1.33,
+                radius: None,
             },
         ));
         legend.push(entry(
@@ -491,6 +498,7 @@ pub fn population_progress_svg(
                 footnotes: &footnotes,
                 counts: &counts,
                 bound: &bound,
+                key: None,
             },
             text,
             (figure.height, lower_by),
@@ -564,6 +572,7 @@ pub fn population_progress_svg(
         footnotes: &footnotes,
         counts: &counts,
         bound: &bound,
+        key: None,
     };
     compose(&title, captions, text, cell, matrix, matrix, panels)
 }
@@ -684,7 +693,9 @@ fn compose_matrix(
     let row_y = |row: usize| band + dy + f64::from(upper) * row as f64;
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
-        escape(&super::accessible_title(&title, notes))
+        crate::figure_name(&super::accessible_title(&title, notes), || {
+            "Population progress".into()
+        })
     );
     write_title_band(&mut svg, &title, notes, width, text);
     let (mut plotted, mut skipped) = (0usize, 0usize);
@@ -1099,7 +1110,29 @@ impl PanelDraw<'_, '_> {
         // Edge glyphs sit on the window edge and point outward, so they lie outside the clipped
         // data group, as in the stage views.
         let mut glyphs = String::new();
-        edge_glyphs_svg(&mut glyphs, &canvas, &plan.outside, plan.x, plan.y);
+        // A glyph takes the drawing of its member: open grey for the current population, filled
+        // blue for the next one.
+        let next: Vec<[f64; 2]> = self
+            .shown
+            .next
+            .rows()
+            .into_iter()
+            .map(|member| [member[a], member[b]])
+            .collect();
+        let ink = |p: &[f64; 2]| {
+            Some(if next.contains(p) {
+                Fill::Filled {
+                    color: BLUE,
+                    edge: None,
+                }
+            } else {
+                Fill::Open {
+                    color: MEMBER_EDGE_COLOR,
+                    width: 1.33,
+                }
+            })
+        };
+        edge_glyphs_svg(&mut glyphs, &canvas, &plan.outside, (plan.x, plan.y), &ink);
         if !glyphs.is_empty() {
             canvas.svg.push_str("</g>");
             canvas.svg.push_str(&glyphs);

@@ -11,7 +11,9 @@ use crate::{
 };
 use designopt_io::ZipLimits;
 use designopt_io::workbook::{CellValue, Sheet, WorkbookData, WorkbookLimits, encode_xlsx};
-use designopt_plotting::style::{BAD_COLOR, MarkerShape, NEUTRAL_COLOR};
+use designopt_plotting::style::{
+    BAD_COLOR, FigureColumn, FigureShape, MarkerShape, NEUTRAL_COLOR, figure_size,
+};
 use designopt_plotting::{
     AxesOptions, FigureOptions, LegendOptions, LineOptions, MarkerOptions, ProjectionData,
     ProjectionStyle, SvgPlot, TextOptions, projection_svg,
@@ -192,7 +194,7 @@ impl XRaySession {
     /// samples (for stored rows, how many points it shows), the box bounds of the pair, that the
     /// samples are evidence and not proof, and which violated requirement a bad sample shows.
     /// Above 1500 rows, the marks overlap: the note says so, and, when `style.box_shares` is
-    /// `None` and the box holds rows, the key lists the share of each class inside the solution
+    /// `None` and the box holds rows, the legend lists the share of each class inside the solution
     /// box.
     ///
     /// Output: the SVG of [`designopt_plotting::projection_svg`] with the projection rows, their
@@ -558,7 +560,8 @@ impl XRaySession {
     /// Create a new export directory with the results CSV, the session JSON, and one SVG per pair.
     ///
     /// The call is [`bundle_evidence`](Self::bundle_evidence) followed by [`BundleEvidence::write`]. Every file
-    /// is built in memory first; each SVG panel is 900 by 636 pixels (ISO 216). Then an owned staging directory beside
+    /// is built in memory first; each SVG panel is 640 by 453 pixels (the full-width ISO landscape shape), and taller when
+    /// its note needs more lines. Then an owned staging directory beside
     /// `path` is filled and published through one rename, so a reader never sees a partial directory. Missing
     /// parent directories are created. Return the paths of the published files.
     ///
@@ -614,8 +617,12 @@ impl BundleEvidence {
                 })?,
             ),
         ];
+        // The full-width landscape shape of the size table: about the 5.8-inch DesignOptPy export,
+        // so the legend and the note print at their table sizes on a report page. The figure grows
+        // taller when its note needs more lines.
+        let [width, height] = figure_size(FigureShape::IsoLandscape, FigureColumn::Full);
         for i in 0..self.projections.projections.len() {
-            let svg = projection_svg_of(&self.configuration, &self.projections, i, 900, 636)?
+            let svg = projection_svg_of(&self.configuration, &self.projections, i, width, height)?
                 .svg
                 .into_bytes();
             files.push((format!("projection-{}.svg", i + 1), svg));
@@ -999,11 +1006,15 @@ fn projection_svg_of(
         .projections
         .get(projection_index)
         .map_or(0, Projection::len);
+    let defaults = FigureOptions::default();
     let figure = FigureOptions {
         width,
         height,
         max_points: rows.max(1),
-        ..FigureOptions::default()
+        // The title names the result of one plot, as the DesignOptPy axes title does, so it
+        // takes the panel-title row of the size table.
+        title_font_size: defaults.label_font_size,
+        ..defaults
     };
     styled_projection_svg_of(
         config,
@@ -1123,29 +1134,52 @@ fn styled_projection_svg_of(
         ));
     }
     // The title states the result of the solution box. For stored rows, the rows inside the box in
-    // the two plotted variables are the rows inside the box in every variable.
+    // the two plotted variables are the rows inside the box in every variable. The title counts
+    // only the box, the legend every shown row, and the note says so, as in DesignOptPy.
+    method.push(format!(
+        "The legend counts all shown {noun}s; the title counts those inside the box."
+    ));
     if figure.title.is_empty() {
         figure.title = if inside.is_empty() {
-            format!("Solution box: no {noun}")
+            format!("Inside the solution box: no {noun}")
         } else {
             format!(
-                "Solution box: {} of {} {word} ({})",
+                "Inside the solution box: {} of {} {word} ({})",
                 with_thousands(accepted),
                 with_thousands(inside.len()),
                 share_text(accepted, inside.len())
             )
         };
     }
+    // No-break spaces keep a name, its unit, and its range on one note line; the note wrap of
+    // `projection_svg` writes them as spaces.
+    let bounds = |label: &str, low: f64, high: f64| {
+        format!("{label} {} to {}", bound_text(low), bound_text(high)).replace(' ', "\u{a0}")
+    };
     method.push(format!(
-        "Box bounds: {x_label} {} to {}; {y_label} {} to {}.",
-        bound_text(va.box_lower),
-        bound_text(va.box_upper),
-        bound_text(vb.box_lower),
-        bound_text(vb.box_upper)
+        "Box bounds: {}; {}.",
+        bounds(&x_label, va.box_lower, va.box_upper),
+        bounds(&y_label, vb.box_lower, vb.box_upper)
     ));
     method.push(format!(
         "The {noun}s are evidence, not proof that every design in the box is {word}."
     ));
+    if rows > DENSE_ROWS {
+        // The marks overlap, so the legend lists the share of each class inside the box; every
+        // mark stays drawn, so no failure is hidden. An empty box has no shares to list.
+        let shares = if inside.is_empty() {
+            ""
+        } else {
+            "; the legend lists the share of each class inside the solution box"
+        };
+        method.push(format!(
+            "The {} {noun}s overlap at this density{shares}.",
+            with_thousands(rows)
+        ));
+        if style.box_shares.is_none() {
+            style.box_shares = Some("Inside the solution box".into());
+        }
+    }
     if config.quantities.len() > 1 {
         match config.marker_criterion {
             Some(MarkerCriterion::Worst) => {
@@ -1157,22 +1191,6 @@ fn styled_projection_svg_of(
                 "A bad {noun} shows one violated requirement, chosen at random."
             )),
             None => {}
-        }
-    }
-    if rows > DENSE_ROWS {
-        // The marks overlap, so the key lists the share of each class inside the box; every
-        // mark stays drawn, so no failure is hidden. An empty box has no shares to list.
-        let shares = if inside.is_empty() {
-            ""
-        } else {
-            "; the key lists the share of each class inside the solution box"
-        };
-        method.push(format!(
-            "The {} {noun}s overlap at this density{shares}.",
-            with_thousands(rows)
-        ));
-        if style.box_shares.is_none() {
-            style.box_shares = Some("Inside the solution box".into());
         }
     }
     style.notes.push(method.join(" "));

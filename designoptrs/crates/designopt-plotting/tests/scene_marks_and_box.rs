@@ -506,8 +506,15 @@ fn box_ticks_keep_zero_and_ends() {
         )
         .unwrap()
         .svg;
-        for text in [">\u{2212}5<", ">0<", ">5<"] {
-            assert_eq!(svg.matches(text).count(), 3, "{size} pixels: {text}");
+        // Tick labels read as numbers, whatever decimals the axis takes ("5" or "5.0").
+        let labels: Vec<f64> = svg
+            .split('>')
+            .filter_map(|part| part.split('<').next())
+            .filter_map(|text| text.replace('\u{2212}', "-").parse::<f64>().ok())
+            .collect();
+        for value in [-5.0, 0.0, 5.0] {
+            let count = labels.iter().filter(|&&label| label == value).count();
+            assert_eq!(count, 3, "{size} pixels: {value}");
         }
     }
 }

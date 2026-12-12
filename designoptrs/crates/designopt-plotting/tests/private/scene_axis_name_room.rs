@@ -67,6 +67,7 @@ fn camera(azimuth: f64, elevation: f64, names: [&str; 3]) -> Camera3d {
         elevation,
         normalize_axes: true,
         axis_labels: names.map(String::from),
+        ..Camera3d::default()
     }
 }
 

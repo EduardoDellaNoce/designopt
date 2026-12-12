@@ -92,7 +92,9 @@ fn legend() -> EvolutionLegend {
             .into(),
         states: None,
         classes: None,
-        region_label: None,
+        region_labels: Vec::new(),
+        class_labels: Vec::new(),
+        notes: Vec::new(),
     }
 }
 
@@ -305,4 +307,20 @@ fn three_coordinate_input_needs_the_scene_function() {
     assert!(scene.triangles.iter().any(|t| t.opacity == 0.2));
     assert!(scene.triangles.iter().any(|t| t.opacity == 0.32));
     assert_eq!(scene.points.len(), 4);
+}
+
+/// Every legend text, also a region or class label, passes the XML text check.
+#[test]
+fn legend_labels_with_forbidden_xml_characters_are_rejected() {
+    let bad = "region\u{1}".to_string();
+    let mut regions = legend();
+    regions.region_labels = vec![bad.clone()];
+    let mut classes = legend();
+    classes.class_labels = vec![(EvolutionSampleClass::Acceptable, bad)];
+    for legend in [regions, classes] {
+        let error = component_evolution_svg(&panel(2), &legend, &FigureOptions::default());
+        assert!(matches!(error, Err(DesignOptError::InvalidInput(_))));
+        let error = component_evolution_scene(&panel(3), &legend);
+        assert!(matches!(error, Err(DesignOptError::InvalidInput(_))));
+    }
 }

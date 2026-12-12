@@ -53,6 +53,7 @@ fn contour_overlay_draws_layers_beneath_series_and_counts_only_series() {
         &series,
         &FigureOptions::default(),
         &AxesOptions::default(),
+        "",
     )
     .unwrap();
     parse(&plot.svg);
@@ -105,6 +106,7 @@ fn contour_overlay_draws_layers_in_the_exact_caller_color() {
         &series,
         &FigureOptions::default(),
         &AxesOptions::default(),
+        "",
     )
     .unwrap();
     parse(&plot.svg);

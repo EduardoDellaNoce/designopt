@@ -196,12 +196,12 @@ fn interval_guides_follow_plot_intervals() {
         count(
             &with,
             &[
-                ("stroke", Value::Text("#ffffff")),
-                ("stroke-width", Value::Number(5.0))
+                ("stroke", Value::Text(&box_color)),
+                ("stroke-width", Value::Number(0.83))
             ]
         ),
         1,
-        "the under-stroke of 3.6 points"
+        "the box centerline of 0.6 points above the marks"
     );
     let without = draw(
         &fixture(),

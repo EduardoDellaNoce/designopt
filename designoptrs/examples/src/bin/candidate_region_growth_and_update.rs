@@ -915,34 +915,40 @@ fn check_lessons(
     Ok(())
 }
 
-/// One stage panel: labeled samples on the displayed coordinates, an optional region with its state, and a title.
+/// One stage panel: classified samples on the displayed coordinates, an optional region with its state, and a title.
 struct Stage<'a> {
     /// Samples on the two displayed coordinates, one row per sample.
     points: Array2<f64>,
-    /// Acceptance label of each sample.
-    labels: &'a Array1<bool>,
+    /// Class of each sample: acceptable or not acceptable, and in a component figure the classes of
+    /// [`component_classes`].
+    classes: Vec<EvolutionSampleClass>,
     /// The region drawn under the samples with its state, or `None` for a samples-only panel. The state only selects
     /// a legend key, which these figures hide.
     region: Option<(&'a Region, RegionState)>,
+    /// The region of the stage before, drawn as a dashed outline, or `None`. A small change, such as a growth step,
+    /// is then visible inside one panel.
+    previous: Option<&'a Region>,
     /// Panel title; it names the region.
     title: String,
 }
 
 /// Draw a grid of stage panels with three columns below one legend of the region and the sample classes.
 ///
-/// Inputs: the stages in row order (three per row), the two axis labels, the limits of both axes, and the legend title,
-/// which states the label rule. Each region is classified on a grid of its plot envelope with step [`STAGE_STEP`]
-/// (`region_slice`) and drawn as a blue fill at opacity 0.25 with a darker blue edge of width 1. Acceptable samples
-/// are green circles, not acceptable samples red crosses. The legend names the region once as "candidate region",
-/// because the same figure shows fitted, grown, trimmed, and updated regions and the panel titles name the stage, and
-/// it names only the sample classes that the figure draws. The figure is 1020 pixels wide, and its height is the
+/// Inputs: the stages in row order (three per row), the two axis labels, the limits of both axes, the note below
+/// the panels, which states the label rule, and legend labels that replace the default label of a class. Each region is classified on a grid of its plot envelope with step [`STAGE_STEP`]
+/// (`region_slice`) and drawn as a blue fill at opacity 0.25 with a darker blue edge of width 1; the region of the
+/// stage before is a dashed darker blue outline without fill, keyed "previous stage". Acceptable samples
+/// are green circles, not acceptable samples red crosses, in the marker of their class. The legend names the region
+/// once as "candidate region", because the same figure shows fitted, grown, trimmed, and updated regions and the panel
+/// titles name the stage, and it names only the sample classes that the figure draws. The figure is 1020 pixels wide, and its height is the
 /// nearest figure shape (`evolution_grid_height`). Errors: the errors of `region_slice` and of
 /// `EvolutionPanel::grid_svg`.
 fn stage_figure(
     stages: &[Stage<'_>],
     axis_labels: [&str; 2],
     limits: [f64; 2],
-    legend_title: &str,
+    note: &str,
+    class_labels: Vec<(EvolutionSampleClass, String)>,
 ) -> Result<SvgPlot> {
     let style = RegionStyle {
         fill: BLUE,
@@ -951,21 +957,19 @@ fn stage_figure(
         edge_width: 1.0,
         dashed: false,
     };
-    let classes: Vec<EvolutionSampleClass> = [
-        (EvolutionSampleClass::Acceptable, true),
-        (EvolutionSampleClass::NotAcceptable, false),
-    ]
-    .into_iter()
-    .filter(|&(_, wanted)| {
-        stages
-            .iter()
-            .any(|stage| stage.labels.iter().any(|&label| label == wanted))
-    })
-    .map(|(class, _)| class)
-    .collect();
+    let classes: Vec<EvolutionSampleClass> = EvolutionSampleClass::ALL
+        .into_iter()
+        .filter(|class| stages.iter().any(|stage| stage.classes.contains(class)))
+        .collect();
+    let previous_style = RegionStyle {
+        fill_alpha: 0.0,
+        edge_width: 0.8,
+        dashed: true,
+        ..style.clone()
+    };
     let mut panels = Vec::new();
     for stage in stages {
-        let regions = match stage.region {
+        let mut regions = match stage.region {
             Some((region, state)) => vec![EvolutionRegion {
                 state,
                 slice: region_slice(region, None, STAGE_STEP)?,
@@ -973,6 +977,13 @@ fn stage_figure(
             }],
             None => Vec::new(),
         };
+        if let Some(region) = stage.previous {
+            regions.push(EvolutionRegion {
+                state: RegionState::Trimmed,
+                slice: region_slice(region, None, STAGE_STEP)?,
+                style: previous_style.clone(),
+            });
+        }
         panels.push(EvolutionPanel {
             title: stage.title.clone(),
             axis_labels: axis_labels
@@ -982,21 +993,17 @@ fn stage_figure(
             limits: vec![limits; 2],
             regions,
             sample_points: stage.points.clone(),
-            sample_classes: stage
-                .labels
+            sample_classes: stage.classes.clone(),
+            sample_colors: stage
+                .classes
                 .iter()
-                .map(|&label| {
-                    if label {
-                        EvolutionSampleClass::Acceptable
+                .map(|&class| {
+                    if class == EvolutionSampleClass::Acceptable {
+                        GOOD_COLOR
                     } else {
-                        EvolutionSampleClass::NotAcceptable
+                        BAD_COLOR
                     }
                 })
-                .collect(),
-            sample_colors: stage
-                .labels
-                .iter()
-                .map(|&label| if label { GOOD_COLOR } else { BAD_COLOR })
                 .collect(),
             point_size: 8.0,
             phase: SsoPhase::Exploration,
@@ -1005,10 +1012,13 @@ fn stage_figure(
     }
     let legend = EvolutionLegend {
         show: true,
-        title: legend_title.to_owned(),
+        title: String::new(),
         states: Some(Vec::new()),
         classes: Some(classes),
-        region_label: Some("candidate region".into()),
+        region_labels: vec!["candidate region".into(), "previous stage".into()],
+        class_labels,
+        // The note style of the figure, as in DesignOptPy: the rule is not a legend entry.
+        notes: vec![note.to_owned()],
     };
     let columns = stages.len().clamp(1, 3);
     let width = 1020;
@@ -1025,6 +1035,51 @@ fn stage_figure(
     )
 }
 
+/// Return the class of each sample of acceptance labels: acceptable or not acceptable.
+fn label_classes(labels: &Array1<bool>) -> Vec<EvolutionSampleClass> {
+    labels
+        .iter()
+        .map(|&label| {
+            if label {
+                EvolutionSampleClass::Acceptable
+            } else {
+                EvolutionSampleClass::NotAcceptable
+            }
+        })
+        .collect()
+}
+
+/// Return the class of each sample of a component stage. A not acceptable sample inside the drawn region is
+/// `ExcludedByOtherComponent` when another component region excludes it and `InsideEveryTrimmed` when every component
+/// region holds it; the other samples take the classes of [`label_classes`]. Inputs: the full designs, their labels,
+/// the component regions of the stage, and the columns of each component (the first is drawn). Errors: the
+/// classification errors of the regions.
+fn component_classes(
+    samples: &Array2<f64>,
+    labels: &Array1<bool>,
+    regions: &[Region],
+    columns: &[Vec<usize>],
+) -> Result<Vec<EvolutionSampleClass>> {
+    let drawn = inside(&regions[0], samples.select(Axis(1), &columns[0]).view())?;
+    let mut others = Array1::from_elem(samples.nrows(), true);
+    for (region, columns) in regions.iter().zip(columns).skip(1) {
+        others &= &inside(region, samples.select(Axis(1), columns).view())?;
+    }
+    Ok(label_classes(labels)
+        .into_iter()
+        .zip(drawn.iter().zip(&others))
+        .map(|(class, (&in_drawn, &in_others))| match class {
+            EvolutionSampleClass::NotAcceptable if in_drawn && in_others => {
+                EvolutionSampleClass::InsideEveryTrimmed
+            }
+            EvolutionSampleClass::NotAcceptable if in_drawn => {
+                EvolutionSampleClass::ExcludedByOtherComponent
+            }
+            other => other,
+        })
+        .collect())
+}
+
 /// Return the first two columns of two-coordinate samples, or the columns of a component, as stage points.
 fn columns_of(samples: &Array2<f64>, columns: &[usize]) -> Array2<f64> {
     samples.select(Axis(1), columns)
@@ -1038,30 +1093,33 @@ fn draw_growth(lessons: &[GrowthLesson]) -> Result<SvgPlot> {
         let points = columns_of(&item.samples, &[0, 1]);
         stages.push(Stage {
             points: points.clone(),
-            labels: &item.labels,
+            classes: label_classes(&item.labels),
             region: None,
+            previous: None,
             title: format!("{method}: labeled samples"),
         });
         stages.push(Stage {
             points: points.clone(),
-            labels: &item.labels,
+            classes: label_classes(&item.labels),
             region: Some((&item.candidate, RegionState::Trimmed)),
+            previous: None,
             title: format!("{method}: fitted region"),
         });
         stages.push(Stage {
             points,
-            labels: &item.labels,
+            classes: label_classes(&item.labels),
             region: Some((&item.grown_candidate, RegionState::Grown)),
+            previous: None,
             title: format!("{method}: grown by {}", short_number(item.growth_rate)),
         });
     }
-    // The panels of a row show one set of samples again, so the count note counts marks; the legend
-    // title names the samples once.
+    // The panels of a row show one set of samples again, so the count note counts marks; the note
+    // names the samples once.
     let shared = lessons
         .iter()
         .all(|item| item.samples == lessons[0].samples);
     let count = lessons.first().map_or(0, |item| item.samples.nrows());
-    let mut legend_title = format!(
+    let mut note = format!(
         "acceptable: distance from (0.5, 0.5) in [0.2, 0.4]; the same {count} samples in {}",
         if shared { "every panel" } else { "each row" }
     );
@@ -1070,10 +1128,16 @@ fn draw_growth(lessons: &[GrowthLesson]) -> Result<SvgPlot> {
             .iter()
             .all(|item| item.growth_rate == first.growth_rate)
     {
-        legend_title.push('\n');
-        legend_title.push_str(&growth_note(first.growth_rate, 1.0));
+        note.push('\n');
+        note.push_str(&growth_note(first.growth_rate, 0.0, 1.0));
     }
-    stage_figure(&stages, ["$x_{1}$", "$x_{2}$"], [0.0, 1.0], &legend_title)
+    stage_figure(
+        &stages,
+        ["$x_{1}$", "$x_{2}$"],
+        [0.0, 1.0],
+        &note,
+        Vec::new(),
+    )
 }
 
 /// Return a number for a figure text with at most six decimals and without trailing zeros, so a product such as
@@ -1083,15 +1147,18 @@ fn short_number(value: f64) -> String {
     text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
-/// Return the legend line that states the growth distance of `rate` (a nonnegative fraction of the design-space
-/// width) for the design-space `width` of the drawn coordinates: the rate as a percentage of the width and the
-/// distance in axis units. The panel titles give the distance alone, so a reader can read it against the axes.
-fn growth_note(rate: f64, width: f64) -> String {
+/// Return the note line that states the growth distance of `rate` (a nonnegative fraction of the design-space width)
+/// for the design-space interval `[lower, upper]` of the drawn coordinates: the distance in axis units, the rate as a
+/// percentage of the width, and the interval (the axes can show less of it). The panel titles give the distance
+/// alone, so a reader can read it against the axes.
+fn growth_note(rate: f64, lower: f64, upper: f64) -> String {
+    let width = upper - lower;
     format!(
-        "grown by: {}% of the design-space width of {}, or {}",
+        "grown by {}: {} % of the design-space width, from ${}$ to ${}$",
+        short_number(rate * width),
         short_number(100.0 * rate),
-        short_number(width),
-        short_number(rate * width)
+        short_number(lower),
+        short_number(upper)
     )
 }
 
@@ -1104,20 +1171,23 @@ fn draw_update(lessons: &[UpdateLesson]) -> Result<SvgPlot> {
         let points = columns_of(&item.samples, &[0, 1]);
         stages.push(Stage {
             points: points.clone(),
-            labels: &item.labels,
+            classes: label_classes(&item.labels),
             region: None,
+            previous: None,
             title: format!("{method}: first batch"),
         });
         stages.push(Stage {
             points,
-            labels: &item.labels,
+            classes: label_classes(&item.labels),
             region: Some((&item.candidate, RegionState::Trimmed)),
+            previous: None,
             title: format!("{method}: fitted to the first batch"),
         });
         stages.push(Stage {
             points: columns_of(&item.new_samples, &[0, 1]),
-            labels: &item.new_labels,
+            classes: label_classes(&item.new_labels),
             region: Some((&item.updated_candidate, RegionState::Trimmed)),
+            previous: None,
             title: format!("{method}: updated with the second batch"),
         });
     }
@@ -1126,55 +1196,121 @@ fn draw_update(lessons: &[UpdateLesson]) -> Result<SvgPlot> {
         ["$x_{1}$", "$x_{2}$"],
         [0.0, 1.0],
         "acceptable: distance from (0.5, 0.5) in [0.15, 0.3] (first batch), [0.15, 0.25] (second batch)",
+        Vec::new(),
     )
 }
 
 /// Draw the first component (zero-based index 0, named "component 1" in the titles) at the three stages of the trim,
 /// grow, and trim-again lesson: trimmed with the first batch, grown, and trimmed again with the second batch. The
-/// samples are projected on the full-design columns of that component (`x1` and `x3`), and the axes span `[-4, 4]^2`. A projected not acceptable sample can lie inside the drawn region
-/// when component 1 excludes it: the product of the component regions decides membership.
+/// samples are projected on the full-design columns of that component (`x1` and `x3`), and the axes span `[-4, 4]^2`.
+/// A projected not acceptable sample can lie inside the drawn region when the region of component 2 of the same stage
+/// excludes it: the product of the component regions decides membership. Such a sample is an open triangle, and a not
+/// acceptable sample that both regions hold is a square. The note gives the count of each class in each panel, only
+/// for a class that a panel shows. Errors: the classification errors of the regions.
 fn draw_growth_update(lesson: &GrowthUpdateLesson) -> Result<SvgPlot> {
-    let columns = &lesson.layout.indices()[0];
-    let points = columns_of(&lesson.samples, columns);
+    let indices = lesson.layout.indices();
+    let columns = &indices[0];
     // The growth rate is a fraction of the design-space width of the component.
     let bounds = lesson.candidates[0].bounds();
-    let width = bounds.upper()[0] - bounds.lower()[0];
-    let stages = [
-        Stage {
-            points: points.clone(),
-            labels: &lesson.labels,
-            region: Some((&lesson.candidates[0], RegionState::Trimmed)),
-            title: "component 1: trimmed with batch 1".into(),
-        },
-        Stage {
-            points,
-            labels: &lesson.labels,
-            region: Some((&lesson.grown_candidates[0], RegionState::Grown)),
-            title: format!(
+    let (lower, upper) = (bounds.lower()[0], bounds.upper()[0]);
+    let width = upper - lower;
+    let mut stages = Vec::new();
+    // Each later panel draws the outline of the stage before, so the growth step of 1 % of the width shows.
+    for (samples, labels, regions, state, previous, title) in [
+        (
+            &lesson.samples,
+            &lesson.labels,
+            &lesson.candidates,
+            RegionState::Trimmed,
+            None,
+            "component 1: trimmed with batch 1".to_owned(),
+        ),
+        (
+            &lesson.samples,
+            &lesson.labels,
+            &lesson.grown_candidates,
+            RegionState::Grown,
+            Some(&lesson.candidates[0]),
+            format!(
                 "component 1: grown by {}, batch 1",
                 short_number(lesson.growth_rate * width)
             ),
-        },
-        Stage {
-            points: columns_of(&lesson.new_samples, columns),
-            labels: &lesson.new_labels,
-            region: Some((&lesson.trimmed_candidates[0], RegionState::Trimmed)),
-            title: "component 1: trimmed with batch 2".into(),
-        },
-    ];
+        ),
+        (
+            &lesson.new_samples,
+            &lesson.new_labels,
+            &lesson.trimmed_candidates,
+            RegionState::Trimmed,
+            Some(&lesson.grown_candidates[0]),
+            "component 1: trimmed with batch 2".to_owned(),
+        ),
+    ] {
+        stages.push(Stage {
+            points: columns_of(samples, columns),
+            classes: component_classes(samples, labels, regions, indices)?,
+            region: Some((&regions[0], state)),
+            previous,
+            title,
+        });
+    }
     let names: Vec<String> = columns
         .iter()
         .map(|&column| variable_name(column))
         .collect();
+    // Not acceptable samples inside the drawn component-1 region, split by component 2.
+    let count = |class: EvolutionSampleClass| -> Vec<usize> {
+        stages
+            .iter()
+            .map(|stage| stage.classes.iter().filter(|&&c| c == class).count())
+            .collect()
+    };
+    let panel_counts = |counts: &[usize]| -> String {
+        counts
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let excluded = count(EvolutionSampleClass::ExcludedByOtherComponent);
+    let held = count(EvolutionSampleClass::InsideEveryTrimmed);
+    let mut membership = String::from(
+        "The markers classify full designs. The product region holds a design only when every component region \
+         holds it",
+    );
+    if excluded.iter().any(|&count| count > 0) {
+        membership.push_str(&format!(
+            ",\nso component 2 ($x_{{2}}$) excludes the not acceptable samples inside the drawn region (triangles; \
+             count by panel, left to right: {}).",
+            panel_counts(&excluded)
+        ));
+    } else {
+        membership.push('.');
+    }
+    if held.iter().any(|&count| count > 0) {
+        membership.push_str(&format!(
+            "\nThe product region holds not acceptable samples (squares; count by panel, left to right: {}).",
+            panel_counts(&held)
+        ));
+    }
     stage_figure(
         &stages,
         [names[0].as_str(), names[1].as_str()],
         [-4.0, 4.0],
         &format!(
-            "acceptable: distance of ($x_{{1}}$, $x_{{2}}$, $x_{{3}}$) from the origin at most {}\n{}",
+            "acceptable: distance of ($x_{{1}}$, $x_{{2}}$, $x_{{3}}$) from the origin at most {}\n{}\n{membership}",
             lesson.acceptance_radius,
-            growth_note(lesson.growth_rate, width)
+            growth_note(lesson.growth_rate, lower, upper)
         ),
+        vec![
+            (
+                EvolutionSampleClass::ExcludedByOtherComponent,
+                "not acceptable, inside the drawn region,\nexcluded by another component".into(),
+            ),
+            (
+                EvolutionSampleClass::InsideEveryTrimmed,
+                "not acceptable, inside every component region".into(),
+            ),
+        ],
     )
 }
 

@@ -160,7 +160,7 @@ pub struct ProjectionStyle {
     pub outside_label: String,
     /// Place the legend in a left-aligned column at the right of a square data area, so equal
     /// axis spans get equal lengths and the legend does not take height from the plot. A legend
-    /// text that is longer than 40 % of the figure width breaks into lines, never inside a value
+    /// text breaks into lines of at most 28 characters, as in DesignOptPy, never inside a value
     /// range such as `0 to 320 m/s^2` or before a count. Default: `false`,
     /// which draws the legend in a centered grid above a data area of the full width.
     pub legend_beside: bool,
@@ -171,8 +171,9 @@ pub struct ProjectionStyle {
     /// such as "inside the solution box: 1,589 rows", and each class entry its share, such as
     /// "valid design: 19 %". A share never rounds a partial share to 0 or 100 %. A row with
     /// several marks counts in each of its classes, so the shares can add up to more than 100 %.
-    /// The overlapping marks of a dense projection hide these numbers. `None` lists no shares, and
-    /// a box without rows lists none either. Default: `None`.
+    /// The overlapping marks of a dense projection hide these numbers, so with shares the box
+    /// outline lies above the marks (see [`projection_svg`]). `None` lists no shares, and a box
+    /// without rows lists none either. Default: `None`.
     pub box_shares: Option<String>,
 }
 
@@ -286,8 +287,8 @@ const OUTSIDE_EDGE: [u8; 3] = [0xB3, 0xB3, 0xB3];
 const PIXELS_PER_POINT: f64 = 100.0 / 72.0;
 
 /// One drawn layer: rows, label, shape, color, open flag, whether the caller removed the face
-/// (`MarkerOptions::filled` is `Some(false)`), the caller outline switch, radius, default edge
-/// width, the caller edge width (both in pixels), and opacity.
+/// (`MarkerOptions::filled` is `Some(false)`), the caller outline switch, the radius of the marks
+/// and of the legend key, default edge width, the caller edge width (both in pixels), and opacity.
 struct Layer {
     rows: Vec<usize>,
     label: String,
@@ -297,15 +298,51 @@ struct Layer {
     faceless: bool,
     outline: Option<bool>,
     radius: f64,
+    key_radius: f64,
     width: f64,
     edge_width: Option<f64>,
     edge_shade: Option<f64>,
     opacity: f64,
 }
 
+/// Smallest density factor of the default marker areas, as the smallest automatic marker scale of
+/// DesignOptPy.
+const DENSITY_FLOOR: f64 = 0.45;
+
 /// Share of the axis span within which a failure outside a box without failures counts as touching
 /// the box outline: about one marker radius in a projection figure.
 const OUTLINE_MARGIN: f64 = 0.03;
+
+/// Width, in points, of the solution-box centerline above the marks. The full stroke of the box
+/// lies below the marks.
+const BOX_CENTERLINE: f64 = 0.6;
+
+/// Characters per line of a legend text beside the plot: the DesignOptPy `_LEGEND_CHARACTERS`.
+const LEGEND_CHARACTERS: usize = 28;
+
+/// Largest number of drawing layers of a projection, and the smallest average number of marks per
+/// layer: the DesignOptPy `_DRAW_LAYERS` and `_LAYER_SAMPLES`.
+const DRAW_LAYERS: usize = 16;
+const LAYER_SAMPLES: usize = 100;
+
+/// Break `text` at spaces into lines of at most `limit` drawn characters, as the DesignOptPy
+/// `wrap_text_to_limit` does. A word longer than `limit` stands alone on its line. Math markup
+/// (`$`, `_`, `^`, braces) does not count. A no-break space (U+00A0) joins two words. Input: one
+/// legend text. Output: the lines joined by `\n`.
+fn wrap_characters(text: &str, limit: usize) -> String {
+    let drawn = |word: &str| word.chars().filter(|c| !"$_^{}".contains(*c)).count();
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split(' ') {
+        match lines.last_mut() {
+            Some(line) if drawn(line) + 1 + drawn(word) <= limit => {
+                line.push(' ');
+                line.push_str(word);
+            }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines.join("\n")
+}
 
 /// Return `text` with no-break spaces that keep a value range together: after a number (before its
 /// unit or `to`) and after a `to` that precedes a number. A wrapped legend line then breaks before
@@ -361,19 +398,26 @@ pub(crate) fn matplotlib_area_factor(shape: MarkerShape) -> f64 {
 ///
 /// The rows form independent layers: physically infeasible rows (open rings), one layer per
 /// violated performance requirement (a cross, then an open triangle, square, diamond, and downward
-/// triangle, repeated), model-rejected rows (plus signs), and valid rows (green dots). The rings
-/// are drawn first, then the valid dots, then the requirement and rejection marks, so a bad
-/// sample is never hidden under a good one, for example inside the solution box. Dashed guides
-/// extend the solution-box bounds across the plot, and the solution box is drawn on top. When no
-/// failure lies inside the box, the failure marks outside it within 3 % of the axis span are drawn
-/// again above the outline, so they keep their shape. The
-/// layers are separate diagnostics, not the acceptance set of a requirement space. Physical
-/// feasibility and performance are labeled independently, so a physically infeasible row that
-/// also violates a requirement shows both marks. A rejected row has an unavailable model response
-/// (a positive-infinity deficit), which is not a finite requirement violation, so it draws no
-/// requirement mark. Default markers shrink above 400 rows (density factor
-/// `max(0.15, min(1, 400 / n))`), so a dense projection stays readable. Default markers have the
-/// size of the DesignOptPy marks, and the dashed guides have a white under-stroke.
+/// triangle, repeated), model-rejected rows (plus signs), and valid rows (green dots). Inside one
+/// drawing layer, the rings are drawn first, then the valid dots, then the requirement and
+/// rejection marks. With 200 or more drawn marks, each class is dealt over interleaved drawing
+/// layers (row `i` of a class to layer `i mod n`, at most 16 layers with about 100 marks or more
+/// each), as in DesignOptPy, so in a crowded region each class shows about in proportion to its
+/// count and no class covers all others. Dashed guides
+/// extend the solution-box bounds across the plot below the marks. The solution box is a full
+/// stroke below the marks, so a mark on the outline keeps its shape, and a 0.6-point centerline
+/// above them, so the outline stays continuous among the marks. With
+/// [`ProjectionStyle::box_shares`] (a dense projection, whose overlapping marks the legend counts),
+/// the full stroke lies above the marks instead, as in DesignOptPy. When no failure lies inside the
+/// box, the failure marks outside it within 3 % of the axis span are drawn again above the
+/// centerline, so they keep their shape. The layers are separate diagnostics, not the acceptance
+/// set of a requirement space. Physical feasibility and performance are labeled independently, so
+/// a physically infeasible row that also violates a requirement shows both marks. A rejected row
+/// has an unavailable model response (a positive-infinity deficit), which is not a finite
+/// requirement violation, so it draws no requirement mark. Default markers shrink above 400 rows (density factor
+/// `max(0.45, min(1, 400 / n))`), so a dense projection stays readable; the legend keys keep the
+/// area without this factor. Default markers have the
+/// size of the DesignOptPy marks. The dashed interval guides lie below the marks.
 /// [`ProjectionData::grid_svg`] draws several pairs below one legend.
 ///
 /// `figure` gives the title, the size, the text sizes, the text interpreter, and the row limit
@@ -464,34 +508,38 @@ pub fn projection_svg(
         .fold(0.0, f64::max);
     drawn.panel.right_room = (widest / 2.0 + 2.0 - 14.0).max(0.0);
     if style.legend_beside {
-        // A text longer than 40 % of the figure width breaks into lines, so the legend column
-        // leaves the plot most of the width.
-        let limit = 0.4 * f64::from(figure.width) - 36.0;
+        // An entry text longer than LEGEND_CHARACTERS breaks into lines, as in DesignOptPy, so
+        // the legend column leaves the plot most of the width. A block header stays on one line,
+        // as the legend title of DesignOptPy.
         for key in &mut legend {
             if let Key::Line { text: entry, .. }
             | Key::Glyph { text: entry, .. }
-            | Key::Patch { text: entry, .. }
-            | Key::Header { text: entry } = key
+            | Key::Patch { text: entry, .. } = key
             {
-                // The count stays on the line of the word before it, and a value range stays
-                // in one piece.
-                let joined = match entry.rfind(" (") {
+                // The count, such as "(566)", or the share, such as ": 17 %", stays on the line
+                // of the word before it, so a value never stands alone on a line, and a value
+                // range stays in one piece.
+                let value = entry.rfind(" (").or_else(|| {
+                    entry
+                        .rfind(": ")
+                        .filter(|&at| entry[at + 2..].starts_with(|c: char| c.is_ascii_digit()))
+                        .map(|at| at + 1)
+                });
+                let joined = match value {
                     Some(at) => format!("{}\u{a0}{}", &entry[..at], &entry[at + 1..]),
                     None => entry.clone(),
                 };
                 let joined = unbroken_values(&joined);
-                *entry = wrap(&joined, limit, text.legend)
-                    .join("\n")
-                    .replace('\u{a0}', " ");
+                *entry = wrap_characters(&joined, LEGEND_CHARACTERS).replace('\u{a0}', " ");
             }
         }
     }
-    let spec = FigureSpec {
+    let mut spec = FigureSpec {
         width: f64::from(figure.width),
         title: figure.title.clone(),
         legend,
         rows: vec![PanelRow::single(200.0, drawn.panel)],
-        notes: style.notes.clone(),
+        notes: balanced_notes(&style.notes, f64::from(figure.width), &text),
         items: style.items,
         plotted: drawn.plotted,
         skipped: drawn.skipped,
@@ -500,8 +548,23 @@ pub fn projection_svg(
         options: FrameOptions {
             legend_beside: style.legend_beside,
             legend_columns: None,
+            ..FrameOptions::default()
         },
     };
+    if style.legend_beside {
+        // The frame grows the row toward the fixed height in one proportional step from the
+        // natural height. A legend column taller than the panel sets that natural height, so the
+        // step would see less free height than the panel has. The row therefore starts at least
+        // as tall as the legend column; then the panel sets the natural height and fills the
+        // figure. The bands of the row do not depend on its height, so two layouts measure them.
+        let mut free = spec.clone();
+        free.fixed_height = None;
+        let natural = crate::sso_frame::total_height(&free);
+        let tall = f64::from(figure.height);
+        free.rows[0].height = tall;
+        let bands = crate::sso_frame::total_height(&free) - tall;
+        spec.rows[0].height = spec.rows[0].height.max(natural - bands);
+    }
     crate::sso_frame::render(&spec)
 }
 
@@ -521,8 +584,9 @@ impl ProjectionData<'_> {
     ///
     /// Inputs: `panels`, one to 64 pairs; `labels`, one pair of axis labels per panel; `columns`,
     /// in `1..=panels.len()`; `style`, the style of every panel (its `axes_labels` must be `None`,
-    /// because `labels` names the axes); `figure`, whose `width` and `height` are the size of the
-    /// whole figure. Output: the figure; `plotted` counts the rows with finite coordinates of all
+    /// because `labels` names the axes); `figure`, whose `width` is the figure width and whose
+    /// `height` is the largest figure height: squares that fill the width at a lower height make
+    /// the figure as low as its drawing, so no empty band lies above or below the panels. Output: the figure; `plotted` counts the rows with finite coordinates of all
     /// panels and `skipped` the others.
     ///
     /// # Errors
@@ -589,9 +653,20 @@ impl ProjectionData<'_> {
                     );
                     // Labels with a shared power-of-ten factor keep the automatic rule.
                     if ticks.factor.is_none() {
-                        axis.ticks =
-                            TickSpec::Fixed(ticks.values.into_iter().zip(ticks.labels).collect());
+                        axis.ticks = TickSpec::Fixed(crate::sso_frame::fixed_ticks(ticks));
                     }
+                }
+                // The last tick label of the last panel of a row is centered on the right end of
+                // its axis; room for half of it keeps the label inside the figure.
+                if offset + 1 == chunk.len()
+                    && let TickSpec::Fixed(ticks) = &drawn.panel.x.ticks
+                {
+                    let text = legend_text(style, figure);
+                    let widest = ticks
+                        .iter()
+                        .map(|(_, label)| text_width(&tick_markup(label), text.axes))
+                        .fold(0.0, f64::max);
+                    drawn.panel.right_room = (widest / 2.0 + 2.0 - 14.0).max(0.0);
                 }
                 plotted += drawn.plotted;
                 skipped += drawn.skipped;
@@ -633,7 +708,11 @@ impl ProjectionData<'_> {
             title: figure.title.clone(),
             legend,
             rows: panel_rows,
-            notes: style.notes.clone(),
+            notes: balanced_notes(
+                &style.notes,
+                f64::from(figure.width),
+                &legend_text(style, figure),
+            ),
             items: "samples",
             plotted,
             skipped,
@@ -642,9 +721,10 @@ impl ProjectionData<'_> {
             options: FrameOptions {
                 legend_beside: false,
                 legend_columns: None,
+                ..FrameOptions::default()
             },
         };
-        render_square_grid(&spec)
+        render_square_grid(&spec, true)
     }
 }
 
@@ -655,10 +735,12 @@ impl ProjectionData<'_> {
 /// the height of the largest square that fits the width of all panels. The frame keeps these rows
 /// and centers the drawing in `spec.fixed_height`, or shrinks the squares when the drawing is
 /// taller (see [`crate::sso_frame::render`]). The legend then stays directly above the panels.
+/// With `lower`, a drawing lower than `spec.fixed_height` sets the figure height instead, so the
+/// figure has no empty band above or below the drawing.
 /// A row of several panels without weights of its own gets the cells of [`balanced_weights`], so
 /// the gaps between its squares are equal also when only the first panel has tick labels. A
 /// figure that has a panel that is not square renders as [`crate::sso_frame::render`] renders it.
-pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
+pub(crate) fn render_square_grid(spec: &FigureSpec, lower: bool) -> Result<SvgPlot> {
     let Some(height) = spec.fixed_height else {
         return crate::sso_frame::render(spec);
     };
@@ -711,7 +793,11 @@ pub(crate) fn render_square_grid(spec: &FigureSpec) -> Result<SvgPlot> {
         }
     }
     balance(&mut natural.rows);
-    natural.fixed_height = Some(height);
+    natural.fixed_height = Some(if lower {
+        height.min(crate::sso_frame::total_height(&natural))
+    } else {
+        height
+    });
     crate::sso_frame::render(&natural)
 }
 
@@ -760,7 +846,11 @@ impl LayerKey {
                 radius,
                 ..
             } => Key::Glyph {
-                text: format!("{} ({})", self.label, self.count),
+                text: format!(
+                    "{} ({})",
+                    self.label,
+                    crate::sso_text::thousands(self.count as f64)
+                ),
                 shape: *shape,
                 paint: *paint,
                 radius: *radius,
@@ -799,6 +889,53 @@ fn share_text(part: usize, whole: usize) -> String {
     } else {
         format!("{share:.0} %")
     }
+}
+
+/// Return the notes of a figure `width` pixels wide with their line breaks chosen: each note keeps
+/// the line count of a greedy wrap at the note width of the frame, but takes the narrowest width
+/// with that count, so its lines have about one length and the last line is not a single word.
+/// A one-letter word or "the" stays on the line of the word after it, and a no-break space (U+00A0)
+/// of the caller keeps its two words on one line; the drawn note has a plain space there. A note
+/// with its own line breaks keeps them.
+fn balanced_notes(notes: &[String], width: f64, text: &crate::FigureText) -> Vec<String> {
+    // The frame wraps notes at this width; see `sso_frame::render`.
+    let limit = width - 16.0;
+    notes
+        .iter()
+        .map(|note| {
+            if note.contains('\n') {
+                return note.replace('\u{a0}', " ");
+            }
+            let glued = note
+                .split(' ')
+                .map(|word| {
+                    if word.chars().count() == 1 || word.eq_ignore_ascii_case("the") {
+                        format!("{word}\u{a0}")
+                    } else {
+                        format!("{word} ")
+                    }
+                })
+                .collect::<String>();
+            let glued = glued.trim_end().replace("\u{a0} ", " ");
+            let count = wrap(&glued, limit, text.legend).len();
+            if count < 2 {
+                return note.replace('\u{a0}', " ");
+            }
+            // The narrowest width with the same line count, to half a pixel.
+            let (mut low, mut high) = (limit / count as f64, limit);
+            while high - low > 0.5 {
+                let middle = 0.5 * (low + high);
+                if wrap(&glued, middle, text.legend).len() == count {
+                    high = middle;
+                } else {
+                    low = middle;
+                }
+            }
+            wrap(&glued, high, text.legend)
+                .join("\n")
+                .replace('\u{a0}', " ")
+        })
+        .collect()
 }
 
 /// Return the figure text of a projection: the text of `figure`, with the legend size of the style
@@ -926,7 +1063,10 @@ fn projection_panel(
     if !ordered(data.design_lower, data.design_upper) || !ordered(data.box_lower, data.box_upper) {
         return Err(invalid("design and box bounds must be finite and ordered"));
     }
-    let d = (400.0 / n.max(1) as f64).clamp(0.15, 1.0);
+    // The density factor of the default marker areas. Its floor is the smallest DesignOptPy Auto
+    // factor at which the shapes can still be read, so a dense projection keeps the shape cue of
+    // each class; overlapping marks are then counted by the class shares of `box_shares`.
+    let d = (400.0 / n.max(1) as f64).clamp(DENSITY_FLOOR, 1.0);
     let finite: Vec<bool> = (0..n)
         .map(|r| data.points[[r, 0]].is_finite() && data.points[[r, 1]].is_finite())
         .collect();
@@ -945,6 +1085,14 @@ fn projection_panel(
             outline: options.outline,
             radius: radius_of(
                 options.area.unwrap_or(area * matplotlib_area_factor(shape))
+                    * options.size.unwrap_or(1.0),
+            ),
+            // The legend key keeps the area without the density factor, as the fixed legend
+            // marker area of DesignOptPy, so its shape stays readable in a dense projection.
+            key_radius: radius_of(
+                options
+                    .area
+                    .unwrap_or(area / d * matplotlib_area_factor(shape))
                     * options.size.unwrap_or(1.0),
             ),
             width: width * PIXELS_PER_POINT,
@@ -1073,8 +1221,14 @@ fn projection_panel(
     if style.engineering_ticks {
         // About one tick per 70 horizontal or 45 vertical pixels of the data area, as the
         // automatic rule of the frame; the labels then take the prefixes of the X-Ray sliders.
-        let x_count = ((f64::from(figure.width) - 100.0) / 70.0).clamp(2.0, 10.0) as usize;
-        let y_count = ((f64::from(figure.height) - 200.0) / 45.0).clamp(3.0, 8.0) as usize;
+        let mut x_count = ((f64::from(figure.width) - 100.0) / 70.0).clamp(2.0, 10.0) as usize;
+        let mut y_count = ((f64::from(figure.height) - 200.0) / 45.0).clamp(3.0, 8.0) as usize;
+        if panel.square {
+            // Both axes of a square panel have one length, so they take one count, and equal
+            // ranges get one tick step.
+            x_count = x_count.min(y_count);
+            y_count = x_count;
+        }
         for (axis, count, lower, upper) in [
             (
                 &mut panel.x,
@@ -1118,6 +1272,11 @@ fn projection_panel(
                     fill: Fill::plain(color, 1.0),
                 });
             }
+        }
+        // The top and right edges outline the band as its legend key is outlined, as in
+        // DesignOptPy.
+        if outside_drawn {
+            panel.edge = Some((OUTSIDE_EDGE, 1.0));
         }
     }
     let mut keys = Vec::new();
@@ -1200,7 +1359,7 @@ fn projection_panel(
                         }),
                         ..paint
                     },
-                    radius: layer.radius,
+                    radius: layer.key_radius,
                 },
                 label: layer.label.clone(),
                 count: points.len(),
@@ -1226,11 +1385,47 @@ fn projection_panel(
             paint,
         });
     }
-    // Drawing order: the rings, then the valid dots, then the requirement and rejection marks,
-    // so a bad sample is never hidden under a good one.
+    // Drawing order inside one layer: the rings, then the valid dots, then the requirement and
+    // rejection marks.
     let valid = marks.pop().expect("the valid layer exists");
     marks.insert(1, valid);
-    panel.marks.extend(marks);
+    // Marks drawn later cover marks drawn earlier. If each class were drawn in one piece, the
+    // class drawn last would cover a crowded region and look more frequent than it is. Row i of a
+    // class therefore goes to layer i mod `count`, as in DesignOptPy, so each class shows about in
+    // proportion to its count. Each layer holds at least LAYER_SAMPLES marks on average.
+    let total: usize = marks
+        .iter()
+        .map(|mark| match mark {
+            Mark::Glyphs { points, .. } => points.len(),
+            _ => 0,
+        })
+        .sum();
+    let count = (total / LAYER_SAMPLES).clamp(1, DRAW_LAYERS);
+    if count > 1 {
+        let classes = std::mem::take(&mut marks);
+        for layer in 0..count {
+            for mark in &classes {
+                if let Mark::Glyphs {
+                    points,
+                    shape,
+                    radius,
+                    paint,
+                } = mark
+                {
+                    let part: Vec<[f64; 2]> =
+                        points.iter().copied().skip(layer).step_by(count).collect();
+                    if !part.is_empty() {
+                        marks.push(Mark::Glyphs {
+                            points: part,
+                            shape: *shape,
+                            radius: *radius,
+                            paint: *paint,
+                        });
+                    }
+                }
+            }
+        }
+    }
     let mut guides = Vec::new();
     // The interval key comes last, after the box and the band.
     let mut guide_key = None;
@@ -1241,27 +1436,24 @@ fn projection_panel(
         let stroke = Stroke::solid(line.color.unwrap_or(GUIDE_COLOR), width)
             .dashed(&dash.iter().map(|v| v * width).collect::<Vec<_>>())
             .faded(line.opacity.unwrap_or(1.0));
-        // A narrow white under-stroke of the same dashes keeps the grey dashes apart from dense
-        // grey or red marks.
-        let backing = Stroke::exact([0xFF; 3], width + 1.6).dashed(&stroke.dash);
-        for line in [backing, stroke.clone()] {
-            for x in [data.box_lower[0], data.box_upper[0]] {
-                panel.marks.push(Mark::VLine {
-                    x,
-                    stroke: line.clone(),
-                });
-            }
-            for y in [data.box_lower[1], data.box_upper[1]] {
-                panel.marks.push(Mark::HLine {
-                    y,
-                    x: [Pos::Frac(0.0), Pos::Frac(1.0)],
-                    stroke: line.clone(),
-                });
-            }
+        // The interval lines lie below the marks, as in DesignOptPy, so they never cut a mark.
+        for x in [data.box_lower[0], data.box_upper[0]] {
+            panel.marks.push(Mark::VLine {
+                x,
+                stroke: stroke.clone(),
+            });
+        }
+        for y in [data.box_lower[1], data.box_upper[1]] {
+            panel.marks.push(Mark::HLine {
+                y,
+                x: [Pos::Frac(0.0), Pos::Frac(1.0)],
+                stroke: stroke.clone(),
+            });
         }
         // The legend rule of the layers: an empty label names nothing, so it gets no key.
         if !style.interval_label.is_empty() {
             guide_key = Some(Key::Line {
+                casing: None,
                 text: style.interval_label.clone(),
                 stroke,
                 glyph: None,
@@ -1290,42 +1482,54 @@ fn projection_panel(
             [data.box_upper[0], data.box_upper[1]],
             [data.box_lower[0], data.box_upper[1]],
         ];
-        if default_style {
-            // A white under-stroke keeps the box apart from dense samples.
-            panel.marks.push(Mark::Polygon {
-                points: corners.clone(),
-                fill: Fill {
-                    color: None,
-                    opacity: 0.0,
-                    hatch: None,
-                    hatch_color: color,
-                    edge: Some(Stroke::exact([0xFF; 3], 3.6 * PIXELS_PER_POINT)),
-                },
-            });
-        }
-        let stroke = Stroke::solid(color, width)
-            .dashed(&dash)
-            .faded(line.opacity.unwrap_or(1.0));
-        let outline = Fill {
+        let outline_of = |width: f64| Fill {
             color: None,
             opacity: 0.0,
             hatch: None,
             hatch_color: color,
-            edge: Some(stroke),
+            edge: Some(
+                Stroke::solid(color, width)
+                    .dashed(&dash)
+                    .faded(line.opacity.unwrap_or(1.0)),
+            ),
         };
-        panel.marks.push(Mark::Polygon {
-            points: corners,
-            fill: outline.clone(),
-        });
+        let outline = outline_of(width);
+        if style.box_shares.is_some() {
+            // A dense projection: the marks overlap, the legend counts the classes inside the
+            // box, and the full stroke above the marks shows where the box is.
+            panel.marks.extend(marks);
+            panel.marks.push(Mark::Raise);
+            panel.marks.push(Mark::Polygon {
+                points: corners,
+                fill: outline.clone(),
+            });
+        } else {
+            // The full stroke lies below the marks, so a mark on the outline keeps its shape. A
+            // thin centerline above the marks keeps the outline continuous among the marks.
+            panel.marks.push(Mark::Polygon {
+                points: corners.clone(),
+                fill: outline.clone(),
+            });
+            panel.marks.extend(marks);
+            panel.marks.push(Mark::Raise);
+            panel.marks.push(Mark::Polygon {
+                points: corners,
+                fill: outline_of(width.min(BOX_CENTERLINE * PIXELS_PER_POINT)),
+            });
+        }
         panel.marks.extend(outline_marks);
         // The legend rule of the layers: an empty label names nothing, so it gets no key.
         if !style.box_label.is_empty() {
-            // A rectangle key, as the box is drawn.
-            guides.push(Key::Patch {
+            // A line key in the stroke of the outline, as DesignOptPy draws it.
+            guides.push(Key::Line {
+                casing: None,
                 text: style.box_label.clone(),
-                fill: outline,
+                stroke: outline.edge.clone().expect("the outline has an edge"),
+                glyph: None,
             });
         }
+    } else {
+        panel.marks.extend(marks);
     }
     if let Some(color) = style.outside_color
         && outside_drawn

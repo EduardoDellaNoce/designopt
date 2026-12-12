@@ -15,7 +15,9 @@
 //!
 //! Output: the root-mean-square validation error in newtons of each model, and whether each model reports a
 //! prediction uncertainty. A predictive standard deviation describes the fitted model; it does not certify
-//! the physical prediction error. The figure compares the Gaussian-process predictions with the true forces.
+//! the physical prediction error. The figure compares the Gaussian-process predictions with the true forces:
+//! the left panel against the identity line, the right panel as residuals on their own force scale, where
+//! the ±1 standard deviation bars are long enough to read.
 //!
 //! Read tutorials 01 and 02 first. Tutorial 03 continues with surrogate models: it trains a surrogate of a
 //! three-variable distance by two-stage active learning and checks its labels.
@@ -25,8 +27,8 @@
 
 use designopt_core::Result;
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{FigureColumn, FigureShape};
-use designopt_plotting::{AxesOptions, FigureOptions, surrogate_svg};
+use designopt_plotting::style::{FigureColumn, FigureShape, figure_size};
+use designopt_plotting::{AxesOptions, FigureOptions, surrogate_validation_svg};
 use designopt_surrogate::{
     GaussianProcessOptions, GaussianProcessSurrogate, PolynomialOptions, PolynomialSurrogate,
     PredictionModel, TrainableModel, regression_metrics,
@@ -119,22 +121,67 @@ fn main() -> Result<()> {
             .standard_deviation
             .as_ref()
             .map(|values| values.column(0).to_vec());
+        // Two square panels of single-column width side by side, with the statistics once below
+        // them: the predictions span ±100 N, so their intervals show on the residual view only.
+        // The composed figure has the full-column width, so it takes the full-column text sizes.
+        let [width, height] = figure_size(FigureShape::Square, FigureColumn::Single);
+        let panel = |title: &str| FigureOptions {
+            title: title.into(),
+            width,
+            height,
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+        };
+        // The accessible description states the result: the error, the bias, and the share of
+        // observations inside one predictive standard deviation.
+        let residuals: Vec<f64> = predicted
+            .iter()
+            .zip(&observed)
+            .map(|(p, o)| p - o)
+            .collect();
+        let bias = residuals.iter().sum::<f64>() / residuals.len() as f64;
+        let mut description = format!(
+            "The Gaussian process predicts {} validation forces with a root-mean-square error of {:.3e} N \
+             and a mean residual of {bias:.3e} N",
+            observed.len(),
+            gaussian_metrics.rmse[0]
+        );
+        if let Some(deviation) = &deviation {
+            let within = residuals
+                .iter()
+                .zip(deviation)
+                .filter(|(residual, deviation)| residual.abs() <= **deviation)
+                .count();
+            description.push_str(&format!(
+                "; {within} of {} residuals lie within one predictive standard deviation (68 % if calibrated and Gaussian)",
+                residuals.len()
+            ));
+        }
+        description.push('.');
         out.write_svg(
             "surrogate_validation.svg",
-            &surrogate_svg(
+            &surrogate_validation_svg(
                 &observed,
                 &predicted,
                 deviation.as_deref(),
-                &FigureOptions {
-                    title: "Gaussian-process validation on a cubic spring".into(),
-                    ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
-                },
-                &AxesOptions {
-                    x_label: "Observed force [N]".into(),
-                    y_label: "Predicted force [N]".into(),
-                    ..AxesOptions::default()
-                },
-            )?,
+                "Gaussian-process validation on a cubic spring",
+                [
+                    &panel("Prediction against observation"),
+                    &panel("Residual against observation"),
+                ],
+                [
+                    &AxesOptions {
+                        x_label: "observed force (N)".into(),
+                        y_label: "predicted force (N)".into(),
+                        ..AxesOptions::default()
+                    },
+                    &AxesOptions {
+                        x_label: "observed force (N)".into(),
+                        y_label: "residual (N)".into(),
+                        ..AxesOptions::default()
+                    },
+                ],
+            )?
+            .with_description("", &description)?,
         )?;
     }
     out.finish()

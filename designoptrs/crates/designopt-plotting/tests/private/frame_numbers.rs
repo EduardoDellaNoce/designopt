@@ -4,7 +4,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    AxesOptions, Axis, Canvas, Decor, FigureOptions, Ticks, key_end_number, number, text_width,
+    AxesOptions, Axis, Canvas, Decor, FigureOptions, Ticks, key_end_number, level_labels, number,
+    text_width,
 };
 
 /// The number text rounds to three significant digits first, as DesignOptPy does.
@@ -137,4 +138,19 @@ fn ticks_at_the_ends_of_the_floating_point_range_keep_their_nice_step() {
             "0 to {high:e}"
         );
     }
+}
+
+/// Key labels of levels on a large offset differ from each other.
+#[test]
+fn key_levels_on_a_large_offset_get_distinct_labels() {
+    for levels in [
+        [1e6, 1e6 + 0.2, 1e6 + 0.4, 1e6 + 0.6],
+        [1000.1, 1000.2, 1000.3, 1000.4],
+        [0.001, 0.001 + 1e-18, 0.001 + 2e-18, 0.001 + 3e-18],
+    ] {
+        let labels = level_labels(&levels);
+        let distinct: std::collections::BTreeSet<_> = labels.iter().collect();
+        assert_eq!(distinct.len(), levels.len(), "{labels:?}");
+    }
+    assert_eq!(level_labels(&[1.5, 2.0, 2.25]), ["1.50", "2", "2.25"]);
 }

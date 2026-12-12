@@ -70,6 +70,7 @@ from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     figure_style,
     text_size,
 )
@@ -319,15 +320,17 @@ def plot_classifier_decision_boundary_2d(
         (f"predicted rejected (score below ${number}$)", BAD_COLOR, _KEY_HATCH),
     ):
         # An empty rectangle at an undefined position draws nothing and leaves the
-        # limits alone; it only carries the legend entry of the filled side.
+        # limits alone; it only carries the legend entry of the filled side. The pale
+        # accepted tint has a thin gray edge, so its key stays visible in a gray print; the
+        # hatch marks the rejected key.
         key = Rectangle(
             (np.nan, np.nan),
             0.0,
             0.0,
             facecolor=(*to_rgba(color)[:3], _SIDE_OPACITY),
-            edgecolor=hatch_color if hatch else "none",
+            edgecolor=hatch_color if hatch else _UNPREDICTED_EDGE,
             hatch=hatch,
-            linewidth=0.0,
+            linewidth=0.0 if hatch else 0.8,
             label=label,
         )
         key.set_in_layout(False)
@@ -1384,6 +1387,7 @@ def plot_classifier_slices(
                 f"slab, labeled at their own {names[2]}",
                 fontsize=text_size("note"),
                 color=NEUTRAL_COLOR,
+                linespacing=NOTE_LINE_SPACING,
             )
             engine = figure.get_layout_engine()
             if isinstance(engine, ConstrainedLayoutEngine):

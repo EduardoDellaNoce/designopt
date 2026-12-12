@@ -688,7 +688,7 @@ fn design_variable_summaries_return_one_figure_per_variable() {
         // The default name $x_{k}$: an italic x with the subscript k.
         let name = |k: usize| {
             format!(
-                "<tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">{k}</tspan>"
+                "<tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"-0.214em\" dx=\"0.081em\" font-size=\"70%\">{k}</tspan>"
             )
         };
         assert!(
@@ -700,7 +700,7 @@ fn design_variable_summaries_return_one_figure_per_variable() {
     }
     assert!(figures[2].svg.contains(&format!(
         "normalized {} (history range)",
-        "<tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">3</tspan>"
+        "<tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"-0.214em\" dx=\"0.081em\" font-size=\"70%\">3</tspan>"
     )));
     assert!(!figures[0].svg.contains("final minus current x2"));
     let logarithmic = design_variable_summaries_svg(
@@ -845,6 +845,8 @@ fn projection_panels_keep_one_data_width_beside_the_shared_key() {
 fn scalarized_key_end_labels_keep_the_tick_decimals() {
     let base = array![[0.0, 1.0], [0.25, 0.25], [1.0, 0.0]];
     let padded = scalarized(&base, &[1.8, 1.62, 1.5]).unwrap().svg;
+    // The key, without the tick labels of the scalar history that it stands beside.
+    let padded = &padded[padded.find("<linearGradient").unwrap()..];
     for text in [">1.80</text>", ">1.50</text>", ">1.55</text>"] {
         assert!(padded.contains(text), "{text}");
     }
@@ -877,8 +879,8 @@ fn scalarized_projections_mark_only_designs_with_a_recorded_scalar() {
     ] {
         assert!(drawn.svg.contains(text), "{text}");
     }
-    // Two objectives give one projection, which draws three colored designs.
-    assert_eq!(drawn.plotted, unavailable.plotted + 3);
+    // Two objectives give one projection and the scalar history, which draw three designs each.
+    assert_eq!(drawn.plotted, unavailable.plotted + 6);
 }
 
 /// A projection counts the earlier records that the final marker covers on the page.

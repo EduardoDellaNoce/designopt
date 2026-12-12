@@ -62,10 +62,12 @@ from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.figure import Figure
 from matplotlib.legend import Legend
-from matplotlib.patches import Patch
-from matplotlib.transforms import Bbox
+from matplotlib.lines import Line2D
+from matplotlib.patches import FancyArrowPatch, Patch
+from matplotlib.patheffects import Normal, Stroke
+from matplotlib.transforms import Bbox, offset_copy
 from mpl_toolkits.mplot3d import Axes3D
-from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core import CallableMapping
@@ -94,7 +96,9 @@ from designoptpy.truss import (
     movable_node_positions,
 )
 from designoptpy.truss.plotting import (
+    DEFAULT_MARKER_SIZE,
     TrussDeformationOptions,
+    TrussLayers,
     TrussStructureArtists,
     plot_truss_structure,
 )
@@ -127,6 +131,20 @@ ROTATION_FRAMES_PER_SECOND: Final[float] = 30.0
 _PLANAR_COLOR: Final[str] = TOL_BRIGHT["purple"]
 _CORNER_COLOR: Final[str] = TOL_BRIGHT["cyan"]
 _SAMPLE_COLOR: Final[str] = TOL_BRIGHT["yellow"]
+_MOVEMENT_WIDTH: Final[float] = 0.75
+"""Width in points of a node-movement line: a quarter of the member width, so it never reads as
+a member."""
+_MOVEMENT_CASING: Final[float] = 0.72
+"""Width, in points, of the white casing on each side of a 2-D node-movement line, so the line
+stays apart from a bar that it runs beside or crosses."""
+_MARKER_RADIUS: Final[float] = 0.5 * DEFAULT_MARKER_SIZE + 0.5
+"""Radius, in points, of a truss node marker with its edge: a 2-D movement line stops there."""
+_COINCIDENT_FRACTION: Final[float] = 1e-3
+"""Distance, as a fraction of the largest coordinate span, below which optimized nodes count as
+one point: their markers cover each other, so a label states their number."""
+_LEADER_DOTS: Final[tuple[float, tuple[float, float]]] = (0.0, (1.0, 2.0))
+"""Line style of the leader from a node-overlap label to its marker: dots of one line width with
+gaps of two, so the leader does not read as a solid movement line of the same width."""
 _BOX_LABEL: Final[str] = "box solution space"
 _PLANAR_LABEL: Final[str] = "planar-trimming component solution spaces"
 _CORNER_LABEL: Final[str] = "corner-removal component solution spaces"
@@ -146,10 +164,10 @@ _ZOOM_3D: Final[float] = 1.2
 # size multiplier of the catalogue entry, so two legend columns fit above the truss and the truss
 # gets the full width. A spatial scene is about as tall as it is wide, so spatial figures are
 # square, with the height of the planar shape: the scene keeps its scale without blank side bands.
-# The saved file is cut to the drawn content and padded back to the figure shape. A long, flat
-# planar truss, whose drawing is wider than 3:1, gets a 4:1 drawing band under its legend instead:
-# a drawing to scale cannot reflow, and in the ISO shape a 10:1 truss would fill only a strip of
-# the picture.
+# The saved file is cut to the drawn content; a spatial one is padded back to the square. A long,
+# flat planar truss, whose drawing is wider than 3:1, gets a 4:1 drawing band under its legend
+# instead: a drawing to scale cannot reflow, and in the ISO shape a 10:1 truss would fill only a
+# strip of the picture.
 # Raster files have the shared resolution of 200 dots per inch.
 _FIGURE_WIDTH_CM: Final[float] = 17.0
 _FIGURE_SHAPE: Final[float] = SHAPE_RATIOS["iso_landscape"]
@@ -442,7 +460,10 @@ def plot_movable_node_truss(
        when its displacements are given (displacement scale 25, line width at most 3 points, 2
        points for the initial truss). More than one sampled truss is drawn at most 1.5 points
        wide with opacity 0.5, so the samples do not hide each other, the initial truss, or the
-       boxes. A spatial wall covers the supports with a margin of 0.2 of their range.
+       boxes. A spatial wall covers the supports with a margin of 0.2 of their range. With an
+       initial and an optimized truss and no displacements, a thin blue line joins each moved
+       node of the initial truss to its optimized position, above the initial truss and below
+       the optimized truss, so a reader can trace where each node moved.
     2. The box solution space (``box``): one box per movable node in that node's coordinates,
        neutral grey outlines of 2 points.
     3. The planar-trimming component regions (purple) and the corner-removal component regions
@@ -550,6 +571,20 @@ def plot_movable_node_truss(
         show_legend=show_legend,
     )
 
+    # The node movements: the comparison of the two shapes shows where each node moved; the
+    # deformation figures compare displacements and keep their nodes free of extra lines.
+    movement: Artist | None = None
+    if (
+        initial_design is not None
+        and optimized_design is not None
+        and initial_displacements is None
+        and optimized_displacements is None
+        and structure.optimized is not None
+    ):
+        movement = _draw_node_movement(
+            axes, study, initial_design, optimized_design, structure.optimized
+        )
+
     # Step 3: the regions, one per movable node in that node's coordinates. The 3-D box
     # plotter scales the axes to the boxes alone, so the truss limits are kept here and joined
     # with the region limits afterwards.
@@ -623,6 +658,8 @@ def plot_movable_node_truss(
             for handle, text in zip(legend.legend_handles, legend.get_texts(), strict=True)
             if handle is not None
         ]
+        if movement is not None:
+            entries.append((movement, "node movement"))
         handles = [handle for handle, _ in entries] + proxies
         texts = [text for _, text in entries] + [str(proxy.get_label()) for proxy in proxies]
         legend.remove()
@@ -646,6 +683,131 @@ def plot_movable_node_truss(
         corner=layers[1][0],
         legend=legend,
     )
+
+
+def _draw_node_movement(
+    axes: Axes,
+    study: MovableNodeTrussStudy,
+    initial_design: ArrayLike,
+    optimized_design: ArrayLike,
+    optimized: TrussLayers,
+) -> Artist | None:
+    """Join each moved node of the initial truss to its optimized position by a thin line.
+
+    The lines are dark gray, a color that no truss uses, so a line never reads as a slender bar.
+    In 2-D, a white casing keeps each line apart from the bars, and each line stops at the node
+    markers at its ends, so the casing cuts no marker: the whole markers give the line its
+    direction. A label above the drawing, such as "3 node markers overlap", states how many
+    optimized node markers cover each other, and a dotted leader joins it to that marker.
+
+    Parameters
+    ----------
+    axes : matplotlib.axes.Axes
+        Axes of the truss figure, two- or three-dimensional.
+    study : MovableNodeTrussStudy
+        Study whose base geometry the designs complete.
+    initial_design, optimized_design : array_like
+        Designs of ``n_movable_coordinates`` values, node-major.
+    optimized : TrussLayers
+        Drawn layers of the optimized truss. They move up by 0.02 in drawing order, so the lines
+        lie above the initial truss and below the optimized truss.
+
+    Returns
+    -------
+    Artist or None
+        The legend key of the lines, or None when no node moves by more than 1e-9 of the largest
+        coordinate span.
+    """
+    positions = np.asarray(study.definition.node_positions, dtype=np.float64)
+    movable = np.isnan(positions)
+    initial = positions.copy()
+    initial[movable] = np.asarray(initial_design, dtype=np.float64)
+    final = positions.copy()
+    final[movable] = np.asarray(optimized_design, dtype=np.float64)
+    tolerance = 1e-9 * float(np.max(np.ptp(final, axis=0)))
+    moved = np.linalg.norm(final - initial, axis=1) > tolerance
+    if not np.any(moved):
+        return None
+    for layer in optimized:
+        if layer is not None:
+            layer.set_zorder(layer.get_zorder() + 0.02)
+    zorder = optimized[0].get_zorder() - 0.01
+    if isinstance(axes, Axes3D):
+        lines: Artist = Line3DCollection(
+            list(np.stack([initial[moved], final[moved]], axis=1)),
+            colors=NEUTRAL_COLOR,
+            linewidths=_MOVEMENT_WIDTH,
+            zorder=zorder,
+        )
+        axes.add_collection3d(lines)
+        return lines
+    # One patch per line: a patch can stop at a given distance, in points, from both ends.
+    gap = _MARKER_RADIUS + _MOVEMENT_CASING
+    for start, end in zip(initial[moved], final[moved], strict=True):
+        axes.add_patch(
+            FancyArrowPatch(
+                (float(start[0]), float(start[1])),
+                (float(end[0]), float(end[1])),
+                arrowstyle="-",
+                shrinkA=gap,
+                shrinkB=gap,
+                color=NEUTRAL_COLOR,
+                linewidth=_MOVEMENT_WIDTH,
+                zorder=zorder,
+                path_effects=[
+                    Stroke(linewidth=_MOVEMENT_WIDTH + 2.0 * _MOVEMENT_CASING, foreground="white"),
+                    Normal(),
+                ],
+            )
+        )
+    # Optimized movable nodes at one point draw one marker. The label stands above the drawing,
+    # clear of every bar and movement line, and a leader joins it to the marker it names.
+    tolerance = _COINCIDENT_FRACTION * float(np.max(np.ptp(final, axis=0)))
+    groups: list[tuple[NDArray[np.float64], int]] = []
+    for point in final[np.any(movable, axis=1)]:
+        group = next(
+            (
+                index
+                for index, (first, _) in enumerate(groups)
+                if np.linalg.norm(point - first) < tolerance
+            ),
+            None,
+        )
+        if group is None:
+            groups.append((point, 1))
+        else:
+            groups[group] = (groups[group][0], groups[group][1] + 1)
+    size = float(plt.rcParams["legend.fontsize"])
+    top = float(max(np.max(initial[:, 1]), np.max(final[:, 1])))
+    # The text bottom stands 3 points above the highest node plus half of the widest bar.
+    above = offset_copy(
+        axes.transData,
+        fig=cast(Figure, axes.get_figure(root=True)),
+        y=0.5 * float(np.max(np.atleast_1d(optimized[0].get_linewidth()))) + 3.0,
+        units="points",
+    )
+    for point, count in groups:
+        if count > 1:
+            axes.annotate(
+                f"{count} node markers overlap",
+                (float(point[0]), float(point[1])),
+                xytext=(float(point[0]), top),
+                textcoords=above,
+                ha="center",
+                va="bottom",
+                fontsize=size,
+                color=NEUTRAL_COLOR,
+                arrowprops={
+                    "arrowstyle": "-",
+                    "color": NEUTRAL_COLOR,
+                    "linewidth": _MOVEMENT_WIDTH,
+                    "linestyle": _LEADER_DOTS,
+                    "shrinkA": 0.0,
+                    "shrinkB": _MARKER_RADIUS + 0.7,
+                },
+                zorder=optimized[0].get_zorder() + 0.1,
+            )
+    return Line2D([], [], color=NEUTRAL_COLOR, linewidth=_MOVEMENT_WIDTH)
 
 
 def movable_node_figure_size(study: MovableNodeTrussStudy) -> tuple[float, float]:
@@ -700,7 +862,11 @@ def movable_node_figure(study: MovableNodeTrussStudy) -> tuple[Figure, Axes]:
             # Parallel edges stay parallel, as in the case grid and in DesignOptRs.
             axes.set_proj_type("ortho")
             return figure, axes
-        return figure, figure.subplots()
+        axes = figure.subplots()
+        # A drawing to scale is flatter than its layout cell. At the top of the cell, it lies just
+        # below the legend; the saved crop then adds the free height as even margins.
+        axes.set_anchor("N")
+        return figure, axes
 
 
 def draw_movable_node_figure(
@@ -782,8 +948,8 @@ def save_movable_node_figure(
     The figure has the size of :func:`movable_node_figure_size`. A planar truss whose drawing is
     wider than 3:1 keeps the width and gets a 4:1 drawing band plus the legend height; the PNG
     file, at 200 dots
-    per inch, is cut to the drawn content, so the legend above the drawing is kept. Then white
-    margins pad the cut to the figure shape (see :func:`_shape_frame`). The
+    per inch, is cut to the drawn content, so the legend above the drawing is kept. A spatial
+    figure is then padded to a square (see :func:`_shape_frame`). The
     rotation turns the camera, not the structure: 150 frames (5 s at 30 frames per second), from
     the azimuth 10 degrees in steps of 2.4 degrees, at the elevation of the static view, with
     no repeated end frame, and without the zoom of the static view, so that every view fits the
@@ -807,7 +973,7 @@ def save_movable_node_figure(
             height = band + legend
     set_figure_size(figure, (width, height), units="centimeters")
     # A drawing to scale has no fixed frame: the drawn content and the legend above it set
-    # the frame, padded to a figure shape.
+    # the frame (a spatial scene padded to a square).
     written = save_figure(
         figure, path, formats=("png",), savefig_options={"bbox_inches": _shape_frame(figure)}
     )
@@ -831,13 +997,14 @@ def save_movable_node_figure(
 
 
 def _shape_frame(figure: Figure) -> Bbox:
-    """Return the drawn content of ``figure``, padded with margins to its figure shape.
+    """Return the drawn content of ``figure``, for a spatial truss padded to a square.
 
-    The frame is the tight bounding box in inches with a 0.1-inch margin, as a tight crop. Its
-    width or height then grows, centered, to the side ratio of the movable-node figures:
-    the side ratio of the figure for a planar truss (sqrt(2):1, or 4:1 for a long, flat truss),
-    1:1 for a spatial truss (a figure with 3-D axes). A truss wider than its shape gets white
-    margins above and below, a taller one at its sides.
+    The frame is the tight bounding box in inches with a 0.1-inch margin, as a tight crop. A
+    planar truss keeps this frame, so its saved file has no blank band. For a spatial truss (a
+    figure with 3-D axes), the width or height then grows, centered, to the square shape: a
+    scene wider than the square gets white margins above and below, a taller one at its sides.
+    The frame stays inside the figure where the figure is large enough, so a margin can lie on
+    one side only.
 
     A hidden 3-D axes reports its whole square as its tight extent, because its artists are
     clipped to the axes and report no projected extent. The tight bounding box of a spatial
@@ -862,15 +1029,19 @@ def _shape_frame(figure: Figure) -> Bbox:
             (height_px - rows.min()) / figure.dpi,
         ).padded(0.1)
     else:
-        frame = figure.get_tightbbox().padded(0.1)
-    if three_d:
-        target = _FIGURE_SHAPE_3D
-    else:
-        figure_width, figure_height = figure.get_size_inches()
-        target = float(figure_width / figure_height)
+        return figure.get_tightbbox().padded(0.1)
+    target = _FIGURE_SHAPE_3D
     width, height = max(frame.width, frame.height * target), max(frame.height, frame.width / target)
     center_x, center_y = (frame.x0 + frame.x1) / 2.0, (frame.y0 + frame.y1) / 2.0
-    return Bbox.from_bounds(center_x - width / 2.0, center_y - height / 2.0, width, height)
+    x0, y0 = center_x - width / 2.0, center_y - height / 2.0
+    # A frame that leaves the figure would make the saved crop move the drawn content, so the
+    # frame shifts back inside the figure where the figure is large enough.
+    figure_width, figure_height = figure.get_size_inches()
+    if width <= figure_width:
+        x0 = min(max(x0, 0.0), figure_width - width)
+    if height <= figure_height:
+        y0 = min(max(y0, 0.0), figure_height - height)
+    return Bbox.from_bounds(x0, y0, width, height)
 
 
 def _has_geometry(artists: object) -> bool:

@@ -4,6 +4,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+use designopt_plotting::style::{FigureColumn, FigureShape};
 use designopt_plotting::{
     DesignOptError, FigureOptions, PopulationStage, PopulationStageHistory, PopulationStageOptions,
     PopulationStageRecord, StagePanel, population_stage_data, population_stage_svg,
@@ -572,6 +573,28 @@ fn narrow_swarm_views_render_without_a_reachable_shape() {
         for frame in [None, Some(0)] {
             population_stage_svg(&history, frame, None, &named(d), &plot)
                 .unwrap_or_else(|e| panic!("{d}-D, frame {frame:?}: {e}"));
+        }
+    }
+}
+
+/// Each stage view at the single-column width renders its four panels in two columns.
+#[test]
+fn single_column_stage_views_render_in_two_columns() {
+    let plot = FigureOptions::with_shape(FigureShape::Square, FigureColumn::Single);
+    for stage in [
+        PopulationStage::GeneticAlgorithm,
+        PopulationStage::DifferentialEvolution,
+        PopulationStage::ParticleSwarm,
+    ] {
+        let (lower, upper, record) = six_member_history(stage, 2);
+        let history = history_of(&lower, &upper, vec![record[0].view()]);
+        for frame in [None, Some(0)] {
+            let svg = population_stage_svg(&history, frame, None, &named(2), &plot)
+                .unwrap_or_else(|e| panic!("{stage:?}, frame {frame:?}: {e}"));
+            let (width, height) = svg_size(&svg.svg);
+            let (width, height): (f64, f64) = (width.parse().unwrap(), height.parse().unwrap());
+            // One column of four square panels with their headings would be taller.
+            assert!(height < 4.0 * width, "{stage:?}: {width} x {height}");
         }
     }
 }

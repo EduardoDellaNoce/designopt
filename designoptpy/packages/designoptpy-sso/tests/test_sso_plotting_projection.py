@@ -899,6 +899,40 @@ def test_selective_projection_legend_names_the_good_class_without_good_samples()
             plt.close(result.figure)
 
 
+def test_selective_projection_note_counts_the_samples_inside_the_box() -> None:
+    """A note counts, per panel, the samples inside the box and the bad samples among them."""
+
+    def bad_right(samples: np.ndarray) -> DesignEvaluation:
+        """Return a deficit equal to the first coordinate: bad where it is positive."""
+        return DesignEvaluation(samples[:, :1].copy(), np.empty((len(samples), 0)))
+
+    box = Box(np.full(3, -0.5), np.full(3, 0.5))
+    result = plot_selective_projection(
+        bad_right, box, Box(-np.ones(3), np.ones(3)), number_samples=40, rng=5
+    )
+    try:
+        inside, bad = [], []
+        for projection in result.projections:
+            x, y = projection.dimensions
+            shown = projection.samples[:, [x, y]]
+            held = np.all((shown >= -0.5) & (shown <= 0.5), axis=1)
+            inside.append(str(np.count_nonzero(held)))
+            bad.append(str(np.count_nonzero(held & ~projection.is_good)))
+        lines = [
+            line
+            for legend in result.figure.legends
+            for text in legend.texts
+            for line in text.get_text().split("\n")
+        ]
+        expected = (
+            f"samples inside the solution box, by panel: {', '.join(inside)}; "
+            f"bad among them: {', '.join(bad)}"
+        )
+        assert expected in lines
+    finally:
+        plt.close(result.figure)
+
+
 def test_selective_projection_provenance_replays_cross_pair_batches() -> None:
     """The returned generator state and options repeat a batched random-marker plot."""
 

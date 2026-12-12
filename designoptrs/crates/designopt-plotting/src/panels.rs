@@ -6,9 +6,7 @@
 use crate::diagnostic::label_check;
 use crate::fonts::text_width;
 use crate::style::{BACKGROUND, FONT_FAMILY, MUTED_TEXT, TEXT};
-use crate::{
-    AxesOptions, Camera3d, FigureOptions, FigureText, Result, Series2d, SvgPlot, escape, invalid,
-};
+use crate::{AxesOptions, Camera3d, FigureOptions, FigureText, Result, Series2d, SvgPlot, invalid};
 use ndarray::ArrayView2;
 use std::fmt::Write;
 
@@ -60,6 +58,36 @@ pub fn svg_grid_with_title(
     columns: usize,
     title: &str,
     title_font_size: f64,
+) -> Result<SvgPlot> {
+    compose_grid(plots, columns, title, title_font_size, None)
+}
+
+/// Compose generated SVG plots into a grid without a title, as [`svg_grid`] does, with one width
+/// per grid column: column `c` is `widths[c]` pixels wide, and each child stands at the left edge
+/// of its cell. A view that draws a color key beside one panel widens only the column of that
+/// panel, so the other panels of the column keep the data width of their row neighbors.
+///
+/// Inputs: the panels of [`svg_grid`] and `widths`, one width per column (`columns =
+/// widths.len()`), each at least the width of every child in that column. Errors: those of
+/// [`svg_grid`], and a child wider than its column.
+pub(crate) fn svg_grid_with_widths(plots: &[SvgPlot], widths: &[u32]) -> Result<SvgPlot> {
+    compose_grid(
+        plots,
+        widths.len(),
+        "",
+        FigureText::STANDARD.title,
+        Some(widths),
+    )
+}
+
+/// Compose the grid of [`svg_grid_with_title`]; with `widths`, the grid of
+/// [`svg_grid_with_widths`].
+fn compose_grid(
+    plots: &[SvgPlot],
+    columns: usize,
+    title: &str,
+    title_font_size: f64,
+    widths: Option<&[u32]>,
 ) -> Result<SvgPlot> {
     if !(title_font_size.is_finite() && title_font_size > 0.0) {
         return Err(invalid("font sizes must be finite and positive"));
@@ -114,18 +142,53 @@ pub fn svg_grid_with_title(
         ..FigureText::STANDARD
     };
     let title_size = (!title.is_empty()).then_some(title_font_size);
-    let [width, height] = svg_grid_size(
+    let [mut width, height] = svg_grid_size(
         [panel_width, panel_height],
         plots.len(),
         columns,
         title_size,
     )?;
-    let band = title_band(title_size) as usize;
-    let name = if title.is_empty() {
-        "Numerical figure grid".to_string()
-    } else {
-        escape(title)
+    // Left edge of each column: equal cells, or the given column widths.
+    let column_x: Vec<f64> = match widths {
+        Some(widths) => {
+            if dimensions
+                .iter()
+                .enumerate()
+                .any(|(i, d)| d.1 > widths[i % columns])
+            {
+                return Err(invalid("a grid panel is wider than its column"));
+            }
+            width = widths.iter().sum();
+            if width > 32768 {
+                return Err(invalid("figure grid exceeds 32768 pixels per side"));
+            }
+            widths
+                .iter()
+                .scan(0.0, |x, &w| {
+                    let left = *x;
+                    *x += f64::from(w);
+                    Some(left)
+                })
+                .collect()
+        }
+        None => (0..columns)
+            .map(|c| (c * panel_width as usize) as f64)
+            .collect(),
     };
+    let band = title_band(title_size) as usize;
+    // Without a title, the grid takes the names of its panels.
+    let name = crate::figure_name(title, || {
+        let parts: Vec<&str> = plots
+            .iter()
+            .filter_map(|p| crate::root_title(&p.svg))
+            .filter(|t| !t.is_empty())
+            .collect();
+        if parts.is_empty() {
+            "Numerical figure grid".into()
+        } else {
+            crate::unescape(&parts.join("; "))
+        }
+    });
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{name}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>"
     );
@@ -140,14 +203,20 @@ pub fn svg_grid_with_title(
         )
         .unwrap();
     }
-    // Each panel keeps its own size: it is centered horizontally in its cell and aligned to the
-    // top, so the titles of one row line up even when the panels have different heights.
+    // Each panel keeps its own size: it is centered horizontally in its cell (at the left edge
+    // with column widths) and aligned to the top, so the titles of one row line up even when the
+    // panels have different heights.
     for (i, (p, &(end, w, h))) in plots.iter().zip(&dimensions).enumerate() {
+        let inset = if widths.is_some() {
+            0.0
+        } else {
+            f64::from(panel_width - w) / 2.0
+        };
         nest(
             &mut svg,
             &p.svg[end + 1..p.svg.len() - 6],
             i,
-            (i % columns * panel_width as usize) as f64 + f64::from(panel_width - w) / 2.0,
+            column_x[i % columns] + inset,
             (band + i / columns * panel_height as usize) as f64,
             (w, h),
             (w, h),
@@ -654,6 +723,7 @@ pub fn scatter_matrix_svg(
             text: "box (projection on each pair)".into(),
             handle: crate::frame::Handle::Outline {
                 color: crate::style::BLUE,
+                width: 2.0,
                 dashed: false,
             },
         });
@@ -735,7 +805,7 @@ pub fn scatter_matrix_svg(
     let height = height as usize;
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">",
-        escape(&figure.title)
+        crate::figure_name(&figure.title, || "Scatter matrix of the samples".into())
     );
     if !figure.title.is_empty() {
         write!(
@@ -1236,7 +1306,9 @@ pub fn box_history_svg(
     let height = height as usize;
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" fill=\"{TEXT}\">",
-        escape(&figure.title)
+        crate::figure_name(&figure.title, || {
+            "Box bounds of each variable over the rows".into()
+        })
     );
     if !figure.title.is_empty() {
         write!(
@@ -1312,7 +1384,8 @@ pub(crate) fn with_footer_note(figure: SvgPlot, note: &str, size: f64) -> Result
     }
     let height = height as u32;
     let mut svg = format!(
-        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>"
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
+        crate::root_title(text).unwrap_or_default()
     );
     nest(
         &mut svg,
@@ -2129,6 +2202,7 @@ fn region_overlay_svg(
                 width: 1.2,
                 dash: Some("6 4"),
                 marker: None,
+                open: false,
             },
         });
     }

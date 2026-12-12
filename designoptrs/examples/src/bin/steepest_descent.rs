@@ -6,9 +6,13 @@
 //! viewer closed, or `--no-save` to write no file. `--diagnostics` also prints one line per retained
 //! iteration record. `--help` lists the options.
 //!
-//! Problem: minimize the squared distance `(x1 - 1)^2 + (x2 + 2)^2` in `[-5, 5]^2` from `[4, 3]`, with an
-//! analytic gradient and at most 40 iterations. The minimum is `[1, -2]` with the objective 0. Projection
-//! keeps every trial design inside the box.
+//! Problem: minimize the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2` in `[-5, 5]^2` from `[4, 3]`, with
+//! an analytic gradient and at most 40 iterations. The minimum is `[1, -2]` with the objective 0. Projection
+//! keeps every trial design inside the box. The curvature along `x2` is twice the curvature along `x1`, so the
+//! gradient does not point at the minimum. Each line search ends where the path touches a contour, so
+//! consecutive steps are near perpendicular and the path zigzags. The objective falls by a near-constant
+//! factor per iteration (linear convergence), which the logarithmic objective history shows as a near-straight
+//! descent.
 //!
 //! Output: the returned point and objective, the status, success, box feasibility, and the projected gradient
 //! norm (the stationarity evidence), then the objective calls and gradient attempts. The run returns an error
@@ -26,7 +30,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
+use designopt_examples::{Capabilities, DASHBOARD_PANEL_SIZE, RunOptions, say};
 use designopt_plotting::{
     AxesOptions, FigureOptions, GradientArrow, HistoryLine, HistoryOrder, LandscapeData,
     PointHistoryData, PointResultData, PointResultPlotOptions, history_xy_svg,
@@ -60,11 +64,15 @@ fn main() -> Result<()> {
     let out = run.start()?;
     let bounds = PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?;
     let mut objective =
-        |point: ArrayView1<'_, f64>| Ok((point[0] - 1.0).powi(2) + (point[1] + 2.0).powi(2));
+        |point: ArrayView1<'_, f64>| Ok((point[0] - 1.0).powi(2) + 2.0 * (point[1] + 2.0).powi(2));
     let mut gradient =
-        |point: ArrayView1<'_, f64>| Ok(array![2.0 * (point[0] - 1.0), 2.0 * (point[1] + 2.0)]);
+        |point: ArrayView1<'_, f64>| Ok(array![2.0 * (point[0] - 1.0), 4.0 * (point[1] + 2.0)]);
     let options = LocalOptions {
         max_iterations: 40,
+        // The default objective tolerance 1e-6 stops the zigzag at an objective near 1e-8, where the
+        // gradient is still above its tolerance (status stalled). A smaller objective tolerance lets the
+        // gradient test decide convergence.
+        objective_tolerance: 1e-10,
         // A saved run draws the objective history, so it retains the history too.
         retain_history: out.diagnostics() || out.folder().is_some(),
         ..Default::default()
@@ -149,7 +157,7 @@ fn main() -> Result<()> {
                 },
                 &AxesOptions {
                     x_label: "Iteration".into(),
-                    y_label: "squared distance".into(),
+                    y_label: "objective".into(),
                     ..AxesOptions::default()
                 },
             )?,
@@ -162,9 +170,10 @@ fn main() -> Result<()> {
             .iter()
             .map(|v| v.unwrap_or(f64::NAN))
             .collect();
-        // The contour and surface panels need the objective on a grid: 100 by 100 nodes over the
-        // bounds, indexed [y, x]. These calls lie outside the solver counts printed above.
-        let nodes = Array1::linspace(-5.0, 5.0, 100);
+        // The contour and surface panels need the objective on a grid: 101 by 101 nodes over the
+        // bounds, indexed [y, x]. The step 0.1 puts nodes on the minimum [1, -2], so the color key
+        // starts at the true minimum 0. These calls lie outside the solver counts printed above.
+        let nodes = Array1::linspace(-5.0, 5.0, 101);
         let mut grid_evaluations = 0;
         let mut landscape = Array2::zeros((nodes.len(), nodes.len()));
         for ((j, i), value) in landscape.indexed_iter_mut() {
@@ -206,19 +215,16 @@ fn main() -> Result<()> {
             gradient: Some(GradientArrow {
                 origin: [start[0], start[1]],
                 gradient: [gradient[0], gradient[1]],
-                label: "gradient at the start (ascent, schematic)".into(),
+                label: "gradient at the start".into(),
             }),
         };
         let dashboard = point_optimization_results_svg(
             &data,
-            &PointResultPlotOptions {
-                design_variable_names: vec!["x1".into(), "x2".into()],
-                ..Default::default()
-            },
+            &PointResultPlotOptions::default(),
             // The result dashboard keeps its panel size: the panel count sets the frame.
             &FigureOptions {
-                width: PANEL_SIZE[0],
-                height: PANEL_SIZE[1],
+                width: DASHBOARD_PANEL_SIZE[0],
+                height: DASHBOARD_PANEL_SIZE[1],
                 ..FigureOptions::default()
             },
         )?;

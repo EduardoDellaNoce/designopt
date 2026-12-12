@@ -1285,8 +1285,7 @@ impl CandidateSliceData {
                     false,
                 );
                 if ticks.factor.is_none() {
-                    axis.ticks =
-                        TickSpec::Fixed(ticks.values.into_iter().zip(ticks.labels).collect());
+                    axis.ticks = TickSpec::Fixed(crate::sso_frame::fixed_ticks(ticks));
                 }
             }
             if k == 1 {
@@ -1367,6 +1366,7 @@ impl CandidateSliceData {
                             stroke: stroke.clone(),
                         });
                         Key::Line {
+                            casing: None,
                             text: layer.label.clone(),
                             stroke,
                             glyph: None,
@@ -1430,7 +1430,7 @@ impl CandidateSliceData {
             text: figure.text(),
             options: Default::default(),
         };
-        crate::projection::render_square_grid(&spec)
+        crate::projection::render_square_grid(&spec, false)
     }
 }
 
@@ -1519,6 +1519,7 @@ fn slice_svg(
                 width: 6.0,
                 dash: None,
                 marker: None,
+                open: false,
             }
         } else {
             Handle::Patch {
@@ -1536,6 +1537,7 @@ fn slice_svg(
                 width: 1.2,
                 dash: Some("6 4"),
                 marker: None,
+                open: false,
             },
         });
     }

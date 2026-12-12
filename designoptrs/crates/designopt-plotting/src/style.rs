@@ -25,8 +25,11 @@
 /// Layout measures text in CMU Serif. A viewer without it takes Latin Modern Roman, which has the
 /// same widths, or one of the Times-like faces, which are narrower, so text keeps inside its
 /// room. They come before the generic `serif`, which is often the wider DejaVu Serif on Linux.
-pub const FONT_FAMILY: &str = "'CMU Serif', 'Latin Modern Roman', 'Computer Modern', \
-     'Liberation Serif', 'Nimbus Roman', 'TeX Gyre Termes', 'Times New Roman', serif";
+/// The second name, DesignOpt Nabla, is the one-glyph face of the nabla "∇", which CMU Serif
+/// lacks; an SVG with the embedded font carries it.
+pub const FONT_FAMILY: &str = "'CMU Serif', 'DesignOpt Nabla', 'Latin Modern Roman', \
+     'Computer Modern', 'Liberation Serif', 'Nimbus Roman', 'TeX Gyre Termes', 'Times New Roman', \
+     serif";
 
 /// Pixels per printed inch of every figure: 640 pixels print 6.4 inches wide.
 ///
@@ -87,6 +90,9 @@ pub const LEGEND_HANDLE_GAP: f64 = 0.5;
 pub const LEGEND_COLUMN_GAP: f64 = 1.2;
 /// Gap between two legend rows, in em: a row is 1.3 legend sizes high.
 pub const LEGEND_ROW_GAP: f64 = 0.3;
+/// Distance between the lines of one wrapped legend entry, in em. It is smaller than a row
+/// (1 + [`LEGEND_ROW_GAP`]), so a wrapped line stays closer to its own entry than to the next one.
+pub const LEGEND_LINE_STEP: f64 = 1.0;
 
 /// Paul Tol "bright" blue.
 pub const BLUE: [u8; 3] = [0x44, 0x77, 0xAA];
@@ -603,12 +609,12 @@ pub const FIELD_LINE_COLOR: [u8; 3] = [0x6F, 0x7E, 0x8E];
 /// Grey edge of the open circles of population members, also used for the thin outline of the
 /// design bounds and the dotted leader of a stack note.
 pub(crate) const MEMBER_EDGE_COLOR: [u8; 3] = [0x8C, 0x8C, 0x8C];
-/// Main text color.
-pub(crate) const TEXT: &str = "#222222";
+/// Main text color: black, as the tick, axis, and legend text of DesignOptPy.
+pub(crate) const TEXT: &str = "#000000";
 /// Secondary text color, for counts and notes: dark grey `#444444`, as in DesignOptPy.
 pub(crate) const MUTED_TEXT: &str = "#444444";
-/// Axis lines and tick marks.
-pub(crate) const AXIS: &str = "#444444";
+/// Axis lines and tick marks: black, as the spines of DesignOptPy.
+pub(crate) const AXIS: &str = "#000000";
 /// Box edges of 3D scenes, darker than the grid so they stay visible behind surfaces.
 pub(crate) const GRID_DARK: &str = "#c8c8c8";
 /// Light grid lines behind the data.

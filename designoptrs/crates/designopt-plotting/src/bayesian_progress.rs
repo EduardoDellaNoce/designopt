@@ -18,9 +18,11 @@ const BAND_FACTOR: f64 = 1.96;
 /// An acquisition at most this fraction of the zero-test scale counts as zero.
 const NUMERICALLY_ZERO: f64 = 1e-12;
 /// Legend text of the band.
-const BAND_LABEL: &str = "95 % interval, mean ± 1.96 σ";
+const BAND_LABEL: &str = "95 % interval, mean ±1.96 σ";
 /// Legend text of the new designs.
 const NEW_LABEL: &str = "new design";
+/// Face opacity of a new-design diamond and its key, so an earlier design under it shows.
+const NEW_OPACITY: f64 = 0.3;
 /// Lines reserved for the acquisition panel title in every frame: the two lines of an iteration
 /// frame. The initial frame uses one of them.
 const TITLE_LINES: usize = 2;
@@ -28,8 +30,13 @@ const TITLE_LINES: usize = 2;
 /// Height in pixels of the empty band above the lower panel of a stack that the title band
 /// overlaps. A panel without title or legend has a 26-pixel band above its data area; 12 pixels
 /// of it stay, about one text line between the title lines and the data area. The lower panel
-/// is this much taller, so the figure keeps its size.
+/// is this much taller, so the figure keeps its size. A lower panel that writes a ×10^k factor
+/// above its data area keeps the whole band for the factor and is drawn without the extra
+/// height, so the figure keeps its size too.
 const LOWER_BAND_OVERLAP: f64 = 14.0;
+
+/// Start of the ×10^k factor text that tick labels share (see [`crate::frame`]).
+const AXIS_FACTOR: &str = "×10<tspan";
 
 /// Multiplication sign of the score texts (U+00D7).
 const TIMES: &str = "\u{d7}";
@@ -327,7 +334,7 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 /// The caller fills the [`BayesianFrame`] from a retained run;
 /// `designopt_examples::bayesian_progress` converts `designopt_point::bayesian` results. The upper
 /// panel shades the band `mean ± 1.96 standard deviations` and draws the objective (dark dashed),
-/// the mean (blue), the earlier designs (dark circles), and the new designs (yellow diamonds). The
+/// the mean (blue), the earlier designs (dark circles), and the new designs (translucent yellow diamonds). The
 /// lower panel, on the same design axis, draws the acquisition as a purple filled curve on
 /// `[0, upper_limit()]` and a dotted line at each new design.
 ///
@@ -344,7 +351,7 @@ fn polyline(path: &mut String, canvas: &Canvas, points: impl Iterator<Item = [f6
 /// `figure.label_font_size`.
 ///
 /// The legend (with `include_legend`) lists the prediction panel only: `mean_label`,
-/// `earlier_label`, `new design` (left out without new designs), `95 % interval, mean ± 1.96 σ`,
+/// `earlier_label`, `new design` (left out without new designs), `95 % interval, mean ±1.96 σ`,
 /// and the objective label. An empty objective label, `mean_label`, or `earlier_label` gives no
 /// legend entry; the curve or designs stay drawn. The vertical labels are `objective` and the
 /// acquisition name with its last space as a line break (`expected` / `improvement`); the
@@ -484,6 +491,7 @@ pub fn bayesian_frame_svg(
                     width: 2.4,
                     dash: None,
                     marker: None,
+                    open: false,
                 },
             });
         }
@@ -499,8 +507,11 @@ pub fn bayesian_frame_svg(
         if !frame.new_designs.is_empty() {
             legend.push(LegendEntry {
                 text: escape(NEW_LABEL),
-                handle: Handle::Marker {
+                // The face opacity and the edge of the drawn diamond.
+                handle: Handle::TintedMarker {
                     color: item_color(2),
+                    opacity: NEW_OPACITY,
+                    edge: NEUTRAL_COLOR,
                     shape: Shape::Diamond,
                 },
             });
@@ -525,6 +536,7 @@ pub fn bayesian_frame_svg(
                     width: 1.7,
                     dash: Some("5 3"),
                     marker: None,
+                    open: false,
                 },
             });
         }
@@ -567,12 +579,14 @@ pub fn bayesian_frame_svg(
         x_scale: AxisScale::Linear,
         y_scale: AxisScale::Linear,
         equal_aspect: Some(false),
+        legend_columns: None,
     };
     let upper_decor = Decor {
         legend,
         x_tick_labels: false,
         left_margin: Some(left),
         items: "points",
+        center_over_data: true,
         ..Decor::default()
     };
     let mut upper = Canvas::new(
@@ -641,15 +655,21 @@ pub fn bayesian_frame_svg(
             plotted += 1;
             let (x, y) = upper.point(p[0], p[1]);
             if new {
-                marker_svg(
-                    &mut upper.svg,
-                    Shape::Diamond,
-                    x,
-                    y,
-                    5.0,
-                    item_color(2),
-                    1.0,
-                );
+                // A light tint with a dark edge, about twice the diameter of an earlier-design
+                // circle: an earlier design at nearly the same place shows inside the diamond with
+                // its white edge.
+                let half = 8.5;
+                write!(
+                    upper.svg,
+                    "<path d=\"M{x:.2},{:.2}L{:.2},{y:.2}L{x:.2},{:.2}L{:.2},{y:.2}Z\" fill=\"{}\" fill-opacity=\"{NEW_OPACITY}\" stroke=\"{}\" stroke-width=\"1.0\"/>",
+                    y - half,
+                    x + half,
+                    y + half,
+                    x - half,
+                    hex(item_color(2)),
+                    hex(NEUTRAL_COLOR)
+                )
+                .unwrap();
             } else {
                 marker_with_edge(
                     &mut upper.svg,
@@ -686,24 +706,42 @@ pub fn bayesian_frame_svg(
         x_scale: AxisScale::Linear,
         y_scale: AxisScale::Linear,
         equal_aspect: Some(false),
+        legend_columns: None,
     };
     let lower_decor = Decor {
         y_tick_labels: curve.is_some(),
         grid: acquisition.values.is_some(),
         left_margin: Some(left),
         items: "points",
+        name: Some(crate::axes_name(&acquisition.name, &lower_axes.x_label)),
         ..Decor::default()
+    };
+    let acquisition_axis = Axis {
+        low: 0.0,
+        high: acquisition.upper_limit(),
     };
     let mut lower = Canvas::new(
         &lower_options,
         &lower_axes,
         x_axis,
-        Axis {
-            low: 0.0,
-            high: acquisition.upper_limit(),
-        },
+        acquisition_axis,
         &lower_decor,
     )?;
+    if lower.svg.contains(AXIS_FACTOR) {
+        // A ×10^k factor fills the band that the stack would overlap, so the stack keeps the
+        // band and the panel is drawn without the extra height: every frame keeps one size.
+        let shorter = FigureOptions {
+            height: lower_options.height - LOWER_BAND_OVERLAP as u32,
+            ..lower_options.clone()
+        };
+        lower = Canvas::new(
+            &shorter,
+            &lower_axes,
+            x_axis,
+            acquisition_axis,
+            &lower_decor,
+        )?;
+    }
     if let Some(values) = curve {
         let color = hex(item_color(3));
         let mut path = String::new();
@@ -813,7 +851,7 @@ pub fn bayesian_frame_svg(
                 [x] => line.replace(
                     "dotted line: selected design",
                     &format!(
-                        "dotted line: selected design, x1 = {}",
+                        "dotted line: selected design, $x_{{1}}$ = {}",
                         crate::field::number_text(x)
                     ),
                 ),
@@ -934,13 +972,18 @@ fn stacked_figure(
     let first_title_line = band_lines - title_lines.len();
     // The lower panel has no title or legend, so its band above the data area is empty; the
     // stack overlaps part of it, and about one text line stays between the title lines and the
-    // data area.
-    let overlap = LOWER_BAND_OVERLAP.min(lower.data_box.0);
+    // data area. A ×10^k factor of the tick labels fills that line, so the stack keeps it.
+    let factor = lower.document.contains(AXIS_FACTOR);
+    let overlap = if factor {
+        0.0
+    } else {
+        LOWER_BAND_OVERLAP.min(lower.data_box.0)
+    };
     let lower_top = upper.height + title_band - overlap;
     let height = (lower_top + lower.height + 4.0).round();
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/><g font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{TEXT}\">",
-        escape(title),
+        crate::figure_name(title, || "Bayesian optimization frame".into()),
         text.axes,
     );
     crate::panels::nest(
@@ -967,7 +1010,7 @@ fn stacked_figure(
             svg,
             "<text x=\"{left:.2}\" y=\"{:.2}\" font-size=\"{note_size}\">{}</text>",
             upper.height + 4.0 + (note_size + 4.0) * ((first_title_line + i) as f64 + 0.8),
-            escape(line)
+            crate::label_markup(line, crate::TextInterpreter::Tex)
         )
         .unwrap();
     }
@@ -1299,6 +1342,7 @@ pub fn bayesian_history_svg(
                     width: HISTORY_LINE_WIDTH,
                     dash: None,
                     marker: Some(shape),
+                    open: false,
                 }
             };
             legend.push(LegendEntry {
@@ -1312,6 +1356,7 @@ pub fn bayesian_history_svg(
                         color: item_color(0),
                         shape: Shape::Circle,
                         width: 1.5,
+                        radius: None,
                     },
                 });
             }
@@ -1329,6 +1374,7 @@ pub fn bayesian_history_svg(
         x_scale: AxisScale::Linear,
         y_scale,
         equal_aspect: Some(false),
+        legend_columns: None,
     };
 
     // Best-objective panel: title and legend above, no horizontal tick labels (shared axis).
@@ -1357,6 +1403,7 @@ pub fn bayesian_history_svg(
         items: "points",
         axis_scales: true,
         tick_count: Some(HISTORY_VALUE_TICKS),
+        center_over_data: true,
         ..Decor::default()
     };
     // `ticks` gives the iteration ticks; `None` keeps the automatic ones.

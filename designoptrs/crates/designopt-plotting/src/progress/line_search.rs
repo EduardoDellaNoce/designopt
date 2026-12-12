@@ -8,10 +8,13 @@ use super::{
     shown_frame,
 };
 use crate::diagnostic::label_check;
-use crate::frame::{Handle, OpenShape, Shape, marker_svg, number, open_shape_svg};
+use crate::frame::{Handle, Shape, marker_svg, number};
 use crate::style::{BAD_COLOR, BLUE, GOOD_COLOR, NEUTRAL_COLOR, PHASE_COLOR, hex, item_color};
 use crate::{Axis, AxisScale, Canvas, Decor, FigureOptions, Result, SvgPlot, escape, invalid};
 use std::fmt::Write;
+
+/// Radius of a trial marker in pixels.
+const TRIAL_RADIUS: f64 = 4.0;
 
 /// Ratio of the largest to the smallest positive trial step above which the step axis is
 /// symmetric logarithmic: about six halvings or doublings of the step.
@@ -274,17 +277,18 @@ fn phase_marker(category: &str) -> (Shape, [u8; 3]) {
 /// sectioning yellow squares, backtracking purple downward triangles, and other phases grey
 /// diamonds. A faint dotted vertical guide marks each trial step ("trial step size"). The selected
 /// trial leaves its phase group:
-/// - [`LineSearchSelection::Accepted`]: a large green filled circle and a green dashed line
-///   "accepted step, {α}";
-/// - [`LineSearchSelection::CriterionUnmet`]: a large open green circle and a grey line "selected
-///   step, {α}";
+/// - [`LineSearchSelection::Accepted`]: a large open green ring with a green center dot and a
+///   green dashed line "accepted step, {α}";
+/// - [`LineSearchSelection::CriterionUnmet`]: a large dashed green ring with a green center dot
+///   and a grey line "selected step, {α}";
 /// - [`LineSearchSelection::NoMotionFallback`]: a red cross and a grey line "selected no-motion
 ///   step, {α}".
 ///
-/// The selection marker covers the phase marker of its trial, so the entry of an accepted trial
+/// The selection ring is open, so the trial markers under and beside it stay visible, and its
+/// center dot marks the selected step among them; the entry of an accepted trial
 /// names the phase category, for example "accepted trial, quadratic interpolation". Without a
-/// matching trial, the selection marker sits at the selected step and the record objective. The blue curve is "objective along the search direction". The legend title is
-/// "iteration {k}: {n} trials". Frame `j` reveals trials `0..=j`, rings the newest finite trial,
+/// matching trial, the selection marker sits at the selected step and the record objective. The blue curve is "objective along the search direction". The legend heading, in the
+/// text color at the axis-label size, is "iteration {k}: {n} trials". Frame `j` reveals trials `0..=j`, rings the newest finite trial,
 /// and titles the legend "iteration {k}, trial {j+1} of {n} (ringed): {phase}". Every
 /// frame draws the reference line, marked "(end result)". The selection marker appears with its
 /// trial, or in the last frame without a matching trial, marked "(at end)".
@@ -382,7 +386,7 @@ pub fn line_search_progress_svg(
     let (panel, mut panel_axes) = panel_options(
         figure,
         (figure.width, figure.height),
-        ("step size α", "objective"),
+        ("step size $α$", "objective"),
         (Some((scale.unscaled(x.low), scale.unscaled(x.high))), None),
     );
     panel_axes.x_scale = scale;
@@ -405,6 +409,13 @@ pub fn line_search_progress_svg(
             10f64.powf(low.floor().min(low - margin)),
             10f64.powf(high + margin),
         ));
+    } else if let Some((low, high)) = y_values.iter().fold(None, |range: Option<(f64, f64)>, &v| {
+        Some(range.map_or((v, v), |(a, b)| (a.min(v), b.max(v))))
+    }) {
+        // The accepted-trial ring usually sits at the lowest objective. An 8 % margin below
+        // (5 % above) keeps the whole ring off the axis line, as in DesignOptPy.
+        let (low, high) = finite_limits(low, high);
+        panel_axes.y_limits = Some((low - 0.08 * (high - low), high + 0.05 * (high - low)));
     }
     // Scaled position of a finite objective on the objective axis: a logarithmic axis is chosen
     // only when every finite value is positive.
@@ -436,6 +447,7 @@ pub fn line_search_progress_svg(
                 width: 1.6,
                 dash: None,
                 marker: None,
+                open: false,
             },
         ));
     }
@@ -452,6 +464,7 @@ pub fn line_search_progress_svg(
             width: 1.4,
             dash: Some("5 3"),
             marker: None,
+            open: false,
         },
     });
     // The selected trial follows the reference line, so the long entries come first.
@@ -480,6 +493,7 @@ pub fn line_search_progress_svg(
                 width: 0.9,
                 dash: Some("1.5 3"),
                 marker: None,
+                open: false,
             },
         ));
     }
@@ -503,12 +517,26 @@ pub fn line_search_progress_svg(
     let decor = Decor {
         legend,
         note,
+        // The note names the iteration and the shown trial, so it is the heading of the legend.
+        note_heading: true,
         // The count note counts the trials and the samples of the reference curve.
         items: "trials and curve samples",
         axis_scales: true,
+        // Five bins on a linear step axis, as in DesignOptPy: the step labels then need at most
+        // one decimal.
+        x_tick_count: (scale == AxisScale::Linear).then_some(5),
+        // The trial keys copy the plotted trial markers.
+        legend_marker: Some((TRIAL_RADIUS, 1.0)),
         ..Decor::default()
     };
-    let y = Axis::from_values(y_values.iter().map(|&value| y_at(value)), None);
+    // The canvas takes its vertical range from `y`; the limits above only mark it as explicit.
+    let y = match panel_axes.y_limits {
+        Some((low, high)) => Axis {
+            low: y_at(low),
+            high: y_at(high),
+        },
+        None => Axis::from_values(y_values.iter().map(|&value| y_at(value)), None),
+    };
     let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
     if let AxisScale::SymmetricLog { linear_threshold } = scale {
         // A long tick below the step axis marks where it turns from linear to logarithmic.
@@ -594,7 +622,7 @@ pub fn line_search_progress_svg(
             }
             if let (true, Some(value)) = (trial.step_size.is_finite(), objective(trial)) {
                 let (px, py) = canvas.point(at(trial.step_size), y_at(value));
-                marker_svg(&mut marks, shape, px, py, 4.0, color, 1.0);
+                marker_svg(&mut marks, shape, px, py, TRIAL_RADIUS, color, 1.0);
             }
         }
         group(
@@ -627,21 +655,9 @@ pub fn line_search_progress_svg(
     if let Some((step, value)) = marker {
         let (px, py) = canvas.point(at(step), y_at(value));
         match selection {
-            LineSearchSelection::Accepted => {
-                crate::frame::marker_with_edge(
-                    &mut marks,
-                    Shape::Circle,
-                    px,
-                    py,
-                    6.5,
-                    GOOD_COLOR,
-                    1.0,
-                    Some([255, 255, 255]),
-                );
-            }
-            LineSearchSelection::CriterionUnmet => {
-                open_shape_svg(&mut marks, OpenShape::Circle, px, py, 6.5, GOOD_COLOR, 2.0);
-            }
+            // Open rings: the trial markers under and beside the selected trial stay visible.
+            LineSearchSelection::Accepted => selection_ring(&mut marks, px, py, false),
+            LineSearchSelection::CriterionUnmet => selection_ring(&mut marks, px, py, true),
             LineSearchSelection::NoMotionFallback => {
                 marker_svg(&mut marks, Shape::Cross, px, py, 6.0, BAD_COLOR, 1.0);
             }
@@ -660,21 +676,51 @@ pub fn line_search_progress_svg(
     Ok(canvas.finish(plotted, skipped))
 }
 
-/// Return the legend symbol of a selection kind: a green filled circle, an open green circle, or
-/// a red cross.
+/// Radius in pixels of the ring around the selected trial.
+const SELECTED_RING: f64 = 8.2;
+/// Stroke width in pixels of the ring of an accepted step.
+const ACCEPTED_WIDTH: f64 = 2.0;
+/// Stroke width in pixels of the dashed ring of a step whose criterion is unmet.
+const UNMET_WIDTH: f64 = 1.6;
+/// Dash array of the ring of a step whose criterion is unmet.
+const UNMET_DASH: &str = "4 2.5";
+
+/// Return the legend symbol of a selection kind: the plotted green ring with its center dot,
+/// dashed as on the plot when the criterion is unmet, or a red cross.
 fn selection_handle(selection: LineSearchSelection) -> Handle {
+    // The key of a ring is the plotted ring and its center dot, scaled to the key limit.
+    let ring = |dashed: bool| {
+        let mut markup = String::new();
+        selection_ring(&mut markup, 0.0, 0.0, dashed);
+        Handle::Mark {
+            markup,
+            half_height: SELECTED_RING + 1.0,
+        }
+    };
     match selection {
-        LineSearchSelection::Accepted => Handle::Marker {
-            color: GOOD_COLOR,
-            shape: Shape::Circle,
-        },
-        LineSearchSelection::CriterionUnmet => Handle::OpenShapeMarker {
-            edge: GOOD_COLOR,
-            shape: OpenShape::Circle,
-        },
+        LineSearchSelection::Accepted => ring(false),
+        LineSearchSelection::CriterionUnmet => ring(true),
         LineSearchSelection::NoMotionFallback => Handle::Marker {
             color: BAD_COLOR,
             shape: Shape::Cross,
         },
     }
+}
+
+/// Draw the green selection ring at `(px, py)` (dashed when the criterion was unmet) and a small
+/// green dot at its center, as one group (one mark). The ring is wide enough to surround the neighboring trial markers;
+/// the dot marks the selected step itself among them.
+fn selection_ring(svg: &mut String, px: f64, py: f64, dashed: bool) {
+    let (width, dash) = if dashed {
+        (UNMET_WIDTH, format!(" stroke-dasharray=\"{UNMET_DASH}\""))
+    } else {
+        (ACCEPTED_WIDTH, String::new())
+    };
+    write!(
+        svg,
+        "<g><circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{SELECTED_RING}\" fill=\"none\" stroke=\"{0}\" stroke-width=\"{width}\"{dash}/><circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"2.2\" fill=\"{0}\" stroke=\"{1}\" stroke-width=\"0.8\"/></g>",
+        hex(GOOD_COLOR),
+        hex(crate::style::BACKGROUND_COLOR),
+    )
+    .unwrap();
 }

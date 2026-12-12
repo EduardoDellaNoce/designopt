@@ -30,7 +30,7 @@
 //!   pairs that the model learns. A full matrix of all five columns (`MatrixPairs::Full`) suits a screen. A scatter
 //!   matrix shows associations, not causes.
 //! - `cross_validation_predictions.svg`: one panel per measure and fold (10 panels, one row per measure and one column
-//!   per fold, in compact 240-pixel panels). A panel plots the observed values of the fold's held-out rows against
+//!   per fold, in compact 197-pixel panels). A panel plots the observed values of the fold's held-out rows against
 //!   their held-out predictions, with the identity line. Its title holds the fold's R-squared and root-mean-square
 //!   error (RMSE).
 //! - `model_sections.svg`: one panel per measure and design variable. A section varies one design variable over its
@@ -286,16 +286,38 @@ fn main() -> Result<()> {
                 metrics: metrics_view(&result.metrics),
                 fold_metrics: &fold_metrics,
             },
-            // Compact panels keep the ten panels (one row per measure) within a screen width.
+            // Compact panels give the ten panels (one row per measure) the width of the
+            // DesignOptPy figure, about 9.9 in, and its data areas of about 1 in. The tick-label
+            // gutter and the right margin take about 95 pixels of the width, and the two-line fit
+            // titles and the axis bands about 140 pixels of the height.
             &CrossValidationPlotOptions {
                 panels: CrossValidationPanels::PerFold,
                 measure_names: Some(measure_names.clone()),
-                panel_width: 240,
+                panel_width: 197,
                 panel_height: 240,
                 ..Default::default()
             },
         )?;
-        out.write_svg("cross_validation_predictions.svg", &predictions)?;
+        // The accessible description states the pooled out-of-fold fit of each measure.
+        let pooled: Vec<String> = measure_names
+            .iter()
+            .enumerate()
+            .map(|(column, name)| {
+                format!(
+                    "{name} root-mean-square error {:.3}, R² {:.3}",
+                    overall.rmse[column], overall.r_squared[column]
+                )
+            })
+            .collect();
+        let description = format!(
+            "Held-out predictions of {NUMBER_SAMPLES} rows in {} folds against the observed values; pooled out-of-fold fit: {}.",
+            result.fold_metrics.len(),
+            pooled.join("; ")
+        );
+        out.write_svg(
+            "cross_validation_predictions.svg",
+            &predictions.with_description("", &description)?,
+        )?;
 
         // One panel per measure and design variable through the training means of the all-rows model.
         let training = model.training_data().ok_or_else(|| {
@@ -317,12 +339,35 @@ fn main() -> Result<()> {
             &mut predict,
             &SectionPlotOptions {
                 interpolation_points: INTERPOLATION_POINTS,
-                design_variable_names: Some(design_names),
-                measure_names: Some(measure_names),
+                design_variable_names: Some(design_names.clone()),
+                measure_names: Some(measure_names.clone()),
                 ..Default::default()
             },
         )?;
-        out.write_svg("model_sections.svg", &sections)?;
+        // The accessible description states the slope of each response along each design
+        // variable: the sections of a linear model are straight lines.
+        let slopes: Vec<String> = measure_names
+            .iter()
+            .enumerate()
+            .map(|(column, name)| {
+                let along: Vec<String> = design_names
+                    .iter()
+                    .enumerate()
+                    .map(|(row, variable)| {
+                        format!("{:.3} along {variable}", coefficients[[row + 1, column]])
+                    })
+                    .collect();
+                format!("{name} changes by {} per unit", along.join(", "))
+            })
+            .collect();
+        let description = format!(
+            "Straight sections of the linear model through the training mean: {}.",
+            slopes.join("; ")
+        );
+        out.write_svg(
+            "model_sections.svg",
+            &sections.with_description("", &description)?,
+        )?;
     }
 
     // About five standard errors for f2 and ten for f1: a larger error means wrong data or a wrong fit.

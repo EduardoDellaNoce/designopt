@@ -109,7 +109,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 from matplotlib.path import Path as MplPath
 from matplotlib.text import Text
-from matplotlib.ticker import FuncFormatter, MaxNLocator
+from matplotlib.ticker import MaxNLocator
 from matplotlib.transforms import (
     Bbox,
     BboxBase,
@@ -120,12 +120,20 @@ from matplotlib.typing import LineStyleType
 from numpy.typing import ArrayLike
 
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import ItemCount, omission_note, use_exact_decimal_ticks
+from designoptpy.core.plotting.figures import (
+    TICK_STEPS,
+    DecadeLocator,
+    ItemCount,
+    omission_note,
+    tick_locator,
+    use_exact_decimal_ticks,
+)
 from designoptpy.core.plotting.style import (
     COLUMN_LAYOUTS,
     ITEM_COLORS,
     MINIMUM_TEXT_SIZE,
     NEUTRAL_COLOR,
+    NOTE_LINE_SPACING,
     PHASE_COLOR,
     SHAPE_RATIOS,
     TOL_BRIGHT,
@@ -507,8 +515,6 @@ _FAMILY_LINE_STYLES: tuple[tuple[LineStyleType, ...], tuple[LineStyleType, ...]]
 _FAMILY_MARKERS = (("s", "D", "P", "X", "p", "d"), ("o", "^", "v", "h", "<", ">"))
 # Upper limit of the measure-ratio axis; larger ratios are marked on the top edge.
 _RATIO_CAP = 2.0
-# Tick steps without 1.5, so measure ticks fall on round values such as 1.0, 1.1, 1.2.
-_TICK_STEPS = [1.0, 2.0, 2.5, 5.0, 10.0]
 # Boundary line of the consolidation shading.
 _PHASE_EDGE_COLOR = "#8c8c8c"
 # Marker sizes of equal area: a square, diamond, or triangle of the same nominal size looks
@@ -941,8 +947,9 @@ def _caption(figure: Figure, notes: Sequence[str]) -> None:
     figure : Figure
         Figure to annotate.
     notes : sequence of str
-        Explanations, one per line; long notes wrap at the figure width (about 96 characters
-        at the full width and 64 at one column), so the caption never runs past the figure
+        Explanations, one per line; long notes wrap clause by clause at the figure width
+        (about 96 characters at the full width and 64 at one column; see
+        :func:`designoptpy.sso.plotting._wrapped`), so the caption never runs past the figure
         edges.
     """
     if notes:
@@ -950,19 +957,22 @@ def _caption(figure: Figure, notes: Sequence[str]) -> None:
         # character is about 0.48 text sizes wide.
         size = text_size("note")
         characters = int(72.0 * _LAYOUT.get().width / (0.48 * size))
-        # Text wrapping breaks only at plain spaces: a no-break space keeps a name and its
-        # method, such as "v2 (component)", on one line.
+        from .plotting import _wrapped
+
+        # A no-break space keeps a name and its method, such as "v2 (component)", on one line.
         lines = [
             line.replace("\u00a0", " ")
             for note in notes
-            for line in textwrap.wrap(note.replace(" (", "\u00a0("), characters)
+            for line in _wrapped(note.replace(" (", "\u00a0("), characters).split("\n")
         ]
         # A caption that replaces an earlier one adds only its extra lines; a new caption
         # also adds the gap above it.
         earlier = figure.get_supxlabel()
         added = len(lines) - (len(earlier.split("\n")) if earlier else 0)
-        figure.supxlabel("\n".join(lines), fontsize=size, color=NEUTRAL_COLOR, linespacing=1.4)
-        _grow(figure, added * 1.4 * size / 72.0, gap=not earlier)
+        figure.supxlabel(
+            "\n".join(lines), fontsize=size, color=NEUTRAL_COLOR, linespacing=NOTE_LINE_SPACING
+        )
+        _grow(figure, added * NOTE_LINE_SPACING * size / 72.0, gap=not earlier)
 
 
 def _grow(figure: Figure, height: float, *, gap: bool = True) -> None:
@@ -1125,7 +1135,19 @@ def _fraction_axis(axis: Axes, which: str = "y") -> None:
 def _log_if_wide(axis: Axes, values: Sequence[np.ndarray], which: str = "y") -> None:
     """Give the ``"x"`` or ``"y"`` coordinate a logarithmic scale when :func:`_is_wide` holds."""
     if _is_wide(values):
-        (axis.set_xscale if which == "x" else axis.set_yscale)("log")
+        _set_log_scale(axis, which)
+
+
+def _set_log_scale(axis: Axes, which: str = "y") -> None:
+    """Make the ``"x"`` or ``"y"`` coordinate logarithmic, with decades at one round step.
+
+    The decades are those whose exponents are multiples of a step of 1, 2, or 5 times a power
+    of ten (:class:`~designoptpy.core.plotting.figures.DecadeLocator`), as in the point views.
+    """
+    (axis.set_xscale if which == "x" else axis.set_yscale)("log")
+    target = axis.xaxis if which == "x" else axis.yaxis
+    target.set_major_locator(DecadeLocator())
+    target.set_minor_locator(DecadeLocator(minor=True))
 
 
 def _is_wide(values: Sequence[np.ndarray]) -> bool:
@@ -1363,7 +1385,7 @@ def _break_axes(strip: Axes, main: Axes, threshold: float, values: Sequence[np.n
     main.set_ylim(top=below_top + 0.05 * (below_top - bottom))
     smallest = float(upper.min())
     if largest > 10.0 * smallest:
-        strip.set_yscale("log")
+        _set_log_scale(strip)
         strip.set_ylim(max(smallest / 1.3, threshold + 0.5 * (smallest - threshold)), largest * 1.3)
     else:
         spread = largest - smallest if largest > smallest else 0.2 * smallest
@@ -2076,11 +2098,11 @@ def _history_figure(
     mains = [block_axes[-1] for block_axes, _, _ in layout]
     for main in mains:
         if wide:
-            main.set_yscale("log")
+            _set_log_scale(main)
         elif finite and min(float(values.min()) for values in finite) >= 0.0:
             main.set_ylim(bottom=0.0)
         if main.get_yscale() == "linear":
-            main.yaxis.set_major_locator(MaxNLocator(nbins=5, steps=_TICK_STEPS))
+            main.yaxis.set_major_locator(tick_locator(5))
     if single is not None and peaks is not None:
         for main in mains:
             bottom = main.get_ylim()[0]
@@ -2123,7 +2145,6 @@ def _history_figure(
             ha="center",
             va="bottom",
             fontsize=text_size("text"),
-            color="#222222",
             annotation_clip=False,
         )
         notes.append("arrow at the top edge: one value above the axis, written above the arrow")
@@ -2392,7 +2413,6 @@ def _label_points(
                 ha=horizontal,
                 va=vertical,
                 fontsize=text_size("text"),
-                color="#222222",
                 # Above the grid, below the drawn lines (from layer 1.8 on): a label keeps
                 # clear of every line, so its white halo cannot cut into a stroke beside it.
                 zorder=1.7,
@@ -2892,63 +2912,154 @@ def _name_guide_at(
     )
 
 
+# A marker part of at most half a pixel at 100 dpi (0.36 pt) does not show beside the dark outline
+# of the marker above it, so a marker that leaves only such a part is hidden.
+_HIDDEN_TOLERANCE = 0.36
+
+
+def _outline(style: Mapping[str, Any], edge: float | None = None) -> tuple[str, float, float]:
+    """Return the shape, inner radius, and outer radius in points of a drawn run marker.
+
+    ``style`` holds the ``marker``, ``markersize``, and ``markeredgewidth`` of the marker;
+    ``edge`` replaces the edge width, as for the open markers drawn over filled ones. The inner
+    radius is the radius of the largest circle (``"o"``) or the distance from the center to a
+    side (``"D"``) that the marker covers; the outer radius is the radius of the smallest circle
+    around it. Both include half the edge width. Other shapes count as their inscribed circle.
+    """
+    marker = str(style.get("marker", "o"))
+    size = float(style.get("markersize", plt.rcParams["lines.markersize"]))
+    width = float(
+        style.get("markeredgewidth", plt.rcParams["lines.markeredgewidth"])
+        if edge is None
+        else edge
+    )
+    outer = 0.5 * size if marker == "o" else 0.5 * size * np.sqrt(2.0)
+    return marker, 0.5 * (size + width), outer + 0.5 * width
+
+
 def _count_hidden(
     axes: Sequence[Axes],
-    reference: tuple[np.ndarray, ...],
+    shown: tuple[np.ndarray, ...],
     context: tuple[np.ndarray, ...],
-) -> bool:
-    """Write "+n" beside the reference marker when n context runs lie under it.
+    outlines: tuple[Sequence[tuple[str, float, float]], Sequence[tuple[str, float, float]]],
+    reference_name: str,
+) -> tuple[bool, set[str]]:
+    """Write "+n hidden" beside each marker that hides n context runs, with what it does not show.
 
     Parameters
     ----------
     axes : sequence of Axes
         The sensitivity panels, top to bottom, with final limits: last measure, total
         evaluations, and last sample purity.
-    reference : tuple of numpy.ndarray
-        Option value, last measure, total evaluations, and last purity of the reference run.
+    shown : tuple of numpy.ndarray
+        Option value, last measure, total evaluations, and last purity of the runs drawn above
+        the context runs: the reference run first, then the ``Individual`` runs.
     context : tuple of numpy.ndarray
         The same values of the context runs: the ``All`` runs that are not ``Individual``
         runs.
+    outlines : tuple of two sequences of (str, float, float)
+        Shape, inner radius, and outer radius in points (:func:`_outline`) of each marker of
+        ``shown`` and of ``context``, as drawn.
+    reference_name : str
+        Name of the reference run. A count under the reference marker names it ("+3 hidden
+        under S001"), so a visible marker beside the count does not read as its owner.
 
     Returns
     -------
-    bool
-        Whether any panel got a count, so the caller explains it in the caption.
+    tuple of (bool, set of str)
+        Whether any panel got a count, and the fill clauses written (``"open"``,
+        ``"filled"``), so the caller explains them in the caption.
 
     Notes
     -----
-    A context run is hidden when its point lies within 4 points (1/18 inch) of the reference
-    point in both directions: the diamond covers it. The check uses the display positions
-    before the final layout, which differ from the final ones only by a small scale.
+    A context run is hidden when its marker lies inside the outline of a marker drawn above it,
+    within ``_HIDDEN_TOLERANCE``: a circle of outer radius ``r`` at the distance ``d`` lies in a
+    circle of inner radius ``a`` when ``d + r <= a``, and in a diamond of inner radius ``a``
+    when ``(|dx| + |dy|) / sqrt(2) + r <= a``. A marker that stays partly visible is not
+    counted. Shown runs lie above all context runs, and open context markers above filled ones
+    (later points of one kind above earlier ones), so each context run goes to the first marker
+    above it that covers it. The count gives the values of the hidden runs where their text
+    differs from the text of the covering marker, for example "+4 hidden: 0.980 to 1.000": a
+    count alone would read as "n more runs with this value". It also gives the number of hidden
+    runs whose fill differs from the covering marker, for example "+1 hidden (1 open)": the fill
+    encodes the purity in every panel. The word "hidden" ties the values to the covered runs, not
+    to a visible marker beside the count. Every count stands below left of its marker (below
+    right when it would leave the axes on the left), so one rule names its owner in both
+    implementations. The check uses the display positions before the final layout, which
+    differ from the final ones only by a small scale.
     """
+    if not context[0].size:
+        return False, set()
     written = False
+    fills: set[str] = set()
+    formats = (
+        _fixed_decimals,
+        _count_texts,
+        lambda values: [f"{float(value):.3f}" for value in values],
+    )
+    shapes = [*outlines[0], *outlines[1]]
+    is_open = np.concatenate((shown[3], context[3])) < 1.0
+    count = len(shown[0])
+    # Context runs from the topmost drawn one down: open markers above filled ones, later
+    # points of one plot call above earlier ones.
+    order = sorted(
+        range(count, count + len(context[0])), key=lambda index: (not is_open[index], -index)
+    )
     for row, axis in enumerate(axes):
-        if not context[0].size:
-            break
-        dpi = cast(Figure, axis.get_figure(root=True)).dpi
-        tolerance = _mark(4.0) * dpi / 72.0
-        anchor = axis.transData.transform((float(reference[0][0]), float(reference[row + 1][0])))
-        points = axis.transData.transform(np.column_stack((context[0], context[row + 1])))
-        hidden = int(
-            np.count_nonzero(
-                (np.abs(points[:, 0] - anchor[0]) < tolerance)
-                & (np.abs(points[:, 1] - anchor[1]) < tolerance)
-            )
-        )
-        if hidden:
+        figure = cast(Figure, axis.get_figure(root=True))
+        points_per_pixel = 72.0 / figure.dpi
+        values = np.concatenate((shown[row + 1], context[row + 1]))
+        texts = formats[row](values)
+        positions = np.concatenate((shown[0], context[0]))
+        finite = np.isfinite(positions) & np.isfinite(values)
+        points = axis.transData.transform(np.column_stack((positions, values))) * points_per_pixel
+
+        # Each stack: its covering marker, then the hidden context runs.
+        stacks: list[list[int]] = [[index] for index in range(count) if finite[index]]
+        for index in order:
+            if not finite[index]:
+                continue
+            for stack in stacks:
+                shape, inner, _ = shapes[stack[0]]
+                dx, dy = np.abs(points[index] - points[stack[0]])
+                distance = (dx + dy) / np.sqrt(2.0) if shape == "D" else np.hypot(dx, dy)
+                if distance + shapes[index][2] <= inner + _HIDDEN_TOLERANCE:
+                    stack.append(index)
+                    break
+            else:
+                stacks.append([index])
+        for top, *hidden in stacks:
+            if not hidden:
+                continue
             written = True
-            axis.annotate(
-                f"+{hidden}",
-                xy=(float(reference[0][0]), float(reference[row + 1][0])),
-                xytext=(6.0, 5.0),
-                textcoords="offset points",
-                ha="left",
-                va="bottom",
-                fontsize=text_size("text"),
-                color=NEUTRAL_COLOR,
-                path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
-            )
-    return written
+            text = f"+{len(hidden)} hidden" + (f" under {reference_name}" if top == 0 else "")
+            if {texts[index] for index in hidden} != {texts[top]}:
+                lowest = min(hidden, key=lambda index: float(values[index]))
+                highest = max(hidden, key=lambda index: float(values[index]))
+                text += ": " + (
+                    texts[lowest]
+                    if texts[lowest] == texts[highest]
+                    else f"{texts[lowest]} to {texts[highest]}"
+                )
+            other_fill = sum(1 for index in hidden if is_open[index] != is_open[top])
+            if other_fill:
+                fill = "filled" if is_open[top] else "open"
+                fills.add(fill)
+                text += f" ({other_fill} {fill})"
+            style: dict[str, Any] = {
+                "textcoords": "offset points",
+                "fontsize": text_size("text"),
+                "color": NEUTRAL_COLOR,
+                "path_effects": [patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
+            }
+            xy = (float(positions[top]), float(values[top]))
+            label = axis.annotate(text, xy=xy, xytext=(-6.0, -5.0), ha="right", va="top", **style)
+            # A count that would leave the axes on the left stands below right of its marker, so
+            # the layout does not narrow the axes for it.
+            if label.get_window_extent().x0 < axis.get_window_extent().x0:
+                label.remove()
+                axis.annotate(text, xy=xy, xytext=(6.0, -5.0), ha="left", va="top", **style)
+    return written, fills
 
 
 def _executed_growth_rate(metrics: BoxRunMetrics) -> float | None:
@@ -3142,8 +3253,9 @@ def _sensitivity_figures(
     Each figure has three stacked panels that share the option value as horizontal
     coordinate: the last measure, the total evaluations, and the last sample purity. Small
     grey dots show the ``All`` runs, and blue points joined by a line the ``Individual`` runs
-    (see the module docstring). A dark diamond marks the reference run, and "+n" beside it
-    counts the grey runs that it hides. A purity below 1 is written under its point. A
+    (see the module docstring). A dark diamond marks the reference run. "+n hidden" beside a
+    marker counts the grey runs that it hides and gives their values where they differ from it
+    (:func:`_count_hidden`). A purity below 1 is written under its point. A
     ``measure_reference`` line is dashed and named where the name covers no data. The
     horizontal label names the value source, ``(executed)`` or ``(declared)``. For
     ``growth_rate``, no line joins the runs whose requested rate the optimizer clipped, and
@@ -3269,10 +3381,18 @@ def _sensitivity_figures(
         for row, (axis, ylabel) in enumerate(zip(axes, ylabels, strict=True)):
             axis.plot(all_values[0], all_values[row + 1], **all_style)
             if np.any(context_below):
+                # A darker, wider edge than the filled dots: the white face of a small open
+                # marker is the only cue of its purity.
                 axis.plot(
                     all_values[0][context_below],
                     all_values[row + 1][context_below],
-                    **{**all_style, "markerfacecolor": "white", "zorder": 2.1},
+                    **{
+                        **all_style,
+                        "markerfacecolor": "white",
+                        "markeredgecolor": NEUTRAL_COLOR,
+                        "markeredgewidth": _line(1.0),
+                        "zorder": 2.1,
+                    },
                 )
             axis.plot(
                 individual_values[0][~clipped],
@@ -3328,7 +3448,7 @@ def _sensitivity_figures(
                 *(() if measure_reference is None else (measure_reference[0],)),
             ],
         )
-        axes[0].yaxis.set_major_locator(MaxNLocator(nbins=5, steps=_TICK_STEPS))
+        axes[0].yaxis.set_major_locator(tick_locator(5))
         # Only finite totals set the axis: an unavailable total (NaN or infinite) draws no
         # point, and without a finite total the axis keeps the range 0 to 1.15.
         largest_cost = max([1.0, *(float(cost) for cost in all_values[2] if np.isfinite(cost))])
@@ -3388,29 +3508,53 @@ def _sensitivity_figures(
                     ha="center",
                     va="top",
                     fontsize=text_size("text"),
-                    color="#222222",
                     path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
                 )
         # Equal totals of the joined runs form a flat line: its value is written once, above
-        # the last joined point, so it reads without an estimate between the ticks.
+        # the last joined point, so it reads without an estimate between the ticks. The text
+        # ends at that point, so a "+n hidden" count, below left of the marker, stays clear.
         costs = np.append(individual_values[2], reference_values[2])
         if costs.size > 2 and np.all(np.isfinite(costs)) and np.all(costs == costs[0]):
             last = int(np.nanargmax(individual_values[0]))
             axes[1].annotate(
-                "all: " + _count_texts(np.append(all_values[2], costs[0]))[-1],
+                "joined runs: " + _count_texts(np.append(all_values[2], costs[0]))[-1],
                 xy=(float(individual_values[0][last]), float(costs[0])),
-                xytext=(0.0, 6.0),
+                xytext=(-6.0, 5.0),
                 textcoords="offset points",
-                ha="center",
+                ha="right",
                 va="bottom",
                 fontsize=text_size("text"),
-                color="#222222",
                 path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
             )
         figure.align_ylabels(axes)
         context = [index for index in related if index not in individual]
-        if _count_hidden(axes, reference_values, values(context, option_value)):
-            figure_notes.append("+n: n other runs hidden under the reference marker")
+        shown = [reference_index, *(index for index in individual if index != reference_index)]
+        shown_values = values(shown, option_value)
+        context_values = values(context, option_value)
+        # The outline of each marker as drawn: open markers get their own edge width.
+        individual_outline = (_outline(individual_style), _outline(individual_style, _line(1.2)))
+        context_outline = (_outline(all_style), _outline(all_style, _line(1.0)))
+        counted, fills = _count_hidden(
+            axes,
+            shown_values,
+            context_values,
+            (
+                [
+                    _outline(reference_style, _line(1.2)),
+                    *(individual_outline[bool(purity < 1.0)] for purity in shown_values[3][1:]),
+                ],
+                [context_outline[bool(purity < 1.0)] for purity in context_values[3]],
+            ),
+            _identifier(reference.id),
+        )
+        if counted:
+            figure_notes.append(
+                "+n hidden: n more runs under the marker, with their values where they differ"
+            )
+        if "open" in fills:
+            figure_notes.append("(k open): k of the hidden runs have a last sample purity below 1")
+        if "filled" in fills:
+            figure_notes.append("(k filled): k of the hidden runs have a last sample purity of 1")
         # Each panel needs the option value of a run and one of its last values.
         figure_notes.extend(_omission_lines([_item_count("runs", all_values, shared=True)]))
         _legend_above(
@@ -3921,24 +4065,15 @@ def _thousands_axis(
     """
     coordinate = axis.xaxis if which == "x" else axis.yaxis
     bins = 4 if narrow else 6
-    coordinate.set_major_locator(
-        MaxNLocator(nbins=bins // 2 if _one_column() else bins, steps=_TICK_STEPS, integer=True)
-    )
+    coordinate.set_major_locator(tick_locator(bins // 2 if _one_column() else bins, integer=True))
     if largest >= 1e4:
-        coordinate.set_major_formatter(FuncFormatter(_thousands_tick))
+        from .plotting import _scaled_tick_formatter
+
+        coordinate.set_major_formatter(_scaled_tick_formatter(coordinate, 1e-3))
         text = f"{label}\n(thousands)" if narrow else f"{label} (thousands)"
     else:
         text = label
     (axis.set_xlabel if which == "x" else axis.set_ylabel)(text)
-
-
-def _thousands_tick(value: float, _position: int | None) -> str:
-    """Return a count tick label in thousands, for example ``"20"`` for 20 000.
-
-    The signature is the one that ``FuncFormatter`` calls. A module-level function, unlike a
-    ``lambda``, can be pickled with the figure into an editable figure file.
-    """
-    return f"{value / 1000:g}"
 
 
 def _run_marker_keys(groups: Sequence[tuple[list[int], dict[str, Any], str]]) -> list[Artist]:
@@ -4018,7 +4153,9 @@ def _cost_figure(
     Notes
     -----
     A grey ring marks each non-dominated run (see the module docstring), and the caption
-    states the rule. Runs with equal cost and equal measure share one point. When the
+    states the rule. When a ring encloses the marker center of a dominated run, the label of
+    the ringed run ends in "(non-dominated)", because the ring alone does not show which of
+    the two runs it marks. Runs with equal cost and equal measure share one point. When the
     non-dominated runs lie at two or more points, a wide light grey step line joins them into
     the front; its legend key says that it ignores the sample purity. When the runs that
     reached purity 1 form a front of two or more points, a dark dash-dot line on top shows
@@ -4059,7 +4196,12 @@ def _cost_figure(
     front = _non_dominated(measure, evaluations)
     groups = _run_markers(cases, purity, scatter_options)
     for members, style, _ in groups:
-        axis.plot(evaluations[members], measure[members], **style)
+        # A white halo of 0.6 pt around each marker, drawn with that marker, keeps two runs at
+        # almost one point two marks: the later one cuts its outline into the earlier one.
+        halo = patheffects.withStroke(
+            linewidth=float(style["markeredgewidth"]) + _line(1.2), foreground="white"
+        )
+        axis.plot(evaluations[members], measure[members], **{"path_effects": [halo], **style})
     handles = _run_marker_keys(groups)
     # Exactly tied runs share one point: the number of points, not of runs, decides
     # whether a front forms a line.
@@ -4138,15 +4280,19 @@ def _cost_figure(
     _thousands_axis(axis, largest_cost, "total evaluations", narrow=False)
     axis.margins(y=0.12)
     _minimum_span(axis, [*measure, *(() if box_final is None else box_final[0])])
-    axis.yaxis.set_major_locator(MaxNLocator(nbins=5, steps=_TICK_STEPS))
+    axis.yaxis.set_major_locator(tick_locator(5))
     if measure_reference is not None:
         # Dashed, as the box run in every batch view.
         axis.axhline(
             measure_reference[0], color=NEUTRAL_COLOR, linestyle="--", linewidth=_line(1.0)
         )
+    # The members are named: a ring can enclose the markers of two runs at one cost.
     caption = (
         *notes,
-        "non-dominated: no other run has at least its measure at no more cost, one strictly better",
+        "non-dominated ("
+        + ", ".join(sorted(_identifier(cases[index].id) for index in front))
+        + "): no other run has at least its measure at no more cost"
+        " and is strictly better in one",
     )
     # The box run is one more point of the plane.
     omitted = _omission_lines(
@@ -4174,6 +4320,19 @@ def _cost_figure(
         int(np.count_nonzero(np.hypot(*(shown - shown[index]).T) < 30.0))
         for index in range(len(cases))
     ]
+    # A ring that encloses the marker center of a dominated run does not show which of the
+    # two runs it marks: the label of the ringed run says so.
+    ring_radius = 0.5 * float(ring["markersize"]) * figure.dpi / 72.0
+    enclosing = {
+        index
+        for index in front
+        if any(
+            finite[other]
+            and other not in front
+            and float(np.hypot(*(shown[other] - shown[index]))) < ring_radius
+            for other in range(len(cases))
+        )
+    }
     priority = [
         *references,
         *(index for index in front if index not in references),
@@ -4200,7 +4359,10 @@ def _cost_figure(
             axis,
             [float(evaluations[index]) for index in priority],
             [float(measure[index]) for index in priority],
-            [_identifier(cases[index].id) for index in priority],
+            [
+                _identifier(cases[index].id) + (_NON_DOMINATED_SUFFIX if index in enclosing else "")
+                for index in priority
+            ],
             ()
             if box_final is None
             or not (np.isfinite(box_final[2][0]) and np.isfinite(box_final[0][0]))
@@ -4508,7 +4670,6 @@ def _number_key(
                 fontsize=size,
                 # Computer Modern, as the tick labels (see _new_figure).
                 fontfamily="cmr10",
-                color="#222222",
                 linespacing=1.35,
             )
         # A thin rule between the heading row and the first entry (half a point below the
@@ -4714,8 +4875,14 @@ def _final_values_figure(
         if _one_column():
             _two_ticks(axes[0])
         else:
-            axes[0].xaxis.set_major_locator(MaxNLocator(nbins=5, steps=_TICK_STEPS))
-    _write_row_values(axes[0], measures, row_positions, _fixed_decimals(measures))
+            axes[0].xaxis.set_major_locator(tick_locator(5))
+    _write_row_values(
+        axes[0],
+        measures,
+        row_positions,
+        _fixed_decimals(measures),
+        guides=[guide for guide, _, _ in guides],
+    )
     _fraction_axis(axes[1], "x")
     _write_row_values(
         axes[1], purities, row_positions, [f"{float(purity):.3f}" for purity in purities]
@@ -4797,11 +4964,12 @@ def _tick_texts(values: np.ndarray) -> list[str]:
     Returns
     -------
     list of str
-        Texts such as ``0.05``, ``0.10``, ``0.30``: every tick of the axis has the same
-        number of decimals, at most twenty, and enough to write each value to a relative
-        error of 1e-9, so small distinct values such as ``1e-10`` and ``2e-10`` keep
-        distinct texts (``0.0000000001``, ``0.0000000002``); distinct values get more
-        decimals until their texts differ (``1`` and ``1.0000000001``).
+        Texts such as ``0.05``, ``0.10``, ``1``: every tick of the axis that is not a whole
+        number has the same number of decimals, at most twenty, and enough to write each
+        value to a relative error of 1e-9, so small distinct values such as ``1e-10`` and
+        ``2e-10`` keep distinct texts (``0.0000000001``, ``0.0000000002``); distinct values
+        get more decimals until their texts differ (``1`` and ``1.0000000001``). A whole
+        number has no decimals, as on the other axes (see ``use_exact_decimal_ticks``).
     """
     decimals = 0
     while decimals < 20 and any(
@@ -4813,7 +4981,15 @@ def _tick_texts(values: np.ndarray) -> list[str]:
     distinct = len({float(value) for value in values})
     while decimals < 20 and len({f"{float(value):.{decimals}f}" for value in values}) < distinct:
         decimals += 1
-    return [f"{float(value):.{decimals}f}" for value in values]
+    return [_whole_without_decimals(f"{float(value):.{decimals}f}") for value in values]
+
+
+def _whole_without_decimals(text: str) -> str:
+    """Return the fixed-point ``text`` without its decimals when they are all zero."""
+    whole, _, fraction = text.partition(".")
+    if fraction.strip("0"):
+        return text
+    return "0" if whole == "-0" else whole
 
 
 def _count_texts(counts: np.ndarray) -> list[str]:
@@ -4852,8 +5028,11 @@ def _count_texts(counts: np.ndarray) -> list[str]:
 def _two_ticks(axis: Axes) -> None:
     """Give the value axis of a narrow one-column dot-chart panel two round ticks.
 
-    The ticks are the outermost two of the round ticks (steps of 1, 2, or 5) inside the
-    limits, or the one tick that lies inside.
+    The ticks are the two round ticks (steps of 1, 2, or 5) inside the limits that lie
+    farthest apart at a distance of an allowed tick step
+    (:data:`~designoptpy.core.plotting.figures.TICK_STEPS`), or the one
+    tick that lies inside. Ticks 0.85 and 1.00 are never paired: their distance 0.15 is not
+    an allowed step.
 
     Parameters
     ----------
@@ -4874,18 +5053,37 @@ def _two_ticks(axis: Axes) -> None:
         for tick in MaxNLocator(nbins=2, steps=[1, 2, 5, 10]).tick_values(low, high)
         if low <= tick <= high
     ]
-    axis.set_xticks(ticks if len(ticks) < 3 else [ticks[0], ticks[-1]])
+    if len(ticks) > 2:
+        # Neighbor ticks always have an allowed distance, so a pair is always found.
+        pairs = [
+            (last - first, first, last)
+            for index, first in enumerate(ticks)
+            for last in ticks[index + 1 :]
+            if any(
+                np.isclose((last - first) / 10.0 ** np.floor(np.log10(last - first)), step)
+                for step in TICK_STEPS
+            )
+        ]
+        _, first, last = max(pairs, key=lambda pair: (pair[0], -pair[1]))
+        ticks = [first, last]
+    axis.set_xticks(ticks)
 
 
 def _write_row_values(
-    axis: Axes, values: np.ndarray, positions: np.ndarray, texts: Sequence[str]
+    axis: Axes,
+    values: np.ndarray,
+    positions: np.ndarray,
+    texts: Sequence[str],
+    *,
+    guides: Sequence[float] = (),
 ) -> None:
     """Write the value of each dot of a dot chart beside it, inside the axes.
 
     The text stands right of its dot, or left of it when the dot lies in the right quarter
     of the panel, so no text leaves the axes. A one-column panel is too narrow for a fixed
     rule: there the text stands where its measured width fits inside the axes, right first,
-    and on the side with more room when it fits on neither side.
+    and on the side with more room when it fits on neither side. A text that a vertical guide
+    line would cross moves away from its dot until it starts past the line.
 
     Parameters
     ----------
@@ -4898,14 +5096,17 @@ def _write_row_values(
         Vertical position of each row.
     texts : sequence of str
         Text of each row.
+    guides : sequence of float, default=()
+        Horizontal positions of vertical guide lines, such as the measure of the reference run.
     """
     to_fraction = axis.transScale + axis.transLimits
     figure = cast(Figure, axis.get_figure(root=True))
     narrow = _one_column()
     # Gap between the dot center and the text, in points: clear of the dot's marker.
     offset = _mark(7.0)
-    if narrow:
-        # The axes width after the layout, so the measured fit holds in the saved figure.
+    points = figure.dpi / 72.0
+    if narrow or len(guides):
+        # The axes width after the layout, so the measured places hold in the saved figure.
         figure.draw_without_rendering()
     for value, row, text in zip(values, positions, texts, strict=True):
         if not np.isfinite(value):
@@ -4920,9 +5121,9 @@ def _write_row_values(
             ha="left" if right else "right",
             va="center",
             fontsize=text_size("text"),
-            color="#444444",
-            # A white box keeps guide lines from crossing the digits.
-            bbox={"boxstyle": "square,pad=0.15", "facecolor": "white", "edgecolor": "none"},
+            # A white halo keeps guide lines from crossing the digits; unlike a box, it
+            # leaves the grid lines beside the text.
+            path_effects=[patheffects.withStroke(linewidth=_line(2.0), foreground="white")],
             zorder=4,
         )
         if narrow:
@@ -4934,6 +5135,17 @@ def _write_row_values(
             right = fits_right or (not fits_left and frame.x1 - dot >= dot - frame.x0)
             label.xyann = (offset if right else -offset, 0.0)
             label.set_horizontalalignment("left" if right else "right")
+        extent = Text.get_window_extent(label)
+        for guide in guides:
+            line = float(axis.transData.transform((guide, 0.0))[0])
+            if extent.x0 - points <= line <= extent.x1 + points:
+                # The text starts 3 points past the line, on the side of the text.
+                dot = float(axis.transData.transform((float(value), 0.0))[0])
+                shift = (line - dot) / points + (
+                    3.0 if label.get_horizontalalignment() == "left" else -3.0
+                )
+                label.xyann = (shift, 0.0)
+                extent = Text.get_window_extent(label)
 
 
 def plot_batch_box_metrics(
@@ -5591,7 +5803,7 @@ def _comparison_final_figure(
             if _one_column():
                 _two_ticks(axes[0])
             else:
-                axes[0].xaxis.set_major_locator(MaxNLocator(nbins=4, steps=_TICK_STEPS))
+                axes[0].xaxis.set_major_locator(tick_locator(4))
                 low, high = sorted(axes[0].get_xlim())
                 shown = [tick for tick in axes[0].get_xticks() if low <= tick <= high]
                 texts = axes[0].xaxis.get_major_formatter().format_ticks(shown)
@@ -5895,7 +6107,7 @@ def plot_sso_comparison_box_component_metrics(
                 The legend entry of the consolidation shading, or nothing without shading.
             """
             axis.set_xlim(1.0 - x_pad, longest_run + x_pad)
-            axis.xaxis.set_major_locator(MaxNLocator(integer=True))
+            axis.xaxis.set_major_locator(tick_locator(integer=True))
             if label:
                 axis.set_xlabel("iteration $k$")
             if shared_start is None:
@@ -5995,7 +6207,7 @@ def plot_sso_comparison_box_component_metrics(
         def round_ticks(axis: Axes) -> None:
             """Set up to eight round-step ticks on a linear vertical axis; log axes keep theirs."""
             if axis.get_yscale() == "linear":
-                axis.yaxis.set_major_locator(MaxNLocator(nbins=7, steps=_TICK_STEPS))
+                axis.yaxis.set_major_locator(tick_locator(7))
 
         longest = max(
             (
@@ -6138,7 +6350,6 @@ def plot_sso_comparison_box_component_metrics(
                 head.set_title(
                     ("\n" if close and block == 0 else "") + title,
                     fontsize=labels[0].get_fontsize() if labels else text_size("panel_title"),
-                    color="#222222",
                     loc="left",
                     x=0.0 if left is None else (left - frame.x0) / frame.width,
                     fontname="cmb10",
@@ -6630,7 +6841,6 @@ def plot_sso_comparison_box_component_metrics(
                 axis.set_title(
                     ("box runs", "component runs")[group],
                     fontsize=text_size("panel_title"),
-                    color="#222222",
                     loc="left",
                 )
         _fraction_axis(overviews[0], "x")
@@ -6652,7 +6862,7 @@ def plot_sso_comparison_box_component_metrics(
                 low_y, high_y = min(low_y, low_w - pad_w), max(high_y, high_w + pad_w)
             margin = 0.05 * (high_y - low_y) if high_y > low_y else 0.05 * max(abs(high_y), 1e-12)
             overviews[0].set_ylim(low_y - margin, high_y + margin)
-            overviews[0].yaxis.set_major_locator(MaxNLocator(nbins=6, steps=_TICK_STEPS))
+            overviews[0].yaxis.set_major_locator(tick_locator(6))
         if detailed:
             low_value, high_value = min(window), max(window)
             pad = 0.08 * (high_value - low_value) if high_value > low_value else 0.05 * high_value
@@ -6698,7 +6908,6 @@ def plot_sso_comparison_box_component_metrics(
                 axis.set_title(
                     str(series[position][1]["label"]) if blocks else end_names[position],
                     fontsize=text_size("panel_title"),
-                    color="#222222",
                     pad=3.0,
                     loc="left",
                 )
@@ -6716,9 +6925,9 @@ def plot_sso_comparison_box_component_metrics(
                 if row == detail_rows - 1:
                     axis.set_xlabel("sample purity")
             details[0].set_xlim(detail_window[0], detail_window[1])
-            details[0].set_xticks((0.9, 0.95, 1.0), ("0.90", "0.95", "1.00"))
+            details[0].set_xticks((0.9, 0.95, 1.0), ("0.90", "0.95", "1"))
             details[0].set_ylim(detail_window[2], detail_window[3])
-            details[0].yaxis.set_major_locator(MaxNLocator(nbins=4, steps=_TICK_STEPS))
+            details[0].yaxis.set_major_locator(tick_locator(4))
         # Arrowheads last: they measure the movements on the screen, with the final limits.
         # In the overview panels the grey frame hides the movements that the small panels
         # show, so each overview arrowhead stands outside the frame.

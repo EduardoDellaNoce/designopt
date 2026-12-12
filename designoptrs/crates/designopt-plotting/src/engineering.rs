@@ -1,14 +1,19 @@
 //! Population, surrogate, and truss plots from generic numerical data.
 
 use crate::frame::{
-    ColorMap, Colorbar, Handle, LegendEntry, Shape, marker_svg, number, scalar_key, scatter_marker,
+    ColorMap, Colorbar, Handle, LegendEntry, Shape, marker_svg, number, open_marker_svg,
+    scalar_key, scatter_marker,
 };
 use crate::style::{BLUE, NEUTRAL_COLOR, PHASE_COLOR, hex};
 use crate::{
-    AxesOptions, Axis, Canvas, Decor, FigureOptions, LinePattern, Result, SvgPlot, escape, invalid,
+    AxesOptions, Axis, Canvas, Decor, FigureOptions, FigureText, LinePattern, Result, SvgPlot,
+    escape, invalid,
 };
 use ndarray::ArrayView2;
 use std::fmt::Write;
+
+/// Width, in pixels, of the members in [`truss_svg`].
+const MEMBER_WIDTH: f64 = 3.0;
 
 /// Project population objective rows onto two distinct objective columns.
 ///
@@ -157,7 +162,8 @@ fn rank_shape(rank: usize) -> Shape {
 
 /// Compare matching observed and surrogate-predicted responses, with an identity reference line.
 ///
-/// Optional standard deviations draw one-standard-deviation vertical intervals. Nonfinite
+/// Optional standard deviations draw one-standard-deviation vertical intervals over open circles,
+/// so an interval shorter than the marker stays visible and a zero one leaves the ring empty. Nonfinite
 /// required values are omitted and counted. Automatic axes share one range and one screen scale,
 /// so the identity line runs at 45 degrees. A note gives the root-mean-square error, the mean
 /// residual (prediction minus observation, the bias), and, with deviations, the share of
@@ -175,6 +181,36 @@ pub fn surrogate_svg(
     standard_deviation: Option<&[f64]>,
     figure: &FigureOptions,
     axes: &AxesOptions,
+) -> Result<SvgPlot> {
+    identity_view(
+        observed,
+        predicted,
+        standard_deviation,
+        figure,
+        axes,
+        PanelText::Own,
+    )
+}
+
+/// Text choices of one surrogate validation panel: its own note and legend layout, or those of a
+/// panel in [`surrogate_validation_svg`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PanelText {
+    /// The panel writes the statistics note above its legend.
+    Own,
+    /// The figure writes the statistics once; the panel writes no note and one legend entry per
+    /// row, so the two panels have equal legend heights.
+    Shared,
+}
+
+/// Draw the identity view of [`surrogate_svg`] with the text choices `text`.
+fn identity_view(
+    observed: &[f64],
+    predicted: &[f64],
+    standard_deviation: Option<&[f64]>,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+    text: PanelText,
 ) -> Result<SvgPlot> {
     figure.validate()?;
     axes.validate()?;
@@ -214,7 +250,7 @@ pub fn surrogate_svg(
         .map_or(shared, |(low, high)| Axis { low, high });
     let mut legend = vec![if standard_deviation.is_some() {
         LegendEntry {
-            text: "prediction ± 1 standard deviation".into(),
+            text: "prediction ±1 standard deviation".into(),
             handle: Handle::ErrorBar { color: BLUE },
         }
     } else {
@@ -233,15 +269,20 @@ pub fn surrogate_svg(
             width: 1.4,
             dash: Some("1.5 3.5"),
             marker: None,
+            open: false,
         },
     });
     // One screen scale on both axes draws the identity line at 45 degrees.
     let decor = Decor {
-        note: escape(&surrogate_note(
-            &points,
-            standard_deviation.is_some(),
-            crate::frame::label_unit(&axes.y_label),
-        )),
+        note: match text {
+            PanelText::Own => escape(&surrogate_note(
+                &points,
+                standard_deviation.is_some(),
+                crate::frame::label_unit(&axes.y_label),
+            )),
+            PanelText::Shared => String::new(),
+        },
+        legend_columns: (text == PanelText::Shared).then_some(1),
         legend,
         equal_aspect: axes.equal_aspect.unwrap_or(true),
         items: "samples",
@@ -261,43 +302,60 @@ pub fn surrogate_svg(
         let (x2, y2) = canvas.point(high, high);
         write!(
             canvas.svg,
-            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"1.4\" stroke-dasharray=\"1.5 3.5\" stroke-linecap=\"round\"/>",
+            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"1.4\" stroke-dasharray=\"1.5 3.5\"/>",
             hex(NEUTRAL_COLOR)
         )
         .unwrap();
     }
-    let (radius, opacity) = scatter_marker(points.len(), figure.text());
-    let bar_opacity = if points.len() > 40 { 0.45 } else { 0.8 };
+    let samples: Vec<_> = points
+        .iter()
+        .map(|&(x, y, sigma)| (canvas.point(x, y), canvas.point(x, y + sigma).1))
+        .collect();
+    interval_markers(
+        &mut canvas.svg,
+        &samples,
+        standard_deviation.is_some(),
+        figure.text(),
+    );
+    Ok(canvas.finish(points.len(), observed.len() - points.len()))
+}
+
+/// Draw one blue marker per sample, with a vertical interval when `deviations` is true.
+///
+/// Inputs: per sample, the screen center `(x, y)` and the screen height of its upper interval end
+/// (the interval is symmetric about the center). With deviations, each marker is an open circle
+/// and the interval is drawn over it, so an interval shorter than the marker stays visible inside
+/// the ring, and a zero interval leaves the ring empty. Without deviations, markers are filled.
+fn interval_markers(
+    svg: &mut String,
+    samples: &[((f64, f64), f64)],
+    deviations: bool,
+    text: FigureText,
+) {
+    let (radius, opacity) = scatter_marker(samples.len(), text);
+    for &((px, py), _) in samples {
+        if deviations {
+            open_marker_svg(svg, Shape::Circle, px, py, radius, BLUE, 1.2, None, opacity);
+        } else {
+            marker_svg(svg, Shape::Circle, px, py, radius, BLUE, opacity);
+        }
+    }
     let mut bars = String::new();
-    for &(x, y, sigma) in &points {
-        if sigma > 0.0 {
-            let (px, _) = canvas.point(x, y);
-            let (_, low) = canvas.point(x, y - sigma);
-            let (_, high) = canvas.point(x, y + sigma);
-            write!(bars, "M{px:.3},{low:.3}V{high:.3}").unwrap();
+    for &((px, py), high) in samples {
+        let reach = py - high;
+        if deviations && reach > 0.0 {
+            write!(bars, "M{px:.3},{:.3}V{high:.3}", py + reach).unwrap();
         }
     }
     if !bars.is_empty() {
+        let bar_opacity = if samples.len() > 40 { 0.45 } else { 0.8 };
         write!(
-            canvas.svg,
+            svg,
             "<path d=\"{bars}\" stroke=\"{}\" stroke-width=\"1.1\" stroke-opacity=\"{bar_opacity}\"/>",
             hex(BLUE)
         )
         .unwrap();
     }
-    for &(x, y, _) in &points {
-        let (px, py) = canvas.point(x, y);
-        marker_svg(
-            &mut canvas.svg,
-            Shape::Circle,
-            px,
-            py,
-            radius,
-            BLUE,
-            opacity,
-        );
-    }
-    Ok(canvas.finish(points.len(), observed.len() - points.len()))
 }
 
 /// Return the method note of a surrogate comparison: the root-mean-square error and the mean
@@ -348,16 +406,17 @@ fn surrogate_note(points: &[(f64, f64, f64)], deviations: bool, unit: Option<Str
             crate::field::number_text(bias),
         )
     };
+    // One statistic per line, so a line break never splits one.
     let mut note = format!(
-        "root-mean-square error {rmse_text}{unit}; mean residual (prediction minus observation) {bias_text}{unit}"
+        "root-mean-square error {rmse_text}{unit}\nmean residual (prediction minus observation) {bias_text}{unit}"
     );
     if deviations {
         let within = points.iter().filter(|p| (p.1 - p.0).abs() <= p.2).count();
         write!(
             note,
-            "; {} % of {} observations within ±1 standard deviation (68 % if calibrated and Gaussian)",
+            "\n{within} of {} observations ({} %) within ±1 standard deviation\n(68 % if calibrated and Gaussian)",
+            points.len(),
             (100.0 * within as f64 / n).round(),
-            points.len()
         )
         .unwrap();
     }
@@ -382,6 +441,25 @@ pub fn surrogate_residual_svg(
     figure: &FigureOptions,
     axes: &AxesOptions,
 ) -> Result<SvgPlot> {
+    residual_view(
+        observed,
+        predicted,
+        standard_deviation,
+        figure,
+        axes,
+        PanelText::Own,
+    )
+}
+
+/// Check the inputs of a surrogate validation view and return its finite samples
+/// `(observation, prediction, standard deviation)` with a finite residual and interval.
+fn residual_points(
+    observed: &[f64],
+    predicted: &[f64],
+    standard_deviation: Option<&[f64]>,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+) -> Result<Vec<(f64, f64, f64)>> {
     figure.validate()?;
     axes.validate()?;
     if observed.len() != predicted.len()
@@ -393,7 +471,7 @@ pub fn surrogate_residual_svg(
     if standard_deviation.is_some_and(|s| s.iter().any(|v| v.is_finite() && *v < 0.0)) {
         return Err(invalid("surrogate standard deviations must be nonnegative"));
     }
-    let points: Vec<(f64, f64, f64)> = observed
+    Ok(observed
         .iter()
         .zip(predicted)
         .enumerate()
@@ -408,7 +486,19 @@ pub fn surrogate_residual_svg(
                 && (residual + sigma).is_finite())
             .then_some((x, y, sigma))
         })
-        .collect();
+        .collect())
+}
+
+/// Draw the residual view of [`surrogate_residual_svg`] with the text choices `text`.
+fn residual_view(
+    observed: &[f64],
+    predicted: &[f64],
+    standard_deviation: Option<&[f64]>,
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+    text: PanelText,
+) -> Result<SvgPlot> {
+    let points = residual_points(observed, predicted, standard_deviation, figure, axes)?;
     let x = Axis::from_values(points.iter().map(|p| p.0), axes.x_limits);
     let reach = points
         .iter()
@@ -427,7 +517,7 @@ pub fn surrogate_residual_svg(
     };
     let mut legend = vec![if standard_deviation.is_some() {
         LegendEntry {
-            text: "residual ± 1 standard deviation".into(),
+            text: "residual ±1 standard deviation".into(),
             handle: Handle::ErrorBar { color: BLUE },
         }
     } else {
@@ -446,15 +536,20 @@ pub fn surrogate_residual_svg(
             width: 1.4,
             dash: Some("1.5 3.5"),
             marker: None,
+            open: false,
         },
     });
     let decor = Decor {
         legend,
-        note: escape(&surrogate_note(
-            &points,
-            standard_deviation.is_some(),
-            crate::frame::label_unit(&axes.y_label),
-        )),
+        note: match text {
+            PanelText::Own => escape(&surrogate_note(
+                &points,
+                standard_deviation.is_some(),
+                crate::frame::label_unit(&axes.y_label),
+            )),
+            PanelText::Shared => String::new(),
+        },
+        legend_columns: (text == PanelText::Shared).then_some(1),
         items: "samples",
         ..Decor::default()
     };
@@ -468,41 +563,74 @@ pub fn surrogate_residual_svg(
     let (x1, _) = canvas.point(canvas.x.high, 0.0);
     write!(
         canvas.svg,
-        "<path d=\"M{x0:.3},{zero:.3}L{x1:.3},{zero:.3}\" stroke=\"{}\" stroke-width=\"1.4\" stroke-dasharray=\"1.5 3.5\" stroke-linecap=\"round\"/>",
+        "<path d=\"M{x0:.3},{zero:.3}L{x1:.3},{zero:.3}\" stroke=\"{}\" stroke-width=\"1.4\" stroke-dasharray=\"1.5 3.5\"/>",
         hex(NEUTRAL_COLOR)
     )
     .unwrap();
-    let (radius, opacity) = scatter_marker(points.len(), figure.text());
-    let bar_opacity = if points.len() > 40 { 0.45 } else { 0.8 };
-    let mut bars = String::new();
-    for &(x, y, sigma) in &points {
-        if sigma > 0.0 {
-            let (px, low) = canvas.point(x, y - x - sigma);
-            let (_, high) = canvas.point(x, y - x + sigma);
-            write!(bars, "M{px:.3},{low:.3}V{high:.3}").unwrap();
-        }
-    }
-    if !bars.is_empty() {
-        write!(
-            canvas.svg,
-            "<path d=\"{bars}\" stroke=\"{}\" stroke-width=\"1.1\" stroke-opacity=\"{bar_opacity}\"/>",
-            hex(BLUE)
-        )
-        .unwrap();
-    }
-    for &(x, y, _) in &points {
-        let (px, py) = canvas.point(x, y - x);
-        marker_svg(
-            &mut canvas.svg,
-            Shape::Circle,
-            px,
-            py,
-            radius,
-            BLUE,
-            opacity,
-        );
-    }
+    let samples: Vec<_> = points
+        .iter()
+        .map(|&(x, y, sigma)| (canvas.point(x, y - x), canvas.point(x, y - x + sigma).1))
+        .collect();
+    interval_markers(
+        &mut canvas.svg,
+        &samples,
+        standard_deviation.is_some(),
+        figure.text(),
+    );
     Ok(canvas.finish(points.len(), observed.len() - points.len()))
+}
+
+/// Draw the validation of a surrogate in two panels side by side: the identity view of
+/// [`surrogate_svg`] left, the residual view of [`surrogate_residual_svg`] right, under `title`.
+///
+/// The statistics of the note of [`surrogate_svg`] (root-mean-square error, mean residual, and,
+/// with standard deviations, the share within one standard deviation) appear once, centered below
+/// both panels, and not above each panel. The standard deviations are drawn in the residual view
+/// only: on the identity view, whose axes span the whole response range, an interval is often
+/// shorter than its marker. Each legend has one entry per row, so both plots start at one height.
+/// `panels` gives the size and text of the left and right panels, with their panel titles;
+/// `axes` gives their axes. The unit of the note is that of the left vertical-axis label. The
+/// samples of the note are those of the residual view.
+///
+/// # Errors
+///
+/// The errors of [`surrogate_svg`] for each panel, and those of [`crate::svg_grid_with_title`].
+pub fn surrogate_validation_svg(
+    observed: &[f64],
+    predicted: &[f64],
+    standard_deviation: Option<&[f64]>,
+    title: &str,
+    panels: [&FigureOptions; 2],
+    axes: [&AxesOptions; 2],
+) -> Result<SvgPlot> {
+    let points = residual_points(observed, predicted, standard_deviation, panels[1], axes[1])?;
+    let identity = identity_view(
+        observed,
+        predicted,
+        None,
+        panels[0],
+        axes[0],
+        PanelText::Shared,
+    )?;
+    let residual = residual_view(
+        observed,
+        predicted,
+        standard_deviation,
+        panels[1],
+        axes[1],
+        PanelText::Shared,
+    )?;
+    let grid =
+        crate::svg_grid_with_title(&[identity, residual], 2, title, panels[0].title_font_size)?;
+    // One line per statistic in a panel; separators in the wider footer, which wraps at them.
+    let note = surrogate_note(
+        &points,
+        standard_deviation.is_some(),
+        crate::frame::label_unit(&axes[0].y_label),
+    )
+    .replace("\n(", " (")
+    .replace('\n', "; ");
+    crate::panels::with_footer_note(grid, &escape(&note), panels[0].text().legend)
 }
 
 /// Project a truss onto the two coordinate columns `projection` and draw indexed members.
@@ -511,8 +639,9 @@ pub fn surrogate_residual_svg(
 /// members; a nonfinite value omits its member and counts in `skipped`. Values with both signs use
 /// a diverging map centered at zero (blue negative, ochre positive); one-signed values use a
 /// light-to-dark blue ramp. A member with a negative value (below -1e-6 times the largest finite
-/// magnitude) is dashed, a second cue for the sign, and the legend names the patterns ("positive",
-/// "negative"). A color key gives the scale; `color_label` names it with its units, such as "axial
+/// magnitude) is dashed, a second cue for the sign, and the legend names the signs with
+/// `sign_names` and their patterns, such as "tension (solid)" and "compression (dashed)" for axial
+/// forces, or "positive (solid)" and "negative (dashed)". A color key gives the scale; `color_label` names it with its units, such as "axial
 /// force (kN)", and empty text gives "member value". Optional `displacement` rows match the nodes;
 /// `deformation_scale` multiplies them before projection, and the undeformed members stay visible
 /// as dotted grey lines. Optional `prescribed_displacements` (one row per node, NaN for a free
@@ -521,14 +650,15 @@ pub fn surrogate_residual_svg(
 /// `node_forces` draw the nonzero projected loads as dark grey arrows at the undeformed nodes,
 /// with the arrow rules of [`truss_structure_svg`](crate::truss_structure_svg): the largest load
 /// gets 0.08 times the largest coordinate span, and an arrow along a bar pulls instead of pushing.
-/// Up to 40 nodes get node markers; denser trusses show members only. Both screen axes use one
-/// scale, so the drawn geometry keeps its shape; the figure keeps its requested size, and a wide
-/// structure gets a lower data area centered in the figure. The figure draws supplied geometry; it
+/// The legend fills two columns by rows, so each pair (undeformed and deformed, support and load,
+/// the two signs) shares a row. Up to 40 nodes get node markers; denser trusses show members
+/// only. Both screen axes use one scale, so the drawn geometry keeps its shape; the figure keeps
+/// its requested size, and a wide structure gets a lower data area centered in the figure. The figure draws supplied geometry; it
 /// does no structural analysis.
 ///
 /// # Errors
 ///
-/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, a `color_label` over
+/// [`crate::DesignOptError::InvalidInput`] for invalid `figure` or `axes`, a `color_label` or a `sign_names` entry over
 /// 4096 bytes or with a character that XML 1.0 forbids, more nodes or members than
 /// `figure.max_points`, projection columns that are equal or out of range, a nonfinite node or
 /// displacement, a nonfinite `deformation_scale`, `member_values` without one value per member,
@@ -550,12 +680,16 @@ pub fn truss_svg(
     prescribed_displacements: Option<ArrayView2<'_, f64>>,
     node_forces: Option<ArrayView2<'_, f64>>,
     color_label: &str,
+    sign_names: [&str; 2],
     figure: &FigureOptions,
     axes: &AxesOptions,
 ) -> Result<SvgPlot> {
     figure.validate()?;
     axes.validate()?;
     crate::validate_label(color_label)?;
+    for name in sign_names {
+        crate::validate_label(name)?;
+    }
     if nodes.nrows() > figure.max_points
         || members.len() > figure.max_points
         || projection[0] >= nodes.ncols()
@@ -658,9 +792,15 @@ pub fn truss_svg(
             .filter(|v| v.is_finite())
             .fold(0.0_f64, |largest, v| largest.max(v.abs()));
     let dashed = |value: f64| member_values.is_some() && value < -zero_limit;
+    // The undeformed reference uses the width rule of the other truss figures.
+    let reference_width = crate::truss_structure::REFERENCE_WIDTH_FACTOR * MEMBER_WIDTH;
+    // Two legend columns, filled by rows, keep the pairs of the legend (undeformed and deformed,
+    // support and load, tension and compression) on one row each, as in the other truss figures.
     let mut decor = Decor {
         equal_aspect: true,
+        center_under_title: true,
         items: "bars",
+        legend_columns: Some(2),
         ..Decor::default()
     };
     if deformed {
@@ -669,8 +809,8 @@ pub fn truss_svg(
                 text: "undeformed".into(),
                 handle: Handle::PatternLine {
                     color: PHASE_COLOR,
-                    width: 1.6,
-                    dash: LinePattern::Dotted.dash_array(1.6),
+                    width: reference_width,
+                    dash: LinePattern::Dotted.dash_array(reference_width),
                 },
             },
             LegendEntry {
@@ -679,15 +819,16 @@ pub fn truss_svg(
                 handle: if member_values.is_some() {
                     Handle::Ramp {
                         map,
-                        width: 3.0,
+                        width: MEMBER_WIDTH,
                         dash: None,
                     }
                 } else {
                     Handle::Line {
                         color: BLUE,
-                        width: 3.0,
+                        width: MEMBER_WIDTH,
                         dash: None,
                         marker: None,
+                        open: false,
                     }
                 },
             },
@@ -713,14 +854,18 @@ pub fn truss_svg(
     // load, positive and negative) stay next to each other when the legend wraps.
     if values.iter().any(|&v| dashed(v)) {
         for (text, fraction, dash) in [
-            ("positive", 1.0, None),
-            ("negative", 0.0, LinePattern::Dashed.dash_array(3.0)),
+            (format!("{} (solid)", sign_names[0]), 1.0, None),
+            (
+                format!("{} (dashed)", sign_names[1]),
+                0.0,
+                LinePattern::Dashed.dash_array(MEMBER_WIDTH),
+            ),
         ] {
             decor.legend.push(LegendEntry {
-                text: text.into(),
+                text,
                 handle: Handle::PatternLine {
                     color: map.color(fraction),
-                    width: 3.0,
+                    width: MEMBER_WIDTH,
                     dash,
                 },
             });
@@ -747,9 +892,9 @@ pub fn truss_svg(
         }
         write!(
             canvas.svg,
-            "<path d=\"{reference}\" stroke=\"{}\" stroke-width=\"1.6\"{} fill=\"none\"/>",
+            "<path d=\"{reference}\" stroke=\"{}\" stroke-width=\"{reference_width}\"{} fill=\"none\"/>",
             hex(crate::frame::line_color(PHASE_COLOR)),
-            LinePattern::Dotted.stroke(1.6)
+            LinePattern::Dotted.stroke(reference_width)
         )
         .unwrap();
     }
@@ -787,9 +932,9 @@ pub fn truss_svg(
         let (x2, y2) = canvas.point(projected[pair[1]].0, projected[pair[1]].1);
         write!(
             canvas.svg,
-            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"3\"{}><title>member {index}: {value}</title></path>",
+            "<path d=\"M{x1:.3},{y1:.3}L{x2:.3},{y2:.3}\" stroke=\"{}\" stroke-width=\"{MEMBER_WIDTH}\"{}><title>member {index}: {value}</title></path>",
             hex(color),
-            pattern.stroke(3.0)
+            pattern.stroke(MEMBER_WIDTH)
         )
         .unwrap();
         plotted += 1;

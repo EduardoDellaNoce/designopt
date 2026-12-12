@@ -357,7 +357,7 @@ fn literal_interpreter_keeps_carets_as_text() {
     };
     assert!(
         label(TextInterpreter::Tex)
-            .contains("volume (m<tspan baseline-shift=\"super\" font-size=\"75%\">3</tspan>)")
+            .contains("volume (m<tspan baseline-shift=\"super\" font-size=\"70%\">3</tspan>)")
     );
     let literal = label(TextInterpreter::None);
     assert!(!literal.contains("baseline-shift"));
@@ -386,7 +386,7 @@ fn escaped_dollar_sign_keeps_the_next_mathematics_span() {
         .unwrap()
         .svg;
     assert!(svg.contains(
-        "Cost ($) and <tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"sub\" font-size=\"85%\">1</tspan>"
+        "Cost ($) and <tspan font-style=\"italic\">x</tspan><tspan baseline-shift=\"-0.214em\" dx=\"0.081em\" font-size=\"70%\">1</tspan>"
     ));
 }
 
@@ -400,14 +400,19 @@ fn unclosed_subscript_group_keeps_its_last_character() {
     let svg = history_svg(&[1.0, 2.0, 3.0], &FigureOptions::default(), &axes)
         .unwrap()
         .svg;
-    assert!(svg.contains("<tspan baseline-shift=\"sub\" font-size=\"85%\">abc</tspan>"));
+    assert!(svg.contains(
+        "<tspan baseline-shift=\"-0.214em\" dx=\"0.081em\" font-size=\"70%\">abc</tspan>"
+    ));
 }
 
 /// Mathematics spans draw subscripts in every figure, and default names are italic with a subscript.
 #[test]
 fn mathematics_spans_draw_subscripts_in_axis_labels_legends_and_default_names() {
-    let sub =
-        |text: &str| format!("<tspan baseline-shift=\"sub\" font-size=\"85%\">{text}</tspan>");
+    let sub = |text: &str| {
+        format!(
+            "<tspan baseline-shift=\"-0.214em\" dx=\"0.081em\" font-size=\"70%\">{text}</tspan>"
+        )
+    };
     let italic = |text: &str| format!("<tspan font-style=\"italic\">{text}</tspan>");
     let series = Series2d {
         label: "$x_{r1}$".into(),
@@ -427,6 +432,12 @@ fn mathematics_spans_draw_subscripts_in_axis_labels_legends_and_default_names() 
     let svg = diagnostic_svg(&[series, other], &[], &[], &FigureOptions::default(), &axes)
         .unwrap()
         .svg;
+    // Spacing shifts (zero-width spaces with `dx`) around the slash do not change the text.
+    let mut svg = svg;
+    while let Some(start) = svg.find("<tspan dx=\"") {
+        let end = start + svg[start..].find("</tspan>").unwrap() + "</tspan>".len();
+        svg.replace_range(start..end, "");
+    }
     assert!(svg.contains(&format!(
         "{}{}/{}{}",
         italic("V"),
@@ -936,8 +947,7 @@ fn bayesian_history_text_follows_the_size_options() {
     }
 }
 
-/// The scale note of the progress views follows the general text size and the zoom caption the
-/// legend size.
+/// The scale note and the zoom caption of the progress views are notes at the legend size.
 #[test]
 fn progress_notes_follow_their_text_sizes() {
     use designopt_plotting::{
@@ -983,11 +993,9 @@ fn progress_notes_follow_their_text_sizes() {
         method: "Population",
         contour: None,
     };
-    // The scale note is 11/12 of the general text size; the zoom caption is a note at the legend
-    // size.
-    for ([text_font_size, legend_font_size], [scale_size, caption_size]) in
-        [([12.0, 14.0], [11.0, 14.0]), ([24.0, 20.0], [22.0, 20.0])]
-    {
+    // The scale note and the zoom caption are notes at the legend size.
+    for [text_font_size, legend_font_size] in [[12.0, 14.0], [24.0, 20.0]] {
+        let (scale_size, caption_size) = (legend_font_size, legend_font_size);
         let plot = FigureOptions {
             text_font_size,
             legend_font_size,
@@ -1126,7 +1134,7 @@ fn scalarized_color_key_follows_the_interpreter() {
     };
     assert!(
         draw(TextInterpreter::Tex)
-            .contains("recorded f<tspan baseline-shift=\"super\" font-size=\"75%\">2</tspan>")
+            .contains("recorded f<tspan baseline-shift=\"super\" font-size=\"70%\">2</tspan>")
     );
     let literal = draw(TextInterpreter::None);
     assert!(!literal.contains("recorded f<tspan"));
@@ -1135,4 +1143,21 @@ fn scalarized_color_key_follows_the_interpreter() {
             .iter()
             .any(|item| item.text == "recorded f^2")
     );
+}
+
+/// A figure description names the result in `<desc>`, replaces the name, and keeps the drawing.
+#[test]
+fn figure_description_adds_a_referenced_desc_and_a_new_name() {
+    let plot = curves(sized("Curves"));
+    let described = plot
+        .with_description("Two curves & a gap", "alpha peaks at 2 < 3")
+        .unwrap();
+    assert!(described.svg.contains(
+        "aria-describedby=\"figure-description\"><title>Two curves &amp; a gap</title><desc id=\"figure-description\">alpha peaks at 2 &lt; 3</desc>"
+    ));
+    // The drawing after the name stays the same.
+    let drawing = |svg: &str| svg.split_once("</title>").unwrap().1.to_string();
+    assert!(drawing(&described.svg).ends_with(&drawing(&plot.svg)));
+    assert!(described.with_description("", "again").is_err());
+    assert!(plot.with_description("", "two\nlines").is_err());
 }

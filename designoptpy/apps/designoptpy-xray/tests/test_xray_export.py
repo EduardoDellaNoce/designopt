@@ -103,6 +103,106 @@ def test_projection_key_lists_the_good_class_with_zero_marks() -> None:
         controller.close()
 
 
+def test_dense_projection_key_lists_the_class_shares_inside_the_box() -> None:
+    """A dense single-projection key ends with the share of each class inside the box."""
+
+    class LeftHalf:
+        """Accept designs whose first coordinate lies at or below one half."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return the deficit ``x - 0.5`` and no physical feasibility columns."""
+            return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
+
+    domain = XRayDomain(
+        LeftHalf(),
+        (DesignVariable("x", 0, 1, 0.25, 0.75), DesignVariable("y", 0, 1, 0.25, 0.75)),
+        (QuantityOfInterest("q", upper=0.0),),
+        number_samples_per_plot=2000,
+    )
+    controller = create_xray_gui(domain, show=False, rng=3)
+    try:
+        samples = controller.runtime.projections[0].samples
+        inside = np.all((samples >= 0.25) & (samples <= 0.75), axis=1)
+        good = np.count_nonzero(inside & (samples[:, 0] <= 0.5))
+        total = np.count_nonzero(inside)
+        _, labels = controller._projection_key_entries((0, 1))
+        heading = labels.index(f"Inside the solid box: {total:,} samples")
+        shares = [label.replace("\n", " ") for label in labels[heading + 1 :]]
+        assert shares[0] == f"Good design: {gui._share_text(good, total)}"
+        assert shares[1].endswith(f": {gui._share_text(total - good, total)}")
+        assert "the legend lists the share of each class" in controller._sampling_note((0, 1))
+    finally:
+        controller.close()
+
+
+def test_dense_box_shares_count_a_sample_with_two_marks_once() -> None:
+    """A bad and physically infeasible sample counts once in the samples inside the box."""
+
+    class UpperRight:
+        """Violate the requirement right of x = 0.5 and physical feasibility above y = 0.5."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return the deficits ``x - 0.5`` and ``y - 0.5``."""
+            return DesignEvaluation(samples[:, :1] - 0.5, samples[:, 1:2] - 0.5)
+
+    domain = XRayDomain(
+        UpperRight(),
+        (DesignVariable("x", 0, 1, 0.25, 0.75), DesignVariable("y", 0, 1, 0.25, 0.75)),
+        (QuantityOfInterest("q", upper=0.0),),
+        number_samples_per_plot=2000,
+    )
+    controller = create_xray_gui(domain, show=False, rng=3)
+    try:
+        samples = controller.runtime.projections[0].samples
+        inside = np.all((samples >= 0.25) & (samples <= 0.75), axis=1)
+        infeasible = np.count_nonzero(inside & (samples[:, 1] > 0.5))
+        total = np.count_nonzero(inside)
+        _, labels = controller._projection_key_entries((0, 1))
+        heading = labels.index(f"Inside the solid box: {total:,} samples")
+        shares = [label.replace("\n", " ") for label in labels[heading + 1 :]]
+        assert f"Physically infeasible: {gui._share_text(infeasible, total)}" in shares
+    finally:
+        controller.close()
+
+
+def test_dense_combined_export_tables_the_class_shares_of_each_projection() -> None:
+    """A combined export of dense projections tables the class shares inside each box."""
+
+    class LeftHalf:
+        """Accept designs whose first coordinate lies at or below one half."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return the deficit ``x - 0.5`` and no physical feasibility columns."""
+            return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
+
+    variables = tuple(DesignVariable(name, 0, 1, 0.25, 0.75) for name in ("x", "y", "z"))
+    domain = XRayDomain(
+        LeftHalf(), variables, (QuantityOfInterest("q", upper=0.0),), number_samples_per_plot=1000
+    )
+    controller = create_xray_gui(domain, show=False, rng=3)
+    try:
+        samples = controller._panel((0, 1)).samples
+        inside = np.all((samples[:, :2] >= 0.25) & (samples[:, :2] <= 0.75), axis=1)
+        good = np.count_nonzero(inside & (samples[:, 0] <= 0.5))
+        total = np.count_nonzero(inside)
+        with controller._export_layout():
+            table = controller._share_table_axes
+            assert table is not None
+            texts = [text.get_text() for text in table.texts]
+            row = texts.index("x, y")
+            assert texts[row + 1 : row + 3] == [
+                f"{total:,}",
+                gui._share_text(good, total).removesuffix(" %"),
+            ]
+            assert "the table lists the share of each class" in controller._sampling_note()
+            # The full box stroke lies above the marks, as in a dense single image.
+            box = [line for line in controller.axes[(0, 1)].lines if line.get_linewidth() > 1.0]
+            assert box and all(line.get_zorder() > 2.0 - 1e-9 for line in box)
+        assert controller._share_table_axes is None
+    finally:
+        controller.close()
+
+
 def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path: Path) -> None:
     """After failed refresh or save, the figure and the archive keep the same rows."""
     model = _SwitchableDeficits()

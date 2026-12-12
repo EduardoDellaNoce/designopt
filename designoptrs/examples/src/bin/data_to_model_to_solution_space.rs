@@ -106,8 +106,8 @@ use designopt_surrogate::{
     SurrogateModel, UncertaintyKind, cross_validate,
 };
 use designopt_xray::{
-    EvaluatorRegistry, JobControl, MeasureResponse, MeasuresEvaluator, XRayDomain, XRaySession,
-    compute_projections, projection_style,
+    EvaluatorRegistry, JobControl, MarkerCriterion, MeasureResponse, MeasuresEvaluator, XRayDomain,
+    XRaySession, compute_projections, projection_style,
 };
 use ndarray::{Array1, Array2, ArrayView2, Axis};
 use rand::SeedableRng;
@@ -910,6 +910,10 @@ fn main() -> LessonResult<()> {
             // Red marks every violated requirement, as in the other figures; the marker shape tells the
             // requirements apart. The labels name the requirement and its quantity.
             style.requirement_colors = ProjectionStyle::default().requirement_colors;
+            // Lower-case keys, as the other entries of this legend and the DesignOptPy projection.
+            style.box_label = "solution box".into();
+            style.interval_label = "box bounds".into();
+            style.outside_label = "outside the design space".into();
             if config.marker_criterion.is_some() {
                 style.requirement_labels = config
                     .quantities
@@ -990,22 +994,68 @@ fn main() -> LessonResult<()> {
                     ]
                 })
                 .collect();
-            // Square panels in one row below one legend; the header names the model that labels the samples.
+            // Square panels in one row below one legend; the notes below the panels name the model that labels
+            // the samples, in the note style of the other figures.
             let columns = panels
                 .len()
                 .min(config.maximum_number_of_plots_per_row)
                 .clamp(1, 3);
-            let rows = panels.len().div_ceil(columns);
             let width = 1020;
+            style.notes.push(format!(
+                "{} samples per panel, labeled by the fitted surrogate model; other variables sampled inside the solution box",
+                config.samples_per_pair
+            ));
+            // The share of good samples inside the box is the result of a solution box, and a mark on
+            // the outline does not show its side of a bound, so the note counts both per panel.
+            let physical = !config.physical_quantities.is_empty();
+            let (inside, failed): (Vec<String>, Vec<String>) = panels
+                .iter()
+                .map(|panel| {
+                    let rows: Vec<usize> = (0..panel.points.nrows())
+                        .filter(|&r| {
+                            (0..2).all(|c| {
+                                let value = panel.points[[r, c]];
+                                value >= panel.box_lower[c] && value <= panel.box_upper[c]
+                            })
+                        })
+                        .collect();
+                    let failed = rows
+                        .iter()
+                        .filter(|&&r| {
+                            !(panel.is_good[r]
+                                && panel.is_physically_feasible[r]
+                                && !panel.model_rejected[r])
+                        })
+                        .count();
+                    (rows.len().to_string(), failed.to_string())
+                })
+                .unzip();
+            style.notes.push(format!(
+                "samples inside the solution box, by panel: {}; {} among them: {}",
+                inside.join(", "),
+                if physical { "not valid" } else { "bad" },
+                failed.join(", ")
+            ));
+            // One mark per bad sample: name the rule that picks its requirement.
+            match config.marker_criterion {
+                _ if config.quantities.len() < 2 => {}
+                Some(MarkerCriterion::Worst) => style
+                    .notes
+                    .push("a bad sample shows its most violated requirement".into()),
+                Some(MarkerCriterion::Random) => style
+                    .notes
+                    .push("a bad sample shows one violated requirement, chosen at random".into()),
+                None => {}
+            }
+            // The figure height is an upper bound: the figure takes the lower height of its square panels,
+            // so no blank band lies above or below them.
+            let rows = panels.len().div_ceil(columns);
             let natural = 110.0 + rows as f64 * (f64::from(width) / columns as f64 - 20.0);
             let plot = ProjectionData::grid_svg(
                 &panels,
                 &labels,
                 columns,
-                &format!(
-                    "{} samples per panel, labeled by the fitted surrogate model; other variables sampled inside the solution box",
-                    config.samples_per_pair
-                ),
+                "",
                 &style,
                 &FigureOptions {
                     width,
@@ -1013,7 +1063,17 @@ fn main() -> LessonResult<()> {
                     ..FigureOptions::default()
                 },
             )?;
-            out.write_svg("solution_box_projections.svg", &plot)?;
+            // The figure has no visible title, so its accessible name would list only the axis
+            // pairs; this name states what the panels compare.
+            let name = format!(
+                "Solution box and samples classified by the fitted surrogate model in {} coordinate projection{}",
+                panels.len(),
+                if panels.len() == 1 { "" } else { "s" }
+            );
+            out.write_svg(
+                "solution_box_projections.svg",
+                &plot.with_description(&name, "")?,
+            )?;
         }
     }
     say!(

@@ -5,15 +5,16 @@
 
 use crate::fonts::text_width;
 use crate::frame::{
-    GlyphPaint, LegendGrid, Ticks, column_groups, glyph_svg, handle_spots, line_color,
-    scale_by_power_of_ten,
+    GlyphPaint, LegendGrid, Ticks, column_groups, dashed_key_span, glyph_svg, handle_center,
+    line_color, scale_by_power_of_ten,
 };
 use crate::style::{
     AXIS, BACKGROUND, FONT_FAMILY, FigureColumn, FigureShape, GOLDEN_RATIO, GRID, GRID_PIXELS,
-    LEGEND_COLUMN_GAP, LEGEND_HANDLE_GAP, LEGEND_HANDLE_LENGTH, MUTED_TEXT, MarkerShape,
-    SPINE_PIXELS, TEXT, hex, nearest_shape_height,
+    LEGEND_COLUMN_GAP, LEGEND_HANDLE_GAP, LEGEND_HANDLE_LENGTH, LEGEND_LINE_STEP, MUTED_TEXT,
+    MarkerShape, SPINE_PIXELS, TEXT, hex, nearest_shape_height,
 };
-use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, escape, invalid, label_markup};
+use crate::{Axis, FigureText, Result, SvgPlot, TextInterpreter, invalid, label_markup};
+use std::borrow::Cow;
 use std::fmt::Write;
 
 /// Text sizes of the frame in pixels, from the categories of a [`FigureText`]: tick labels take
@@ -202,24 +203,37 @@ impl AxisSpec {
                     wanted += 1;
                     ticks = Ticks::new(axis, wanted, integer);
                 }
-                // A shared power-of-ten factor is written into each label, so every panel of a
-                // stack reads alone.
-                let factor = ticks.factor.is_some();
-                ticks
-                    .values
-                    .iter()
-                    .zip(ticks.labels)
-                    .map(|(&value, label)| {
-                        if factor {
-                            (value, crate::sso_text::math_number(value))
-                        } else {
-                            (value, label)
-                        }
-                    })
-                    .collect()
+                fixed_ticks(ticks)
             }
         }
     }
+}
+
+/// Return the values and labels of linear [`Ticks`] for a [`TickSpec::Fixed`] axis, whose labels
+/// [`tick_markup`] converts as label text.
+///
+/// A shared power-of-ten factor is written into each label, so every panel of a stack reads
+/// alone. The two end labels of the fallback of [`Ticks::new`] (no tick step fits) are SVG
+/// markup for the frame; they are written again as plain number text, which the conversion
+/// writes with a superscript power instead of escaping the markup.
+pub(crate) fn fixed_ticks(ticks: Ticks) -> Vec<(f64, String)> {
+    let factor = ticks.factor.is_some();
+    // Only the fallback of `Ticks::new` has no label decimals.
+    let fallback = ticks.decimals.is_none();
+    ticks
+        .values
+        .into_iter()
+        .zip(ticks.labels)
+        .map(|(value, label)| {
+            if factor {
+                (value, crate::sso_text::math_number(value))
+            } else if fallback {
+                (value, crate::field::number_text(value))
+            } else {
+                (value, label)
+            }
+        })
+        .collect()
 }
 
 /// Return `(low, high)` in increasing order with a positive span.
@@ -237,9 +251,10 @@ fn ordered(low: f64, high: f64) -> (f64, f64) {
     }
 }
 
-/// Return the ticks of a logarithmic axis: the decades inside the range, every `s`-th decade
-/// (exponents that are multiples of `s`) when more than `count` decades fit, and the 2 and 5
-/// multiples when fewer than three decades fit. Labels write `10^k` (drawn as a superscript)
+/// Return the ticks of a logarithmic axis: the decades inside the range whose exponents are
+/// multiples of a stride of 1, 2, or 5 times a power of ten, the smallest that keeps at most
+/// `count` decades and at least two (as the point views), and the 2 and 5 multiples when fewer
+/// than three decades fit. Labels write `10^k` (drawn as a superscript)
 /// for decades outside `[0.001, 10 000)` and plain numbers otherwise.
 fn log_ticks(low: f64, high: f64, count: usize) -> Vec<(f64, String)> {
     let first = low.log10().floor() as i32;
@@ -251,8 +266,24 @@ fn log_ticks(low: f64, high: f64, count: usize) -> Vec<(f64, String)> {
             v >= low * (1.0 - 1e-9) && v <= high * (1.0 + 1e-9)
         })
         .count();
-    // The smallest stride that keeps at most `count` decades, as Matplotlib's `LogLocator`.
-    let stride = decades.div_ceil(count.max(2)).max(1) as i32;
+    // The smallest stride of 1, 2, or 5 times a power of ten that keeps at most `count` decades,
+    // and at least two. Exponents at multiples of the stride give a round anchor: 10^0, 10^-2,
+    // 10^-4, never 10^1, 10^-2, 10^-5.
+    let kept = |stride: i32| {
+        (first..=last)
+            .filter(|&k| {
+                let v = scale_by_power_of_ten(1.0, k);
+                k.rem_euclid(stride) == 0 && v >= low * (1.0 - 1e-9) && v <= high * (1.0 + 1e-9)
+            })
+            .count()
+    };
+    let mut stride = 1;
+    for candidate in (0..9).flat_map(|power| [2, 5, 10].map(|factor| factor * 10i32.pow(power))) {
+        if kept(stride) <= count.max(2) || kept(candidate) < 2 {
+            break;
+        }
+        stride = candidate;
+    }
     for k in (first..=last).filter(|k| k.rem_euclid(stride) == 0) {
         let multiples: &[f64] = if decades < 3 {
             &[1.0, 2.0, 5.0]
@@ -559,6 +590,10 @@ pub(crate) enum Mark {
         segments: Vec<[[f64; 2]; 2]>,
         stroke: Stroke,
     },
+    /// Draws nothing. The marks after it lie above the glyphs of the panel, which otherwise lie
+    /// above every other mark, clipped to the data area: for example the centerline of a box
+    /// outline that must stay continuous over dense markers. Use it after the last glyph mark.
+    Raise,
 }
 
 /// Top axis with its own tick labels at horizontal data positions, such as a cost axis.
@@ -626,6 +661,10 @@ pub(crate) struct Panel {
     pub(crate) min_height: f64,
     /// Where the vertical axis label is centered (see [`LabelCenter`]).
     pub(crate) label_center: LabelCenter,
+    /// Color and width in pixels of a line on the top and right edges of the data area where no
+    /// axis is drawn; `None` for none. A fill that reaches those edges, such as the band outside
+    /// the design space, then has the outline of its legend key.
+    pub(crate) edge: Option<([u8; 3], f64)>,
 }
 
 /// Where a panel centers its vertical axis label. A label that names more than one panel stands
@@ -669,6 +708,7 @@ impl Panel {
             label_color: None,
             min_height: 0.0,
             label_center: LabelCenter::Own,
+            edge: None,
         }
     }
 
@@ -725,14 +765,15 @@ impl PanelRow {
 
 /// One legend entry. Every handle is [`LEGEND_HANDLE_LENGTH`] legend sizes long, so the texts
 /// of a legend column align. A glyph takes the radius of the glyphs that it keys in the panels,
-/// so the key and the data look alike (see [`handle_spots`] for small radii).
+/// so the key and the data look alike; a key draws one glyph (see [`handle_center`]).
 #[derive(Clone, Debug)]
 pub(crate) enum Key {
-    /// A short line with an optional glyph: shape, paint, and radius in pixels, drawn as
-    /// [`handle_spots`] places it.
+    /// A short line with an optional glyph at its middle: shape, paint, and radius in pixels. A
+    /// `casing` is a wider line under it, for a light line that the plot draws on a darker one.
     Line {
         text: String,
         stroke: Stroke,
+        casing: Option<Stroke>,
         glyph: Option<(MarkerShape, GlyphPaint, f64)>,
     },
     /// A glyph alone, of `radius` pixels.
@@ -743,8 +784,14 @@ pub(crate) enum Key {
         radius: f64,
     },
     /// A short line with a small open arrowhead at its middle, pointing right: the key of a path
-    /// with [`Mark::Heads`].
-    Arrow { text: String, stroke: Stroke },
+    /// with [`Mark::Heads`]. With `late`, the line is two-tone, the stroke color left of the head
+    /// and `late` right of it, and the head is a middle grey: the key of a path that darkens from
+    /// early to late iterations.
+    Arrow {
+        text: String,
+        stroke: Stroke,
+        late: Option<[u8; 3]>,
+    },
     /// A filled patch.
     Patch { text: String, fill: Fill },
     /// Adjoining patches that share the width of one patch, one per fill: one key for the same
@@ -831,6 +878,9 @@ pub(crate) struct FrameOptions {
     /// lists its groups one after the other (see [`legend_grids`]). `None` takes the most columns
     /// that fit the width.
     pub(crate) legend_columns: Option<usize>,
+    /// Root `<title>` of the SVG for a figure without a title; empty takes the first panel title
+    /// or the axis names. A view whose first panel title is a note sets it.
+    pub(crate) description: &'static str,
 }
 
 impl FigureSpec {
@@ -885,25 +935,34 @@ fn lines(text: &str) -> usize {
     }
 }
 
-/// Return the widest tick label of an axis in pixels, at the tick-label size of `text`.
+/// Return the widest tick label of an axis in pixels, at the tick-label size of `text`. A label
+/// with line breaks counts its widest line.
 fn tick_width(axis: &AxisSpec, count: usize, text: FrameText) -> f64 {
     if !axis.tick_labels {
         return 0.0;
     }
     axis.ticks(count)
         .iter()
-        .map(|(_, label)| text_width(&tick_markup(label), text.ticks))
+        .flat_map(|(_, label)| label.split('\n'))
+        .map(|line| text_width(&tick_markup(line), text.ticks))
         .fold(0.0, f64::max)
 }
 
-/// Return the vertical tick count of a data area of `height` pixels.
-fn vertical_count(height: f64) -> usize {
-    ((height / 45.0).floor() as usize).clamp(3, 8)
+/// Return the vertical tick count (bins) of a data area of `height` pixels, by the rule of
+/// Matplotlib's `AutoLocator`: one bin per two tick-label sizes of length, from 1 to 9.
+fn vertical_count(height: f64, text: FrameText) -> usize {
+    ((height / (2.0 * text.ticks)).floor() as usize).clamp(1, 9)
+}
+
+/// Return the horizontal tick count (bins) of a data area of `width` pixels, by the rule of
+/// Matplotlib's `AutoLocator`: one bin per three tick-label sizes of length, from 1 to 9.
+fn horizontal_count(width: f64, text: FrameText) -> usize {
+    ((width / (3.0 * text.ticks)).floor() as usize).clamp(1, 9)
 }
 
 /// Return the left margin of a panel with the text sizes of `text`: tick labels and axis label.
 pub(crate) fn left_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
-    let ticks = tick_width(&panel.y, vertical_count(height), text);
+    let ticks = tick_width(&panel.y, vertical_count(height, text), text);
     8.0 + if ticks > 0.0 { ticks + 9.0 } else { 0.0 }
         + lines(&panel.y.label) as f64 * (panel.axis_label_size(text) + 4.0)
         + 6.0
@@ -913,7 +972,7 @@ pub(crate) fn left_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
 /// direct labels.
 pub(crate) fn right_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
     let axis = panel.right.as_ref().map_or(0.0, |right| {
-        tick_width(right, vertical_count(height), text)
+        tick_width(right, vertical_count(height, text), text)
             + 9.0
             + lines(&right.label) as f64 * (panel.axis_label_size(text) + 4.0)
             + 4.0
@@ -924,10 +983,13 @@ pub(crate) fn right_margin(panel: &Panel, height: f64, text: FrameText) -> f64 {
 /// Return the figure with each left panel title that is wider than its panel fitted to it, or
 /// `None` when every title fits.
 ///
-/// A title that is too wide first wraps onto two lines at a space (a mathematics span stays
-/// whole). When the wrapped title is still too wide, it shrinks until its widest line fits, to at
-/// least [`MINIMUM_TEXT_SIZE`](crate::style::MINIMUM_TEXT_SIZE) points; a smaller title would not
-/// be legible, so it then passes its panel. A title with its own line breaks or size keeps them.
+/// The room of a title is the data width of its panel (the side of a square panel) less the
+/// right title. A title that is too wide first wraps onto two lines at a space (a mathematics
+/// span stays whole); every title of the same panel column then wraps too, so the titles of
+/// one column have one form. When the wrapped title is still too wide, it shrinks
+/// until its widest line fits, to at least
+/// [`MINIMUM_TEXT_SIZE`](crate::style::MINIMUM_TEXT_SIZE) points; a smaller title would not be
+/// legible, so it then passes its panel. A title with its own line breaks or size keeps them.
 fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
     let text = FrameText::of(figure.text);
     let content = figure.width - figure.beside_width(text);
@@ -942,26 +1004,33 @@ fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
     };
     let (shared_left, shared_right) = (shared(left_margin), shared(right_margin));
     let smallest = crate::style::MINIMUM_TEXT_SIZE * crate::style::PIXELS_PER_POINT;
-    let mut fitted = figure.clone();
-    let mut changed = false;
-    for row in &mut fitted.rows {
+    let size = text.caption;
+    let widest = |lines: &[String], size: f64| {
+        lines
+            .iter()
+            .map(|line| text_width(&text.markup(line), size))
+            .fold(0.0, f64::max)
+    };
+    // First pass: the room of every title that may wrap, and the columns with a title that is
+    // too wide.
+    let mut rooms: Vec<(usize, usize, f64)> = Vec::new();
+    let mut wraps: Vec<bool> = Vec::new();
+    for (row_index, row) in figure.rows.iter().enumerate() {
         let total = if row.weights.len() == row.panels.len() {
             row.weights.iter().sum::<f64>()
         } else {
             row.panels.len() as f64
         }
         .max(f64::MIN_POSITIVE);
-        let is_single = single(row);
-        for index in 0..row.panels.len() {
-            let weight = row.weights.get(index).copied().unwrap_or(1.0);
-            let panel = &row.panels[index];
+        for (index, panel) in row.panels.iter().enumerate() {
             if panel.title_left.is_empty()
                 || panel.title_left.contains('\n')
                 || panel.title_left_size.is_some()
             {
                 continue;
             }
-            let (left, right) = if is_single {
+            let weight = row.weights.get(index).copied().unwrap_or(1.0);
+            let (left, right) = if single(row) {
                 (shared_left, shared_right)
             } else {
                 (
@@ -969,52 +1038,72 @@ fn fit_panel_titles(figure: &FigureSpec) -> Option<FigureSpec> {
                     right_margin(panel, row.height, text),
                 )
             };
-            // The title starts at the data area and leaves room for the right title.
+            // The title starts at the data area and leaves room for the right title. A square
+            // panel is as wide as its side (see `draw`).
+            let data = (content * weight / total - left - right).max(20.0);
+            let side = if panel.square {
+                data.min(row.height)
+            } else {
+                data
+            };
             let right_title = panel
                 .title_right
                 .iter()
-                .map(|line| text_width(&text.markup(line), text.caption) + 8.0)
+                .map(|line| text_width(&text.markup(line), size) + 8.0)
                 .fold(0.0, f64::max);
-            let room = content * weight / total - left - right - right_title;
-            let size = text.caption;
-            let widest = |lines: &[String], size: f64| {
-                lines
-                    .iter()
-                    .map(|line| text_width(&text.markup(line), size))
-                    .fold(0.0, f64::max)
-            };
-            let one = [panel.title_left.clone()];
-            if room <= 0.0 || widest(&one, size) <= room {
+            let room = side - right_title;
+            if room <= 0.0 {
                 continue;
             }
-            let lines = wrap(&panel.title_left, room, size);
-            let lines = if lines.len() <= 2 {
-                lines
-            } else {
-                // Two lines at the space nearest the middle of the title.
-                let words: Vec<&str> = panel.title_left.split(' ').collect();
-                let half = text_width(&text.markup(&panel.title_left), size) / 2.0;
-                let split = (1..words.len())
-                    .filter(|&k| crate::math_delimiters(&words[..k].join(" ")).is_multiple_of(2))
-                    .min_by(|&a, &b| {
-                        let gap = |k: usize| {
-                            (text_width(&text.markup(&words[..k].join(" ")), size) - half).abs()
-                        };
-                        gap(a).total_cmp(&gap(b))
-                    });
-                match split {
-                    Some(k) => vec![words[..k].join(" "), words[k..].join(" ")],
-                    None => one.to_vec(),
-                }
-            };
-            let wide = widest(&lines, size);
-            let panel = &mut row.panels[index];
-            panel.title_left = lines.join("\n");
-            if wide > room {
-                panel.title_left_size = Some((size * room / wide).max(smallest.min(size)));
+            if wraps.len() <= index {
+                wraps.resize(index + 1, false);
             }
-            changed = true;
+            wraps[index] |= widest(std::slice::from_ref(&panel.title_left), size) > room;
+            rooms.push((row_index, index, room));
         }
+    }
+    let mut fitted = figure.clone();
+    let mut changed = false;
+    for (row_index, index, room) in rooms {
+        if !wraps[index] {
+            continue;
+        }
+        let panel = &fitted.rows[row_index].panels[index];
+        let one = [panel.title_left.clone()];
+        let greedy = wrap(&panel.title_left, room, size);
+        // Two lines at the space nearest the middle of the title, so no single word stands
+        // alone on the second line; the greedy lines when the balanced ones do not fit.
+        let balanced = {
+            let words: Vec<&str> = panel.title_left.split(' ').collect();
+            let half = text_width(&text.markup(&panel.title_left), size) / 2.0;
+            let split = (1..words.len())
+                .filter(|&k| crate::math_delimiters(&words[..k].join(" ")).is_multiple_of(2))
+                .min_by(|&a, &b| {
+                    let gap = |k: usize| {
+                        (text_width(&text.markup(&words[..k].join(" ")), size) - half).abs()
+                    };
+                    gap(a).total_cmp(&gap(b))
+                });
+            match split {
+                Some(k) => vec![words[..k].join(" "), words[k..].join(" ")],
+                None => one.to_vec(),
+            }
+        };
+        let lines = if greedy.len() > 2 || widest(&balanced, size) <= room {
+            balanced
+        } else {
+            greedy
+        };
+        let wide = widest(&lines, size);
+        if lines.len() == 1 && wide <= room {
+            continue;
+        }
+        let panel = &mut fitted.rows[row_index].panels[index];
+        panel.title_left = lines.join("\n");
+        if wide > room {
+            panel.title_left_size = Some((size * room / wide).max(smallest.min(size)));
+        }
+        changed = true;
     }
     changed.then_some(fitted)
 }
@@ -1055,6 +1144,134 @@ fn bottom_band(panel: &Panel, text: FrameText) -> f64 {
         6.0
     };
     ticks + lines(&panel.x.label) as f64 * (panel.axis_label_size(text) + 4.0) + 4.0
+}
+
+/// Return the lines of a caption note of a figure `width` pixels wide, at the note `size`.
+///
+/// A note with its own line breaks keeps them and wraps at spaces within `width - 16` pixels.
+/// A note that fits in 90 % of the figure width stays one line, so no line is much wider than
+/// the plot. Another note wraps within 85 % of the figure width. A line breaks after a "; " clause
+/// separator when it can, so each clause stays whole; a clause too wide breaks after its
+/// commas, and a part still too wide at spaces, but not after a short function word such as
+/// "at" or "no" ([`SHORT_WORDS`]). A comma inside parentheses or a mathematics span is not a
+/// break. Of the widths with the same line count and the same clause breaks, the narrowest one
+/// is taken, so the lines have about one length.
+pub(crate) fn note_lines(note: &str, width: f64, size: f64) -> Vec<String> {
+    if note.contains('\n') {
+        return wrap(note, width - 16.0, size);
+    }
+    if text_width(&label_markup(note, TextInterpreter::Tex), size)
+        <= (width - 16.0).min(0.9 * width)
+    {
+        return vec![note.to_string()];
+    }
+    let limit = (width - 16.0).min(0.85 * width);
+    let (lines, broken) = clause_lines(note, limit, size);
+    if lines.len() < 2 {
+        return lines;
+    }
+    // The narrowest width with the same line count that breaks no further clause, to half a
+    // pixel.
+    let same = |limit: f64| {
+        let (narrower, more) = clause_lines(note, limit, size);
+        narrower.len() == lines.len() && more == broken
+    };
+    let (mut low, mut high) = (limit / lines.len() as f64, limit);
+    while high - low > 0.5 {
+        let middle = 0.5 * (low + high);
+        if same(middle) {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    clause_lines(note, high, size).0
+}
+
+/// Return `text` packed into lines of at most `limit` pixels, and the number of parts that broke
+/// further: parts after each "; " first, a part too wide after each ", ", and a part still too
+/// wide at spaces ([`wrap`]).
+pub(crate) fn clause_lines(text: &str, limit: f64, size: f64) -> (Vec<String>, usize) {
+    let fits = |line: &str| text_width(&label_markup(line, TextInterpreter::Tex), size) <= limit;
+    let pack = |parts: Vec<String>, deeper: &dyn Fn(&str) -> (Vec<String>, usize)| {
+        let mut lines: Vec<String> = Vec::new();
+        let mut broken = 0;
+        for part in parts {
+            if let Some(last) = lines.last_mut()
+                && fits(&format!("{last} {part}"))
+            {
+                last.push(' ');
+                last.push_str(&part);
+            } else if fits(&part) {
+                lines.push(part);
+            } else {
+                let (inner, more) = deeper(&part);
+                lines.extend(inner);
+                broken += 1 + more;
+            }
+        }
+        (lines, broken)
+    };
+    let words = |part: &str| {
+        let lines = wrap(&glue_short_words(part), limit, size);
+        (
+            lines
+                .into_iter()
+                .map(|l| l.replace('\u{a0}', " "))
+                .collect(),
+            0,
+        )
+    };
+    let commas = |part: &str| pack(split_clauses(part, ','), &words);
+    pack(split_clauses(text, ';'), &commas)
+}
+
+/// Short function words that a note line does not end with: each stays with the next word.
+const SHORT_WORDS: [&str; 12] = [
+    "a", "an", "the", "at", "of", "to", "in", "on", "by", "no", "as", "per",
+];
+
+/// Return `text` with a no-break space after each word of [`SHORT_WORDS`] outside mathematics
+/// spans, so [`wrap`] keeps it with the next word ("at least", "no more").
+fn glue_short_words(text: &str) -> String {
+    let words: Vec<&str> = text.split(' ').collect();
+    let mut glued = String::with_capacity(text.len());
+    let mut math = false;
+    for (index, word) in words.iter().enumerate() {
+        glued.push_str(word);
+        let open_before = math;
+        if crate::math_delimiters(word) % 2 == 1 {
+            math = !math;
+        }
+        if index + 1 < words.len() {
+            let short =
+                !open_before && !math && SHORT_WORDS.contains(&word.to_lowercase().as_str());
+            glued.push(if short { '\u{a0}' } else { ' ' });
+        }
+    }
+    glued
+}
+
+/// Split `text` after each `mark` followed by a space, outside parentheses and mathematics
+/// spans; each part keeps its mark.
+fn split_clauses(text: &str, mark: char) -> Vec<String> {
+    let mut parts = vec![String::new()];
+    let (mut depth, mut math) = (0usize, false);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '$' => math = !math,
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        parts.last_mut().expect("a part").push(c);
+        if c == mark && depth == 0 && !math && chars.peek() == Some(&' ') {
+            chars.next();
+            parts.push(String::new());
+        }
+    }
+    parts
 }
 
 /// Split plain text into lines of at most `limit` pixels at spaces; line breaks stay. A space
@@ -1125,23 +1342,32 @@ fn key_lines(key: &Key, text: FrameText) -> usize {
     key.markup(text).map_or(1, |m| m.split('\n').count())
 }
 
-/// Return the height of legend grids: each row takes one legend row height (1.3 legend sizes)
-/// per line of its entry with the most lines, so an entry of two lines takes two rows of height.
+/// Return the height of legend grids: the sum of their [`row_heights`].
 fn legend_height(keys: &[Key], grids: &[LegendGrid], text: FrameText) -> f64 {
+    row_heights(keys, grids, text).iter().sum()
+}
+
+/// Return the height in pixels of each legend row of `grids`, top to bottom. A row of one-line
+/// entries is one legend row high (1.3 legend sizes); each further line of its entry with the most
+/// lines adds [`LEGEND_LINE_STEP`] legend sizes. A row of a group header after other rows has half
+/// a legend size more above it, so the header starts a visible block.
+fn row_heights(keys: &[Key], grids: &[LegendGrid], text: FrameText) -> Vec<f64> {
     grids
         .iter()
         .flat_map(|grid| &grid.rows)
-        .map(|row| row_height(keys, row, text))
-        .sum()
-}
-
-/// Return the height of one legend row in pixels (see [`legend_height`]).
-fn row_height(keys: &[Key], row: &[usize], text: FrameText) -> f64 {
-    row.iter()
-        .map(|&i| key_lines(&keys[i], text))
-        .max()
-        .unwrap_or(1) as f64
-        * text.legend_row
+        .enumerate()
+        .map(|(index, row)| {
+            let lines = row
+                .iter()
+                .map(|&i| key_lines(&keys[i], text))
+                .max()
+                .unwrap_or(1);
+            let header = index > 0 && row.iter().any(|&i| matches!(keys[i], Key::Header { .. }));
+            text.legend_row
+                + (lines - 1) as f64 * LEGEND_LINE_STEP * text.legend
+                + if header { 0.5 * text.legend } else { 0.0 }
+        })
+        .collect()
 }
 
 /// Return the height in pixels of the legend of a figure `width` pixels wide with the entries
@@ -1199,34 +1425,84 @@ fn legend_grids(
 fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
     let length = LEGEND_HANDLE_LENGTH * text.legend;
     match key {
-        Key::Line { stroke, glyph, .. } => {
-            write!(
-                svg,
-                "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" fill=\"none\"{}/>",
-                stroke.attributes()
-            )
-            .unwrap();
+        Key::Line {
+            stroke,
+            casing,
+            glyph,
+            ..
+        } => {
+            // A dashed key ends on a whole dash and shows at least two dashes (see
+            // `dashed_key_span`), so it reads as the line style that it keys. With a marker, the
+            // pattern scales to three whole dashes over the handle, as in DesignOptPy: the middle
+            // dash lies under the marker and a gap stays visible on each side of it.
+            let mut stroke = stroke.clone();
+            let (offset, drawn) = if stroke.dash.is_empty() {
+                (0.0, length)
+            } else if let (Some(_), [dash, gap]) = (glyph, stroke.dash.as_slice())
+                && dash + gap > 0.0
+            {
+                let scale = length / (3.0 * dash + 2.0 * gap);
+                stroke.dash = stroke.dash.iter().map(|v| v * scale).collect();
+                (0.0, length)
+            } else {
+                let dash: Vec<String> = stroke.dash.iter().map(f64::to_string).collect();
+                let (offset, drawn, pattern) = dashed_key_span(length, &dash.join(" "));
+                stroke.dash = pattern.split(' ').filter_map(|v| v.parse().ok()).collect();
+                (offset, drawn)
+            };
+            for line in casing.iter().chain([&stroke]) {
+                let line = Stroke {
+                    dash: stroke.dash.clone(),
+                    ..line.clone()
+                };
+                write!(
+                    svg,
+                    "<path d=\"M{:.2},{middle:.2}h{drawn:.2}\" fill=\"none\"{}/>",
+                    x + offset,
+                    line.attributes()
+                )
+                .unwrap();
+            }
             if let Some((shape, paint, radius)) = glyph {
-                for (spot_x, spot_y) in handle_spots(x, middle, *radius, text.legend) {
-                    glyph_svg(svg, *shape, spot_x, spot_y, *radius, *paint);
-                }
+                glyph_svg(
+                    svg,
+                    *shape,
+                    handle_center(x, text.legend),
+                    middle,
+                    *radius,
+                    *paint,
+                );
             }
         }
-        Key::Arrow { stroke, .. } => {
-            write!(
-                svg,
-                "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" fill=\"none\"{}/>",
-                stroke.attributes()
-            )
-            .unwrap();
-            direction_head(
-                svg,
-                (x, middle),
-                (x + length, middle),
-                &[],
-                0.0,
-                stroke.color,
-            );
+        Key::Arrow { stroke, late, .. } => {
+            let head = match late {
+                Some(late) => {
+                    let half = 0.5 * length;
+                    let late_stroke = Stroke {
+                        color: *late,
+                        ..stroke.clone()
+                    };
+                    write!(
+                        svg,
+                        "<path d=\"M{x:.2},{middle:.2}h{half:.2}\" fill=\"none\"{}/><path d=\"M{:.2},{middle:.2}h{half:.2}\" fill=\"none\"{}/>",
+                        stroke.attributes(),
+                        x + half,
+                        late_stroke.attributes()
+                    )
+                    .unwrap();
+                    [0x80; 3]
+                }
+                None => {
+                    write!(
+                        svg,
+                        "<path d=\"M{x:.2},{middle:.2}h{length:.2}\" fill=\"none\"{}/>",
+                        stroke.attributes()
+                    )
+                    .unwrap();
+                    stroke.color
+                }
+            };
+            direction_head(svg, (x, middle), (x + length, middle), &[], 0.0, head);
         }
         Key::Glyph {
             shape,
@@ -1234,9 +1510,14 @@ fn draw_key(svg: &mut String, key: &Key, x: f64, middle: f64, text: FrameText) {
             radius,
             ..
         } => {
-            for (spot_x, spot_y) in handle_spots(x, middle, *radius, text.legend) {
-                glyph_svg(svg, *shape, spot_x, spot_y, *radius, *paint);
-            }
+            glyph_svg(
+                svg,
+                *shape,
+                handle_center(x, text.legend),
+                middle,
+                *radius,
+                *paint,
+            );
         }
         Key::Patch { fill, .. } => {
             let rect = Rect {
@@ -1511,7 +1792,14 @@ fn panel_need(row: &PanelRow) -> f64 {
 }
 
 /// Return the height in pixels that [`render`] gives a figure with its row heights.
-fn total_height(figure: &FigureSpec) -> f64 {
+pub(crate) fn total_height(figure: &FigureSpec) -> f64 {
+    stacked_height(figure, true)
+}
+
+/// Return the height in pixels of a figure with its row heights; with `beside_legend` false, a
+/// legend column of [`FrameOptions::legend_beside`] does not count, so only the stacked parts
+/// (title, rows, and notes) set the height.
+fn stacked_height(figure: &FigureSpec, beside_legend: bool) -> f64 {
     let text = FrameText::of(figure.text);
     let mut top = 8.0;
     if !figure.title.is_empty() {
@@ -1541,13 +1829,13 @@ fn total_height(figure: &FigureSpec) -> f64 {
                 .map(|panel| bottom_band(panel, text))
                 .fold(0.0, f64::max);
     }
-    if beside {
+    if beside && beside_legend {
         top = top.max(legend_bottom);
     }
     let notes: f64 = figure
         .notes
         .iter()
-        .flat_map(|note| wrap(note, figure.width - 16.0, text.note))
+        .flat_map(|note| note_lines(note, figure.width, text.note))
         .map(|line| note_line_height(&line, text))
         .sum();
     (top + 4.0 + notes + count_band(figure, text)).round()
@@ -1570,6 +1858,60 @@ fn count_band(figure: &FigureSpec, text: FrameText) -> f64 {
 fn note_line_height(line: &str, text: FrameText) -> f64 {
     let raised = text.markup(line).contains("baseline-shift=\"super\"");
     text.note + 4.0 + if raised { 4.0 } else { 0.0 }
+}
+
+/// Return the accessible name of a figure without a title: the titles of all panels, or, without
+/// panel titles, a name from the axis labels of all panels.
+///
+/// Panels that share one horizontal-axis label give "a, b, and c against x"; panels that share
+/// one vertical-axis label give "a, b, and c against y", with the horizontal labels listed; other
+/// panels list the name of each ([`crate::axes_name`]). So the name of a figure with several
+/// panels states every panel, not only the first.
+fn figure_description(figure: &FigureSpec) -> String {
+    let panels: Vec<&Panel> = figure.rows.iter().flat_map(|row| &row.panels).collect();
+    // The distinct texts of one panel field, in panel order.
+    let distinct = |label: fn(&Panel) -> &str| {
+        let mut labels: Vec<&str> = Vec::new();
+        for panel in &panels {
+            let text = label(panel).trim();
+            if !labels.contains(&text) {
+                labels.push(text);
+            }
+        }
+        labels
+    };
+    let list = |items: Vec<&str>| {
+        let items: Vec<&str> = items.into_iter().filter(|i| !i.is_empty()).collect();
+        match items.as_slice() {
+            [] => String::new(),
+            [one] => (*one).to_string(),
+            [first, second] => format!("{first} and {second}"),
+            [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
+        }
+    };
+    let (ys, xs) = (
+        distinct(|p| p.y.label.as_str()),
+        distinct(|p| p.x.label.as_str()),
+    );
+    let name = match (ys.len(), xs.len()) {
+        (_, 1) => crate::axes_name(&list(ys), xs[0]),
+        (1, _) => crate::axes_name(ys[0], &list(xs)),
+        _ => {
+            let names: Vec<String> = panels
+                .iter()
+                .map(|panel| crate::axes_name(&panel.y.label, &panel.x.label))
+                .collect();
+            list(names.iter().map(String::as_str).collect())
+        }
+    };
+    let titles = list(distinct(|p| p.title_left.as_str()));
+    if !titles.is_empty() {
+        titles
+    } else if panels.is_empty() || name.is_empty() {
+        "Figure".into()
+    } else {
+        name
+    }
 }
 
 /// Lay out and draw a figure on one SVG canvas.
@@ -1595,55 +1937,129 @@ fn note_line_height(line: &str, text: FrameText) -> f64 {
 /// of line-end names, and the figure grows by the difference. A figure with a
 /// [`FigureSpec::fixed_height`] also keeps every row at 60 pixels or more.
 ///
-/// A row whose panels are all [`Panel::square`] does not grow toward the fixed height: a taller
-/// row would only add empty bands between the squares and the legend. The drawing (title, legend,
-/// panels, and notes) is then centered vertically in the fixed height. It can still shrink to fit.
+/// A row whose panels are all [`Panel::square`] grows toward the fixed height only up to the
+/// data width of its narrowest cell: a taller row would only add empty bands between the squares
+/// and the legend. The drawing (title, legend, panels, and notes) is then centered vertically in
+/// the fixed height. It can still shrink to fit.
 pub(crate) fn render(figure: &FigureSpec) -> Result<SvgPlot> {
+    let (figure, canvas) = fit_fixed_height(figure);
+    draw(&figure, canvas)
+}
+
+/// Return the data width and height in pixels of the narrowest panel of each row, as [`render`]
+/// lays the figure out.
+pub(crate) fn data_areas(figure: &FigureSpec) -> Vec<[f64; 2]> {
+    let (figure, _) = fit_fixed_height(figure);
+    let figure = settled(&figure);
+    let text = FrameText::of(figure.text);
+    figure
+        .rows
+        .iter()
+        .map(|row| [square_room(&figure, row, text), row.height])
+        .collect()
+}
+
+/// Return the figure with its row heights scaled to [`FigureSpec::fixed_height`], and that height
+/// as the canvas of [`draw`]; the figure itself and no canvas without a fixed height.
+fn fit_fixed_height(figure: &FigureSpec) -> (Cow<'_, FigureSpec>, Option<f64>) {
     if let Some(total) = figure.fixed_height
         && !figure.rows.is_empty()
     {
         let mut adjusted = figure.clone();
         adjusted.fixed_height = None;
+        let text = FrameText::of(figure.text);
+        let rooms: Vec<f64> = figure
+            .rows
+            .iter()
+            .map(|row| square_room(figure, row, text))
+            .collect();
         // The text bands do not depend on the data heights, so one proportional step reaches
-        // the fixed height unless a row stops at its minimum or keeps its squares.
-        let natural = total_height(&adjusted);
+        // the fixed height unless a row stops at its minimum or keeps its squares. A side legend
+        // taller than the rows does not count: the rows then still fill the fixed height.
+        let natural = stacked_height(&adjusted, false);
         let data = adjusted
             .rows
             .iter()
             .map(|row| row.height)
             .sum::<f64>()
             .max(f64::MIN_POSITIVE);
-        for row in &mut adjusted.rows {
+        for (row, room) in adjusted.rows.iter_mut().zip(rooms) {
             let floor = row_floor(row);
             let scaled = row.height + (total - natural) * row.height / data;
             let squares = row.panels.iter().all(|panel| panel.square);
             row.height = if squares {
-                scaled.min(row.height)
+                scaled.min(row.height.max(room))
             } else {
                 scaled
             }
             .max(floor);
         }
-        return draw(&adjusted, Some(total));
+        return (Cow::Owned(adjusted), Some(total));
     }
-    draw(figure, None)
+    (Cow::Borrowed(figure), None)
+}
+
+/// Return the figure with every row at least as high as its panels need and every panel title
+/// fitted to its panel (see [`fit_panel_titles`]).
+fn settled(figure: &FigureSpec) -> Cow<'_, FigureSpec> {
+    let mut figure = Cow::Borrowed(figure);
+    loop {
+        // A row that keeps its height still grows to what its panels need; a row that has the
+        // room draws as before.
+        if figure.rows.iter().any(|row| panel_need(row) > row.height) {
+            let mut grown = figure.into_owned();
+            for row in &mut grown.rows {
+                row.height = row.height.max(panel_need(row));
+            }
+            figure = Cow::Owned(grown);
+        } else if let Some(fitted) = fit_panel_titles(&figure) {
+            figure = Cow::Owned(fitted);
+        } else {
+            return figure;
+        }
+    }
+}
+
+/// Return the data width of the narrowest cell of `row` in pixels, as [`draw`] lays it out: the
+/// largest side that a square panel of the row can take.
+fn square_room(figure: &FigureSpec, row: &PanelRow, text: FrameText) -> f64 {
+    let content = figure.width - figure.beside_width(text);
+    let single = |row: &PanelRow| row.panels.len() == 1;
+    let singles = || figure.rows.iter().filter(|row| single(row));
+    let weights: Vec<f64> = if row.weights.len() == row.panels.len() {
+        row.weights.clone()
+    } else {
+        vec![1.0; row.panels.len()]
+    };
+    let total: f64 = weights.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+    row.panels
+        .iter()
+        .zip(&weights)
+        .map(|(panel, weight)| {
+            let (left, right) = if single(row) {
+                (
+                    singles()
+                        .map(|r| left_margin(&r.panels[0], r.height, text))
+                        .fold(0.0, f64::max),
+                    singles()
+                        .map(|r| right_margin(&r.panels[0], r.height, text))
+                        .fold(0.0, f64::max),
+                )
+            } else {
+                (
+                    left_margin(panel, row.height, text),
+                    right_margin(panel, row.height, text),
+                )
+            };
+            (content * weight / total - left - right).max(20.0)
+        })
+        .fold(f64::INFINITY, f64::min)
 }
 
 /// Draw a figure whose rows keep their heights (see [`render`]). With `canvas`, the root is that
 /// many pixels high, or the drawing height when that is more, and the drawing is centered in it.
 fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
-    // A row that keeps its height still grows to what its panels need; a row that has the room
-    // draws as before.
-    if figure.rows.iter().any(|row| panel_need(row) > row.height) {
-        let mut grown = figure.clone();
-        for row in &mut grown.rows {
-            row.height = row.height.max(panel_need(row));
-        }
-        return draw(&grown, canvas);
-    }
-    if let Some(fitted) = fit_panel_titles(figure) {
-        return draw(&fitted, canvas);
-    }
+    let figure = &*settled(figure);
     let text = FrameText::of(figure.text);
     let width = figure.width;
     // A legend beside the panels takes a column at the right; the panels share the rest.
@@ -1681,8 +2097,11 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
         .filter(|row| single(row))
         .map(|row| right_margin(&row.panels[0], row.height, text))
         .fold(0.0, f64::max);
-    // Panel rectangles.
+    // Panel rectangles. With a legend beside the panels, a square narrower than its cell keeps
+    // to the left of the cell, and the panels and the legend then move right together by half the
+    // smallest spare width, so the legend stands next to the squares and the block is centered.
     let mut placed: Vec<(usize, usize, Rect)> = Vec::new();
+    let mut spare = f64::INFINITY;
     let mut headings: Vec<(f64, &str)> = Vec::new();
     for (row_index, row) in figure.rows.iter().enumerate() {
         top += row.gap;
@@ -1725,17 +2144,66 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
             };
             if panel.square {
                 let side = rect.width.min(rect.height);
-                rect.left += 0.5 * (rect.width - side);
+                if figure.options.legend_beside {
+                    spare = spare.min(rect.width - side);
+                } else {
+                    rect.left += 0.5 * (rect.width - side);
+                }
                 rect.top += 0.5 * (rect.height - side);
                 rect.width = side;
                 rect.height = side;
+            } else {
+                spare = 0.0;
             }
             placed.push((row_index, panel_index, rect));
             cell_left += cell_width;
         }
         top += band_top + row.height + band_bottom;
     }
+    let spare = if figure.options.legend_beside && spare.is_finite() {
+        spare
+    } else {
+        0.0
+    };
+    for (_, _, rect) in &mut placed {
+        rect.left += 0.5 * spare;
+    }
+    // The panels and the legend column end here, before the centering shift.
+    let content = content - spare;
+    // The title stands over the data areas when the legend stands beside them, so the title names
+    // the plot; otherwise over the panels and the legend above them. A title wider than the data
+    // areas stays inside the figure.
+    let title_half = 0.5 * text_width(&text.markup(&figure.title), text.title) + 4.0;
+    let title_x = if figure.options.legend_beside && !placed.is_empty() {
+        let left = placed
+            .iter()
+            .map(|(_, _, r)| r.left)
+            .fold(f64::INFINITY, f64::min);
+        let right = placed
+            .iter()
+            .map(|(_, _, r)| r.left + r.width)
+            .fold(f64::NEG_INFINITY, f64::max);
+        (0.5 * (left + right)).clamp(
+            title_half.min(0.5 * width),
+            (width - title_half).max(0.5 * width),
+        )
+    } else {
+        content / 2.0 + 0.5 * spare
+    };
+    // The legend is one centered block whose grids start at its left edge, as the columns of a
+    // Matplotlib legend do.
+    let block_left = if figure.options.legend_beside {
+        content + 8.0 + 0.5 * spare
+    } else {
+        let block = rows.iter().map(|grid| grid.width).fold(0.0, f64::max);
+        ((width - block) / 2.0).max(4.0)
+    };
     if figure.options.legend_beside {
+        // A title that reaches over the legend column would read as the legend heading: the
+        // legend then starts one legend row lower.
+        if title_y.is_some() && title_x + title_half - 4.0 > block_left {
+            legend_top += text.legend_row;
+        }
         // The legend column is centered on the panels, and starts below the title when it is
         // taller than they are.
         let data_top = placed
@@ -1752,7 +2220,7 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
     let note_lines: Vec<String> = figure
         .notes
         .iter()
-        .flat_map(|note| wrap(note, width - 16.0, text.note))
+        .flat_map(|note| note_lines(note, width, text.note))
         .collect();
     let notes_top = top + 4.0;
     // The count note line: the note size and 10 pixels (see `count_band`).
@@ -1778,7 +2246,13 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
     }
     let mut svg = format!(
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{height}\" viewBox=\"0 0 {w} {height}\" role=\"img\"><title>{}</title><rect width=\"100%\" height=\"100%\" fill=\"{BACKGROUND}\"/>",
-        escape(&figure.title),
+        crate::figure_name(&figure.title, || {
+            if figure.options.description.is_empty() {
+                figure_description(figure)
+            } else {
+                figure.options.description.into()
+            }
+        }),
         w = width.round(),
     );
     // Hatch patterns of every fill.
@@ -1833,50 +2307,46 @@ fn draw(figure: &FigureSpec, canvas: Option<f64>) -> Result<SvgPlot> {
         write!(
             svg,
             "<text x=\"{:.1}\" y=\"{baseline:.1}\" text-anchor=\"middle\" font-size=\"{}\">{}</text>",
-            content / 2.0,
+            title_x,
             text.title,
             text.markup(&figure.title)
         )
         .unwrap();
     }
-    // The legend is one centered block whose grids start at its left edge, as the columns of a
-    // Matplotlib legend do.
-    let block = rows.iter().map(|grid| grid.width).fold(0.0, f64::max);
-    let block_left = if figure.options.legend_beside {
-        content + 8.0
-    } else {
-        ((width - block) / 2.0).max(4.0)
-    };
     let mut row_top = legend_top;
-    for grid in &rows {
-        for (row, lefts) in grid.rows.iter().zip(&grid.lefts) {
-            for (&index, entry_left) in row.iter().zip(lefts) {
-                let key = &figure.legend[index];
-                let x = block_left + entry_left;
-                // The handle sits at the middle of the entry's lines; each line takes one row.
-                let lines = key_lines(key, text) as f64;
-                draw_key(
-                    &mut svg,
-                    key,
-                    x,
-                    row_top + lines * text.legend_row / 2.0,
-                    text,
-                );
-                let text_x = key.text_left(x, text);
-                for (line_index, line) in
-                    key.markup(text).unwrap_or_default().split('\n').enumerate()
-                {
-                    write!(
-                        svg,
-                        "<text x=\"{text_x:.2}\" y=\"{:.2}\" font-size=\"{}\">{line}</text>",
-                        row_top + (line_index as f64 + 0.5) * text.legend_row + text.legend * 0.35,
-                        size_text(text.legend),
-                    )
-                    .unwrap();
-                }
+    let heights = row_heights(&figure.legend, &rows, text);
+    let all_rows = rows
+        .iter()
+        .flat_map(|grid| grid.rows.iter().zip(&grid.lefts));
+    for ((row, lefts), height) in all_rows.zip(heights) {
+        // The extra space of a header row stands above its entries.
+        let lines_height = |key: &Key| {
+            text.legend_row + (key_lines(key, text) - 1) as f64 * LEGEND_LINE_STEP * text.legend
+        };
+        let top = row_top + height
+            - row
+                .iter()
+                .map(|&i| lines_height(&figure.legend[i]))
+                .fold(0.0, f64::max);
+        for (&index, entry_left) in row.iter().zip(lefts) {
+            let key = &figure.legend[index];
+            let x = block_left + entry_left;
+            // The handle sits at the middle of the entry's lines.
+            draw_key(&mut svg, key, x, top + lines_height(key) / 2.0, text);
+            let text_x = key.text_left(x, text);
+            for (line_index, line) in key.markup(text).unwrap_or_default().split('\n').enumerate() {
+                write!(
+                    svg,
+                    "<text x=\"{text_x:.2}\" y=\"{:.2}\" font-size=\"{}\">{line}</text>",
+                    top + 0.5 * text.legend_row
+                        + line_index as f64 * LEGEND_LINE_STEP * text.legend
+                        + text.legend * 0.35,
+                    size_text(text.legend),
+                )
+                .unwrap();
             }
-            row_top += row_height(&figure.legend, row, text);
         }
+        row_top += height;
     }
     for (baseline, heading) in headings {
         write!(
@@ -2023,17 +2493,21 @@ fn segments_cross(a: (f64, f64), b: (f64, f64), c: (f64, f64), d: (f64, f64)) ->
 /// screen positions of the vertical and horizontal grid lines; the sizes; and the text rule.
 /// Output: the placed callouts, without the ones whose point has no place.
 ///
-/// This is the placement of DesignOptPy (`_label_iterations`), in pixels. A callout tries twelve
+/// This is the placement of DesignOptPy (`_label_iterations`), in pixels. A callout tries sixteen
 /// directions at six leader lengths from 36 to 152 pixels. Positions rank first by whether the
 /// text box stays inside the axes, then by their weighted violations, then by their clearance.
 /// Text on a path segment, on another callout or leader, or on a marker weighs 3, because it
 /// hides words. A leader that crosses a segment not ending at its point, or another leader,
 /// weighs 2, because it can point to the wrong place. A leader that passes through a marker
 /// weighs 3 per marker, and one that only grazes a marker weighs 1 per marker, without a cap, so
-/// a leader through a dense cluster costs more than a leader past one marker. Markers under the
-/// ring of the callout point do not count, and coincident markers count once. Among positions of
-/// equal weight, the callout takes the one whose box lies farthest from the path and the placed
-/// callouts, with a small preference for short leaders off the major grid lines.
+/// a leader through a dense cluster costs more than a leader past one marker. Markers centered
+/// inside the ring of the callout point do not count, and coincident markers count once. Text
+/// that a horizontal major grid line crosses weighs 1. Among positions of equal weight, the
+/// callout takes the one whose box lies farthest from the path and the placed callouts, with a
+/// small preference for short leaders off the major grid lines and for text that no vertical
+/// grid line crosses. A second pass, which DesignOptPy does not make, places each
+/// callout again against all the others, so an early callout does not keep a place that a later
+/// one can only reach by crossing its leader.
 fn place_callouts(
     items: &[(usize, String)],
     path: &[Option<(f64, f64)>],
@@ -2055,15 +2529,19 @@ fn place_callouts(
             .fold(f64::INFINITY, f64::min)
     };
     let marker = style.marker;
-    // Twelve directions (right and up positive) with their horizontal anchors and whether the
+    // Sixteen directions (right and up positive) with their horizontal anchors and whether the
     // text sits above (1), beside (0), or below (-1) the leader end.
-    let directions: [(f64, f64, &[CalloutSide], i32); 12] = [
+    let directions: [(f64, f64, &[CalloutSide], i32); 16] = [
         (1.0, 0.7, &[CalloutSide::Left], 1),
         (-1.0, 0.7, &[CalloutSide::Right], 1),
         (1.0, -0.7, &[CalloutSide::Left], -1),
         (-1.0, -0.7, &[CalloutSide::Right], -1),
         (1.2, 0.0, &[CalloutSide::Left], 0),
         (-1.2, 0.0, &[CalloutSide::Right], 0),
+        (1.0, 0.35, &[CalloutSide::Left], 0),
+        (-1.0, 0.35, &[CalloutSide::Right], 0),
+        (1.0, -0.35, &[CalloutSide::Left], 0),
+        (-1.0, -0.35, &[CalloutSide::Right], 0),
         (0.35, 1.0, &[CalloutSide::Left, CalloutSide::Center], 1),
         (-0.35, 1.0, &[CalloutSide::Right, CalloutSide::Center], 1),
         (0.35, -1.0, &[CalloutSide::Left, CalloutSide::Center], -1),
@@ -2081,11 +2559,9 @@ fn place_callouts(
             -1,
         ),
     ];
-    let mut placed: Vec<PlacedCallout> = Vec::new();
-    for (index, label) in items {
-        let Some(anchor) = path.get(*index).copied().flatten() else {
-            continue;
-        };
+    // The best place of one callout against the callouts placed so far.
+    let place = |index: &usize, label: &String, placed: &[PlacedCallout]| {
+        let anchor = path.get(*index).copied().flatten()?;
         // The text box with 3 pixels of halo on each side.
         let half = (
             0.5 * text_width(&text.markup(label), style.size) + 3.0,
@@ -2101,13 +2577,15 @@ fn place_callouts(
             .filter(|(i, _)| i != index)
             .filter_map(|(_, p)| *p)
             .collect();
-        // A leader starts at the ring edge; markers under the ring do not count against it.
+        // A leader starts at the ring edge; markers centered inside the ring do not count
+        // against it. A marker centered outside the ring counts even when its disk overlaps the
+        // ring: a leader that leaves the ring through it reads as a leader to that marker.
         // Coincident markers draw as one, so they count once.
         let mut outside_ring: Vec<(f64, f64)> = Vec::new();
         for p in others
             .iter()
             .copied()
-            .filter(|p| (p.0 - anchor.0).hypot(p.1 - anchor.1) > style.ring + marker)
+            .filter(|p| (p.0 - anchor.0).hypot(p.1 - anchor.1) > style.ring)
         {
             if !outside_ring
                 .iter()
@@ -2237,6 +2715,15 @@ fn place_callouts(
                     if on_grid {
                         clearance -= 7.0;
                     }
+                    // A grid line through the text shows between the glyphs, past the halo, and
+                    // reads as strokes of the text. A horizontal one runs along the text: a near
+                    // miss. A vertical one crosses it only briefly: a small preference.
+                    if grid.1.iter().any(|y| (y - center.1).abs() < half.1 - 2.0) {
+                        violations += 1;
+                    }
+                    if grid.0.iter().any(|x| (x - center.0).abs() < half.0 - 2.0) {
+                        clearance -= 7.0;
+                    }
                     let inside = center.0 - half.0 >= rect.left
                         && center.0 + half.0 <= rect.left + rect.width
                         && center.1 - half.1 >= rect.top
@@ -2264,8 +2751,27 @@ fn place_callouts(
                 }
             }
         }
-        if let Some((_, callout)) = best {
+        best.map(|(_, callout)| callout)
+    };
+    let mut placed: Vec<PlacedCallout> = Vec::new();
+    let mut placed_items = Vec::new();
+    for (index, label) in items {
+        if let Some(callout) = place(index, label, &placed) {
             placed.push(callout);
+            placed_items.push((index, label));
+        }
+    }
+    // A second pass places each callout again against all the others, so an early callout does
+    // not keep a place that a later one can only reach by crossing its leader.
+    for (number, (index, label)) in placed_items.into_iter().enumerate() {
+        let others: Vec<PlacedCallout> = placed
+            .iter()
+            .enumerate()
+            .filter(|(other, _)| *other != number)
+            .map(|(_, callout)| callout.clone())
+            .collect();
+        if let Some(callout) = place(index, label, &others) {
+            placed[number] = callout;
         }
     }
     placed
@@ -2314,6 +2820,17 @@ fn draw_callout_text(
         CalloutSide::Center => callout.center.0,
         CalloutSide::Right => callout.center.0 + callout.half.0 - 3.0,
     };
+    // An opaque white box under the text (inside its halo), so a gridline that no place avoids
+    // does not show between the glyphs, as in DesignOptPy.
+    write!(
+        svg,
+        "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" fill=\"#ffffff\"/>",
+        callout.center.0 - callout.half.0 + 1.5,
+        callout.center.1 - callout.half.1 + 1.0,
+        2.0 * callout.half.0 - 3.0,
+        2.0 * callout.half.1 - 2.0,
+    )
+    .unwrap();
     text_lines(
         svg,
         x,
@@ -2437,8 +2954,8 @@ fn draw_panel(
         Pos::Data(v) => py(v),
         Pos::Frac(f) => Some(rect.top + rect.height * (1.0 - f)),
     };
-    let x_count = ((rect.width / 70.0).floor() as usize).clamp(2, 10);
-    let y_ticks = panel.y.ticks(vertical_count(rect.height));
+    let x_count = horizontal_count(rect.width, text);
+    let y_ticks = panel.y.ticks(vertical_count(rect.height, text));
     let mut x_ticks = panel.x.ticks(x_count);
     // Fewer ticks until the horizontal labels leave a gap of 12 pixels.
     if matches!(panel.x.ticks, TickSpec::Auto | TickSpec::Integer) && !panel.x.log {
@@ -2482,6 +2999,16 @@ fn draw_panel(
     )
     .unwrap();
     let mut outside = String::new();
+    // Rings mark single points and lie above the axis lines, so an axis never crosses a ring.
+    let mut rings = String::new();
+    // Glyphs centered inside the data area lie outside the clip path and above the axis lines, as
+    // Matplotlib markers with `clip_on=False`: a design on a limit is a whole marker, not a half.
+    // Glyphs centered outside the data area stay clipped.
+    let mut markers = String::new();
+    // A line inside the data area that runs along an axis (a share of zero, for example) lies
+    // outside the clip path and above the axis lines, as a Matplotlib line with `clip_on=False`:
+    // otherwise the axis line covers it.
+    let mut edge_lines = String::new();
     // Callouts are placed before any mark is drawn. Their leaders lie below the markers, from
     // the first glyph mark on, so a leader never cuts a marker; their texts and rings lie above.
     let callout_grid = (
@@ -2523,6 +3050,8 @@ fn draw_panel(
     }
     let mut leaders = !placed_callouts.is_empty();
     let mut callout_index = 0;
+    // Start of the marks after a `Mark::Raise` in the SVG text.
+    let mut raised_from = None;
     for mark in &panel.marks {
         // The leaders keep the clipping of the callouts: they lie outside the clipped group.
         if leaders && matches!(mark, Mark::Glyphs { .. } | Mark::Callouts { .. }) {
@@ -2534,22 +3063,43 @@ fn draw_panel(
             leaders = false;
         }
         match mark {
+            Mark::Raise => {
+                raised_from.get_or_insert(svg.len());
+            }
             Mark::Line { points, stroke } => {
                 let mut d = String::new();
                 let mut connected = false;
+                let mut inside = true;
+                let mut on_axis = false;
+                let mut previous: Option<(f64, f64)> = None;
                 for p in points {
                     match point(*p) {
                         Some((x, y)) => {
                             write!(d, "{}{x:.2},{y:.2}", if connected { 'L' } else { 'M' })
                                 .unwrap();
+                            inside &= (rect.left - 0.5..=rect.left + rect.width + 0.5).contains(&x)
+                                && (rect.top - 0.5..=rect.top + rect.height + 0.5).contains(&y);
+                            // A segment on the bottom or the left axis line.
+                            if let Some((x0, y0)) = previous.filter(|_| connected) {
+                                let base = rect.top + rect.height;
+                                on_axis |= ((y0 - base).abs() < 0.5 && (y - base).abs() < 0.5)
+                                    || ((x0 - rect.left).abs() < 0.5
+                                        && (x - rect.left).abs() < 0.5);
+                            }
+                            previous = Some((x, y));
                             connected = true;
                         }
                         None => connected = false,
                     }
                 }
                 if !d.is_empty() {
+                    let target = if inside && on_axis {
+                        &mut edge_lines
+                    } else {
+                        &mut *svg
+                    };
                     write!(
-                        svg,
+                        target,
                         "<path d=\"{d}\" fill=\"none\" stroke-linejoin=\"round\"{}/>",
                         stroke.attributes()
                     )
@@ -2564,7 +3114,15 @@ fn draw_panel(
             } => {
                 for p in points {
                     if let Some((x, y)) = point(*p) {
-                        glyph_svg(svg, *shape, x, y, *radius, *paint);
+                        let inside = (rect.left - 0.5..=rect.left + rect.width + 0.5).contains(&x)
+                            && (rect.top - 0.5..=rect.top + rect.height + 0.5).contains(&y);
+                        // After `Mark::Raise`, a glyph lies above the other glyphs.
+                        let target = if inside && raised_from.is_none() {
+                            &mut markers
+                        } else {
+                            &mut *svg
+                        };
+                        glyph_svg(target, *shape, x, y, *radius, *paint);
                     }
                 }
             }
@@ -2708,7 +3266,7 @@ fn draw_panel(
             } => {
                 if let Some((x, y)) = point(*p) {
                     write!(
-                        outside,
+                        rings,
                         "<circle cx=\"{x:.2}\" cy=\"{y:.2}\" r=\"{radius:.2}\" fill=\"none\" stroke=\"{}\" stroke-width=\"1.2\"/>",
                         hex(*color)
                     )
@@ -2750,6 +3308,7 @@ fn draw_panel(
             }
         }
     }
+    let raised = raised_from.map_or_else(String::new, |at| svg.split_off(at));
     svg.push_str("</g>");
     svg.push_str(&outside);
     // Axis lines and ticks.
@@ -2772,7 +3331,7 @@ fn draw_panel(
     let right_ticks = panel
         .right
         .as_ref()
-        .map(|axis| axis.ticks(vertical_count(rect.height)))
+        .map(|axis| axis.ticks(vertical_count(rect.height, text)))
         .unwrap_or_default();
     if let Some(axis) = &panel.right {
         write!(axes, "M{right:.2},{:.2}V{bottom:.2}", rect.top).unwrap();
@@ -2795,11 +3354,35 @@ fn draw_panel(
             }
         }
     }
+    if let Some((color, width)) = panel.edge {
+        // Outside the clip path, so the line keeps its whole width.
+        let mut d = String::new();
+        if panel.top.is_none() {
+            write!(d, "M{:.2},{:.2}H{right:.2}", rect.left, rect.top).unwrap();
+        }
+        if panel.right.is_none() {
+            write!(d, "M{right:.2},{:.2}V{bottom:.2}", rect.top).unwrap();
+        }
+        if !d.is_empty() {
+            write!(
+                svg,
+                "<path d=\"{d}\" stroke=\"{}\" stroke-width=\"{width:.2}\" fill=\"none\"/>",
+                hex(color)
+            )
+            .unwrap();
+        }
+    }
     write!(
         svg,
         "<path d=\"{axes}\" stroke=\"{AXIS}\" stroke-width=\"{SPINE_PIXELS:.2}\" fill=\"none\"/>"
     )
     .unwrap();
+    svg.push_str(&edge_lines);
+    svg.push_str(&markers);
+    if !raised.is_empty() {
+        write!(svg, "<g clip-path=\"url(#panel-{clip})\">{raised}</g>").unwrap();
+    }
+    svg.push_str(&rings);
     // Break marks: two short diagonal strokes at each end of the broken edge.
     let mut breaks = String::new();
     for (flag, y) in [(panel.break_bottom, bottom), (panel.break_top, rect.top)] {
@@ -2837,23 +3420,29 @@ fn draw_panel(
             }
         }
     }
-    let y_width = tick_width(&panel.y, vertical_count(rect.height), text);
+    let y_width = tick_width(&panel.y, vertical_count(rect.height, text), text);
     if panel.y.tick_labels {
         for (value, label) in &y_ticks {
             if let Some(y) = py(*value) {
-                write!(
-                    svg,
-                    "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\">{}</text>",
-                    rect.left - 8.0,
-                    y + text.ticks * 0.35,
-                    tick_markup(label)
-                )
-                .unwrap();
+                // A category label with line breaks, such as a long row name, stands centered
+                // on its tick, one line per text size.
+                let lines: Vec<&str> = label.split('\n').collect();
+                let first = y - 0.5 * (lines.len() - 1) as f64 * text.ticks;
+                for (index, line) in lines.iter().enumerate() {
+                    write!(
+                        svg,
+                        "<text x=\"{:.2}\" y=\"{:.2}\" text-anchor=\"end\">{}</text>",
+                        rect.left - 8.0,
+                        first + index as f64 * text.ticks + text.ticks * 0.35,
+                        tick_markup(line)
+                    )
+                    .unwrap();
+                }
             }
         }
     }
     if let Some(axis) = &panel.right {
-        let widest = tick_width(axis, vertical_count(rect.height), text);
+        let widest = tick_width(axis, vertical_count(rect.height, text), text);
         for (value, label) in &right_ticks {
             if let Some(f) = axis.fraction(*value) {
                 write!(
@@ -2998,3 +3587,7 @@ fn draw_panel(
 #[cfg(test)]
 #[path = "../tests/private/sso_callout_density.rs"]
 mod callout_density_tests;
+
+#[cfg(test)]
+#[path = "../tests/private/sso_note_lines.rs"]
+mod note_lines_tests;

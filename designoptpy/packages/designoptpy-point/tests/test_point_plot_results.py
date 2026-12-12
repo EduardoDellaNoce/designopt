@@ -74,6 +74,7 @@ from designoptpy.point.plotting import (
     plot_population,
     plot_results,
 )
+from designoptpy.point.plotting.base import HistoryRenderer
 from designoptpy.point.problem import (
     Bounds,
     ConstraintValues,
@@ -441,6 +442,22 @@ def test_result_dashboard_rejects_unknown_renderer_and_layout(keyword: str, valu
     with pytest.raises(ValueError, match=keyword):
         plot_point_optimization_results(
             gradient_trace_result(), show_contour=False, show_surface=False, **{keyword: value}
+        )
+
+
+def test_single_column_dashboard_stacks_its_panels_at_the_column_width() -> None:
+    """A single-column dashboard is 3.4 inches wide, one panel per row; a grid is rejected."""
+    plotted = plot_point_optimization_results(
+        gradient_trace_result(), column="single", contour_resolution=8
+    )
+    try:
+        assert plotted.figure.get_size_inches()[0] == pytest.approx(3.4)
+        assert all(axis.get_subplotspec().get_geometry()[1] == 1 for axis in plotted.axes)
+    finally:
+        plt.close(plotted.figure)
+    with pytest.raises(ValueError, match="subplot_structure"):
+        plot_point_optimization_results(
+            gradient_trace_result(), column="single", subplot_structure="grid"
         )
 
 
@@ -1119,12 +1136,12 @@ def _gradient_arrows(plot: PlotResult) -> list[Quiver]:
 
 
 def _legend_texts(plot: PlotResult) -> list[str]:
-    """Return the legend entry texts of all axes, in axes order."""
+    """Return the legend entry texts of all axes, in axes order, with line breaks as spaces."""
     texts: list[str] = []
     for axis in plot.axes:
         legend = axis.get_legend()
         if legend is not None:
-            texts.extend(text.get_text() for text in legend.get_texts())
+            texts.extend(" ".join(text.get_text().split("\n")) for text in legend.get_texts())
     return texts
 
 
@@ -1399,5 +1416,249 @@ def test_dashboard_counts_a_record_omitted_from_several_panels_once() -> None:
         note = plot.figure.get_supxlabel()
         assert "records shown: 2;" in note
         assert "omitted from at least one panel as nonpositive on a log axis: 1" in note
+    finally:
+        plt.close(plot.figure)
+
+
+def test_equal_value_ring_takes_the_caller_path_style() -> None:
+    """The open ring around an equal start value takes the caller's marker, size, and color."""
+    from designoptpy.point.plotting.base import NESTED_MARKER_LABEL
+
+    plot = plot_point_optimization_results(
+        two_step_result(quadratic_problem(2)),
+        show_contour=False,
+        style_options=ProgressStyleOptions(
+            path={"marker": "D", "markersize": 10.0, "markeredgecolor": "black"}
+        ),
+    )
+    try:
+        (ring,) = [
+            item for item in plot.axes[0].collections if item.get_label() == NESTED_MARKER_LABEL
+        ]
+        assert isinstance(ring, PathCollection)
+        assert_allclose(ring.get_sizes(), [(10.0 * 1.5) ** 2])
+        assert_allclose(ring.get_edgecolor()[0], to_rgba("black"))
+    finally:
+        plt.close(plot.figure)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [{"markevery": []}, {"markevery": [1]}, {"visible": False}, {"marker": "None"}],
+    ids=["no-marker-rows", "start-not-marked", "hidden", "no-marker"],
+)
+def test_equal_value_ring_needs_a_drawn_marker_of_both_histories(path: dict[str, object]) -> None:
+    """No equal-value ring appears where the histories draw no marker at the shared value."""
+    from designoptpy.point.plotting.base import NESTED_MARKER_LABEL, _plot_variable_histories
+
+    figure, axis = plt.subplots()
+    try:
+        _plot_variable_histories(
+            axis,
+            np.arange(3.0),
+            np.array([[0.0, 0.0], [1.0, 2.0], [2.0, 3.0]]),
+            ("a", "b"),
+            options=path,
+        )
+        assert not [c for c in axis.collections if c.get_label() == NESTED_MARKER_LABEL]
+    finally:
+        plt.close(figure)
+
+
+@pytest.mark.parametrize(
+    "every",
+    [
+        None,
+        2,
+        (2, -1),
+        (-1, 1),
+        (1, 2),
+        slice(None, None, -1),
+        slice(-2, None),
+        slice(0, 0),
+        [2, 0],
+        [-1],
+        [],
+        [True, False, True, False],
+        0.3,
+    ],
+    ids=str,
+)
+def test_marker_rows_match_the_markers_that_matplotlib_draws(
+    every: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The rows that a ``markevery`` selection marks are those where Matplotlib draws markers."""
+    from matplotlib.backend_bases import GraphicsContextBase
+    from matplotlib.path import Path as MarkerPath
+    from matplotlib.transforms import Transform
+
+    from designoptpy.point.plotting.base import _drawn_marker_rows
+
+    figure, axis = plt.subplots()
+    try:
+        (line,) = axis.plot(np.arange(4.0), np.zeros(4), marker="o", markevery=every)
+        renderer = figure.canvas.get_renderer()
+        drawn: list[float] = []
+        draw_markers = renderer.draw_markers
+
+        def record(
+            gc: GraphicsContextBase,
+            marker: MarkerPath,
+            marker_transform: Transform,
+            path: MarkerPath,
+            transform: Transform,
+            face: tuple[float, ...] | None = None,
+        ) -> None:
+            screen = transform.transform(path.vertices)
+            drawn.extend(axis.transData.inverted().transform(screen)[:, 0])
+            draw_markers(gc, marker, marker_transform, path, transform, face)
+
+        monkeypatch.setattr(renderer, "draw_markers", record)
+        line.draw(renderer)
+        rows = np.flatnonzero(_drawn_marker_rows(line, 4))
+        if isinstance(every, float):
+            assert rows.size == 0  # rows by screen distance are not claimed before drawing
+        else:
+            assert_allclose(sorted(rows), sorted(set(np.round(drawn))), atol=0)
+    finally:
+        plt.close(figure)
+
+
+def test_descending_marker_selection_keeps_the_equal_value_ring() -> None:
+    """A ``markevery`` pair with a negative step marks the shared start, so its ring stays."""
+    from designoptpy.point.plotting.base import NESTED_MARKER_LABEL, _plot_variable_histories
+
+    figure, axis = plt.subplots()
+    try:
+        _plot_variable_histories(
+            axis,
+            np.arange(3.0),
+            np.array([[0.0, 0.0], [1.0, 2.0], [2.0, 3.0]]),
+            ("a", "b"),
+            options={"markevery": (2, -1)},
+        )
+        (ring,) = [c for c in axis.collections if c.get_label() == NESTED_MARKER_LABEL]
+        assert_allclose(ring.get_offsets(), [[0.0, 0.0]])
+    finally:
+        plt.close(figure)
+
+
+def test_equal_value_ring_resolves_an_automatic_edge_color() -> None:
+    """A path ``markeredgecolor="auto"`` gives the ring the edge color of its history marker."""
+    from designoptpy.point.plotting.base import NESTED_MARKER_LABEL
+
+    plot = plot_point_optimization_results(
+        two_step_result(quadratic_problem(2)),
+        show_contour=False,
+        style_options=ProgressStyleOptions(path={"markeredgecolor": "auto"}),
+    )
+    try:
+        (ring,) = [c for c in plot.axes[0].collections if c.get_label() == NESTED_MARKER_LABEL]
+        first_history = plot.axes[0].lines[0]
+        assert_allclose(ring.get_edgecolor()[0], to_rgba(first_history.get_markeredgecolor()))
+    finally:
+        plt.close(plot.figure)
+
+
+def test_equal_start_keeps_its_ring_on_a_span_near_the_float_limit() -> None:
+    """A panel span of -1e308 to 1e308 keeps the ring of an equal start and adds no other."""
+    from designoptpy.point.plotting.base import NESTED_MARKER_LABEL, _plot_variable_histories
+
+    figure, axis = plt.subplots()
+    try:
+        _plot_variable_histories(
+            axis,
+            np.arange(3.0),
+            np.array([[0.0, 0.0], [-1e308, 1e308], [1e308, -1e308]]),
+            ("a", "b"),
+        )
+        (ring,) = [c for c in axis.collections if c.get_label() == NESTED_MARKER_LABEL]
+        assert_allclose(np.asarray(ring.get_offsets()), [[0.0, 0.0]])
+    finally:
+        plt.close(figure)
+
+
+def test_contour_key_labels_tell_apart_levels_closer_than_sixteen_decimals() -> None:
+    """Key levels that 16 decimals do not separate still get distinct labels."""
+    from designoptpy.point.plotting.base import _LevelFormatter
+
+    levels = [0.001 + k * 1e-18 for k in range(4)]
+    formatter = _LevelFormatter()
+    formatter.set_locs(levels)
+    labels = [formatter(level) for level in levels]
+    assert len(set(labels)) == len(labels)
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "line_type"),
+    [
+        ([1e6, 1e6 + 1e-2, 1e6 + 2e-2], [1e6 + 1e-4, 1e6 + 3e-2, 1e6 + 1e-2], "line"),
+        ([1e-13, 1e-8, 1e-3], [5e-13, 1e-2, 1e-1], "semilogy"),
+    ],
+    ids=["offset", "log"],
+)
+def test_values_that_differ_on_the_panel_get_no_equal_value_ring(
+    first: list[float], second: list[float], line_type: HistoryRenderer
+) -> None:
+    """A difference that is visible on the panel gets no ring, also on a large offset or near 0."""
+    from designoptpy.point.plotting.base import NESTED_MARKER_LABEL, _plot_variable_histories
+
+    figure, axis = plt.subplots()
+    try:
+        _plot_variable_histories(
+            axis,
+            np.arange(3.0),
+            np.column_stack([first, second]),
+            ("a", "b"),
+            line_type=line_type,
+        )
+        assert not [c for c in axis.collections if c.get_label() == NESTED_MARKER_LABEL]
+    finally:
+        plt.close(figure)
+
+
+def test_surface_vertical_axis_shows_the_offset_of_its_labels(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The 3D vertical axis draws the offset of its tick labels in a visible color."""
+    from matplotlib.text import Text
+
+    drawn: list[str] = []
+    original = Text.draw
+
+    def record(self: Text, renderer: object) -> None:
+        """Record the text of each drawn label with a visible color."""
+        if to_rgba(self.get_color())[3] > 0.0:
+            drawn.append(self.get_text())
+        original(self, renderer)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Text, "draw", record)
+    problem = OptimizationProblem.from_bounds(
+        lambda points: 1e6 + np.sum(points**2, axis=1), [0.8, -0.6], [-1.0, -1.0], [1.0, 1.0]
+    )
+    plot = plot_point_optimization_results(two_step_result(problem), contour_resolution=5)
+    try:
+        plot.figure.canvas.draw()
+        (surface,) = [axis for axis in plot.figure.axes if isinstance(axis, Axes3D)]
+        offset = surface.zaxis.get_offset_text().get_text()
+        assert offset
+        assert offset in drawn
+    finally:
+        plt.close(plot.figure)
+
+
+def test_contour_key_on_a_large_offset_gives_each_level_its_own_label() -> None:
+    """Contour key labels of levels on a large offset differ from each other."""
+    plot = plot_point_optimization_contour_2d(
+        lambda points: 1e6 + np.sum(points**2, axis=1),
+        Bounds([-1.0, -1.0], [1.0, 1.0]),
+        grid_relative_step_size=0.25,
+    )
+    try:
+        plot.figure.canvas.draw()
+        (colorbar_axis,) = plot.axes[0].child_axes
+        labels = [label.get_text() for label in colorbar_axis.get_yticklabels()]
+        assert len(labels) > 1
+        assert len(set(labels)) == len(labels)
     finally:
         plt.close(plot.figure)

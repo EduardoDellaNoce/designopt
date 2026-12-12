@@ -60,6 +60,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from functools import wraps
+from numbers import Integral, Real
 from pathlib import Path
 from typing import Any, Literal, cast
 from weakref import WeakKeyDictionary, WeakSet
@@ -79,7 +80,7 @@ from matplotlib.legend import Legend
 from matplotlib.legend_handler import HandlerTuple
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
-from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator, MultipleLocator
+from matplotlib.ticker import FixedLocator, Formatter, FuncFormatter, MultipleLocator
 from matplotlib.transforms import blended_transform_factory
 from mpl_toolkits.mplot3d.art3d import Line3D
 from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -87,7 +88,12 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.choices import parse_choice
-from designoptpy.core.plotting.figures import save_figure, use_exact_decimal_ticks
+from designoptpy.core.plotting.figures import (
+    DecadeLocator,
+    save_figure,
+    tick_locator,
+    use_exact_decimal_ticks,
+)
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOOD_COLOR,
@@ -102,6 +108,7 @@ from designoptpy.core.plotting.style import (
     text_size,
 )
 from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.methods.simplex import SimplexIteration
 from designoptpy.point.problem import (
     ConstraintValues,
     _as_real_scalar,
@@ -678,7 +685,7 @@ def _set_design_axis_limits(
     ):
         axis.set_aspect("equal", adjustable="box")
         # One tick step on both axes: equal scaling then shows equal steps as equal lengths.
-        ticks = MaxNLocator(7, steps=[1, 2, 5, 10]).tick_values(0.0, max(x_span, y_span))
+        ticks = tick_locator(7).tick_values(0.0, max(x_span, y_span))
         step = float(ticks[1] - ticks[0]) if len(ticks) > 1 else max(x_span, y_span)
         axis.xaxis.set_major_locator(MultipleLocator(step))
         axis.yaxis.set_major_locator(MultipleLocator(step))
@@ -1749,8 +1756,8 @@ def _field_colorbar(
 
     The inset follows the box of an equal-aspect panel. The bands have equal height. The ticks name
     every band limit when the labels are one text line apart, otherwise every second one or the
-    smallest larger stride that keeps them apart (see :class:`_LevelLocator`), in the number form
-    of :func:`_tick_number`.
+    smallest larger stride that keeps them apart (see :class:`_LevelLocator`), with one decimal
+    count (see :class:`_LevelFormatter`).
 
     Parameters
     ----------
@@ -1783,7 +1790,28 @@ def _field_colorbar(
         colorbar.set_ticks(_LevelLocator(filled.levels, label_size))
     colorbar.outline.set_edgecolor("#9A9A9A")
     colorbar.outline.set_linewidth(0.5)
-    colorbar.ax.yaxis.set_major_formatter(FuncFormatter(_tick_number))
+    colorbar.ax.yaxis.set_major_formatter(_LevelFormatter())
+
+
+def _background_note(name: str, detail: str = "") -> str:
+    """Return the key of an objective background that states which shade is low.
+
+    The field always uses :data:`FIELD_COLORMAP` (white is low), also with a caller line ``cmap``,
+    so the key states which shade is low.
+
+    Parameters
+    ----------
+    name : str
+        Name of the plotted scalar (:func:`_scalar_name`).
+    detail : str
+        Text after the name, such as ``", slice through the initial design"``.
+
+    Returns
+    -------
+    str
+        The key.
+    """
+    return f"background: {name}{detail} (lighter = lower)"
 
 
 def _scalar_name(result: OptimizationResult) -> str:
@@ -1808,9 +1836,17 @@ def _scalar_name(result: OptimizationResult) -> str:
     return "merit" if constraint_term else "objective"
 
 
+class _OverlaidHandles(tuple[Artist, ...]):
+    """Legend symbols that one entry draws on top of each other, such as a ring and its dot."""
+
+
+type LegendHandle = Artist | _OverlaidHandles
+"""A plotted artist that a legend entry lists, or artists that one entry overlays."""
+
+
 def _legend_above(
     axis: Axes,
-    handles: Sequence[Artist] | None = None,
+    handles: Sequence[LegendHandle] | None = None,
     labels: Sequence[str] | None = None,
     *,
     title: str | None = None,
@@ -1824,7 +1860,7 @@ def _legend_above(
     ----------
     axis : Axes
         Axes whose legend is placed.
-    handles : Sequence[Artist] | None
+    handles : Sequence[LegendHandle] | None
         Legend symbols; None collects the labeled artists of the axes.
     labels : Sequence[str] | None
         Entry texts; None uses the labels of ``handles``.
@@ -1857,7 +1893,10 @@ def _legend_above(
         found_handles, found_labels = axis.get_legend_handles_labels()
         handles, labels = found_handles, found_labels
     elif labels is None:
-        labels = [str(handle.get_label()) for handle in handles]
+        labels = [
+            str((handle[0] if isinstance(handle, _OverlaidHandles) else handle).get_label())
+            for handle in handles
+        ]
     if not handles:
         return None
     assert labels is not None
@@ -1888,7 +1927,9 @@ def _legend_above(
     return _build_legend(axis, handles, labels, chosen, title, heading)
 
 
-_LEGEND_SOURCES: WeakKeyDictionary[Legend, tuple[list[Artist], int, bool]] = WeakKeyDictionary()
+_LEGEND_SOURCES: WeakKeyDictionary[Legend, tuple[list[LegendHandle], int, bool]] = (
+    WeakKeyDictionary()
+)
 """Plotted artists, column count, and title style of each legend built by this module."""
 
 _LEGEND_COLUMN_STARTS: WeakKeyDictionary[Axes, float] = WeakKeyDictionary()
@@ -1937,7 +1978,7 @@ def _reserve_legend_height(axis: Axes, legend: Legend) -> None:
 
 def _build_legend(
     axis: Axes,
-    handles: Sequence[Artist],
+    handles: Sequence[LegendHandle],
     labels: Sequence[str],
     columns: int,
     title: str | None,
@@ -1956,7 +1997,7 @@ def _build_legend(
     ----------
     axis : Axes
         Axes whose legend is built.
-    handles : Sequence[Artist]
+    handles : Sequence[LegendHandle]
         Plotted artists that the legend lists.
     labels : Sequence[str]
         Entry texts.
@@ -1990,8 +2031,11 @@ def _build_legend(
         # Explicit, because animation frames rebuild legends outside the style context.
         **LEGEND_SPACING,
         # A tuple of symbols shows them side by side, for example the first and the last color
-        # of an order.
-        handler_map={tuple: HandlerTuple(ndivide=None, pad=0.2)},
+        # of an order; an overlay draws them on top of each other.
+        handler_map={
+            tuple: HandlerTuple(ndivide=None, pad=0.2),
+            _OverlaidHandles: HandlerTuple(ndivide=1),
+        },
     )
     if title is not None:
         legend.set_title(
@@ -2005,17 +2049,22 @@ def _build_legend(
         if not heading:
             legend.get_title().set_color(NEUTRAL_COLOR)
     # A column legend (_place_legend_in_column) wider than its centered place allows starts at
-    # the left edge of its grid column, a figure x position, just above the axes.
+    # the left edge of its grid column, a figure x position, just above the axes; one that would
+    # pass the right figure edge ends 6 points inside it.
     start = _LEGEND_COLUMN_STARTS.get(axis)
     root = axis.get_figure(root=True)
     if start is not None and root is not None:
         box = axis.get_window_extent()
         half = 0.5 * legend.get_window_extent().width
-        if 0.5 * (box.x0 + box.x1) - half < start * root.bbox.width:
+        center = 0.5 * (box.x0 + box.x1)
+        end = 1.0 - 6.0 * root.dpi / 72.0 / root.bbox.width
+        transform = blended_transform_factory(root.transFigure, axis.transAxes)
+        if center - half < start * root.bbox.width:
             legend.set_loc("lower left")
-            legend.set_bbox_to_anchor(
-                (start, 1.01), transform=blended_transform_factory(root.transFigure, axis.transAxes)
-            )
+            legend.set_bbox_to_anchor((start, 1.01), transform=transform)
+        elif center + half > end * root.bbox.width:
+            legend.set_loc("lower right")
+            legend.set_bbox_to_anchor((end, 1.01), transform=transform)
     _show_legend_symbols(legend)
     _LEGEND_SOURCES[legend] = (list(handles), columns, heading)
     if start is not None:
@@ -2089,13 +2138,13 @@ def _mark_counted(artist: Artist) -> None:
     _COUNTED_ENTRIES.add(artist)
 
 
-def _artist_has_data(artist: Artist) -> bool:
+def _artist_has_data(artist: LegendHandle) -> bool:
     """Tell whether a plotted artist shows anything in the current frame.
 
     Parameters
     ----------
-    artist : Artist
-        Artist that a legend entry lists.
+    artist : LegendHandle
+        Artist that a legend entry lists; overlaid artists show what their first artist shows.
 
     Returns
     -------
@@ -2105,6 +2154,8 @@ def _artist_has_data(artist: Artist) -> bool:
         finite point). True otherwise, also for a proxy symbol outside any axes and for an entry
         that states a count (:func:`_mark_counted`).
     """
+    if isinstance(artist, _OverlaidHandles):
+        return _artist_has_data(artist[0])
     if artist.get_gid() == LEGEND_PADDING_GID:
         return False
     if artist.axes is None or artist in _COUNTED_ENTRIES:
@@ -2211,7 +2262,7 @@ def _sync_legend_entries(figure: Figure, *, keep_slots: bool) -> int:
             ordered, rebuilt.get_texts(), rebuilt.legend_handles, strict=False
         ):
             if not shown:
-                padding = artist.get_gid() == LEGEND_PADDING_GID
+                padding = isinstance(artist, Artist) and artist.get_gid() == LEGEND_PADDING_GID
                 fade = keep_slots and not padding
                 faded += fade
                 text.set_alpha(ABSENT_ENTRY_TEXT_ALPHA if fade else 0.0)
@@ -2226,8 +2277,10 @@ def _show_legend_symbols(legend: Legend) -> None:
     A legend symbol copies the visibility of its artist, and an empty marker set waits hidden for
     its first frame, so the function makes each symbol visible. Scatter symbols take their plotted
     size, clipped to 24 to 70 square points, so the small markers of a large population still show
-    and large markers stay compact.
+    and large markers stay compact. A line marker, its edge included, is at most one text size
+    high, so the label spacing stays white between the markers of two rows.
     """
+    text_size_points = legend.prop.get_size_in_points()
     for symbol in legend.legend_handles:
         if symbol is None:
             continue
@@ -2236,6 +2289,12 @@ def _show_legend_symbols(legend: Legend) -> None:
             sizes = symbol.get_sizes()
             plotted = float(sizes[0]) if len(sizes) else 30.0
             symbol.set_sizes([float(np.clip(plotted, 24.0, 70.0))])
+        elif isinstance(symbol, Line2D):
+            # The diamond "D" is a square of side markersize turned by 45 degrees.
+            extent = symbol.get_markersize() * (np.sqrt(2.0) if symbol.get_marker() == "D" else 1.0)
+            limit = text_size_points - symbol.get_markeredgewidth()
+            if extent > limit > 0.0:
+                symbol.set_markersize(symbol.get_markersize() * limit / extent)
 
 
 def _figure_legend_above(
@@ -2374,7 +2433,7 @@ def _iteration_axis(
     axis.set_xlabel("iteration")
     if maximum_ticks is None or iterations is None:
         # At most six whole-number ticks, so long histories do not crowd the axis.
-        axis.xaxis.set_major_locator(MaxNLocator(nbins=6, integer=True))
+        axis.xaxis.set_major_locator(tick_locator(6, integer=True))
         return
     # Explicit ticks change the axis decoration only; every retained sample stays drawn.
     axis.xaxis.set_major_locator(FixedLocator(_history_ticks(iterations, maximum_ticks).tolist()))
@@ -2403,11 +2462,29 @@ def _log_if_wide(axis: Axes, values: ArrayLike, *, which: Literal["x", "y"] = "y
     finite = finite[np.isfinite(finite)]
     if finite.size < 2 or np.any(finite <= 0.0) or float(finite.max() / finite.min()) <= 100.0:
         return False
+    _set_log_scale(axis, which)
+    return True
+
+
+def _set_log_scale(axis: Axes, which: Literal["x", "y"] = "y") -> None:
+    """Make one axis logarithmic, with decades at one round exponent step (``DecadeLocator``).
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes whose scale changes.
+    which : {"x", "y"}
+        Axis to change.
+    """
+    target: Axis
     if which == "y":
         axis.set_yscale("log")
+        target = axis.yaxis
     else:
         axis.set_xscale("log")
-    return True
+        target = axis.xaxis
+    target.set_major_locator(DecadeLocator())
+    target.set_minor_locator(DecadeLocator(minor=True))
 
 
 def _draw_design_path(
@@ -2542,8 +2619,10 @@ def _infeasible_region(
     -----
     Red marks infeasible designs, and the hatching keeps the region visible in grayscale. The hatch
     is fine (``"////"``, about 12 lines per inch), so it reads as a texture and not as contour
-    lines when color is lost. Equality constraints hold only on their boundary curves, so the
-    shading omits them.
+    lines when color is lost. A faint red fill under the hatch keeps the region apart from a white
+    contour band. The fill is a contour color: a contour set maps its colors again when it is
+    drawn, so a face color set afterwards does not show. Equality constraints hold only on their
+    boundary curves, so the shading omits them.
     """
     if inequality.size == 0:
         return None
@@ -2555,11 +2634,10 @@ def _infeasible_region(
         y_grid,
         largest,
         levels=[0.0, max(float(np.max(largest)), 1e-300) * 2.0],
-        colors="none",
+        colors=[to_rgba(BAD_COLOR, 0.08)],
         hatches=["////"],
         zorder=0.3,
     )
-    region.set_facecolor(to_rgba(BAD_COLOR, 0.06))
     region.set_edgecolor(to_rgba(BAD_COLOR, 0.45))
     if hasattr(region, "set_hatchcolor"):
         region.set_hatchcolor(to_rgba(BAD_COLOR, 0.45))
@@ -3142,6 +3220,55 @@ def _tick_number(value: float, _position: int | None) -> str:
     return _number(value, trailing_zeros=False)
 
 
+class _LevelFormatter(Formatter):
+    """Write the labels of a level key with one decimal count.
+
+    Each label keeps three significant digits, as :func:`_tick_number` writes it, and all labels
+    take the largest decimal count of them, so the key reads ``-1.94, -2.80, -10.90`` and not
+    ``-1.94, -2.8, -10.9``. A whole level has no decimals (``2`` beside ``2.25``), as on the
+    tick labels. The extra digits are those of the level value, so every label stays true. A key
+    with a label in power form keeps :func:`_tick_number` for each label. If two different
+    levels would get the same label, all labels take more digits until they differ, so levels
+    on a large offset, such as ``1000001`` and ``1000002``, keep distinct labels. Levels that 16
+    decimals do not tell apart take the power form with up to 17 significant digits.
+    """
+
+    _levels: tuple[float, ...] = ()
+    """Finite level values of the key, set by :meth:`set_locs`."""
+
+    def set_locs(self, locs: Sequence[float]) -> None:
+        """Keep the finite level values; the decimal count of every label depends on all of them."""
+        self._levels = tuple(float(v) for v in locs if np.isfinite(v))
+
+    def __call__(self, x: float, pos: int | None = None) -> str:
+        """Return the label of level ``x``; ``pos`` is not used by this formatter."""
+        values = list(self._levels)
+        rounded = [abs(float(f"{v:.2e}")) for v in values]
+        distinct = len(set(values))
+        if values and not any(m != 0.0 and (m < 1e-3 or m >= 1e5) for m in rounded):
+            decimals = max(
+                (max(0, 2 - int(np.floor(np.log10(m)))) for m in rounded if m != 0.0), default=0
+            )
+            while decimals < 16 and len({f"{v:.{decimals}f}" for v in values}) < distinct:
+                decimals += 1
+            if len({f"{v:.{decimals}f}" for v in values}) == distinct:
+                text = f"{x:.{decimals}f}"
+                if not text.partition(".")[2].strip("0"):
+                    text = text.partition(".")[0]
+                if float(text) == 0.0:
+                    text = text.lstrip("-")
+                return f"${text}$" if text.startswith("-") else text
+        # Power form; 17 significant digits tell every two different finite floats apart.
+        digits = 3
+        while digits < 17 and len({f"{v:.{digits - 1}e}" for v in values}) < distinct:
+            digits += 1
+        if digits == 3:
+            return _tick_number(x, pos)
+        mantissa, exponent = f"{x:.{digits - 1}e}".split("e")
+        mantissa = mantissa.rstrip("0").rstrip(".")
+        return f"${mantissa} \\times 10^{{{int(exponent)}}}$"
+
+
 def _whole_number_tick(value: float, _position: int | None) -> str:
     """Return a tick label rounded to a whole number, such as ``"12"``.
 
@@ -3195,6 +3322,7 @@ def _plot_variable_histories(
     """
     dense = values.shape[0] > DENSE_POINTS
     identities = list(range(values.shape[1])) if variables is None else list(variables)
+    marker_lines: list[Line2D | None] = []
     for column, index in enumerate(identities):
         color = item_color(index)
         marker, size = _MARKERS[index % len(_MARKERS)]
@@ -3219,25 +3347,200 @@ def _plot_variable_histories(
             "markeredgewidth": 0.8,
             "label": names[column],
         }
-        _plot_history(
+        artists = _plot_history(
             axis,
             iterations,
             values[:, column],
             line_type=line_type,
             options=_artist_options(defaults, options),
         )
+        # The first line of a history carries its markers (the marker line of a stem series).
+        marker_lines.append(next((a for a in artists if isinstance(a, Line2D)), None))
+    if not dense:
+        _nest_coincident_markers(axis, iterations, values, marker_lines)
+
+
+NESTED_MARKER_LABEL = "same value as the marker inside"
+"""Legend text of the open marker drawn around a history marker of equal value."""
+
+
+def _same_value_tolerance(axis: Axes, values: np.ndarray) -> float:
+    """Return the tolerance of :func:`_same_values`: ``1e-9`` of the span of the value positions.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes whose value-axis scale (linear, log, or symlog) gives the positions.
+    values : np.ndarray
+        Every history value of the panel, any shape.
+
+    Returns
+    -------
+    float
+        ``1e-9`` times the span of the finite positions; 0.0 when they are all equal or absent.
+    """
+    positions = _value_positions(axis, values)
+    finite = positions[np.isfinite(positions)]
+    if not finite.size:
+        return 0.0
+    # Scale before the subtraction, so the span of -1e308 and 1e308 does not overflow.
+    return float(1e-9 * np.max(finite) - 1e-9 * np.min(finite))
+
+
+def _value_positions(axis: Axes, values: np.ndarray) -> np.ndarray:
+    """Return the positions of values on the value axis of ``axis``; NaN where none exists."""
+    data = np.asarray(values, dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        positions = np.asarray(
+            axis.yaxis.get_transform().transform(data.reshape(-1)), dtype=np.float64
+        ).reshape(data.shape)
+    if axis.get_yscale() == "log":
+        # The log transform clips a value at zero or below to a finite position.
+        positions[~(data > 0.0)] = np.nan
+    positions[~np.isfinite(positions)] = np.nan
+    return positions
+
+
+def _same_values(axis: Axes, first: np.ndarray, second: np.ndarray, tolerance: float) -> np.ndarray:
+    """Return where two histories of one panel hold the same value.
+
+    Two values are the same when they are equal, both NaN, or their positions on the value axis
+    differ by at most ``tolerance`` (see :func:`_same_value_tolerance`). A tolerance relative to
+    the span, not to the magnitude, keeps values that differ by a visible part of the panel apart,
+    also on top of a large offset or near zero on a logarithmic axis.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes of the histories.
+    first, second : np.ndarray
+        Histories of equal shape.
+    tolerance : float
+        Largest position difference of the same value, nonnegative.
+
+    Returns
+    -------
+    np.ndarray
+        Boolean array of the shape of the histories.
+    """
+    equal = (first == second) | (np.isnan(first) & np.isnan(second))
+    with np.errstate(over="ignore"):
+        # An overflow gives an infinite distance, which is not the same value.
+        distance = np.abs(_value_positions(axis, first) - _value_positions(axis, second))
+    return np.asarray(equal | (np.nan_to_num(distance, nan=np.inf) <= tolerance), dtype=bool)
+
+
+def _nest_coincident_markers(
+    axis: Axes,
+    iterations: np.ndarray,
+    values: np.ndarray,
+    marker_lines: Sequence[Line2D | None],
+) -> None:
+    """Draw a larger open marker of an earlier history where a later one has the same value.
+
+    The marker of the later history would hide the earlier one at a shared value, such as two
+    variables with one start value. The open marker on top nests around it, so both stay
+    visible. It grows with the distance of the two columns, so three equal values give two
+    rings. Histories that coincide everywhere are left to the dashed-line rule of the views. The
+    first open marker carries the legend label :data:`NESTED_MARKER_LABEL`, so it does not read
+    as the open ring of a feasible design. Values are the same as :func:`_same_values` decides.
+    A ring needs a drawn marker of both histories at that iteration: a hidden line, a marker
+    "None", or a ``markevery`` selection without that row gives no ring.
+
+    Parameters
+    ----------
+    axis : Axes
+        Axes of the histories, with their value-axis scale set.
+    iterations : np.ndarray
+        Iteration numbers, shape (n_points,).
+    values : np.ndarray
+        Histories, shape (n_points, n_variables).
+    marker_lines : Sequence[Line2D | None]
+        Drawn line of each column that carries its markers, or None. The open marker takes the
+        marker shape, marker size, resolved marker edge color, and opacity of the earlier line.
+    """
+    label = NESTED_MARKER_LABEL
+    tolerance = _same_value_tolerance(axis, values)
+    shown = [_drawn_marker_rows(line, values.shape[0]) for line in marker_lines]
+    for later in range(1, values.shape[1]):
+        for earlier in range(later):
+            first, second = values[:, earlier], values[:, later]
+            same = _same_values(axis, first, second, tolerance)
+            if np.all(same):
+                continue
+            rows = same & np.isfinite(first) & shown[earlier] & shown[later]
+            line = marker_lines[earlier]
+            if line is None or not np.any(rows):
+                continue
+            size = float(line.get_markersize())
+            # A marker collection, not a line, so line k of the axes stays history k.
+            axis.scatter(
+                iterations[rows],
+                first[rows],
+                s=(size * (1.0 + 0.5 * (later - earlier))) ** 2,
+                marker=line.get_marker(),
+                facecolors="none",
+                edgecolors=[to_rgba(cast(Any, line.get_markeredgecolor()))],
+                alpha=line.get_alpha(),
+                linewidths=0.9,
+                label=label,
+                zorder=2.5,
+            )
+            label = "_nolegend_"
+
+
+def _drawn_marker_rows(line: Line2D | None, count: int) -> np.ndarray:
+    """Return which of ``count`` history rows show a marker of ``line``.
+
+    A hidden line, a line without markers, or an empty ``markevery`` selection shows none.
+    The rows are those that Matplotlib draws: it indexes the line vertices with the
+    selection, so an integer ``n`` is ``(0, n)``, a pair ``(start, step)`` is
+    ``slice(start, None, step)``, and a slice, index list, or Boolean mask indexes as NumPy
+    does. Negative indices count from the end, and a negative step walks back. A float
+    ``markevery`` selects by distance on the screen; its rows are not known before drawing,
+    so such a line counts as showing no marker, and no ring claims a marker inside. A
+    selection that Matplotlib rejects also shows none.
+    """
+    rows = np.zeros(count, dtype=bool)
+    if (
+        line is None
+        or not line.get_visible()
+        or line.get_marker() in ("None", "none", "", " ", None)
+    ):
+        return rows
+    # Typed as object: the checks below follow Matplotlib's numbers.Integral and numbers.Real.
+    every: object = line.get_markevery()
+    if every is None:
+        rows[:] = True
+        return rows
+    # The same conversions as matplotlib.lines._mark_every_path, before it indexes the vertices.
+    if isinstance(every, Integral):
+        every = (0, every)
+    elif isinstance(every, Real):
+        return rows
+    if isinstance(every, tuple):
+        if len(every) != 2 or not all(isinstance(v, Integral) for v in every):
+            return rows
+        every = slice(int(every[0]), None, int(every[1]))
+    try:
+        rows[np.arange(count)[cast("slice | list[int] | list[bool]", every)]] = True
+    except (IndexError, TypeError, ValueError):
+        return np.zeros(count, dtype=bool)
+    return rows
 
 
 def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathCollection | None:
     """Mark the recorded designs on an objective history as feasible or infeasible.
 
     Each ``ConstrainedIteration`` record is judged with its own constraint values and source
-    tolerances (``ConstraintValues.feasible``). Feasible records get green circles labeled
-    "feasible design", as in the constraint-progress views; infeasible records get red crosses
-    labeled "infeasible design". When the first record is not iteration 0 and the problem has
+    tolerances (``ConstraintValues.feasible``). Feasible records get green rings around their
+    history markers, labeled "feasible design"; infeasible records get red crosses labeled
+    "infeasible design". The ring differs from the history marker in shape, so the status does
+    not rest on color alone. When the first record is not iteration 0 and the problem has
     constraints, the initial design is evaluated once with ``evaluate_constraints`` and gets a
-    cross when it is infeasible. This call runs the constraint callbacks again (see Plot
-    evaluations in the module docstring).
+    ring or a cross. The simplex pivots of a linear program hold no constraint values, so the
+    initial design and every pivot are evaluated once, in one batch. These calls run the
+    constraint callbacks again (see Plot evaluations in the module docstring).
 
     Parameters
     ----------
@@ -3257,31 +3560,69 @@ def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathColl
     constraint. The cross keeps the reader from reading that dip as progress.
     """
     records = [item for item in result.history if isinstance(item, ConstrainedIteration)]
+    if (
+        result.history
+        and all(isinstance(item, SimplexIteration) for item in result.history)
+        and result.problem.has_constraints
+    ):
+        # Simplex pivots hold no constraint values: judge the designs with one batch call.
+        verdicts = np.asarray(
+            result.problem.evaluate_constraints(result.point_history).feasible()
+        ).reshape(-1)
+        iterations = [0.0, *(float(item.iteration) for item in result.history)]
+        pairs = list(zip(iterations, map(float, result.objective_history), strict=True))
+        good_rows = [pair for pair, ok in zip(pairs, verdicts, strict=True) if bool(ok)]
+        bad_rows = [pair for pair, ok in zip(pairs, verdicts, strict=True) if not bool(ok)]
+        return _draw_feasibility_marks(axis, good_rows, bad_rows)
     bad = [
         (float(item.iteration), float(item.objective_value))
         for item in records
         if not bool(np.asarray(item.constraints.feasible()).reshape(-1)[0])
     ]
-    if records and records[0].iteration != 0 and result.problem.has_constraints:
-        start = result.problem.evaluate_constraints(result.initial_point)
-        if not bool(np.asarray(start.feasible()).reshape(-1)[0]):
-            bad.insert(0, (0.0, float(np.asarray(result.objective_history)[0])))
     good = [
         (float(item.iteration), float(item.objective_value))
         for item in records
         if bool(np.asarray(item.constraints.feasible()).reshape(-1)[0])
     ]
+    if records and records[0].iteration != 0 and result.problem.has_constraints:
+        start = result.problem.evaluate_constraints(result.initial_point)
+        initial = (0.0, float(np.asarray(result.objective_history)[0]))
+        if bool(np.asarray(start.feasible()).reshape(-1)[0]):
+            good.insert(0, initial)
+        else:
+            bad.insert(0, initial)
+    return _draw_feasibility_marks(axis, good, bad)
+
+
+def _draw_feasibility_marks(
+    axis: Axes, good: list[tuple[float, float]], bad: list[tuple[float, float]]
+) -> PathCollection | None:
+    """Draw green rings at the feasible and red crosses at the infeasible history points.
+
+    Parameters
+    ----------
+    axis : Axes
+        Objective-history axes.
+    good, bad : list of tuple[float, float]
+        (iteration, objective value) of the feasible and the infeasible designs.
+
+    Returns
+    -------
+    PathCollection | None
+        The red crosses, or None when no design is infeasible.
+    """
     if good:
-        # Feasible records are green circles, as in the constraint-progress views.
+        # A green ring around the history marker: its shape, not only its color, tells it from
+        # the marker of an unclassified record.
         good_points = np.asarray(good)
         axis.scatter(
             good_points[:, 0],
             good_points[:, 1],
             marker="o",
-            s=34.0,
-            color=GOOD_COLOR,
-            edgecolors="white",
-            linewidths=0.5,
+            s=90.0,
+            facecolors="none",
+            edgecolors=GOOD_COLOR,
+            linewidths=1.6,
             zorder=3.3,
             clip_on=False,
             label="feasible design",
@@ -3301,6 +3642,93 @@ def _mark_infeasible_history(axis: Axes, result: OptimizationResult) -> PathColl
         clip_on=False,
         label="infeasible design",
     )
+
+
+MARKER_EDGE_GAP = 2.0
+"""Smallest gap, in points, between a history marker and the top or bottom of its axes."""
+
+
+def _keep_markers_inside(axis: Axes, *, design_space: bool = False) -> None:
+    """Widen an axis range until every marker ends :data:`MARKER_EDGE_GAP` inside it.
+
+    Matplotlib pads the y range by a share of the data range, so a large marker at the lowest
+    or highest value, such as a feasibility ring, can touch the axis line. The markers of lines
+    and of scatter collections in data coordinates count, with their radius and half their edge
+    width. Call it when the layout is final, because the room is measured in pixels.
+
+    Parameters
+    ----------
+    axis : Axes
+        Two-dimensional axes; a range of another scale than linear or logarithmic stays
+        unchanged.
+    design_space : bool
+        False widens an autoscaled y range only; an axes with explicit y limits stays unchanged.
+        True widens both ranges of a design-space panel, whose explicit limits are the design
+        bounds with a display margin, so a start ring on a bound stays clear of the axis lines.
+    """
+    figure = axis.get_figure(root=True)
+    if figure is None:
+        return
+    coordinates = (0, 1) if design_space else (1,)
+    if not design_space and not axis.get_autoscaley_on():
+        return
+    figure.draw_without_rendering()
+    extent = axis.get_window_extent()
+    # (x and y data values, radius in points) of each marker group.
+    marks: list[tuple[np.ndarray, float]] = []
+    for line in axis.get_lines():
+        if line.get_visible() and line.get_marker() not in {"None", None, "", " "}:
+            radius = 0.5 * float(line.get_markersize()) + 0.5 * float(line.get_markeredgewidth())
+            xy = np.column_stack(
+                [
+                    np.asarray(line.get_xdata(), dtype=np.float64),
+                    np.asarray(line.get_ydata(), dtype=np.float64),
+                ]
+            )
+            marks.append((xy, radius))
+    for collection in axis.collections:
+        if not (
+            isinstance(collection, PathCollection)
+            and collection.get_visible()
+            and collection.get_offset_transform() == axis.transData
+        ):
+            continue
+        offsets = np.asarray(collection.get_offsets(), dtype=np.float64)
+        if offsets.size:
+            radius = 0.5 * float(np.sqrt(np.max(collection.get_sizes()))) + 0.5 * float(
+                np.max(collection.get_linewidth(), initial=0.0)
+            )
+            marks.append((offsets.reshape(-1, 2), radius))
+    for coordinate in coordinates:
+        scale = axis.get_yscale() if coordinate else axis.get_xscale()
+        pixels = extent.height if coordinate else extent.width
+        if scale not in {"linear", "log"} or pixels <= 0.0:
+            continue
+        log = scale == "log"
+        # (scaled value, room as a share of the axis length) of every marker the axis can show.
+        points: list[tuple[float, float]] = []
+        for xy, radius in marks:
+            values = xy[:, coordinate]
+            shown = values[np.isfinite(values) & ((values > 0.0) if log else True)]
+            share = (radius + MARKER_EDGE_GAP) * figure.dpi / 72.0 / pixels
+            points.extend((float(value), share) for value in (np.log10(shown) if log else shown))
+        if not points:
+            continue
+        limits = np.asarray(axis.get_ylim() if coordinate else axis.get_xlim())
+        low, high = (float(value) for value in (np.log10(limits) if log else limits))
+        new_low, new_high = low, high
+        # The room grows with the span, so a few passes settle the limits.
+        for _ in range(5):
+            span = new_high - new_low
+            new_low = min(new_low, *(value - share * span for value, share in points))
+            new_high = max(new_high, *(value + share * span for value, share in points))
+        if (new_low, new_high) != (low, high):
+            widened = np.asarray([new_low, new_high])
+            widened = 10.0**widened if log else widened
+            if coordinate:
+                axis.set_ylim(*widened)
+            else:
+                axis.set_xlim(*widened)
 
 
 def _plot_objective_history(

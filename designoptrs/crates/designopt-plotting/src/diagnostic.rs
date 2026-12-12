@@ -3,9 +3,9 @@
 
 //! Labeled numerical diagnostics with explicit coordinates and counted missing data.
 
-use crate::frame::{Handle, LegendEntry, Shape, marker_svg, scatter_marker};
+use crate::frame::{GlyphPaint, Handle, LegendEntry, Shape, glyph_svg, marker_svg, scatter_marker};
 use crate::overlay::scaled_dash;
-use crate::style::{NEUTRAL_COLOR, is_light_color};
+use crate::style::{MarkerShape, NEUTRAL_COLOR, darker_color, is_light_color};
 use crate::{
     AxesOptions, Axis, AxisScale, Canvas, Decor, FigureOptions, FigureText, LinePattern, Result,
     SvgPlot, escape, invalid, invalid_xml_character,
@@ -29,10 +29,18 @@ pub enum CoordinateOrder {
 pub enum SeriesStyle {
     /// Connect finite consecutive records. Missing records break the line.
     Line(CoordinateOrder),
-    /// Draw separate points without connecting or sorting them.
+    /// Draw separate points without connecting or sorting them, with the marker shape of the
+    /// series index.
     Scatter,
+    /// Draw separate points as [`SeriesStyle::Scatter`] does, with one given marker shape, such
+    /// as [`MarkerShape::Cross`] for an initial design. A cross marks an exact position at its
+    /// center, which a triangle does not.
+    ScatterShape(MarkerShape),
     /// Draw both a curve and a marker at each finite record.
     LineAndMarkers(CoordinateOrder),
+    /// Draw the records as a bar in the exact series color: a line 4 points wide with flat ends,
+    /// for example an interval along an axis. A missing record breaks the bar.
+    Bar,
 }
 
 /// One numerical series with explicit coordinates, category color, and legend text.
@@ -97,14 +105,20 @@ pub enum ReferenceLine {
 ///
 /// The legend sits above the axes and wraps into rows; labels longer than 60 characters are
 /// abbreviated, with their complete text in SVG titles. Series `i` uses marker shape `i mod 4`
-/// (circle, square, diamond, triangle), all of equal area, so series also differ without color.
-/// Series with more than 40 records drop their markers and use thinner lines; several dense curves
-/// get about eight staggered markers each. Reference lines are dotted, drawn behind the data, and
+/// (circle, square, diamond, triangle), all of equal area, so series also differ without color;
+/// `i` counts only the series without a [`SeriesStyle::ScatterShape`], so a series with its own
+/// shape does not shift the shapes of the series after it.
+/// Series with more than 40 records drop their markers and use thinner lines; a dense curve that
+/// shares its line style (solid or dashed) with another dense curve gets about eight staggered
+/// markers, so the two differ without color. [`SeriesStyle::ScatterShape`] sets the marker shape of
+/// a scatter series. Reference lines are dotted, drawn behind the data, and
 /// labeled directly at the line. In a curve with an increasing x order, a record with a finite x
 /// and a missing y is marked by an open triangle on the horizontal axis, a glyph that no series
 /// uses; `AsProvided` curves and scatters can use such records as breaks.
 /// `axes.equal_aspect == Some(true)` draws one screen scale on both axes, for geometry in one
 /// physical unit such as ellipses or boundaries; `None` and `Some(false)` keep independent scales.
+/// A data area that one scale makes narrower than the figure stands under the centered title, as
+/// far as the axis margins allow.
 ///
 /// `axes.x_scale` and `axes.y_scale` select the [`crate::AxisScale`]. On a logarithmic axis,
 /// a series record or a band row whose value on that axis is zero or negative (for a band: its x,
@@ -128,6 +142,29 @@ pub fn diagnostic_svg(
     figure: &FigureOptions,
     axes: &AxesOptions,
 ) -> Result<SvgPlot> {
+    diagnostic_svg_with_note(series, bands, references, figure, axes, "")
+}
+
+/// Draw a diagnostic as [`diagnostic_svg`] does, with a note centered below the plot.
+///
+/// `note` is text with the markup of `figure.interpreter`, at most 4096 bytes. It is drawn muted at
+/// the legend size and wraps to the figure width after a "; " or ", " separator. An empty note
+/// draws nothing. A note states a rule that the figure cannot show, such as what a requirement
+/// space accepts.
+///
+/// # Errors
+///
+/// The errors of [`diagnostic_svg`], and [`crate::DesignOptError::InvalidInput`] for an invalid
+/// note.
+pub fn diagnostic_svg_with_note(
+    series: &[Series2d],
+    bands: &[Band2d],
+    references: &[ReferenceLine],
+    figure: &FigureOptions,
+    axes: &AxesOptions,
+    note: &str,
+) -> Result<SvgPlot> {
+    label_check(note)?;
     // `None` keeps independent scales, so no current figure changes. The shared-unit rule of the
     // spatial views would switch on one scale for figures whose axis labels share a unit.
     diagnostic_layout(
@@ -140,6 +177,11 @@ pub fn diagnostic_svg(
             equal_aspect: axes.equal_aspect.unwrap_or(false),
             axis_scales: true,
             note: axes.scale_notes().join("; "),
+            footer: if note.is_empty() {
+                String::new()
+            } else {
+                figure.text().markup(note)
+            },
             ..DiagnosticExtras::default()
         },
     )
@@ -191,10 +233,18 @@ pub(crate) struct DiagnosticExtras {
     pub(crate) max_data_height: Option<f64>,
     /// Integer ticks on the horizontal axis, for record or box numbers.
     pub(crate) integer_x: bool,
+    /// Tick intervals of both axes in place of the density rule (see `Decor::tick_count`).
+    pub(crate) tick_count: Option<usize>,
     /// Draw the horizontal tick labels (false for upper panels of a stack).
     pub(crate) x_tick_labels: bool,
     /// Escaped method note below the title.
     pub(crate) note: String,
+    /// Escaped note below the plot, above the count note. Empty means no note.
+    pub(crate) footer: String,
+    /// Draw the markers of each line-and-markers series larger than those of the series after it,
+    /// by half the base radius per later series, so the markers of series that coincide
+    /// stay visible as nested shapes. The legend keys keep the base size.
+    pub(crate) nested_markers: bool,
     /// Draw the axis scales of `AxesOptions::x_scale` and `y_scale` (true only for
     /// [`diagnostic_svg`]). False rejects a scale that is not linear (see `Decor::axis_scales`).
     pub(crate) axis_scales: bool,
@@ -215,9 +265,12 @@ impl Default for DiagnosticExtras {
             left_margin: None,
             max_data_height: None,
             integer_x: false,
+            tick_count: None,
             x_tick_labels: true,
             note: String::new(),
+            footer: String::new(),
             axis_scales: false,
+            nested_markers: false,
         }
     }
 }
@@ -355,21 +408,36 @@ pub(crate) fn diagnostic_layout(
     );
     // Dense series drop their per-record markers and use thinner lines.
     let dense = |s: &Series2d| s.points.len() > 40;
-    // Only several dense curves need sparse markers; a short reference line, such as an
-    // identity line, does not make a single dense curve need them.
-    let several = series
+    // A dense curve needs sparse markers only when another dense curve has its line style: a
+    // solid and a dashed curve already differ without color, and a short reference line, such as
+    // an identity line, does not make a single dense curve need them.
+    let alike = |s: &Series2d| {
+        extras.line_width.is_none()
+            && series
+                .iter()
+                .filter(|other| !is_scatter(other) && dense(other) && other.dashed == s.dashed)
+                .count()
+                > 1
+    };
+    // Place of each series in the cycle of marker shapes: a series with its own shape takes none.
+    let shape_index: Vec<usize> = series
         .iter()
-        .filter(|s| !matches!(s.style, SeriesStyle::Scatter) && dense(s))
-        .count()
-        > 1
-        && extras.line_width.is_none();
+        .scan(0usize, |next, s| {
+            let index = *next;
+            if !matches!(s.style, SeriesStyle::ScatterShape(_)) {
+                *next += 1;
+            }
+            Some(index)
+        })
+        .collect();
     let marker_of = |index: usize, s: &Series2d| -> Option<Shape> {
+        let index = shape_index[index];
         match s.style {
-            SeriesStyle::Scatter => Some(Shape::of_series(index)),
-            // Several dense curves get sparse markers, about eight per curve, so they differ
-            // without color. A single dense curve needs none.
-            _ if dense(s) && several => Some(Shape::of_series(index)),
-            SeriesStyle::Line(_) => None,
+            SeriesStyle::Scatter | SeriesStyle::ScatterShape(_) => Some(Shape::of_series(index)),
+            // Dense curves of one line style get sparse markers, about eight per curve, so they
+            // differ without color.
+            _ if dense(s) && alike(s) => Some(Shape::of_series(index)),
+            SeriesStyle::Line(_) | SeriesStyle::Bar => None,
             SeriesStyle::LineAndMarkers(_) if dense(s) => None,
             SeriesStyle::LineAndMarkers(_) => Some(Shape::of_series(index)),
         }
@@ -388,6 +456,8 @@ pub(crate) fn diagnostic_layout(
             width
         }
     };
+    // A bar is 4 points wide at the scale of the figure text.
+    let bar_width = 4.0 * crate::style::PIXELS_PER_POINT * figure.text().scale;
     let mut legend = Vec::new();
     // Layer keys are at least one pixel wide, so a thin background line stays visible in the
     // legend; their dashes scale with the key width. They keep the exact layer color.
@@ -407,10 +477,21 @@ pub(crate) fn diagnostic_layout(
         if s.label.is_empty() {
             continue;
         }
-        let handle = if matches!(s.style, SeriesStyle::Scatter) {
+        let handle = if let SeriesStyle::ScatterShape(shape) = s.style {
+            Handle::Glyph {
+                shape,
+                paint: glyph_paint(shape, s.color),
+            }
+        } else if is_scatter(s) {
             Handle::Marker {
                 color: s.color,
-                shape: Shape::of_series(index),
+                shape: Shape::of_series(shape_index[index]),
+            }
+        } else if s.style == SeriesStyle::Bar {
+            Handle::ExactLine {
+                color: s.color,
+                width: bar_width,
+                dash: None,
             }
         } else {
             Handle::Line {
@@ -418,6 +499,7 @@ pub(crate) fn diagnostic_layout(
                 width: line_width(s).max(1.6),
                 dash: s.dashed.then_some(DASH),
                 marker: marker_of(index, s),
+                open: false,
             }
         };
         legend.push(legend_entry(&s.label, handle, figure.text()));
@@ -512,9 +594,15 @@ pub(crate) fn diagnostic_layout(
         left_margin: extras.left_margin,
         max_data_height: extras.max_data_height,
         integer_x: extras.integer_x,
+        tick_count: extras.tick_count,
         x_tick_labels: extras.x_tick_labels,
         note: extras.note.clone(),
+        reserved_note: (!extras.footer.is_empty()).then(|| extras.footer.clone()),
         axis_scales: extras.axis_scales,
+        legend_columns: axes.legend_columns,
+        // A data area narrowed by one screen scale stands under the centered title, legend, and
+        // note, as far as the margins allow, not off center between unequal margins.
+        center_under_title: extras.equal_aspect,
         ..Decor::default()
     };
     let mut canvas = Canvas::new(figure, axes, x, y, &decor)?;
@@ -641,8 +729,14 @@ pub(crate) fn diagnostic_layout(
         // Light colors (cyan, yellow) draw their lines in a darker shade, for contrast on white.
         let stroke = rgb(crate::frame::line_color(s.color));
         let marker = marker_of(index, s);
-        let (radius, opacity) = if matches!(s.style, SeriesStyle::Scatter) {
+        let (radius, opacity) = if is_scatter(s) {
             scatter_marker(s.points.len(), figure.text())
+        } else if extras.nested_markers {
+            let later = series[index + 1..]
+                .iter()
+                .filter(|other| matches!(other.style, SeriesStyle::LineAndMarkers(_)))
+                .count();
+            (3.6 * (1.0 + 0.5 * later as f64), 1.0)
         } else {
             (3.6, 1.0)
         };
@@ -673,7 +767,7 @@ pub(crate) fn diagnostic_layout(
             };
             plotted += 1;
             occupied.push((px, py));
-            if !matches!(s.style, SeriesStyle::Scatter) {
+            if !is_scatter(s) {
                 write!(path, "{}{px:.3},{py:.3}", if connected { 'L' } else { 'M' }).unwrap();
                 connected = true;
                 run.push((px, py));
@@ -682,7 +776,14 @@ pub(crate) fn diagnostic_layout(
                 markers.push((px, py));
             }
         }
-        if !path.is_empty() {
+        if !path.is_empty() && s.style == SeriesStyle::Bar {
+            write!(
+                canvas.svg,
+                "<path d=\"{path}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{bar_width:.2}\" stroke-linecap=\"butt\"/>",
+                rgb(s.color)
+            )
+            .unwrap();
+        } else if !path.is_empty() {
             write!(
                 canvas.svg,
                 "<path d=\"{path}\" fill=\"none\" stroke=\"{stroke}\" stroke-width=\"{}\" stroke-linejoin=\"round\"{}/>",
@@ -698,8 +799,7 @@ pub(crate) fn diagnostic_layout(
         if run.len() == 1 {
             isolated.push(run[0]);
         }
-        let all_marked =
-            marker.is_some() && !(dense(s) && !matches!(s.style, SeriesStyle::Scatter));
+        let all_marked = marker.is_some() && !(dense(s) && !is_scatter(s));
         if !all_marked {
             for &(px, py) in &isolated {
                 marker_svg(
@@ -715,14 +815,22 @@ pub(crate) fn diagnostic_layout(
         }
         if let Some(shape) = marker {
             // Dense curves show every k-th marker, staggered between curves.
-            let every = if dense(s) && !matches!(s.style, SeriesStyle::Scatter) {
+            let every = if dense(s) && !is_scatter(s) {
                 markers.len().div_ceil(8).max(1)
             } else {
                 1
             };
             let offset = every * index / series.len().max(1);
             for (px, py) in markers.into_iter().skip(offset % every).step_by(every) {
-                marker_svg(&mut canvas.svg, shape, px, py, radius, s.color, opacity);
+                if let SeriesStyle::ScatterShape(glyph) = s.style {
+                    let paint = GlyphPaint {
+                        opacity,
+                        ..glyph_paint(glyph, s.color)
+                    };
+                    glyph_svg(&mut canvas.svg, glyph, px, py, radius, paint);
+                } else {
+                    marker_svg(&mut canvas.svg, shape, px, py, radius, s.color, opacity);
+                }
             }
         }
     }
@@ -822,6 +930,9 @@ pub(crate) fn diagnostic_layout(
         }
         canvas.svg.push_str("<g>");
     }
+    if !extras.footer.is_empty() {
+        canvas.note_above_count(&extras.footer);
+    }
     if let crate::frame::CountNote::Known(note) = &extras.count_note {
         return Ok(canvas.finish_with_note(note, plotted, count - plotted));
     }
@@ -908,6 +1019,29 @@ const DOT: &str = "1.5 3.5";
 /// Build one legend entry with the markup of `text`. Labels longer than 60 characters are
 /// abbreviated with an ellipsis and drawn literally, so a cut never splits a mathematics span;
 /// the SVG title keeps the complete text.
+/// Return whether a series draws separate points.
+fn is_scatter(s: &Series2d) -> bool {
+    matches!(s.style, SeriesStyle::Scatter | SeriesStyle::ScatterShape(_))
+}
+
+/// Return the paint of a [`SeriesStyle::ScatterShape`] glyph in `color`: a 1.6-pixel stroke for a
+/// plus or cross, else a fill with the darker outline that a light color gets ([`marker_svg`]).
+fn glyph_paint(shape: MarkerShape, color: [u8; 3]) -> GlyphPaint {
+    if shape.is_stroke() {
+        GlyphPaint {
+            fill: None,
+            edge: Some((color, 1.6)),
+            opacity: 1.0,
+        }
+    } else {
+        GlyphPaint {
+            fill: Some(color),
+            edge: is_light_color(color).then(|| (darker_color(color, 0.6), 0.8)),
+            opacity: 1.0,
+        }
+    }
+}
+
 fn legend_entry(label: &str, handle: Handle, text: FigureText) -> LegendEntry {
     let text = if label.chars().count() > 60 {
         format!(

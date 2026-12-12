@@ -47,7 +47,7 @@ const MAX_PANELS: usize = 64;
 /// Footnote of the differential-evolution views: the rule of binomial recombination, which the
 /// recombination panel shows only as a displacement from target to trial.
 const RECOMBINATION_NOTE: &str = "recombination: each trial coordinate comes from the donor vector or from the target; at least one comes from the donor vector";
-const STACK_FOOTNOTE: &str = "stack counts: n ... here = n designs within 0.5 % of the axis range (at most of the bound range) of the most crowded point of the panel, in both coordinates";
+const STACK_FOOTNOTE: &str = "stack counts: n ... here = n designs within 0.5 % of the axis range (or of the bound range, if shorter) of the most crowded point, in both coordinates";
 /// Footnote of the differential-evolution views that states the donor rule. The projection onto
 /// the bounds can change the length and the direction of the step, so the step arrow, which ends
 /// at the recorded donor vector, is not always F times the difference.
@@ -544,7 +544,8 @@ pub struct StagePanel {
     /// True when a zoom window of the static view replaced the limits of either axis.
     pub zoomed: bool,
     /// Marker and ring positions outside a zoom window; empty without zoom. The drawing marks
-    /// each with a small grey triangle on the nearest window edge, pointing outward.
+    /// each with a small triangle on the nearest window edge, pointing outward, in the drawing of
+    /// its marker.
     pub outside: Vec<[f64; 2]>,
 }
 
@@ -637,9 +638,11 @@ pub struct PopulationStageData {
 /// scaling, so their zoomed panels give up one screen scale and fill their cells. Then each stage
 /// of these two methods tries the same rule on its own panels, in the ranges that the first zoom
 /// leaves: the parents and children of a converged genetic algorithm zoom further, while a stage
-/// with far mutated candidates keeps its range. A footnote line says `axes zoomed to the designs
-/// in <names> (not the bounds)` and `stage(s) <numbers>: axes zoomed to the designs of this stage
-/// (these stages) in <names>`, with the count of markers outside the windows when there are any.
+/// with far mutated candidates keeps its range. A footnote first counts the markers outside the
+/// windows, when there are any, then says `axes zoomed to the designs in <names> (not the
+/// bounds)`, or for stages that zoom on their own `each panel zoomed in <names> to the designs of
+/// its stage (not the bounds)`, with `stages <numbers>: ` before each group of stages that zoom in
+/// other variables and the stages that leave out the candidates of other couples at the end.
 ///
 /// # Errors
 ///
@@ -2244,37 +2247,76 @@ fn zoom(
         panel.equal_aspect = zoom.equal_aspect;
         panel.outside.append(&mut zoom.outside);
     }
+    // One statement per group of stages that zoom in the same variables: a panel of a stage with
+    // its own window shows the designs of that stage, and the others the designs of the view.
     let mut parts = Vec::new();
-    if any(&shared) {
+    if stages == 0 || !extra.iter().any(|w| any(w)) {
         parts.push(format!(
             "axes zoomed to the designs in {} (not the bounds)",
             joined_names(&shared, names)
         ));
-    }
-    // Stages with the same further-zoomed variables and the same rule share one note.
-    let mut by_names: Vec<((String, bool), Vec<String>)> = Vec::new();
-    for (s, windows) in extra.iter().enumerate().filter(|(_, w)| any(w)) {
-        let key = (joined_names(windows, names), partial[s]);
-        match by_names.iter_mut().find(|(k, _)| *k == key) {
-            Some((_, numbers)) => numbers.push((s + 1).to_string()),
-            None => by_names.push((key, vec![(s + 1).to_string()])),
+    } else {
+        let mut groups: Vec<(String, Vec<usize>)> = Vec::new();
+        for (s, own) in extra.iter().enumerate() {
+            let merged: Vec<Option<(f64, f64)>> =
+                shared.iter().zip(own).map(|(a, b)| b.or(*a)).collect();
+            let key = joined_names(&merged, names);
+            if key.is_empty() {
+                continue;
+            }
+            match groups.iter_mut().find(|(k, _)| *k == key) {
+                Some((_, members)) => members.push(s),
+                None => groups.push((key, vec![s])),
+            }
+        }
+        let numbers = |members: &[usize]| {
+            members
+                .iter()
+                .map(|s| (s + 1).to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let own_stage = |members: &[usize]| members.iter().all(|&s| any(&extra[s]));
+        for (text, members) in &groups {
+            let what = if own_stage(members) {
+                "the designs of its stage"
+            } else {
+                "the designs of the view"
+            };
+            let lead = if groups.len() == 1 {
+                "each panel".to_string()
+            } else {
+                format!(
+                    "{} {}: each panel",
+                    if members.len() == 1 {
+                        "stage"
+                    } else {
+                        "stages"
+                    },
+                    numbers(members)
+                )
+            };
+            parts.push(format!(
+                "{lead} zoomed in {text} to {what} (not the bounds)"
+            ));
+        }
+        let without: Vec<usize> = (0..stages)
+            .filter(|&s| partial[s] && any(&extra[s]))
+            .collect();
+        if !without.is_empty() {
+            let last = parts.len() - 1;
+            parts[last].push_str(&format!(
+                "; the zoom of {} does not use the candidates of other couples",
+                // "and" before the last number, so a line break never splits the list.
+                match without.split_last() {
+                    Some((last, [])) => format!("stage {}", last + 1),
+                    Some((last, rest)) => format!("stages {} and {}", numbers(rest), last + 1),
+                    None => String::new(),
+                }
+            ));
         }
     }
-    for ((text, without), numbers) in by_names {
-        let one = numbers.len() == 1;
-        parts.push(format!(
-            "{} {}: axes zoomed to the designs of {} in {text}{}",
-            if one { "stage" } else { "stages" },
-            numbers.join(", "),
-            if one { "this stage" } else { "these stages" },
-            if without {
-                ", without the candidates of other couples"
-            } else {
-                ""
-            },
-        ));
-    }
-    let line = zoom_line(parts.join("; "), outside, unequal);
+    let line = zoom_line(parts.join("\n"), outside, unequal);
     let variables = (0..limits.len()).filter(|&v| variables[v]).collect();
     Some((variables, outside, line))
 }
@@ -2291,18 +2333,22 @@ fn joined_names(windows: &[Option<(f64, f64)>], names: &[String]) -> String {
     sorted.join(", ")
 }
 
-/// Return the zoom line `text` followed by `", {outside} markers outside the views in total (grey
-/// triangles at the edges)"` for `outside > 0` and `", some panels not to scale"` when `unequal`.
-fn zoom_line(mut text: String, outside: usize, unequal: bool) -> String {
+/// Return the zoom note: the line `"{outside} markers outside the views: triangles at the edges,
+/// in the marker color"` for `outside > 0`, then `text`, then the line `"some panels not to
+/// scale"` when `unequal`. The omission count comes first, as the truthful signal of the note. One
+/// sentence per line, joined by `"\n"`.
+fn zoom_line(text: String, outside: usize, unequal: bool) -> String {
+    let mut lines = Vec::new();
     if outside > 0 {
-        text.push_str(&format!(
-            ", {outside} markers outside the views in total (grey triangles at the edges)"
+        lines.push(format!(
+            "{outside} markers outside the views: triangles at the edges, in the marker color"
         ));
     }
+    lines.push(text);
     if unequal {
-        text.push_str(", some panels not to scale");
+        lines.push("some panels not to scale".into());
     }
-    text
+    lines.join("\n")
 }
 
 /// One panel of a static population view, as the zoom rule of [`zoom_panels`] sees it.
@@ -2462,9 +2508,9 @@ fn apply_windows(
 /// `outside`.
 ///
 /// Output: the zoomed variables (ascending), the count of markers outside the windows, and the
-/// line "axes zoomed to the designs in {sorted names} (not the bounds)", followed by ", {m}
-/// markers outside the views in total (grey triangles at the edges)" for `m > 0`; `None` when no
-/// variable zooms (the panels are then unchanged).
+/// note: the line "{m} markers outside the views: triangles at the edges, in the marker color"
+/// for `m > 0`, then "axes zoomed to the designs in {sorted names} (not the bounds)"; `None` when
+/// no variable zooms (the panels are then unchanged).
 pub(crate) fn zoom_panels(
     panels: &mut [ZoomPanel],
     limits: &[(f64, f64)],

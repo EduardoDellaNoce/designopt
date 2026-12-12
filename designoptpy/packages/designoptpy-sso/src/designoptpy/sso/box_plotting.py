@@ -26,12 +26,12 @@ from matplotlib.artist import Artist
 from matplotlib.axes import Axes
 from matplotlib.colors import to_hex, to_rgba
 from matplotlib.patches import Rectangle
-from matplotlib.ticker import MaxNLocator
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 from numpy.typing import ArrayLike, NDArray
 
 from designoptpy.core.geometry import Box
+from designoptpy.core.plotting.figures import tick_locator
 from designoptpy.core.plotting.style import (
     ITEM_COLORS,
     MARKER_SIZE,
@@ -789,7 +789,7 @@ def _plot_single_interval_box(
         # One design space for all variables: normalized and raw positions differ by the same
         # linear map, so the axis shows raw values, in the unit of the value labels.
         axes.set_ylim(-0.04, 1.04)
-        raw_ticks = MaxNLocator(nbins=6, steps=[1, 2, 2.5, 5, 10]).tick_values(lower[0], upper[0])
+        raw_ticks = tick_locator(6).tick_values(lower[0], upper[0])
         raw_ticks = raw_ticks[(raw_ticks >= lower[0]) & (raw_ticks <= upper[0])]
         axes.set_yticks(
             (raw_ticks - lower[0]) / (upper[0] - lower[0]),
@@ -823,7 +823,8 @@ def _distinct_tick_texts(ticks: np.ndarray) -> list[str]:
     -----
     Fixed-point texts with 0 to 6 decimals are tried first: the fewest decimals whose texts
     are all different and whose rounding error is below a thousandth of the smallest tick
-    step win. Ticks that need more decimals (for example steps of 1e-11), or whose step is
+    step win, and a whole number drops its zero decimals (``0, 0.5, 1``, as on the other
+    axes). Ticks that need more decimals (for example steps of 1e-11), or whose step is
     below the resolution of fixed decimals at their magnitude, get general texts with the
     fewest significant digits that keep them different (for example 1e-11, 2e-11). A fixed
     count of significant digits is not enough: with six, 1000000.2 and 1000000.8 both read
@@ -836,7 +837,11 @@ def _distinct_tick_texts(ticks: np.ndarray) -> list[str]:
         texts = [f"{value:.{decimals}f}" for value in values]
         exact = all(abs(round(value, decimals) - value) <= 1e-3 * step for value in values)
         if exact and len(set(texts)) == len(texts):
-            return texts
+            parts = [text.partition(".") for text in texts]
+            return [
+                text if fraction.strip("0") else ("0" if whole == "-0" else whole)
+                for text, (whole, _, fraction) in zip(texts, parts, strict=True)
+            ]
     for digits in range(2, 18):
         texts = [f"{value:.{digits}g}" for value in values]
         if len(set(texts)) == len(texts):

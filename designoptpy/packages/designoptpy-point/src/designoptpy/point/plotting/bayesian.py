@@ -44,13 +44,16 @@ from typing import Any, Literal, cast
 import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.axes import Axes
+from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
-from matplotlib.ticker import FuncFormatter, MaxNLocator
+from matplotlib.text import Text
+from matplotlib.ticker import MaxNLocator
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array
 from designoptpy.core.choices import parse_choice
+from designoptpy.core.plotting.figures import ExactDecimalFormatter, tick_locator
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, figure_size, item_color, text_size
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.methods.bayesian_optimization import (
@@ -78,7 +81,6 @@ from .base import (
     _place_legend_in_column,
     _save_point_figure,
     _target_axes,
-    _tick_number,
 )
 from .results import _center_legends
 
@@ -100,15 +102,16 @@ _BAND_ALPHA = 0.2
 _NEW_POINT: dict[str, object] = {
     "linestyle": "None",
     "marker": "D",
-    # The diagonal is about 1.5 times the circle diameter of an earlier design, as in DesignOptRs.
-    "markersize": 6.4,
-    "markerfacecolor": item_color(2),
+    # The diagonal is about twice the circle diameter of an earlier design, as in DesignOptRs,
+    # and the light tint keeps an earlier design at nearly the same place visible with its edge.
+    "markersize": 9.0,
+    "markerfacecolor": to_rgba(item_color(2), 0.3),
     "markeredgecolor": NEUTRAL_COLOR,
     "markeredgewidth": 1.0,
     "zorder": 4.0,
     "clip_on": False,
 }
-"""Marker of a newly evaluated design: a yellow diamond with a dark edge."""
+"""Marker of a newly evaluated design: a large, light yellow diamond with a dark edge."""
 
 _OLD_POINT: dict[str, object] = {
     "linestyle": "None",
@@ -679,6 +682,26 @@ def _bayesian_progress_frame(
     return figure, axis, acquisition_axis
 
 
+def _center_suptitle(figure: Figure, axis: Axes) -> None:
+    """Center the figure title over the data area of ``axis``, as its legend is centered.
+
+    Call it after :func:`~designoptpy.point.plotting.results._center_legends`, when the panels
+    have their final places. The layout keeps the new horizontal position.
+
+    Parameters
+    ----------
+    figure : Figure
+        Figure whose title moves; a figure without a title stays unchanged.
+    axis : Axes
+        Panel over whose data area the title is centered.
+    """
+    # The Text of Figure.suptitle; Matplotlib has no public accessor for it.
+    title = getattr(figure, "_suptitle", None)
+    if isinstance(title, Text):
+        box = axis.get_position()
+        title.set_x(0.5 * (box.x0 + box.x1))
+
+
 def _frame_panel_texts(
     acquisition: _AcquisitionText, kind: BayesianAcquisitionKind, *, with_acquisition: bool
 ) -> tuple[str, str]:
@@ -1013,8 +1036,9 @@ def plot_bayesian_progress_1d(
         for frame_axis in figure.axes:
             box = frame_axis.get_position()
             frame_axis.set_position((FRAME_LEFT, box.y0, box.x1 - FRAME_LEFT, box.height))
-        # The legend is centered over the prediction panel, as in DesignOptRs.
+        # The legend and the title are centered over the prediction panel, as in DesignOptRs.
         _center_legends([axis])
+        _center_suptitle(figure, axis)
         if folder is not None:
             # Render into a temporary sibling first; a failed frame keeps the previous bytes.
             _save_point_figure(figure, folder / filename, keyword_save_options)
@@ -1107,7 +1131,7 @@ def plot_bayesian_progress_1d(
                 )
                 acquisition_axis.set_ylim(0.0, 1.0)
                 # Tick marks without labels, as in DesignOptRs: the values carry no information.
-                acquisition_axis.yaxis.set_major_locator(MaxNLocator(2))
+                acquisition_axis.yaxis.set_major_locator(tick_locator(2))
                 acquisition_axis.tick_params(labelleft=False)
             else:
                 acquisition_axis.fill_between(
@@ -1123,9 +1147,11 @@ def plot_bayesian_progress_1d(
                 )
                 # A supplied acquisition without a zero test can be zero everywhere.
                 acquisition_axis.set_ylim(0.0, 1.05 * top or 1.0)
-                # Tick labels in the number form of the figure, without an offset text.
-                acquisition_axis.yaxis.set_major_locator(MaxNLocator(3))
-                acquisition_axis.yaxis.set_major_formatter(FuncFormatter(_tick_number))
+                # Plain decimals without an offset text, one decimal count on the axis.
+                acquisition_axis.yaxis.set_major_locator(tick_locator(3))
+                formatter = ExactDecimalFormatter(useOffset=False)
+                formatter.set_scientific(False)
+                acquisition_axis.yaxis.set_major_formatter(formatter)
             finish(figure, axis, f"Iteration-{record.iteration:0{digits}d}.png")
     return tuple(plots)
 
@@ -1363,6 +1389,7 @@ def plot_bayesian_history(
                 _legend_above(objective_axis, [*upper, *lower], max_columns=1)
     _finish_owned_figure(figure)
     _center_legends([objective_axis])
+    _center_suptitle(figure, objective_axis)
     return _finalize_plot(
         PlotResult(figure=figure, axes=(objective_axis, acquisition_axis)),
         plot_options,

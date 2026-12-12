@@ -22,6 +22,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib.axes import Axes
+from matplotlib.backend_bases import GraphicsContextBase
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.collections import Collection, PathCollection
 from matplotlib.colors import to_rgba
 from matplotlib.container import BarContainer
@@ -30,8 +32,12 @@ from matplotlib.figure import Figure
 from matplotlib.image import imread
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
+from matplotlib.markers import MarkerStyle
 from matplotlib.patches import Patch, Rectangle
-from matplotlib.transforms import Bbox
+from matplotlib.path import Path as MplPath
+from matplotlib.text import Text
+from matplotlib.transforms import Bbox, Transform
+from matplotlib.typing import ColorType, MarkEveryType
 from mpl_toolkits.mplot3d import Axes3D, proj3d
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from scipy.spatial import ConvexHull
@@ -1350,6 +1356,26 @@ def test_returned_measure_is_labeled_when_it_differs_from_the_last_iteration() -
     assert "last iteration $V = 1.6$" in texts
 
 
+def test_returned_measure_caption_states_only_supported_equality() -> None:
+    """Unequal measures with equal rounding keep their digits; a missing one is not stated."""
+    # 1.6 is the last measure after trimming. 1.6004 rounds to 1.60 at three digits.
+    titles = {}
+    labels = {}
+    for final_measure in (1.6004, None):
+        figures = plot_box_metrics(replace(_box_metrics(), final_measure=final_measure))
+        titles[final_measure] = " ".join(
+            axis.get_title(loc="right") for figure in figures for axis in figure.axes
+        )
+        labels[final_measure] = " ".join(
+            text.get_text() for figure in figures for text in figure.findobj(Text)
+        )
+    assert "last iteration $V = 1.6$" in titles[1.6004]
+    assert "returned $V = 1.6004$" in titles[1.6004]
+    assert "returned" not in titles[None]
+    assert "last iteration $V = 1.6$" in titles[None]
+    assert "returned $V$: not recorded" in labels[None]
+
+
 def test_four_digit_values_are_written_without_e_notation() -> None:
     """Four-digit measures and run times are written as whole numbers, not in e notation."""
     # 1234.5 rounds to 1230. 74 070 s is 1234.5 min, the unit of a run of 120 s or more.
@@ -1372,6 +1398,150 @@ def test_four_digit_values_are_written_without_e_notation() -> None:
     }
     assert "returned $V = 1230$" in texts
     assert "total run time, 1230 min" in line_labels
+
+
+def test_enlarged_component_markers_follow_caller_marker_options() -> None:
+    """Enlarged markers of coincident components follow the caller marker and opacity."""
+    # Both components start at 0.6 before and 0.5 after trimming, so their markers coincide.
+    figures = plot_component_metrics(
+        _component_metrics(), line_options={"marker": "D", "alpha": 0.5}
+    )
+    lines = [
+        line
+        for figure in figures
+        for axis in figure.axes
+        if any(line.get_label() == "component 1" for line in axis.lines)
+        for line in axis.lines
+        if line.get_marker() not in ("None", "")
+    ]
+    assert any(line.get_label() == "_nolegend_" for line in lines)
+    assert {(line.get_marker(), line.get_alpha()) for line in lines} == {("D", 0.5)}
+    # A caller that turns the markers off, selects none, or hides the lines gets no visible
+    # marker, also none enlarged.
+    for options in ({"marker": "None"}, {"markevery": []}, {"visible": False}):
+        hidden = plot_component_metrics(_component_metrics(), line_options=options)
+        assert not [
+            line
+            for figure in hidden
+            for axis in figure.axes
+            if any(line.get_label() == "component 1" for line in axis.lines)
+            for line in axis.lines
+            if line.get_visible()
+            and line.get_marker() not in ("None", "")
+            and line.get_markevery() != []
+        ], options
+        for figure in hidden:
+            plt.close(figure)
+
+
+def _matplotlib_marker_rows(markevery: MarkEveryType, count: int) -> set[int]:
+    """Return the rows where Matplotlib draws the markers of a plain line with ``markevery``."""
+    figure = Figure()
+    axis = figure.add_subplot()
+    axis.plot(np.arange(count), np.zeros(count), marker="o", markevery=markevery)
+    # Without axes, the tick marks (also drawn as markers) are not recorded.
+    axis.set_axis_off()
+    renderer = FigureCanvasAgg(figure).get_renderer()
+    draw_markers = renderer.draw_markers
+    rows: set[int] = set()
+
+    def record(
+        gc: GraphicsContextBase,
+        marker_path: MplPath,
+        marker_trans: Transform,
+        path: MplPath,
+        trans: Transform,
+        rgbFace: ColorType | None = None,  # noqa: N803 (the Matplotlib parameter name)
+    ) -> None:
+        rows.update(round(x) for x in path.vertices[:, 0])
+        draw_markers(gc, marker_path, marker_trans, path, trans, rgbFace)
+
+    renderer.draw_markers = record  # type: ignore[method-assign]
+    figure.draw(renderer)
+    return rows
+
+
+@pytest.mark.parametrize(
+    "markevery", [(1, -1), (-1, 1), -2, [-1], slice(None, None, -1), [True, False], [], 1]
+)
+def test_enlarged_component_markers_keep_the_caller_marker_selection(
+    markevery: MarkEveryType,
+) -> None:
+    """Nested markers appear exactly at the iterations whose markers the caller selects."""
+    # Both components start at 0.6 before and 0.5 after trimming, so their markers coincide
+    # at iteration 1.
+    selected = _matplotlib_marker_rows(markevery, 2)
+    figures = plot_component_metrics(_component_metrics(), line_options={"markevery": markevery})
+    for figure in figures:
+        for axis in figure.axes:
+            for line in axis.lines:
+                if line.get_label() != "component 1":
+                    continue
+                steps = list(np.asarray(line.get_xdata()))
+                drawn = _matplotlib_marker_rows(line.get_markevery(), len(steps))
+                nested = [
+                    other
+                    for other in axis.lines
+                    if other.get_label() == "_nolegend_"
+                    and other.get_marker() == line.get_marker()
+                    and to_rgba(other.get_markeredgecolor()) == to_rgba(line.get_markeredgecolor())
+                    and to_rgba(other.get_markerfacecolor()) == to_rgba(line.get_markerfacecolor())
+                ]
+                drawn.update(steps.index(x) for other in nested for x in other.get_xdata())
+                assert drawn == selected
+                assert bool(nested) == (0 in selected)
+        plt.close(figure)
+
+
+def test_enlarged_component_markers_keep_clear_of_neighbor_markers() -> None:
+    """Enlarged markers do not overlap the markers of the previous or next iteration."""
+    # Two equal components over 30 iterations: every marker of component 1 is hidden by
+    # component 2, at the same values in each iteration.
+    count = 30
+    base = {
+        key: np.resize(value, count) if isinstance(value, np.ndarray) else value
+        for key, value in _base_fields().items()
+    }
+    base["phase"] = (OptimizationPhase.EXPLORATION,) * count
+    metrics = ComponentRunMetrics(
+        **base,  # type: ignore[arg-type]
+        generated_padding=np.full(count, 2),
+        used_padding=np.full(count, 1),
+        padding_ratio=np.full(count, 0.2),
+        shape_samples=np.full(count, 1),
+        component_measure_before_trim=np.ones((count, 2)),
+        component_measure_after_trim=np.full((count, 2), 0.5),
+    )
+    figures = plot_component_metrics(metrics)
+    checked = 0
+    for figure in figures:
+        figure.canvas.draw()
+        scale = figure.dpi / 72.0
+        for axis in figure.axes:
+            if not any(line.get_label() == "component 1" for line in axis.lines):
+                continue
+            # Each drawn marker: iteration, center in pixels, and the radius in pixels of the
+            # circle around its outline and edge.
+            markers = []
+            for line in axis.lines:
+                if line.get_marker() in ("None", "") or not line.get_visible():
+                    continue
+                points = line.get_xydata()
+                every = line.get_markevery()
+                rows = range(len(points)) if every is None else every
+                style = MarkerStyle(line.get_marker())
+                outline = style.get_path().transformed(style.get_transform()).vertices
+                reach = float(np.hypot(*outline.T).max()) * line.get_markersize()
+                radius = (reach + 0.5 * line.get_markeredgewidth()) * scale
+                for row in rows:
+                    center = axis.transData.transform(points[row])
+                    markers.append((points[row][0], center, radius))
+            for step, center, radius in markers:
+                for other_step, other_center, other_radius in markers:
+                    if other_step == step + 1:
+                        checked += 1
+                        assert np.hypot(*(other_center - center)) >= radius + other_radius
+    assert checked
 
 
 def test_component_metric_series_are_rendered() -> None:
@@ -2151,3 +2321,12 @@ def test_size_purity_callouts_keep_text_off_the_path_and_leaders_off_markers() -
             assert np.all(gaps[~exempt] >= 3.5 * to_pixels), callout.get_text()
     finally:
         plt.close(figure)
+
+
+def test_wrapped_note_breaks_after_a_clause() -> None:
+    """A note that needs two lines breaks after its comma, not inside a clause."""
+    note = "iteration $V$: weighted by the sampled useful fraction, so trimming can raise it"
+    assert plotting_module._wrapped(note, 61).split("\n") == [
+        "iteration $V$: weighted by the sampled useful fraction,",
+        "so trimming can raise it",
+    ]

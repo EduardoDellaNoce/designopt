@@ -45,13 +45,18 @@ from matplotlib.patches import FancyArrowPatch, Rectangle
 from matplotlib.path import Path
 from matplotlib.patheffects import withStroke
 from matplotlib.text import Annotation
-from matplotlib.ticker import FixedLocator, FuncFormatter, MaxNLocator
+from matplotlib.ticker import FixedLocator, FuncFormatter
 from matplotlib.transforms import Transform
 from mpl_toolkits.mplot3d import proj3d
 from mpl_toolkits.mplot3d.axes3d import Axes3D
 
 from designoptpy.core.arrays import as_float_array
-from designoptpy.core.plotting.figures import ExactDecimalFormatter, ItemCount, set_omission_note
+from designoptpy.core.plotting.figures import (
+    ExactDecimalFormatter,
+    ItemCount,
+    set_omission_note,
+    tick_locator,
+)
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     GOLDEN_RATIO,
@@ -72,10 +77,12 @@ from .base import (
     LANDMARK_COUNT,
     ORDER_COLORMAP,
     LandscapeGrid,
+    LegendHandle,
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
     _artist_options,
+    _background_note,
     _check_landscape_budget,
     _close_new_figures_on_error,
     _design_limits,
@@ -92,6 +99,7 @@ from .base import (
     _number,
     _objective_grid,
     _order_norm,
+    _OverlaidHandles,
     _plot_objective,
     _plot_objective_contour,
     _set_design_axis_limits,
@@ -940,7 +948,7 @@ def plot_point_gradient_progress(
                 # longest tick labels, so it takes three ticks per axis.
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
                     coordinate_axis.set_major_locator(
-                        MaxNLocator(3 if axis is iteration_axis else 4)
+                        tick_locator(3 if axis is iteration_axis else 4)
                     )
                     coordinate_axis.labelpad = 10.0
                     # Matplotlib strokes a pane as an open polygon, so the outer edge of the side
@@ -1098,7 +1106,7 @@ def plot_point_gradient_progress(
             iteration_axis.set_aspect("equal", adjustable="box")
             # Few ticks: the local view can be narrow, with long tick labels.
             for coordinate_axis in (iteration_axis.xaxis, iteration_axis.yaxis):
-                coordinate_axis.set_major_locator(MaxNLocator(4))
+                coordinate_axis.set_major_locator(tick_locator(4))
             # The whole-space panel outlines the window of the local view.
             local_window = Rectangle(
                 (0.0, 0.0),
@@ -1122,7 +1130,8 @@ def plot_point_gradient_progress(
                 textcoords="offset points",
                 fontsize=text_size("text"),
                 color=NEUTRAL_COLOR,
-                path_effects=[withStroke(linewidth=2.5, foreground="white")],
+                # An opaque box, not a halo: contour lines also pass between the glyphs.
+                bbox={"boxstyle": "square,pad=0.15", "facecolor": "white", "edgecolor": "none"},
                 arrowprops={"arrowstyle": "-", "color": NEUTRAL_COLOR, "linewidth": 0.8},
                 zorder=4.6,
                 annotation_clip=False,
@@ -1162,7 +1171,11 @@ def plot_point_gradient_progress(
                 progress_final,
                 *_unavailable_symbols((progress_axis,)),
             ],
-            title="whole design space" if show_contour else None,
+            title=(
+                f"whole design space; {_background_note('objective')}"
+                if show_contour
+                else "whole design space"
+            ),
             heading=False,
         )
 
@@ -1405,12 +1418,15 @@ def plot_point_line_search_progress(
     phases grey diamonds under their own names. Faint dotted vertical lines mark every trial step.
     A missing objective value is not drawn. The selected step is drawn apart from its phase:
 
-    - criterion met: a large green circle and a green dashed reference line;
-    - criterion unmet: a large open green circle and a grey reference line;
+    - criterion met: a large open green circle with a green center dot and a green dashed
+      reference line;
+    - criterion unmet: a large dashed green circle with a green center dot and a grey reference
+      line;
     - no-motion fallback: a red cross and a grey reference line, because the search rejected its
       trials.
 
-    The marker of an accepted trial covers its phase marker, so its legend entry names the phase,
+    The circle surrounds the neighboring trial markers, and its center dot marks the selected
+    step among them. The selected trial has no phase marker, so its legend entry names the phase,
     for example "accepted trial, quadratic interpolation".
 
     The step axis is linear, with one shared power of ten for its tick labels. When the largest
@@ -1527,7 +1543,7 @@ def plot_point_line_search_progress(
     for index, item in enumerate(trace):
         if not accepted[index]:
             phase_positions.setdefault(phase_name(item.search_type), []).append(index)
-    # The selection marker covers the phase marker of its trial, so its entry names the phase.
+    # The selected trial has no phase marker, so its entry names the phase.
     accepted_phase = (
         f", {phase_name(trace[int(matches[-1])].search_type)}"
         if matches.size and not no_motion_fallback
@@ -1553,12 +1569,14 @@ def plot_point_line_search_progress(
     elif not line_search.converged:
         selection_label = f"accepted trial{accepted_phase} (criterion unmet)"
         reference_label = f"selected step, {_number(selected_step, trailing_zeros=False)}"
+        # Open rings: the trial markers under and beside the selected trial stay visible.
         selection_style = {
             "marker": "o",
-            "s": 90.0,
-            "facecolor": "white",
+            "s": 150.0,
+            "facecolor": "none",
             "edgecolor": GOOD_COLOR,
-            "linewidths": 2.0,
+            "linewidths": 1.6,
+            "linestyle": "--",
         }
         reference_color = NEUTRAL_COLOR
     else:
@@ -1566,10 +1584,10 @@ def plot_point_line_search_progress(
         reference_label = f"accepted step, {_number(selected_step, trailing_zeros=False)}"
         selection_style = {
             "marker": "o",
-            "s": 90.0,
-            "color": GOOD_COLOR,
-            "edgecolor": "white",
-            "linewidths": 1.0,
+            "s": 150.0,
+            "facecolor": "none",
+            "edgecolor": GOOD_COLOR,
+            "linewidths": 2.0,
         }
         reference_color = GOOD_COLOR
 
@@ -1595,7 +1613,7 @@ def plot_point_line_search_progress(
             formatter = ExactDecimalFormatter(useMathText=True)
             formatter.set_powerlimits((-2, 4))
             axis.xaxis.set_major_formatter(formatter)
-            axis.xaxis.set_major_locator(MaxNLocator(nbins=5))
+            axis.xaxis.set_major_locator(tick_locator(5))
         # Two percent of the shown span on each side keeps the markers at zero and at the
         # largest step whole.
         display = axis.xaxis.get_transform()
@@ -1642,6 +1660,9 @@ def plot_point_line_search_progress(
                 "edgecolor": NEUTRAL_COLOR,
                 "linewidths": 0.6,
                 "zorder": 3.0,
+                # A white halo around each trial marker keeps two nearly equal steps apart: the
+                # later marker cuts a white gap into the earlier one instead of merging with it.
+                "path_effects": [withStroke(linewidth=2.0, foreground="white")],
             }
             overrides = styles.sectioning_point
             if phase == "bracketing":
@@ -1673,6 +1694,22 @@ def plot_point_line_search_progress(
             objectives[accepted] if np.any(accepted) else [step.objective_value],
             label=selection_label,
             **_artist_options({**selection_style, "zorder": 3.5}, styles.accepted_point),
+        )
+        # A selection ring surrounds the neighboring trial markers too, so a small dot marks the
+        # selected step at its center. Its key shares the entry of the ring.
+        center_dot = (
+            axis.scatter(
+                np.asarray(accepted_artist.get_offsets())[:, 0],
+                np.asarray(accepted_artist.get_offsets())[:, 1],
+                marker="o",
+                s=14.0,
+                color=GOOD_COLOR,
+                edgecolor="white",
+                linewidths=0.6,
+                zorder=3.6,
+            )
+            if selection_style.get("marker") == "o"
+            else None
         )
         # One dotted guide per trial step size; the first one names them in the legend.
         evaluation_lines = [
@@ -1729,17 +1766,29 @@ def plot_point_line_search_progress(
             low, high = np.log10(float(finite.min())), np.log10(float(finite.max()))
             margin = 0.05 * (high - low)
             axis.set_ylim(10.0 ** min(np.floor(low), low - margin), 10.0 ** (high + margin))
+        else:
+            # The accepted-trial ring usually sits at the lowest objective. An 8 % margin below
+            # (5 % above) keeps the whole ring off the axis line, as in DesignOptRs.
+            finite = all_objectives[np.isfinite(all_objectives)]
+            if finite.size:
+                low, high = _finite_limits(float(finite.min()), float(finite.max()))
+                axis.set_ylim(low - 0.08 * (high - low), high + 0.05 * (high - low))
         _set_grid(axis, True)
         title = f"iteration {step.iteration}: {len(trace)} trials{scale_note}"
         # The reference line and the selected trial follow the curve, so the three longest
         # entries share the first column and the legend keeps two columns also with the
         # "(end result)" and "(at end)" marks.
-        handles, labels = axis.get_legend_handles_labels()
+        found, labels = axis.get_legend_handles_labels()
+        handles: list[LegendHandle] = list(found)
         moved: tuple[Artist, ...] = (accepted_line, accepted_artist)
         for target, moved_artist in enumerate(moved, start=1):
             position = handles.index(moved_artist)
             handles.insert(target, handles.pop(position))
             labels.insert(target, labels.pop(position))
+        if center_dot is not None:
+            handles[handles.index(accepted_artist)] = _OverlaidHandles(
+                (accepted_artist, center_dot)
+            )
         _legend_above(axis, handles, labels, title=title, max_columns=3)
         # A trial without a finite objective value has no marker. The shown trials only grow
         # with the frame, so the whole trace bounds the note of an animation.
@@ -1757,6 +1806,7 @@ def plot_point_line_search_progress(
     for trace_artist in (
         *(artist for _, artist in phase_artists),
         accepted_artist,
+        *([] if center_dot is None else [center_dot]),
         *evaluation_lines,
     ):
         trace_artist.set_visible(False)
@@ -1777,6 +1827,9 @@ def plot_point_line_search_progress(
             if np.any(accepted) or frame != len(trace) - 1
             else np.array([[selected_step, step.objective_value]]),
         )
+        if center_dot is not None:
+            center_dot.set_visible(True)
+            _set_marker_offsets(center_dot, np.asarray(accepted_artist.get_offsets()))
         for index, line in enumerate(evaluation_lines):
             line.set_visible(index <= frame)
         if ax is None:
@@ -1798,6 +1851,7 @@ def plot_point_line_search_progress(
         return (
             *(artist for _, artist in phase_artists),
             accepted_artist,
+            *([] if center_dot is None else [center_dot]),
             accepted_line,
             *evaluation_lines,
             *([] if current_ring is None else [current_ring]),

@@ -307,6 +307,7 @@ def run(
             # Matplotlib loads only when a figure is drawn.
             import matplotlib.pyplot as plt
             from matplotlib.layout_engine import ConstrainedLayoutEngine
+            from matplotlib.transforms import blended_transform_factory
 
             from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import figure_style
@@ -318,10 +319,12 @@ def run(
                     for case in cases:
                         spatial = case.model.node_positions.shape[1] == 3
                         # A 2 x 2 grid: the three panels and, in the fourth cell, the legend of
-                        # the deformation panel. A planar figure is square for the tall planar
-                        # trusses. A spatial figure has the sqrt(2):1 landscape shape, as in
-                        # DesignOptRs, because the 3-D boxes are flat.
-                        size = (9.6, 9.6 / np.sqrt(2.0)) if spatial else (7.2, 7.2)
+                        # the deformation panel. The figures have the DesignOptRs sizes: a
+                        # planar figure is square for the tall planar trusses, and a spatial
+                        # figure has the sqrt(2):1 landscape shape, because the 3-D boxes are
+                        # flat. The width of 9.6 inches gives the two-column legend room in the
+                        # fourth cell.
+                        size = (9.6, 9.6 / np.sqrt(2.0)) if spatial else (9.6, 9.6)
                         figure = plt.figure(figsize=size)
                         figures.append(figure)
                         if spatial:
@@ -344,7 +347,25 @@ def run(
                         handles, labels = _draw_case(panels, case, deformation_scale)
                         key = figure.add_subplot(grid[1, 1])
                         key.set_axis_off()
-                        key.legend(handles, labels, loc="center")
+                        # Rows of two, so each pair (undeformed and deformed, tension and
+                        # compression) reads as one row, as in DesignOptRs. Matplotlib fills a
+                        # legend column by column, so the row order is transposed.
+                        order = [*range(0, len(handles), 2), *range(1, len(handles), 2)]
+                        # The legend holds the keys of all three panels, so it is centered in
+                        # the fourth cell of the figure (x = 0.75 of the width), as in
+                        # DesignOptRs. The key axes align with the panel above them, which a
+                        # color key narrows, so their center lies left of the cell center.
+                        legend = key.legend(
+                            [handles[index] for index in order],
+                            [labels[index] for index in order],
+                            loc="center",
+                            ncols=2,
+                            bbox_to_anchor=(0.75, 0.5),
+                            bbox_transform=blended_transform_factory(
+                                figure.transFigure, key.transAxes
+                            ),
+                        )
+                        legend.set_in_layout(False)
                         figure.suptitle(case.title)
                         if archive is not None:
                             assert archive.path is not None
@@ -449,13 +470,15 @@ def _draw_case(
     Three-dimensional panels use an orthographic view.
     """
     from matplotlib.lines import Line2D
-    from matplotlib.ticker import MaxNLocator, MultipleLocator
+    from matplotlib.ticker import MultipleLocator
     from mpl_toolkits.mplot3d.axes3d import Axes3D
 
+    from designoptpy.core.plotting.figures import tick_locator
     from designoptpy.core.plotting.style import NEUTRAL_COLOR, SIGNED_COLORMAP
     from designoptpy.truss.plotting import (
         ZERO_MARKER_SIZE,
         ZERO_RESPONSE_TOLERANCE,
+        load_legend_key,
         plot_truss_deformation,
         plot_truss_element_response,
         plot_truss_supports_and_loads,
@@ -527,11 +550,13 @@ def _draw_case(
         axes.set_ylabel("y (mm)")
         if isinstance(axes, Axes3D):
             axes.set_zlabel("z (mm)")
-            # The z axis at the left edge, as in DesignOptRs, keeps the right side free for the
-            # colorbar.
+            # The z axis at the left edge keeps the right side free for the colorbar.
             axes.zaxis.set_ticks_position("lower")
             axes.zaxis.set_label_position("lower")
             axes.set_proj_type("ortho")
+            # Azimuth -75 degrees, as in DesignOptRs: at the default -60, two compressed bars
+            # of the twelve-bar truss share one projected path.
+            axes.view_init(elev=30.0, azim=-75.0)
             # The rotated x and y labels move outward, clear of the tick labels.
             for axis in (axes.xaxis, axes.yaxis):
                 axis.labelpad = 10
@@ -542,15 +567,22 @@ def _draw_case(
             # layout leaves room for them; the layout does not count 3-D axis labels.
             axes.set_box_aspect(shared[:, 1] - shared[:, 0], zoom=0.9)
             # Few ticks: the orthographic view foreshortens the depth axis, and dense tick
-            # labels there would overlap.
-            axes.locator_params(nbins=3)
+            # labels there would overlap. The box is drawn to scale, so the three axes share
+            # one step, as in DesignOptRs: the finest step of about three ticks per axis.
+            step = min(
+                float(np.diff(tick_locator(3).tick_values(*limits)[:2])[0])
+                for limits in shared
+                if limits[1] > limits[0]
+            )
+            for axis in (axes.xaxis, axes.yaxis, axes.zaxis):
+                axis.set_major_locator(MultipleLocator(step))
         else:
             axes.set_xlim(*shared[0])
             axes.set_ylim(*shared[1])
             # One tick step on both axes of a drawing to scale, so the grid cells are square: the
             # round step of at most six intervals along the longer side.
             longer = shared[np.argmax(shared[:, 1] - shared[:, 0])]
-            locator = MaxNLocator(nbins=6, steps=[1, 2, 2.5, 5, 10])
+            locator = tick_locator(6)
             step = float(np.diff(locator.tick_values(*longer)[:2])[0])
             axes.xaxis.set_major_locator(MultipleLocator(step))
             axes.yaxis.set_major_locator(MultipleLocator(step))
@@ -564,7 +596,7 @@ def _draw_case(
     handles.extend(supports)
     labels.extend(str(support.get_label()) for support in supports)
     if np.any(model.node_forces):
-        handles.append(Line2D([], [], color=NEUTRAL_COLOR, linewidth=1.2, marker=">", markersize=6))
+        handles.append(load_legend_key())
         labels.append("applied load")
     sign_entries: tuple[tuple[float, Literal["-", "--"], str], ...] = (
         (1.0, "-", "tension (solid)"),

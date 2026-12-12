@@ -4,6 +4,299 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `ProgressStyleOptions.donor_vector` accepts a color as `c`. The faded donor of the
+  differential-evolution recombination panel keeps the hue of a caller donor color.
+- The largest-violation panel of the constrained progress view keeps its zero level 4 % of the
+  drawn height above the axis line also on the symmetric logarithmic scale, so no marker cuts it.
+- A static population stage view moves the ring names of a role into the legend entry of that
+  role when one of them has no free position, such as "competing members 1, 2" or "candidates
+  1, 2 of the highlighted couple", so no name covers a mark or a link. A stack count without a
+  free position moves into the footnote, such as "stage 4: 1 kept, 2 discarded at the dark dot".
+  The one-column stage panels now name every ring, also the candidates of the survivor panel and
+  the donor members of the donor panel.
+- The name and count placement of the stage views tests the leader that Matplotlib draws, from
+  the text center. A leader no longer crosses a highlighted link, a name, or another leader.
+- A zoomed stage panel with its own y limits names its y axis, also in the one-column figure.
+- The zoom note of a population stage view is one statement, such as "each panel zoomed in x1, x2
+  to the designs of its stage (not the bounds); the zoom of stages 3 and 4 does not use
+  the candidates of other couples". The count of the markers outside the views comes first, the
+  note "no contour line in the zoomed views: each lies inside one objective band" comes last, and
+  the name leaders are dark gray. That note counts a level line that crosses a view between its
+  vertices, so it no longer appears when two bands show.
+- The design panel of the constrained progress view sits at the top of its cell, level with the
+  objective legend.
+- The stack note of the scalarized-objectives view takes the note color and size. The normalized
+  panel note reads "each objective scaled to [0, 1] over its recorded range".
+- Cross-validation figures with metrics define RMSE once, in a note line under the panels.
+- The classifier key of the predicted accepted region has a thin gray edge, so it stays visible
+  in a gray print.
+- A combined Box X-Ray export with a dense projection adds a table of the class shares inside the
+  box, one row per projection, in the tile after the last projection, and its note says so. A
+  projection is dense above 1,500 marks on the plot of a single image (about 270 marks per
+  square inch), so the smaller plots of a combined export are dense with fewer marks.
+- The key of a dense X-Ray single-projection image starts the "Inside the solution box" block at
+  the key column, half a line below the entries above it.
+- The candidate-region trim, grow, and trim-again figure names the region of its triangles "the
+  candidate region", not "the drawn region".
+- The movable-node truss comparison draws the node movements in dark gray with a white casing,
+  so a movement line no longer reads as a slender optimized bar. A line stops at the node markers
+  at its ends, so no marker is cut. A label such as "3 node markers overlap" above the drawing,
+  with a dotted leader, marks optimized nodes whose markers cover each other.
+- A pinned support triangle is light gray (`PHASE_COLOR`) with a dark gray outline, so it stays
+  apart from a dark gray deformed truss. A roller support stays white inside.
+- `plot_truss_supports_and_loads` accepts one support-marker area per node in
+  `support_options["s"]` and centers those triangles on their nodes. It raised `TypeError`.
+- A deformed truss is dark gray (`NEUTRAL_COLOR`) by default in `plot_truss_deformation`, because
+  blue means compression in the signed response panels. A truss without displacements stays blue.
+- The legend of the truss cases is centered in the fourth cell of the figure. The planar cases
+  are 9.6 inches square, as in DesignOptRs, and the three axes of a spatial case share one tick
+  step.
+- A dense X-Ray projection, and every projection of a combined export with the share table, draws
+  the full solution-box stroke above the marks.
+- `plot_selective_projection` adds a note that counts, per panel, the samples inside the box and
+  the bad (not valid) samples among them.
+- The 3D panel of the result dashboards draws the stubs of its floor axes toward their labels,
+  with the length of the vertical stubs, and leaves out the gray box edges beside the floor axes.
+- The SSO purity view adds a caption note when consolidation iterations share points, such as
+  "consolidation: 20 iterations at 14 distinct points", because the markers of a shared point
+  draw as one.
+- The SSO item views (component measures, interval widths) draw an earlier item larger, around
+  a later item whose center lies within 0.2 marker sizes (open markers) or 0.3 sizes (filled
+  markers), in place of its normal marker. The enlarged marker contains the later marker with a
+  clear gap of 1 point. Where its outline would come within 1 point of a marker of the previous
+  or next iteration (at that marker's full size, enlarged or not), the earlier marker is drawn
+  on top of the later one at its normal size instead. Where the open
+  marker of the item already rings its filled marker, the markers stay as they are. Both forms
+  take the marker settings of the line, so the caller `line_options` (such as `marker` and
+  `alpha`) apply. Only markers that the line draws take part: `visible`, and `markevery` as
+  Matplotlib reads it (negative starts, steps, and indices included). A note explains the
+  enlarged marker ("enlarged marker: two components at about the same value").
+- The SSO purity view draws the consolidation squares in two passes, white underlays first, so
+  overlapping squares merge into one shape. The marker of each callout point lies on top with a
+  white edge, so the ring shows which of two overlapping markers it names.
+- The batch cost view writes "(non-dominated)" after the name of a ringed run when its ring
+  encloses the marker center of a dominated run.
+- The SSO purity view draws each callout on an opaque white box, so a gridline does not show
+  between its glyphs.
+- The non-dominated note of the batch cost view reads "no other run has at least its measure at
+  no more cost and is strictly better in one".
+- The callouts of the SSO purity view measure their text width, so a long callout finds a free
+  place beside its point and no longer covers the path.
+- The infeasible region of the point contour views draws its faint red fill under the hatch, as
+  its legend key shows. The fill was not drawn.
+- Design-variable histories draw a larger open marker of an earlier variable where a later
+  variable has the same value, so a shared start value keeps both markers visible. Two values
+  are the same when their positions on the value axis differ by at most 1e-9 of the panel span,
+  so a large offset or a log axis gives no false ring. A ring appears only where both histories
+  draw a marker, so a hidden history, marker "None", or a `markevery` selection without that
+  iteration gives none. A `markevery` selection selects the rows that Matplotlib marks, also
+  with negative indices or a negative step. The open marker takes the marker, size, resolved
+  edge color, and opacity of its history, caller path options included. The legend names it
+  "same value as the marker inside".
+- History panels of the result views widen their value range after the layout, so no marker,
+  such as a feasibility ring or the open marker around an equal marker, touches an axis. The
+  contour panel of the result dashboards widens both ranges the same way, so a start ring or a
+  final diamond on a bound stays clear of the axis lines.
+- The 3D surface panel of the point dashboard shows the offset or factor of its vertical tick
+  labels, such as "+10⁶", above the axis line. It was hidden with the replaced labels.
+- Logarithmic axes of the point histories, the SSO measure views, and the batch views label
+  decades at exponents that are multiples of 1, 2, or 5 times a power of ten (`DecadeLocator`),
+  such as 10^0, 10^-5, 10^-10.
+- `plot_point_optimization_results` defaults `show_surface` and `contour_levels` to None: a
+  single-column dashboard leaves out the 3D surface and uses 5 contour levels, so its key labels
+  every level. A full-width dashboard keeps the surface and 10 levels.
+- The cross-validation and model-section views draw each point key as the plotted point, with
+  its size and opacity.
+- The steepest-descent example minimizes the elongated quadratic `(x1 - 1)^2 + 2 (x2 + 2)^2`, so
+  its objective history shows linear convergence over several iterations.
+- The 3D panel of the result dashboards draws its vertical axis above the wire box: a black line
+  that ends at the box corners, with outward stubs of the 2D tick length. The gray box no longer
+  covers the axis, and no black cap shows after the top label.
+- The movable-node truss example joins each moved node of the initial truss to its optimized
+  position with a line, keyed "node movement".
+- The spatial truss cases use the camera azimuth -75 degrees (was -60), so the two compressed
+  bars of the twelve-bar truss no longer share one projected path.
+- The trim, grow, and trim-again figure of the candidate-region example outlines the region of the
+  previous stage (dashed, "previous stage"), so the growth step is visible.
+- Figure notes use one line spacing (`NOTE_LINE_SPACING`, 1.4 lines), so wrapped note lines
+  no longer touch. The omission note and the SSO and batch notes use it.
+- The batch sensitivity view counts the context runs hidden under each marker. A run is hidden
+  when its marker lies inside the outline of the marker above it, also under the larger
+  reference diamond; a partly visible marker is not counted. The count stands below left of its
+  marker. It names the reference run ("+3 hidden under S001"), gives the range of hidden values
+  that read differently from the covering value ("+4 hidden: 0.980 to 1.000"), and states how
+  many hidden runs have the other fill ("+1 hidden (1 open)").
+- The batch cost views draw a white halo around each run marker, so two runs at almost one point
+  stay two marks.
+- Batch final-value labels start past the reference line instead of on it.
+- SSO figure notes break after a clause ("; ", then ", ") and take the narrowest width with the
+  same line count, so no clause breaks across lines.
+- The iteration axis of the SSO metric views leaves room for the last-iteration ring and the
+  returned-box diamond, so they do not touch the right axis at one column.
+- ComponentMeasures: the open "before trimming" marker keeps a white gap around the filled
+  marker, and the keys read "before trimming (open markers)" and "after trimming (filled
+  markers)".
+- ComponentMeasures and IntervalSizeNormalized end the axis at the nice tick at or above the
+  largest value (was 1.1 times the largest value), or just above a largest value on a tick.
+- SSO callouts: a leader does not leave its ring through a marker centered outside the ring, and
+  a callout avoids text on a horizontal gridline. A callout also tries four shallow directions
+  beside its point. A callout of a point that several iterations share names them all, such as
+  "last, k = 35 to 40".
+- TotalTimeElapsed names the unattributed rows "time not attributed to a stage" and
+  "n minor stages and time not attributed", and its time axes follow the AutoLocator tick count.
+- The two-ellipse box lesson figure is 0.35 inch taller, so its plot keeps two thirds of the
+  width above the three-line note.
+- The timing views report time not attributed to a stage once it exceeds a millionth of the run
+  time (was 0.1 %), so the stage shares add up to the run time.
+- The contour panel of `plot_point_optimization_results` puts its legend in two columns: path
+  symbols, then constraint symbols.
+- The Bayesian optimization figure titles are centered over the axes, as their legends are.
+- The genetic-algorithm and differential-evolution stage figures put one legend above each
+  stage panel. At the single width, the four stages form a 2 x 2 grid that takes its content
+  height, and long legend entries wrap inside their column.
+- Markers outside a zoomed stage or population view are edge triangles in their marker color
+  (filled or open), not gray. Each legend class then has a matching mark.
+- The static 3D objective progress view puts its key under the title, centered over all panels,
+  in a square figure, so the objective history keeps its whole corner cell. The pair panels draw
+  the earlier populations in light gray, and the key names them and the design bounds.
+- The objective progress view of a population method names its markers "best design of an
+  iteration".
+- The search-path lesson figure draws contour lines only, as DesignOptRs does. The analytical
+  minima are plus signs above the paths, and an earlier run has larger markers, so runs that end
+  at one design stay visible as nested shapes.
+- A column legend that would pass the right figure edge ends at that edge.
+- The search-path lesson figure draws a marker of a design on a bound whole, not clipped.
+- The line-search view on a linear step axis leaves 8 % of the objective range below the curve and
+  5 % above it, so the accepted-trial ring clears the axis.
+- The objective progress key of a population method reads "best-design color: light early, dark
+  late": the population points are gray, not colored by iteration.
+- Differential-evolution recombination draws the donor stars with a faded fill and a full edge.
+- Stage figures place the ring names and the stack count of a panel in one step. A label takes
+  the nearest position whose text covers no marker, ring, highlighted link, arrow, other label,
+  or axes edge, and whose leader crosses no marker, ring, label, or leader. The most constrained
+  label chooses first. The scalarized-objective stack note uses the same step.
+- The gradient arrow of `plot_point_optimization_results` starts at the start design. It shows
+  the gradient when at least half of it fits in the domain, otherwise the negative gradient. The
+  key names the drawn direction.
+- A linear-program history without constraint records rings its feasible designs and crosses
+  its infeasible ones, from one batch evaluation of the constraints.
+- The 3D surface panel has a smooth edge and 1, 2, 2.5, or 5 tick steps. Its z tick labels are
+  level with their ticks, left of the axis.
+- A legend line marker, its edge included, is at most one text size high, so the markers of two
+  rows do not touch.
+- Stage figures: the marker inside a highlight square keeps the size of its class, and the
+  single-width survivor stage keeps the name "4. survivor selection".
+- The line-search view gives its trial markers a white halo, so two close trials stay apart. The
+  gradient-progress local-view label has an opaque box, as in DesignOptRs.
+- The new-design diamond of `plot_bayesian` is larger, lighter, and translucent, so an earlier
+  design under it stays visible.
+- The Box X-Ray projection note wraps into lines of balanced width, and a one-letter word or
+  "the" stays with the next word.
+- Examples: the candidate-region stage figures share one tick step on both axes, wrap long panel
+  titles per column, and fit the figure height to the square panels, so no blank band remains.
+  The growth figure counts, per panel, the rejected samples inside the drawn region that
+  component 2 excludes (open triangles) and those that every component region holds (filled
+  squares). All samples lie above the region outline. The hollow-sphere projections are in one row. The saved planar movable-node truss
+  figures are cut to their drawing, without a blank band.
+- New `column` option of `plot_point_optimization_results` and
+  `plot_objective_value_progress_nd`. `column="single"` stacks the panels in one 3.4-inch
+  column with the single-column text sizes, as DesignOptRs does. The default
+  `subplot_structure` of the dashboard is now None: "grid" at the full width, "vertical" at the
+  single width.
+- New `designoptpy.core.plotting.figures.tick_locator` places ticks at 1, 2, 2.5, or 5 times a
+  power of ten. The point, surrogate, SSO, and truss views use it, so no axis steps by 3, 4,
+  0.4, or 1.5, also on the design-path panels and the scalarized views, as DesignOptRs does.
+- The SSO figures write value labels and panel titles in the shared text ink (was #222 or #333
+  beside black tick labels). The truss ranking measures its element numbers at their drawn size
+  when it decides whether they fit horizontally. The box tutorial takes its note sizes from the
+  size table.
+- New `designoptpy.core.plotting.figures.wrap_note` breaks a note at its widest clause
+  boundary that fits a measured width. Omission notes, stage titles, and stage footnotes use
+  it, so no note runs past the figure edge.
+- The genetic-algorithm and differential-evolution stage figures (`plot_population_progress`)
+  place member names and counts again after the zoom and the final layout. Names no longer
+  overlap markers or other names. A zoomed panel labels its own ticks. The one-column legend
+  lists only the entries that the panels draw, and the footnote shows one sentence per line.
+- Contour backgrounds of the point views state "(lighter = lower)" in their notes. The
+  steepest-descent example evaluates its contours on 101 nodes per coordinate, so the grid holds
+  the minimum and the color key starts at 0 (was 0.00255).
+- Feasible records in the constraint views are green open rings, so feasibility does not
+  depend on color alone. The evaluated initial design gets a ring too.
+- The accepted step of the line-search view is an open green ring (dashed when the criterion
+  is not met) with a small dot in its center, so the trials below it stay visible. The legend key
+  shows the ring and the dot together.
+- The scalarized-objectives figure draws the scalar history in its free projection cell, and a
+  line that equals an earlier one is dashed with open markers.
+- The search-paths figure of `point_lessons.py` is square, names its title "Best-design paths
+  on objective contours", and puts its legend under the title. The legend title states that a
+  marker is the best design of an iteration.
+- The result dashboard (`plot_point_optimization_results`) gives the design-variable history at
+  least three ticks and moves the 3D z label clear of its tick labels. The secondary headings
+  and notes of the result views use the shared note color #444 instead of #555.
+- The constraint-progress example names its method "Sequential quadratic programming (SQP)".
+- The option sensitivity figures (`plot_batch_box_metrics`, `plot_batch_component_metrics`)
+  write the equal total of the joined runs once, as "joined runs: N", ending at the last joined
+  point. The reference marker is drawn whole. Open context markers have a darker, wider edge.
+- The batch cost comparison names the non-dominated runs in its caption, and the final-value
+  labels use a white halo instead of a white box, so grid lines stay visible. A caption note
+  no longer ends with a line of one or two words.
+- The box metric views mark the returned measure. TotalMeasure draws a diamond at the returned
+  box measure beside the ring of the last iteration, names both in the legend, and explains why
+  they differ: the returned V of a box run is the unweighted box measure, and that of a
+  component run is the product of the returned region measures. With requirement spaces, a box
+  run notes that the iteration V is weighted by the sampled useful fraction. The band between
+  the two lines reads "decrease in V by trimming", not "trimmed away": it is not the removed
+  volume. Only equal values read "returned V = ... (= last iteration)": unequal values that
+  round alike are written with the digits that tell them apart, and a run without a returned
+  measure states only the last value, with the note "returned V: not recorded". IntervalBounds
+  writes "last iteration [a, b]" instead of "final [a, b]".
+- The size-purity path (NormalizedMeasureSample) places the "last" callout first, so the
+  "first" leader no longer crosses it, keeps a ring near zero inside the axes, and draws smaller
+  points (DesignOptRs sizes), so the consolidation points stay apart.
+- The component-measure views draw the dashed line of a light item (cyan) in its own hue on a
+  darker outline, and the "before trimming" key holds three whole dashes. The TotalTimeElapsed
+  lower-panel note wraps at the axes width and writes "< 2 %" with the spacing of the bar labels.
+  Notes below the panels have the legend line spacing.
+- The two-ellipses examples put the title above the centered legend, fit the figure height to
+  the square axes, and use one tick step on both axes. The box example notes which designs the
+  requirement-space rule accepts and counts as useful, and when the box can hold physically
+  infeasible designs. The component example draws each component requirement space in its
+  ComponentMeasures color (a bar inside the axis of a one-variable component) and the product
+  of the component requirement spaces in purple.
+- `plot_projection` has a `box_label` option ("solution box" by default). The hollow-sphere
+  projection example names its fixed box "design box": the box holds bad designs.
+  `plot_selective_projection` writes its sampling notes centered below the panels in the
+  note style, and its legend reads row by row, sample classes before the box elements. A
+  figure that it sizes itself is lowered to its square panels, without empty bands above and
+  below.
+- `plot_projection` draws the solution box in two layers: the full outline below the samples and
+  a 0.6-point centerline above them. The box edge stays continuous and hides no sample. The Box
+  X-Ray projections use the same outline. The interval guides lost their white halo.
+- `plot_selective_projection` uses up to six tick intervals per axis (was four), so the
+  hollow-sphere example shows ticks at -6, -4, ..., 6.
+- The truss analysis example fills its legend by rows of two: one row each for undeformed and
+  deformed, and for tension and compression.
+- Truss legends draw an applied load as an arrow (new `load_legend_key` for shared keys) and
+  center the support triangle on its text line; the drawn triangle still hangs below its node.
+  The movable-node truss figures put the drawing directly below the legend; the margin that pads
+  the saved image to its shape goes below the drawing.
+- X-Ray projection titles state their scope: "Inside the solution box: 65 of 264 good (25 %)"
+  (was "Solution box: ..."), and the note of a single-projection export says that the legend
+  counts all shown samples. The note calls the key the legend, as the figure does. The band outside the design space has the gray outline of its key.
+- A dense X-Ray single-projection export (more than 1,500 marks) lists the samples inside the
+  box and the share of each class among them in its key, as DesignOptRs does, and its note says
+  so. A physically infeasible sample that also violates a requirement counts once in the sample
+  count and in each of its two classes, so the shares can add up to more than 100 %. The note
+  pointed to the Class shares display of the window.
+- The candidate-region stage figures write their notes below the panels in the note style
+  (were the legend title). The growth note states the design-space bounds ("grown by 0.12: 1 %
+  of the design-space width, from -6 to 6"), and the trim-grow-trim figure explains why a not
+  acceptable sample can lie inside the drawn component region.
+- The candidate-region stage figures (`candidate_region_growth_and_update.py`) break a panel
+  title wider than its panel into two lines. The right-column title "planar-trimming: updated
+  with the second batch" ran past the figure edge.
+- The UAV product-family histogram example draws its "No finite results" note in the muted
+  note color at the legend size, as DesignOptRs does.
 - `plot_data_scatter_full` targets three tick intervals on each matrix axis and keeps the
   Matplotlib minimum of two ticks. A narrow range such as 250 to 290 gets the labels 260 and
   280, not five labels that run together.
@@ -55,7 +348,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   (12 points), left and right axes titles the panel-title size, legend titles the legend size,
   and `supxlabel` and `supylabel` the axis-label size. They took `text_font_size`.
 - A panel title is at least as large as the axis labels of its panel. The X-Ray projection
-  titles, such as "Solution box: 33 of 256 good", were smaller than the axis labels. A narrow
+  titles, such as "Inside the solution box: 33 of 256 good", were smaller than the axis labels. A narrow
   X-Ray tile now wraps its titles onto two lines first, then shortens them, and shrinks them,
   to at least 8 points, only when no form fits, as in a dense matrix view. The Bayesian
   acquisition and history panel titles have the panel-title size (were the legend size).
@@ -73,24 +366,31 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   on it (were 6 points), and their light-line underlays scale with the single-column layout.
 - New `ExactDecimalFormatter` in `designoptpy.core.plotting`: a `ScalarFormatter` whose labels
   use the fewest decimals that write every tick exactly, with no decimals on a whole number, so
-  an axis reads "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75", and ticks 1 and
-  1.0001 read "1" and "1.0001". When more than 20 decimals would be needed, each label gets
-  its own exact significant digits, so a nonzero tick never reads as zero. The offset, power of
-  ten, math text, and locale stay those of `ScalarFormatter`.
-- New `use_exact_decimal_ticks` in `designoptpy.core.plotting` gives every plain scalar axis of a
-  figure an `ExactDecimalFormatter` with the same offset (also a forced numeric offset), math
-  text, `usetex`, and locale settings. The point, surrogate, SSO, and SSO batch figures use it, and
-  the X-ray projections and class-share profiles use the formatter, so the SSO purity axis reads
-  "0, 0.5, 1". A layout call outside the style context keeps the math-text minus sign.
+  an axis reads "0, 0.5, 1" and "1.75, 1.80", never "0.0" or "1.8" beside "1.75", and ticks 1
+  and 1.0001 read "1" and "1.0001". The SSO time and thousands axes and the round ticks of the
+  truss color keys use it. When more than 20 decimals would be needed, each label gets its own
+  exact significant digits, so a nonzero tick never reads as zero. The offset, power of ten,
+  math text, and locale stay those of `ScalarFormatter`.
+- New `use_exact_decimal_ticks` in `designoptpy.core.plotting` gives every plain scalar axis of
+  a figure an `ExactDecimalFormatter` with the same offset (also a forced numeric offset), math
+  text, `usetex`, and locale settings. The point, surrogate, SSO, and SSO batch figures use it,
+  and the X-ray projections and class-share profiles use the formatter, so the SSO purity axis
+  reads "0, 0.5, 1". The fixed ticks of the SSO batch and box-bound views follow the same rule:
+  "0.05, 0.10, 1" for tested option values and "0.90, 0.95, 1" on the purity detail panels. A
+  layout call outside the style context keeps the math-text minus sign.
 - Point-result coordinate ticks and colorbar labels write a whole number without decimals
-  ("0, 0.25, 0.50, 0.75, 1"), also below a tick step of 0.001 ("1, 1.00025, 1.00050"); ticks
-  below 0.001 share one power of ten. The colorbar end labels are padded to the tick decimals,
-  also for a negative range and in power form: "$-1.80$" beside "$-1.75$" (#34).
+  ("0, 0.25, 0.50, 0.75, 1"), also below a tick step of 0.001 ("1, 1.00025, 1.00050"); ticks below
+  0.001 share one power of ten. The colorbar end labels are padded to the tick decimals, also
+  for a negative range and in power form: "$-1.80$" beside "$-1.75$" (#34). The labeled level
+  edges of a contour key share one decimal count, and a whole level has none ("1.50, 2, 2.25").
+  A contour key adds digits when two levels would get the same label, up to 17 significant
+  digits, so levels on a large offset read "1.0000002 × 10⁶, 1.0000004 × 10⁶" and not "1 × 10⁶"
+  for each.
 - Truss colorbar ticks share one decimal count, and the end labels have at least that count.
   When the round ticks are below 0.001 or at least 100000, all labels are mantissas of one
   common factor, shown once at the colorbar end: "1.50, 1.55, ..., 1.80" with "×10⁻⁵".
-- SSO time axes write a whole number without decimals ("0, 0.25, 0.50").
-- The 3-D classifier views write their tick labels with one decimal count per axis.
+- The 3-D classifier views write their tick labels with `ExactDecimalFormatter`, as the 2-D
+  views do.
 - The end marker of a point design path is labeled "final design", not "final".
 - `ITEM_COLORS` has eight colors: blue, cyan, yellow, purple, periwinkle `#8888EE`, dark brown
   `#664400`, ultramarine `#1100EE`, and mauve `#BB88AA`. Simulated protanopia, deuteranopia, and
@@ -151,7 +451,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   the bottom edge, draws open direction heads, and explains the iteration colors in a caption note
   instead of a colorbar.
 - plot_box_metrics: stage colors follow the stage identity; legends fill left-aligned rows in a
-  centered block; iteration axes have no tick at 0; fraction ticks read 0.0, 0.5, 1.0.
+  centered block; iteration axes have no tick at 0; fraction ticks read 0, 0.5, 1.
 - plot_box_metrics: sample-count bars are light grey with a thin edge, with nested markers; the
   legend lists acceptable and useful counts before their combined count.
 - plot_box_metrics: full-width one-axes views take the golden landscape unless the axes would be
@@ -161,7 +461,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   `RuntimeWarning` that names the attribute and the Matplotlib version, and use plain Matplotlib
   legend columns.
 - plot_projection draws bad marks above the valid dots, shrinks dense markers to 15 % of their area,
-  draws valid dots with a thin edge, and draws dashed interval guides over a white under-stroke.
+  and draws valid dots with a thin edge.
 - plot_selective_projection places the legend and the panels as one block, spaces its legend title
   lines, keys a plain ring as 'physically infeasible and good', and adds the key 'physically
   infeasible and bad' when such designs are drawn.
@@ -193,8 +493,6 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   last long movement of each path.
 - Final-value views write the last sample purity beside every dot and keep row ticks on the first
   panel.
-- Option sensitivity view: equal total evaluations of all joined runs are written once; the
-  reference marker is drawn whole.
 - Legends: a marker-only key stands next to its text.
 - Point progress views use one term per concept: 'design path', 'best-design path', 'final design',
   and 'accepted trial'. The accepted-trial entry names its recorded phase.
@@ -258,11 +556,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   lines.
 - plot_results uses 10 quantile levels, as the dashboard does. The quick summary has equal panel
   heights and a level key.
-- Iteration and value axes use ticks of 1, 2 or 5 times a power of ten.
 - Design-variable summary: 2:1 portrait with ticks on round bounds. Contour view: square figure with
   the grid under the fill.
-- Legends of result and Bayesian figures are centered on their panel. Colorbar end labels use the
-  decimals of the inner labels. Tick labels of a fractional step, such as 0.25, keep every decimal.
+- Legends of result and Bayesian figures are centered on their panel.
 - plot_data_scatter_full draws the lower triangle with a histogram of each column on the diagonal,
   all on one count scale; full_grid replaces skip_lower_triangle.
 - plot_cross_validation_predictions defaults to max_columns=5; per-fold figures add a footer with

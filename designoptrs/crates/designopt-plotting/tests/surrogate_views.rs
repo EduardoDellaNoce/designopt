@@ -534,6 +534,21 @@ fn panels(svg: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Return the text of `svg` without its tags, so "R" and its superscript "2" read "R2".
+fn plain(svg: &str) -> String {
+    let mut text = String::with_capacity(svg.len());
+    let mut in_tag = false;
+    for c in svg.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => text.push(c),
+            _ => {}
+        }
+    }
+    text
+}
+
 /// Write a value with three significant digits and a U+2212 minus, as the panel titles do.
 fn three_digits(value: f64) -> String {
     let decimals = (2 - value.abs().log10().floor() as i32).max(0) as usize;
@@ -603,11 +618,11 @@ fn per_fold_panels_match_the_reference_vector() -> Result<()> {
             "unavailable".into()
         };
         let title = format!(
-            "fold {}: R² = {r_text}, RMSE = {}",
+            "fold {}: R2 = {r_text}, RMSE = {}",
             fold + 1,
             three_digits(tagged_number(&wanted["rmse"]))
         );
-        assert!(panel.contains(&title), "missing title {title}");
+        assert!(plain(panel).contains(&title), "missing title {title}");
         let markers = panel.matches("<circle").count();
         assert_eq!(
             markers,
@@ -630,10 +645,7 @@ fn per_fold_panels_match_the_reference_vector() -> Result<()> {
         },
         &options,
     )?;
-    assert!(
-        plot.svg
-            .contains("fold 2: R² = unavailable, RMSE = unavailable")
-    );
+    assert!(plain(&plot.svg).contains("fold 2: R2 = unavailable, RMSE = unavailable"));
     Ok(())
 }
 
@@ -666,6 +678,44 @@ fn pooled_footer_wraps_markup_with_inner_separators() -> Result<()> {
             ..Default::default()
         };
         parse(&cross_validation_svg(&data, &options)?.svg);
+    }
+    Ok(())
+}
+
+/// A metric in power form reads as a power in the panel titles and the footer, not as escaped
+/// markup.
+#[test]
+fn power_form_metrics_read_as_powers_in_the_captions() -> Result<()> {
+    let truth = array![[0.0], [1.0], [2.0]];
+    let predictions = array![[0.0], [1.0], [2.00003]];
+    let fold_index = [0, 0, 0];
+    let (r_squared, rmse) = (array![0.5], array![1.5e-5]);
+    let metrics = RegressionMetricsView {
+        r_squared: r_squared.view(),
+        rmse: rmse.view(),
+    };
+    let data = CrossValidationData {
+        true_measures: truth.view(),
+        predictions: predictions.view(),
+        fold_index: &fold_index,
+        metrics,
+        fold_metrics: &[Some(metrics)],
+    };
+    for panels in [
+        CrossValidationPanels::Pooled,
+        CrossValidationPanels::PerFold,
+    ] {
+        let options = CrossValidationPlotOptions {
+            panels,
+            ..Default::default()
+        };
+        let plot = cross_validation_svg(&data, &options)?;
+        parse(&plot.svg);
+        assert!(
+            !plot.svg.contains("&lt;tspan"),
+            "escaped markup: {panels:?}"
+        );
+        assert!(plain(&plot.svg).contains("RMSE = 1.50×10−5"), "{panels:?}");
     }
     Ok(())
 }
@@ -737,8 +787,8 @@ fn pooled_layout_draws_one_panel_per_measure() -> Result<()> {
     let drawn = panels(&plot.svg);
     assert_eq!(drawn.len(), 2);
     // Three significant digits with trailing zeros, as in the Python view.
-    assert!(drawn[0].contains("R² = 0.750, RMSE = 0.500"));
-    assert!(drawn[1].contains("R² = 0.250, RMSE = 2.00"));
+    assert!(plain(drawn[0]).contains("R2 = 0.750, RMSE = 0.500"));
+    assert!(plain(drawn[1]).contains("R2 = 0.250, RMSE = 2.00"));
     assert!(!plot.svg.contains("0.125"));
     assert!(
         plot.svg

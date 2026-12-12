@@ -181,6 +181,42 @@ fn diagnostic_equal_aspect_option_sets_one_screen_scale() {
     assert!(((width / height) / (16.0 / 14.0) - 1.0).abs() > 0.01);
 }
 
+/// `legend_columns: Some(1)` gives each legend entry its own row.
+#[test]
+fn diagnostic_legend_columns_option_sets_one_entry_per_row() {
+    let series: Vec<Series2d> = ["a", "b", "c"]
+        .iter()
+        .enumerate()
+        .map(|(index, label)| Series2d {
+            label: (*label).into(),
+            points: vec![[0.0, index as f64], [1.0, index as f64 + 1.0]],
+            color: style::BLUE,
+            style: SeriesStyle::Line(CoordinateOrder::StrictlyIncreasing),
+            dashed: false,
+        })
+        .collect();
+    let rows = |legend_columns: Option<usize>| {
+        let axes = AxesOptions {
+            legend_columns,
+            ..AxesOptions::default()
+        };
+        let plot = diagnostic_svg(&series, &[], &[], &FigureOptions::default(), &axes).unwrap();
+        // The baseline of each legend text; entries of one row share it.
+        let mut baselines: Vec<String> = ["a", "b", "c"]
+            .iter()
+            .map(|label| {
+                let end = plot.svg.find(&format!(">{label}</text>")).unwrap();
+                let start = plot.svg[..end].rfind(" y=\"").unwrap() + 4;
+                plot.svg[start..end].split('"').next().unwrap().to_string()
+            })
+            .collect();
+        baselines.dedup();
+        baselines.len()
+    };
+    assert_eq!(rows(None), 1);
+    assert_eq!(rows(Some(1)), 3);
+}
+
 /// Known linear fields yield the correct contour plane and avoid missing-cell interpolation.
 #[test]
 fn sampled_boundaries_retain_plane_positions_and_missing_cells() {

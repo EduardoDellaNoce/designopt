@@ -60,10 +60,10 @@ use designopt_examples::lesson_records::{bounds_record, box_reason_text};
 use designopt_examples::run_results::{number, numbers};
 use designopt_examples::sso_figures::box_run_history;
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::style::{BLUE, FigureColumn, FigureShape, NEUTRAL_COLOR};
+use designopt_plotting::style::{BLUE, FigureColumn, FigureShape, MarkerShape, NEUTRAL_COLOR};
 use designopt_plotting::{
     AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, SsoMetricOptions,
-    diagnostic_svg, sso_metric_views,
+    diagnostic_svg_with_note, sso_metric_views,
 };
 use designopt_sso::{BoxSsoOptions, LeannessPolicy, RequirementSpace, optimize_box};
 use ndarray::{ArrayView2, array};
@@ -380,25 +380,45 @@ fn main() -> Result<()> {
             label: "initial design".into(),
             points: vec![INITIAL_DESIGN],
             color: NEUTRAL_COLOR,
-            style: SeriesStyle::Scatter,
+            // A cross marks the exact position, as in DesignOptPy.
+            style: SeriesStyle::ScatterShape(MarkerShape::Cross),
             dashed: false,
         });
-        let plot = diagnostic_svg(
+        // The rule decides whether the box can leave the physical feasibility ellipse; the note
+        // says so below the plot, as in DesignOptPy.
+        let mut note = format!(
+            "{} accepts {accepted} designs; it counts {}",
+            rule.as_str(),
+            if useful == "every design" {
+                "every design as useful".to_string()
+            } else {
+                format!("only {useful} designs as useful")
+            }
+        );
+        if rule != RequirementSpace::Omega1 {
+            note.push_str(", so the box can hold physically infeasible designs");
+        }
+        let plot = diagnostic_svg_with_note(
             &series,
             &[],
             &[],
             &FigureOptions {
                 title: format!("{}: box requirement space", rule.as_str()),
+                // The square shape, 35 pixels (0.35 inch) taller for the three lines of the
+                // note, so the plot keeps about two thirds of the width (as in DesignOptPy).
+                height: FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full).height
+                    + 35,
                 ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
             },
             &AxesOptions {
-                x_label: "x1".into(),
-                y_label: "x2".into(),
+                x_label: "$x_1$".into(),
+                y_label: "$x_2$".into(),
                 x_limits: Some((DESIGN_SPACE.0[0], DESIGN_SPACE.1[0])),
                 y_limits: Some((DESIGN_SPACE.0[1], DESIGN_SPACE.1[1])),
                 equal_aspect: Some(true),
                 ..AxesOptions::default()
             },
+            &note,
         )?;
         out.write_svg("ellipses_and_box.svg", &plot)?;
         if !result.iterations.is_empty() {

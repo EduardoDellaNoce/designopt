@@ -1429,6 +1429,7 @@ fn map_legend(spec: &FigureSpec<'_>, training_range: bool) -> Vec<LegendEntry> {
                         width: 1.8,
                         dash,
                         marker: None,
+                        open: false,
                     },
                 });
             }
@@ -1447,6 +1448,7 @@ fn map_legend(spec: &FigureSpec<'_>, training_range: bool) -> Vec<LegendEntry> {
                     width: 1.0,
                     dash: Some(DOTTED),
                     marker: None,
+                    open: false,
                 },
             });
         }
@@ -1463,6 +1465,7 @@ fn map_legend(spec: &FigureSpec<'_>, training_range: bool) -> Vec<LegendEntry> {
             color: TRAINING_EDGE_COLOR,
             shape: Shape::Circle,
             width,
+            radius: None,
         },
     });
     if spec.crosses {
@@ -1480,6 +1483,7 @@ fn map_legend(spec: &FigureSpec<'_>, training_range: bool) -> Vec<LegendEntry> {
             color: selected_color(),
             shape: Shape::Diamond,
             width: SELECTED_WIDTH,
+            radius: None,
         },
     });
     legend
@@ -1998,6 +2002,7 @@ fn volume_figure(
         elevation,
         normalize_axes: true,
         axis_labels: std::array::from_fn(|axis| spec.names[axis].clone()),
+        ..Camera3d::default()
     };
     // The primitive limit covers every primitive, so a valid input never fails after the
     // predictions; the design limit was checked before them.

@@ -12,8 +12,10 @@ one component of both variables, whose region is a convex polygon.
 
 A run prints the requirement-space rule, the components, the box of the component sampling
 boxes, the measure of each component region, the product measure with the termination reason,
-and the elapsed time. It draws one figure, ``ellipses_and_components``: both ellipses, the box
-of the sampling boxes, each two-variable component region, and the initial design. It also
+and the elapsed time. It draws one figure, ``ellipses_and_components``: both ellipses, the
+product of the component sampling boxes, each component region in the color of its
+ComponentMeasures line (a bar on the axis of a one-variable component, a filled polygon for a
+two-variable component), and the initial design. It also
 draws the SSO metric views of the search. By default the run records the console output, the
 figures, and ``Results.json`` in a new
 ``RESULTS/two_ellipses_component_requirement_space/<timestamp>`` folder below the current
@@ -94,6 +96,9 @@ if TYPE_CHECKING or __package__:
         REQUIREMENT_SPACE_RULES,
         checked_growth_rate,
         checked_two_ellipse_problem,
+        finish_design_axes,
+        fit_figure_height,
+        line_key,
         plot_two_ellipses,
     )
 else:
@@ -102,6 +107,9 @@ else:
         REQUIREMENT_SPACE_RULES,
         checked_growth_rate,
         checked_two_ellipse_problem,
+        finish_design_axes,
+        fit_figure_height,
+        line_key,
         plot_two_ellipses,
     )
 
@@ -344,7 +352,10 @@ def run(
         if run_folder is not None or show_figures or keep_figures:
             # Matplotlib and the plotting views load only when a figure is drawn.
             import matplotlib.pyplot as plt
+            from matplotlib.artist import Artist
+            from matplotlib.lines import Line2D
             from matplotlib.patches import Patch
+            from matplotlib.transforms import ScaledTranslation
 
             from designoptpy.core.plotting.figures import save_figure
             from designoptpy.core.plotting.style import (
@@ -352,6 +363,8 @@ def run(
                 NEUTRAL_COLOR,
                 figure_size,
                 figure_style,
+                item_color,
+                text_size,
             )
             from designoptpy.sso.plotting import plot_box, plot_component_metrics, plot_region
 
@@ -364,65 +377,106 @@ def run(
                 figures.append(figure)
                 try:
                     axes = figure.subplots()
-                    plot_two_ellipses(axes, ellipses)
+                    keys: list[Artist] = list(plot_two_ellipses(axes, ellipses))
+                    # A one-variable component requirement space is an interval, equal to its
+                    # sampling box; the product of the sampling boxes is then the product of
+                    # the component requirement spaces.
+                    intervals_only = all(len(group) == 1 for group in groups)
+                    for index, group in enumerate(groups):
+                        region = regions[index]
+                        color = item_color(index)
+                        names = ", ".join(f"$x_{{{variable + 1}}}$" for variable in group)
+                        if len(group) == 2:
+                            # dimensions orders the region coordinates so that x_1 is
+                            # horizontal, also for the group (1, 0), whose first coordinate is
+                            # x_2.
+                            plot_region(
+                                axes,
+                                region,
+                                dimensions=tuple(int(item) for item in np.argsort(group)),
+                                step_size=0.005,
+                                colors=[color],
+                                alpha=0.35,
+                            )
+                            # A filled contour has no legend entry, so a patch keys the region.
+                            keys.append(
+                                Patch(
+                                    color=color,
+                                    alpha=0.35,
+                                    label=f"component {index + 1} requirement space ({names})",
+                                )
+                            )
+                        else:
+                            # A one-variable region is an interval: a bar on the axis of its
+                            # variable, in the color of the component, drawn inside the axes
+                            # so that it covers neither the axis line nor the ticks.
+                            variable = group[0]
+                            span = (region.sampling_box.lower[0], region.sampling_box.upper[0])
+                            # Half the bar width (2 points) from the axis line, in axes units.
+                            inset = ScaledTranslation(
+                                *((2.0 / 72.0, 0.0) if variable == 1 else (0.0, 2.0 / 72.0)),
+                                figure.dpi_scale_trans,
+                            )
+                            on_axis = (0.0, 0.0)
+                            (bar,) = axes.plot(
+                                *((span, on_axis) if variable == 0 else (on_axis, span)),
+                                color=color,
+                                linewidth=4.0,
+                                solid_capstyle="butt",
+                                clip_on=False,
+                                zorder=3,
+                                transform=(
+                                    axes.get_xaxis_transform()
+                                    if variable == 0
+                                    else axes.get_yaxis_transform()
+                                )
+                                + inset,
+                            )
+                            key = Line2D([], [])
+                            key.update_from(bar)
+                            key.set_label(f"component {index + 1} requirement space ({names})")
+                            keys.append(key)
                     plot_box(
                         axes,
                         sampling_box,
-                        color=ITEM_COLORS[0],
-                        line_width=2.2,
-                        label="box of the component sampling boxes",
+                        # Purple: the colors of the ComponentMeasures view name the components.
+                        color=ITEM_COLORS[3],
+                        line_width=1.8,
                     )
-                    handles, labels = axes.get_legend_handles_labels()
-                    two_variable = [
-                        (group, region)
-                        for group, region in zip(groups, regions, strict=True)
-                        if len(group) == 2
-                    ]
-                    for group, region in two_variable:
-                        # dimensions orders the region coordinates so that x_1 is horizontal,
-                        # also for the group (1, 0), whose first coordinate is x_2.
-                        plot_region(
-                            axes,
-                            region,
-                            dimensions=tuple(int(index) for index in np.argsort(group)),
-                            step_size=0.005,
-                            colors=[ITEM_COLORS[3]],
-                            alpha=0.35,
+                    keys.append(
+                        line_key(
+                            ITEM_COLORS[3],
+                            1.8,
+                            "product of the component requirement spaces"
+                            if intervals_only
+                            else "product of the component sampling boxes",
                         )
-                    if two_variable:
-                        # A filled contour has no legend entry, so a patch keys the region.
-                        handles.append(
-                            Patch(
-                                color=ITEM_COLORS[3],
-                                alpha=0.35,
-                                label="two-variable component region",
-                            )
-                        )
-                        labels.append("two-variable component region")
+                    )
                     (initial_marker,) = axes.plot(
                         *initial,
                         linestyle="none",
                         marker="x",
-                        markersize=9,
+                        markersize=5,
                         color=NEUTRAL_COLOR,
                         label="initial design",
+                        # Above the box outline, so the box does not hide an arm of the cross.
+                        zorder=4,
                     )
-                    handles.append(initial_marker)
-                    labels.append("initial design")
-                    axes.set_xlim(design_space.lower[0], design_space.upper[0])
-                    axes.set_ylim(design_space.lower[1], design_space.upper[1])
-                    # One scale on both axes keeps the true shape and rotation of the ellipses.
-                    axes.set_aspect("equal")
-                    axes.set_xlabel("$x_1$")
-                    axes.set_ylabel("$x_2$")
-                    axes.grid(True)
-                    axes.set_title(f"{rule.value}: component requirement spaces")
+                    keys.append(initial_marker)
+                    finish_design_axes(axes, design_space)
                     # An "outside" legend location needs a figure legend with constrained layout.
                     # One column keeps the legend as wide as its longest entry. Two columns put
                     # both long entries in one row for the default groups, wider than the figure.
+                    # The title is the legend title, so it stands above the centered legend.
                     figure.legend(
-                        handles, labels, loc="outside upper center", ncols=1, frameon=False
+                        handles=keys,
+                        loc="outside upper center",
+                        ncols=1,
+                        frameon=False,
+                        title=f"{rule.value}: component requirement spaces",
+                        title_fontsize=text_size("figure_title"),
                     )
+                    fit_figure_height(figure, axes)
                     if run_folder is not None:
                         save_figure(figure, run_folder / "ellipses_and_components.png")
                     # The SSO metric views: one figure per metric over the iterations.

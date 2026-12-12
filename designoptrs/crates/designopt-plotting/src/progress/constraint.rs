@@ -4,10 +4,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::{
-    ARROW_HEAD, Captions, Placed, arrow_svg, at_end, bottom_aligned, check_background,
-    check_records, compose, coordinate_limits, draw_bounds_outline, end_result, entry,
-    fitted_canvas, group, pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame,
-    snapped_cell, unavailable_entry, variable_names,
+    ARROW_HEAD, Captions, Placed, arrow_svg, at_end, check_background, check_records, compose,
+    coordinate_limits, draw_bounds_outline, end_result, entry, fitted_canvas, group,
+    pair_panel_limits, panel_options, ring_svg, shaped_cell, shown_frame, snapped_cell,
+    unavailable_entry, variable_names,
 };
 use crate::diagnostic::label_check;
 use crate::field::{FieldLimits, contours_2d};
@@ -187,8 +187,13 @@ pub(crate) struct ViolationAxis {
     pub(crate) scale: AxisScale,
     /// Upper limit of the axis, which starts at 0: `30 max(top, tolerance)` on the symmetric
     /// logarithmic axis (1.5 decades of room above the largest value for the scale note),
-    /// `1.05 max(top, tolerance)` on the linear axis, or 1 when every violation is zero.
+    /// `1.05 max(top, tolerance)` on the linear axis; without a positive violation, twice the
+    /// shared tolerance, or 1 without a positive shared tolerance.
     pub(crate) top: f64,
+    /// Ticks at zero and the shared tolerance when no violation is positive and the tolerance is
+    /// positive, as in DesignOptPy: these are the two meaningful values, and the axis top stays
+    /// free for the power-of-ten factor. `None` gives automatic ticks.
+    pub(crate) ticks: Option<[f64; 2]>,
     /// Draw the tolerance line: a positive shared tolerance, and a symmetric logarithmic axis or a
     /// tolerance above 1 % of the largest violation.
     pub(crate) tolerance_line: bool,
@@ -233,6 +238,11 @@ pub(crate) fn violation_axis(violations: &[f64], tolerance: Option<f64>) -> Resu
     Ok(ViolationAxis {
         scale,
         top: limit,
+        ticks: if top > 0.0 {
+            None
+        } else {
+            shared.map(|t| [0.0, t])
+        },
         tolerance_line: shared.is_some_and(|t| symmetric || t > 0.01 * top),
     })
 }
@@ -318,11 +328,11 @@ fn scaled_panel(mut axes: AxesOptions, scale: AxisScale, y: Axis) -> AxesOptions
 
 /// Draw the scale note of a symmetric logarithmic violation axis at the top right of the data
 /// area: "scale: linear up to {t}," and "logarithmic above" on two lines, with a white halo. The
-/// axis limit leaves 1.5 decades of room above the largest violation for it. The note is 11/12 of
-/// the general text size of the canvas (11 pixels by default), and its lines are 2 pixels more
-/// than that size apart.
+/// axis limit leaves 1.5 decades of room above the largest violation for it. The note has the
+/// note size (the legend size of the canvas), and its lines are 2 pixels more than that size
+/// apart.
 fn symmetric_scale_note(canvas: &mut Canvas, threshold: f64) {
-    let size = canvas.text.text * 11.0 / 12.0;
+    let size = canvas.text.legend;
     let x = canvas.left + canvas.width - 6.0;
     let y = canvas.top + size + 3.0;
     let line = size + 2.0;
@@ -405,7 +415,8 @@ fn feasibility_note(tolerance: Option<f64>) -> String {
     }
 }
 
-/// Draw one feasibility marker: a green circle (feasible) or a red cross (infeasible).
+/// Draw one feasibility marker: a green circle (feasible) or a red filled cross with a darker edge
+/// (infeasible).
 fn feasibility_marker(svg: &mut String, feasible: bool, x: f64, y: f64, radius: f64) {
     if feasible {
         crate::frame::marker_with_edge(
@@ -419,7 +430,16 @@ fn feasibility_marker(svg: &mut String, feasible: bool, x: f64, y: f64, radius: 
             Some([255, 255, 255]),
         );
     } else {
-        marker_svg(svg, Shape::Cross, x, y, radius, BAD_COLOR, 1.0);
+        crate::frame::marker_with_edge(
+            svg,
+            Shape::FilledCross,
+            x,
+            y,
+            radius,
+            BAD_COLOR,
+            1.0,
+            Some(crate::style::darker_color(BAD_COLOR, 0.6)),
+        );
     }
 }
 
@@ -438,9 +458,9 @@ fn feasibility_entries(feasible: bool, infeasible: bool) -> Vec<LegendEntry> {
     if infeasible {
         entries.push(entry(
             "infeasible design",
-            Handle::Marker {
+            Handle::OutlinedMarker {
                 color: BAD_COLOR,
-                shape: Shape::Cross,
+                shape: Shape::FilledCross,
             },
         ));
     }
@@ -461,6 +481,11 @@ const EQUALITY_DASHES: [&str; 3] = ["4.8 2.4", "9.6 3.2", "2.4 2.4 2.4 5.6"];
 
 /// Largest number of boundaries of one kind that get one legend entry each.
 const MAX_BOUNDARY_ENTRIES: usize = 4;
+
+/// Radius of the open start circle and its stroke width, in pixels.
+const START_RING: (f64, f64) = (5.5, 1.5);
+/// Radius-equivalent of the open final diamond and its stroke width, in pixels.
+const FINAL_DIAMOND: (f64, f64) = (6.5, 1.6);
 
 /// Return the color of a constraint boundary: dark grey for inequalities, purple for equalities.
 fn boundary_color(inequality: bool) -> [u8; 3] {
@@ -531,7 +556,8 @@ fn boundary_dash(inequality: bool, index: usize) -> Option<&'static str> {
 /// one size. The objective axis is base-10 logarithmic when [`AxisScale::log_if_wide`] selects it
 /// for the drawn objectives; in the history-only view, a finite start at or below zero keeps it
 /// linear. With the largest finite violation `top`, the violation axis is
-/// `[0, 1.05 max(top, tolerance)]`, or `[0, 1]` when no finite violation is positive. With the
+/// `[0, 1.05 max(top, tolerance)]`. When no finite violation is positive, it is `[0, 2 tolerance]`
+/// with ticks at zero and the tolerance only, or `[0, 1]` without a positive shared tolerance. With the
 /// threshold `t` (the shared tolerance when positive, else the smallest positive violation), it is
 /// symmetric logarithmic ([`AxisScale::SymmetricLog`], linear up to `t`) when `top > 100 t`, so
 /// small violations stay apart from zero. Its limits are then `[0, 30 max(top, tolerance)]`, which
@@ -600,7 +626,8 @@ pub fn constraint_progress_svg(
             figure.title.clone()
         };
         let objective = history_objective_panel(data, options, figure, size)?;
-        let violation = violation_panel(data, options, &axis, figure, size, None, None, true)?;
+        let (violation, _) =
+            violation_panel(data, options, &axis, figure, size, None, None, true, None)?;
         // The history panels draw the start and the rows of the constraint records.
         let rows: Vec<usize> = std::iter::once(0)
             .chain(
@@ -656,23 +683,40 @@ pub fn constraint_progress_svg(
     // landscape (sqrt 2), as in DesignOptPy.
     let size = shaped_cell(figure, 0, 2, 2, crate::style::FigureShape::IsoLandscape);
     let design_size = (size.0, size.1 * 2);
-    // The design panel sits at the bottom of its two cells, so its x axis lies on the line of the
-    // x axis of the violation history.
-    let design = bottom_aligned(
-        design_panel(data, options, &names, k, animated, figure, design_size)?,
-        design_size.1,
-    )?;
-    let objective = objective_panel(data, options, k, animated, figure, size, iteration_axis)?;
-    let violation = violation_panel(
-        data,
-        options,
-        &axis,
-        figure,
-        size,
-        frame,
-        Some(iteration_axis),
-        false,
-    )?;
+    // The design panel sits at the top of its two cells, so its note and legend start on the line
+    // of the legend of the objective history; the free height stays below the square plot.
+    let design = design_panel(data, options, &names, k, animated, figure, design_size)?;
+    // The two history panels share one left margin, the wider of the two, so their axis lines
+    // and iteration ticks line up in the column.
+    let histories = |margin: Option<f64>| -> Result<_> {
+        Ok((
+            objective_panel(
+                data,
+                options,
+                k,
+                animated,
+                figure,
+                size,
+                iteration_axis,
+                margin,
+            )?,
+            violation_panel(
+                data,
+                options,
+                &axis,
+                figure,
+                size,
+                frame,
+                Some(iteration_axis),
+                false,
+                margin,
+            )?,
+        ))
+    };
+    let ((mut objective, objective_left), (mut violation, violation_left)) = histories(None)?;
+    if objective_left != violation_left {
+        ((objective, _), (violation, _)) = histories(Some(objective_left.max(violation_left)))?;
+    }
     // The records only grow with the frame, so the last frame has the most.
     let counts = [record_count(data, &(0..=k).collect::<Vec<_>>())];
     let bound = [record_count(data, &(0..rows).collect::<Vec<_>>())];
@@ -914,6 +958,7 @@ fn design_panel(
                 width: 1.3,
                 dash: None,
                 marker: None,
+                open: false,
             },
         ));
         legend.push(entry(
@@ -921,6 +966,9 @@ fn design_panel(
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Circle,
+                dash: None,
+                radius: START_RING.0,
+                width: START_RING.1,
             },
         ));
         legend.extend(feasibility_entries(
@@ -936,6 +984,9 @@ fn design_panel(
             Handle::OpenShapeMarker {
                 edge: NEUTRAL_COLOR,
                 shape: OpenShape::Diamond,
+                dash: None,
+                radius: FINAL_DIAMOND.0,
+                width: FINAL_DIAMOND.1,
             },
         ));
         if !region.is_empty() {
@@ -962,6 +1013,7 @@ fn design_panel(
                 width: 1.6,
                 dash: boundary_dash(inequality, index),
                 marker: None,
+                open: false,
             };
             if count == 1 {
                 legend.push(entry(&format!("{kind} boundary"), line(0)));
@@ -1006,6 +1058,8 @@ fn design_panel(
         items: "records",
         // The figure writes one count note for all panels.
         count_note: crate::frame::CountNote::InFigure,
+        // Under equal scaling, seven bins on both design axes, as in DesignOptPy.
+        tick_count: equal.then_some(7),
         ..Decor::default()
     };
     // The legend sits directly above the square plot; the caller aligns the panel at the bottom.
@@ -1089,21 +1143,23 @@ fn design_panel(
         OpenShape::Circle,
         points[0].0,
         points[0].1,
-        5.5,
+        START_RING.0,
         NEUTRAL_COLOR,
-        1.5,
+        START_RING.1,
     );
     group(&mut canvas.svg, "start", &marks);
+    // The start ring holds a smaller marker of the start (below), so a full-size marker does not
+    // fill the ring and hide the shape that tells feasible from infeasible.
     for (class, wanted) in [("feasible-design", true), ("infeasible-design", false)] {
         let mut marks = String::new();
-        for row in 0..=k {
+        for row in 1..=k {
             if flags[row] == Some(wanted) {
                 feasibility_marker(&mut marks, wanted, points[row].0, points[row].1, 4.2);
             }
         }
         group(&mut canvas.svg, class, &marks);
     }
-    if let Some(feasible) = flags[k] {
+    if let Some(feasible) = flags[k].filter(|_| k > 0) {
         let mut marks = String::new();
         feasibility_marker(&mut marks, feasible, points[k].0, points[k].1, 4.2);
         group(&mut canvas.svg, "latest-design", &marks);
@@ -1120,9 +1176,9 @@ fn design_panel(
             OpenShape::Diamond,
             points[k].0,
             points[k].1,
-            6.5,
+            FINAL_DIAMOND.0,
             NEUTRAL_COLOR,
-            1.6,
+            FINAL_DIAMOND.1,
         );
         group(&mut canvas.svg, "final-design", &marks);
     }
@@ -1213,6 +1269,7 @@ fn history_entries(final_value: Option<f64>, animated: bool) -> Vec<LegendEntry>
             width: 1.5,
             dash: None,
             marker: Some(Shape::Circle),
+            open: false,
         },
     )];
     if let Some(value) = final_value {
@@ -1224,16 +1281,18 @@ fn history_entries(final_value: Option<f64>, animated: bool) -> Vec<LegendEntry>
                 width: 1.0,
                 dash: Some("1.5 3"),
                 marker: None,
+                open: false,
             },
         });
     }
     entries
 }
 
-/// Draw the objective panel of a two-variable run through frame `k`.
+/// Draw the objective panel of a two-variable run through frame `k`; `left_margin` fixes the left
+/// margin (`None`: measured). Output: the panel and its left margin in pixels.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Data, options, frame, frame kind, figure options, size, and the shared iteration axis are distinct panel inputs."
+    reason = "Data, options, frame, frame kind, figure options, size, the shared iteration axis, and margin are distinct panel inputs."
 )]
 fn objective_panel(
     data: &ConstraintProgressData<'_>,
@@ -1243,7 +1302,8 @@ fn objective_panel(
     figure: &FigureOptions,
     size: (u32, u32),
     iteration_axis: Axis,
-) -> Result<SvgPlot> {
+    left_margin: Option<f64>,
+) -> Result<(SvgPlot, f64)> {
     let rows = data.path.nrows();
     let final_value = Some(data.objective[rows - 1]).filter(|v| v.is_finite());
     // A wide positive history gets a logarithmic axis, chosen from the whole record.
@@ -1280,9 +1340,11 @@ fn objective_panel(
         // The figure writes one count note for all panels.
         count_note: crate::frame::CountNote::InFigure,
         axis_scales: true,
+        left_margin,
         ..Decor::default()
     };
     let mut canvas = Canvas::new(&panel, &panel_axes, iteration_axis, y, &decor)?;
+    let left = canvas.left;
     if let Some(value) = final_value {
         final_value_line(&mut canvas, value);
     }
@@ -1308,16 +1370,17 @@ fn objective_panel(
         group(&mut canvas.svg, "current-design", &ring);
     }
     let plotted = records.iter().filter(|(_, y)| y.is_finite()).count();
-    Ok(canvas.finish(plotted, records.len() - plotted))
+    Ok((canvas.finish(plotted, records.len() - plotted), left))
 }
 
 /// Draw the violation panel on the axis decision `axis` of the whole record. `frame` reveals the
 /// records of rows `0..=frame` and rings the newest one (`None`: the static view with every record
 /// and no ring); `iteration_axis` shares the horizontal axis of the objective panel;
-/// `history_only` selects the legend texts of the history-only view.
+/// `history_only` selects the legend texts of the history-only view; `left_margin` fixes the left
+/// margin (`None`: measured). Output: the panel and its left margin in pixels.
 #[allow(
     clippy::too_many_arguments,
-    reason = "Data, options, axis decision, figure options, size, frame, shared axis, and view kind are distinct panel inputs."
+    reason = "Data, options, axis decision, figure options, size, frame, shared axis, view kind, and margin are distinct panel inputs."
 )]
 fn violation_panel(
     data: &ConstraintProgressData<'_>,
@@ -1328,7 +1391,8 @@ fn violation_panel(
     frame: Option<usize>,
     iteration_axis: Option<Axis>,
     history_only: bool,
-) -> Result<SvgPlot> {
+    left_margin: Option<f64>,
+) -> Result<(SvgPlot, f64)> {
     let x = iteration_axis.unwrap_or_else(|| {
         Axis::from_values(
             data.records
@@ -1370,6 +1434,7 @@ fn violation_panel(
                 width: 1.1,
                 dash: None,
                 marker: None,
+                open: false,
             },
         ));
         // The entries name the marker kinds of the whole record, so every frame keeps them.
@@ -1387,6 +1452,7 @@ fn violation_panel(
                     width: 1.0,
                     dash: Some("1.5 3"),
                     marker: None,
+                    open: false,
                 },
             });
         }
@@ -1402,9 +1468,16 @@ fn violation_panel(
         // The figure writes one count note for all panels.
         count_note: crate::frame::CountNote::InFigure,
         axis_scales: true,
+        y_ticks: axis.ticks.map(Vec::from),
+        // Every decade of a symmetric logarithmic axis up to 15 ticks, as Matplotlib's
+        // `SymmetricalLogLocator` places them in DesignOptPy: two neighboring ticks then bracket
+        // each violation.
+        y_tick_count: matches!(axis.scale, AxisScale::SymmetricLog { .. }).then_some(15),
+        left_margin,
         ..Decor::default()
     };
     let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
+    let left = canvas.left;
     if let AxisScale::SymmetricLog { linear_threshold } = axis.scale {
         symmetric_scale_note(&mut canvas, linear_threshold);
     }
@@ -1467,7 +1540,7 @@ fn violation_panel(
         group(&mut canvas.svg, "current-design", &ring);
     }
     let plotted = reached.iter().filter(|r| r.violation.is_finite()).count();
-    Ok(canvas.finish(plotted, reached.len() - plotted))
+    Ok((canvas.finish(plotted, reached.len() - plotted), left))
 }
 
 /// Draw the objective panel of the history-only view: the record objectives, the start, and the
@@ -1545,6 +1618,9 @@ fn history_objective_panel(
             handle: Handle::OpenShapeMarker {
                 edge: start_edge,
                 shape: start_shape,
+                dash: None,
+                radius: START_RING.0,
+                width: START_RING.1,
             },
         });
     }
@@ -1590,7 +1666,15 @@ fn history_objective_panel(
         // The start marker lies outside the clipped data group, so a mark at the edge stays whole.
         canvas.svg.push_str("</g>");
         let mut marks = String::new();
-        open_shape_svg(&mut marks, start_shape, sx, sy, 5.5, start_edge, 1.5);
+        open_shape_svg(
+            &mut marks,
+            start_shape,
+            sx,
+            sy,
+            START_RING.0,
+            start_edge,
+            START_RING.1,
+        );
         group(&mut canvas.svg, "start", &marks);
         canvas.svg.push_str("<g>");
     } else {

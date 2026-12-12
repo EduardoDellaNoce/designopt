@@ -37,6 +37,44 @@ pub(crate) const SERIF_ITALIC: &[u8] = include_bytes!("../fonts/cmunti.otf");
 /// Liberation Serif, and Latin Modern Roman, so layout keeps enough room for it.
 pub(crate) const FALLBACK_ADVANCE: f64 = 0.8;
 
+/// Return the italic correction of `character` in em: how far its Italic glyph reaches past its
+/// advance, or 0 for a glyph within its advance or a character without a glyph.
+///
+/// TeX adds this space after an italic letter that an upright character follows, so the slanted
+/// top of the letter does not touch the next glyph.
+pub(crate) fn italic_correction(character: char) -> f64 {
+    let face = face(true);
+    face.glyph_index(character)
+        .and_then(|glyph| {
+            Some((
+                face.glyph_bounding_box(glyph)?,
+                face.glyph_hor_advance(glyph)?,
+            ))
+        })
+        .map_or(0.0, |(bounds, advance)| {
+            (f64::from(bounds.x_max) - f64::from(advance)).max(0.0) / f64::from(face.units_per_em())
+        })
+}
+
+/// Return how much wider the left side bearing of the Italic glyph of `character` is than that of
+/// its Roman glyph, in em; 0 when the Italic bearing is not wider or a glyph is missing.
+///
+/// CMU Serif Italic is a text face: its letters start further right than the letters of a
+/// mathematics italic face, so an italic letter after an upright symbol, such as the slash of
+/// "V_j/V", stands apart from it.
+pub(crate) fn italic_extra_bearing(character: char) -> f64 {
+    let bearing = |italic: bool| {
+        let face = face(italic);
+        face.glyph_index(character)
+            .and_then(|glyph| face.glyph_bounding_box(glyph))
+            .map(|bounds| f64::from(bounds.x_min) / f64::from(face.units_per_em()))
+    };
+    match (bearing(true), bearing(false)) {
+        (Some(italic), Some(roman)) => (italic - roman).max(0.0),
+        _ => 0.0,
+    }
+}
+
 /// Return the parsed Roman face (`italic` false) or Italic face (`italic` true).
 fn face(italic: bool) -> &'static Face<'static> {
     static ROMAN: OnceLock<Face<'static>> = OnceLock::new();
@@ -48,12 +86,364 @@ fn face(italic: bool) -> &'static Face<'static> {
     }
 }
 
+/// Family name of the nabla face ([`nabla_face`]), the second name of [`crate::style::FONT_FAMILY`].
+pub(crate) const NABLA_FAMILY: &str = "DesignOpt Nabla";
+
+/// Return a TrueType font with one glyph: the nabla "∇" (U+2207), drawn as the capital delta of
+/// the bundled Roman face turned by 180 degrees.
+///
+/// CMU Serif has no nabla, and the Computer Modern nabla is the turned delta. A text keeps the
+/// character U+2207, so a screen reader, a search, and a copy read "∇"; this face draws it. The
+/// renderer takes it as the fallback face of that one character (see [`register_faces`]), and an
+/// embedded SVG font names it after CMU Serif in the font stack. The face is a Modified Version of
+/// CMU Serif under the SIL Open Font License 1.1, so it carries another family name ([`NABLA_FAMILY`]),
+/// the copyright of CMU Serif, and the license.
+///
+/// TrueType outlines are quadratic. Each cubic segment of the delta becomes four quadratic
+/// segments, each through the start, middle, and end points of its part of the cubic; the corners
+/// of the delta are small, so the difference is below one font unit.
+pub(crate) fn nabla_face() -> &'static [u8] {
+    static FACE: OnceLock<Vec<u8>> = OnceLock::new();
+    FACE.get_or_init(build_nabla_face)
+}
+
+/// Collects the contours of a glyph outline as TrueType points (x, y, on curve).
+#[derive(Default)]
+struct Contours {
+    contours: Vec<Vec<(f64, f64, bool)>>,
+}
+
+impl Contours {
+    fn last(&self) -> (f64, f64) {
+        self.contours
+            .last()
+            .and_then(|c| c.last())
+            .map_or((0.0, 0.0), |p| (p.0, p.1))
+    }
+}
+
+impl ttf_parser::OutlineBuilder for Contours {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.contours.push(vec![(f64::from(x), f64::from(y), true)]);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        if let Some(contour) = self.contours.last_mut() {
+            contour.push((f64::from(x), f64::from(y), true));
+        }
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        if let Some(contour) = self.contours.last_mut() {
+            contour.push((f64::from(x1), f64::from(y1), false));
+            contour.push((f64::from(x), f64::from(y), true));
+        }
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        let p0 = self.last();
+        let p = [
+            p0,
+            (f64::from(x1), f64::from(y1)),
+            (f64::from(x2), f64::from(y2)),
+            (f64::from(x), f64::from(y)),
+        ];
+        let at = |t: f64| {
+            let s = 1.0 - t;
+            let w = [s * s * s, 3.0 * s * s * t, 3.0 * s * t * t, t * t * t];
+            (
+                (0..4).map(|i| w[i] * p[i].0).sum::<f64>(),
+                (0..4).map(|i| w[i] * p[i].1).sum::<f64>(),
+            )
+        };
+        if let Some(contour) = self.contours.last_mut() {
+            for part in 0..4 {
+                let (t0, t1) = (f64::from(part) / 4.0, f64::from(part + 1) / 4.0);
+                let (a, m, b) = (at(t0), at(0.5 * (t0 + t1)), at(t1));
+                // The control point of the quadratic through a, m (at its middle), and b.
+                contour.push((
+                    2.0 * m.0 - 0.5 * (a.0 + b.0),
+                    2.0 * m.1 - 0.5 * (a.1 + b.1),
+                    false,
+                ));
+                contour.push((b.0, b.1, true));
+            }
+        }
+    }
+    fn close(&mut self) {}
+}
+
+/// Build the font of [`nabla_face`].
+fn build_nabla_face() -> Vec<u8> {
+    let roman = face(false);
+    let raw = roman.raw_face();
+    let table = |tag: &[u8; 4]| {
+        raw.table(ttf_parser::Tag::from_bytes(tag))
+            .expect("the bundled roman face has the table")
+            .to_vec()
+    };
+    let delta = roman
+        .glyph_index('\u{394}')
+        .expect("CMU Serif has a capital delta");
+    let advance = roman
+        .glyph_hor_advance(delta)
+        .expect("the delta has an advance");
+    let bounds = roman.glyph_bounding_box(delta).expect("the delta has ink");
+    let mut outline = Contours::default();
+    roman.outline_glyph(delta, &mut outline);
+    // The turn by 180 degrees maps the delta box onto itself: x to advance - x, y to height - y.
+    let height = f64::from(bounds.y_max) + f64::from(bounds.y_min);
+    let points: Vec<Vec<(i16, i16, bool)>> = outline
+        .contours
+        .iter()
+        .map(|contour| {
+            let mut points: Vec<(i16, i16, bool)> = contour
+                .iter()
+                .map(|&(x, y, on)| {
+                    (
+                        (f64::from(advance) - x).round() as i16,
+                        (height - y).round() as i16,
+                        on,
+                    )
+                })
+                .collect();
+            if points.len() > 1 && points.first() == points.last() {
+                points.pop();
+            }
+            points
+        })
+        .collect();
+    let all = points.iter().flatten();
+    let x_min = all.clone().map(|p| p.0).min().unwrap_or(0);
+    let x_max = all.clone().map(|p| p.0).max().unwrap_or(0);
+    let y_min = all.clone().map(|p| p.1).min().unwrap_or(0);
+    let y_max = all.clone().map(|p| p.1).max().unwrap_or(0);
+    let count = all.count();
+
+    let be16 = |v: i16| v.to_be_bytes();
+    let mut glyph = Vec::new();
+    for value in [points.len() as i16, x_min, y_min, x_max, y_max] {
+        glyph.extend_from_slice(&be16(value));
+    }
+    let mut end = -1_i32;
+    for contour in &points {
+        end += contour.len() as i32;
+        glyph.extend_from_slice(&(end as u16).to_be_bytes());
+    }
+    glyph.extend_from_slice(&0_u16.to_be_bytes()); // no instructions
+    // Flags: bit 0 marks an on-curve point; the other bits zero mean 16-bit coordinate deltas.
+    glyph.extend(points.iter().flatten().map(|p| u8::from(p.2)));
+    for axis in 0..2 {
+        let mut previous = 0_i16;
+        for p in points.iter().flatten() {
+            let value = if axis == 0 { p.0 } else { p.1 };
+            glyph.extend_from_slice(&be16(value - previous));
+            previous = value;
+        }
+    }
+    glyph.resize(glyph.len().next_multiple_of(4), 0);
+
+    // Glyph 0 (.notdef) is empty; glyph 1 is the nabla. Long offsets.
+    let mut loca = Vec::new();
+    for offset in [0_u32, 0, glyph.len() as u32] {
+        loca.extend_from_slice(&offset.to_be_bytes());
+    }
+    let mut head = table(b"head");
+    for (at, value) in [(36, x_min), (38, y_min), (40, x_max), (42, y_max)] {
+        head[at..at + 2].copy_from_slice(&be16(value));
+    }
+    head[50..52].copy_from_slice(&1_i16.to_be_bytes()); // indexToLocFormat: long
+    head[52..54].copy_from_slice(&0_i16.to_be_bytes()); // glyphDataFormat
+    let mut hhea = table(b"hhea");
+    let advance_i16 = advance as i16;
+    for (at, value) in [
+        (10, advance_i16),         // advanceWidthMax
+        (12, 0),                   // minLeftSideBearing (the empty .notdef)
+        (14, advance_i16 - x_max), // minRightSideBearing
+        (16, x_max),               // xMaxExtent
+        (34, 2),                   // numberOfHMetrics
+    ] {
+        hhea[at..at + 2].copy_from_slice(&be16(value));
+    }
+    let mut hmtx = Vec::new();
+    for value in [advance_i16 / 2, 0, advance_i16, x_min] {
+        hmtx.extend_from_slice(&be16(value));
+    }
+    // maxp version 1.0, which TrueType outlines need: two glyphs, no hinting programs.
+    let mut maxp = 0x0001_0000_u32.to_be_bytes().to_vec();
+    for value in [
+        2_u16,
+        count as u16,
+        points.len() as u16,
+        0,
+        0,
+        2,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+    ] {
+        maxp.extend_from_slice(&value.to_be_bytes());
+    }
+    let mut post = table(b"post")[..32].to_vec();
+    post[..4].copy_from_slice(&0x0003_0000_u32.to_be_bytes()); // no glyph names
+    let copyright = roman
+        .names()
+        .into_iter()
+        .find(|name| name.name_id == ttf_parser::name_id::COPYRIGHT_NOTICE)
+        .and_then(|name| name.to_string())
+        .unwrap_or_default();
+    let name = name_table(&[
+        (0, copyright.as_str()),
+        (1, NABLA_FAMILY),
+        (2, "Regular"),
+        (3, "DesignOpt Nabla Regular"),
+        (4, NABLA_FAMILY),
+        (5, "Version 1.0"),
+        (6, "DesignOptNabla-Regular"),
+        (
+            13,
+            "This Font Software is licensed under the SIL Open Font License, Version 1.1.",
+        ),
+        (14, "https://openfontlicense.org"),
+    ]);
+    write_font(
+        &0x0001_0000_u32.to_be_bytes(),
+        vec![
+            (*b"OS/2", table(b"OS/2")),
+            (*b"cmap", character_map(&[(0x2207, 1)])),
+            (*b"glyf", glyph),
+            (*b"head", head),
+            (*b"hhea", hhea),
+            (*b"hmtx", hmtx),
+            (*b"loca", loca),
+            (*b"maxp", maxp),
+            (*b"name", name),
+            (*b"post", post),
+        ],
+    )
+}
+
+/// Return a name table (format 0) with one Windows English record per (name id, text).
+fn name_table(records: &[(u16, &str)]) -> Vec<u8> {
+    let mut table = Vec::new();
+    let mut strings = Vec::new();
+    for value in [0, records.len() as u16, 6 + 12 * records.len() as u16] {
+        table.extend_from_slice(&value.to_be_bytes());
+    }
+    for &(id, text) in records {
+        let bytes: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        // Windows platform, Unicode BMP encoding, English (United States).
+        for value in [3, 1, 0x0409, id, bytes.len() as u16, strings.len() as u16] {
+            table.extend_from_slice(&value.to_be_bytes());
+        }
+        strings.extend(bytes);
+    }
+    table.extend(strings);
+    table
+}
+
+/// Stroke width in em that [`weight_signs`] draws around a sign.
+///
+/// CMU Serif draws the minus sign and the bars of the plus and equals signs as rules 0.023 em
+/// thick, about half the rule of the TeX symbol font (0.04 em) that Matplotlib draws. A renderer
+/// without hinting, such as resvg, spreads so thin a rule over two pixel rows at text sizes, so
+/// the sign turns light gray beside black digits and "−5" can read as "5". The stroke brings the
+/// rule to 0.05 em, which stays dark without hinting.
+#[cfg(any(feature = "figure-export", feature = "gif-export"))]
+const SIGN_STROKE: f64 = 0.027;
+
+/// Return `svg` with each minus, plus, and equals sign of its text drawn with a heavier rule.
+///
+/// The PNG and GIF exports rasterize this copy; the SVG files keep the plain text, which a browser
+/// draws with its own font rendering. Each such character of a `<text>` element moves into a
+/// `tspan` with a stroke of [`SIGN_STROKE`] em in the fill color that the character inherits, so
+/// the text keeps one character per sign. Text with a stroke of its own (such as a halo or a sign
+/// that the pass already wrapped) and text whose fill is not a plain color stay unchanged.
+/// `<title>`, `<desc>`, `<style>`, and `<script>` text is not drawn and stays unchanged.
+#[cfg(any(feature = "figure-export", feature = "gif-export"))]
+pub(crate) fn weight_signs(svg: String) -> String {
+    /// Paint state of one open element: (fill, fill opacity, has a stroke, inside text, hidden).
+    type State<'a> = (Option<&'a str>, Option<&'a str>, bool, bool, bool);
+    let mut out = String::with_capacity(svg.len() + svg.len() / 16);
+    let mut stack: Vec<State<'_>> = vec![(Some("#000000"), None, false, false, false)];
+    let mut rest = svg.as_str();
+    while !rest.is_empty() {
+        if rest.starts_with('<') {
+            let close = if rest.starts_with("<!--") {
+                "-->"
+            } else if rest.starts_with("<![CDATA[") {
+                "]]>"
+            } else {
+                ">"
+            };
+            let end = rest.find(close).map_or(rest.len(), |e| e + close.len());
+            let tag = &rest[..end];
+            if tag.starts_with("</") {
+                if stack.len() > 1 {
+                    stack.pop();
+                }
+            } else if !tag.starts_with("<!") && !tag.starts_with("<?") && !tag.ends_with("/>") {
+                let name = tag[1..]
+                    .split(|c: char| c.is_whitespace() || c == '>' || c == '/')
+                    .next()
+                    .unwrap_or("");
+                let parent = *stack.last().expect("the document state stays");
+                stack.push((
+                    attribute(tag, "fill").or(parent.0),
+                    attribute(tag, "fill-opacity").or(parent.1),
+                    parent.2 || attribute(tag, "stroke").is_some_and(|s| s != "none"),
+                    parent.3 || name == "text",
+                    parent.4 || matches!(name, "title" | "desc" | "style" | "script"),
+                ));
+            }
+            out.push_str(tag);
+            rest = &rest[end..];
+            continue;
+        }
+        let end = rest.find('<').unwrap_or(rest.len());
+        let data = &rest[..end];
+        let (fill, opacity, stroked, in_text, hidden) =
+            *stack.last().expect("the document state stays");
+        match fill {
+            Some(fill)
+                if in_text
+                    && !hidden
+                    && !stroked
+                    && fill != "none"
+                    && !fill.starts_with("url(") =>
+            {
+                let opacity = opacity
+                    .map(|o| format!(" stroke-opacity=\"{o}\""))
+                    .unwrap_or_default();
+                for c in data.chars() {
+                    if matches!(c, '\u{2212}' | '+' | '=') {
+                        out.push_str(&format!(
+                            "<tspan stroke=\"{fill}\" stroke-width=\"{SIGN_STROKE}em\"{opacity}>{c}</tspan>"
+                        ));
+                    } else {
+                        out.push(c);
+                    }
+                }
+            }
+            _ => out.push_str(data),
+        }
+        rest = &rest[end..];
+    }
+    out
+}
+
 /// Return the advance width of `character` in em: its glyph advance in the Roman or Italic face
 /// divided by the units per em of the face. A format character without width, such as the word
-/// joiner U+2060, gives 0; a character without a glyph gives [`FALLBACK_ADVANCE`].
+/// joiner U+2060, gives 0; the nabla "∇" takes the advance of the capital delta ([`nabla_face`]);
+/// another character without a glyph gives [`FALLBACK_ADVANCE`].
 pub(crate) fn advance(character: char, italic: bool) -> f64 {
     if matches!(character, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}') {
         return 0.0;
+    }
+    if character == '\u{2207}' {
+        return advance('\u{394}', false);
     }
     let face = face(italic);
     face.glyph_index(character)
@@ -86,11 +476,17 @@ fn entity_character(body: &str) -> Option<char> {
 /// Call `visit(character, italic, factor)` for every visible character of SVG text markup whose
 /// base text is italic when `italic` is true.
 ///
-/// `factor` is the product of the relative sizes (`font-size="85%"`) of the open `tspan`
+/// `factor` is the product of the relative sizes (`font-size="70%"`) of the open `tspan`
 /// elements, and `italic` tells whether the base text or an open `tspan` sets
 /// `font-style="italic"`. Entities are decoded. The text of a `<title>` element, which a viewer
-/// shows only on hover, is skipped.
-fn visit_text(markup: &str, italic: bool, mut visit: impl FnMut(char, bool, f64)) {
+/// shows only on hover, is skipped. A `tspan` with a horizontal shift in em (`dx="0.05em"`) calls
+/// `shift(em)` with the shift in em of the base size.
+fn visit_text(
+    markup: &str,
+    italic: bool,
+    mut visit: impl FnMut(char, bool, f64),
+    mut shift: impl FnMut(f64),
+) {
     // (italic, factor) of the base text and of each open tspan.
     let mut spans = vec![(italic, 1.0)];
     let mut in_title = false;
@@ -111,6 +507,12 @@ fn visit_text(markup: &str, italic: bool, mut visit: impl FnMut(char, bool, f64)
                     .map_or(1.0, |percent| percent / 100.0);
                 let style = attribute(tag, "font-style");
                 let italic = style.map_or(italic, |style| style == "italic");
+                if let Some(em) = attribute(tag, "dx")
+                    .and_then(|value| value.strip_suffix("em"))
+                    .and_then(|value| value.parse::<f64>().ok())
+                {
+                    shift(em * factor * relative);
+                }
                 spans.push((italic, factor * relative));
             } else if tag.starts_with("<title") {
                 in_title = true;
@@ -146,26 +548,33 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 ///
 /// The width is the sum of the glyph advance widths of the bundled Roman face, or of the Italic
 /// face inside a `tspan` with `font-style="italic"`. A `tspan` with a relative `font-size` (a
-/// subscript or superscript) counts at that smaller size. Tags, entities, and `<title>` text count
-/// as [`visit_text`] reads them. A character without a glyph takes [`FALLBACK_ADVANCE`].
+/// subscript or superscript) counts at that smaller size, and a shift in em (`dx`) counts too.
+/// Tags, entities, and `<title>` text count as [`visit_text`] reads them. A character without a
+/// glyph takes [`FALLBACK_ADVANCE`].
 ///
 /// The renderer also applies the kerning pairs of the font, which the sum leaves out. Kerning
 /// changes the width of a label by about one percent; most pairs narrow it.
 pub(crate) fn text_width(markup: &str, size: f64) -> f64 {
     let mut em = 0.0;
-    visit_text(markup, false, |character, italic, factor| {
-        em += factor * advance(character, italic);
-    });
-    em * size
+    let mut shifted = 0.0;
+    visit_text(
+        markup,
+        false,
+        |character, italic, factor| em += factor * advance(character, italic),
+        |offset| shifted += offset,
+    );
+    (em + shifted) * size
 }
 
-/// Register the bundled Roman and Italic faces with the font database of the renderer.
+/// Register the bundled Roman and Italic faces and the nabla face with the font database of the
+/// renderer.
 ///
-/// The faces are added beside the system fonts, which still serve the characters that CMU Serif
-/// does not have. The database shares the bytes of the faces; it copies nothing.
+/// The faces are added before the system fonts, which still serve the characters that CMU Serif
+/// does not have. The renderer takes the first face that has a missing character as its fallback,
+/// so the nabla face draws "∇". The database shares the bytes of the faces; it copies nothing.
 #[cfg(any(feature = "figure-export", feature = "gif-export"))]
 pub(crate) fn register_faces(database: &mut resvg::usvg::fontdb::Database) {
-    for face in [SERIF_ROMAN, SERIF_ITALIC] {
+    for face in [SERIF_ROMAN, SERIF_ITALIC, nabla_face()] {
         database.load_font_source(resvg::usvg::fontdb::Source::Binary(std::sync::Arc::new(
             face,
         )));
@@ -180,7 +589,8 @@ pub(crate) fn register_faces(database: &mut resvg::usvg::fontdb::Database) {
 /// characters in both subsets, because renderers such as resvg shape a whole element with the
 /// face of each span and replace every glyph when another face covers the element. A face without
 /// characters is left out, and so is a character without a glyph, which a viewer draws from a
-/// fallback font. The rules go into a `<defs>` element right after the root start tag.
+/// fallback font. A nabla "∇" adds the whole [`nabla_face`] as a third rule. The rules go into a
+/// `<defs>` element right after the root start tag.
 ///
 /// # Errors
 ///
@@ -204,9 +614,12 @@ pub(crate) fn embed_font_subset(svg: &str) -> crate::Result<String> {
         let italic = attribute(&element[..open_end], "font-style") == Some("italic");
         let content = &element[open_end.min(close)..close];
         let mut characters = Vec::new();
-        visit_text(content, italic, |character, italic, _| {
-            characters.push((character, italic));
-        });
+        visit_text(
+            content,
+            italic,
+            |character, italic, _| characters.push((character, italic)),
+            |_| {},
+        );
         let mixed = characters.iter().any(|c| c.1) && characters.iter().any(|c| !c.1);
         for (character, italic) in characters {
             if mixed {
@@ -229,6 +642,15 @@ pub(crate) fn embed_font_subset(svg: &str) -> crate::Result<String> {
             "@font-face{{font-family:'CMU Serif';font-style:{style};\
              src:url(data:font/otf;base64,{}) format('opentype');}}",
             base64(&font)
+        ));
+    }
+    if used
+        .iter()
+        .any(|characters| characters.contains(&'\u{2207}'))
+    {
+        rules.push_str(&format!(
+            "@font-face{{font-family:'{NABLA_FAMILY}';src:url(data:font/ttf;base64,{}) format('truetype');}}",
+            base64(nabla_face())
         ));
     }
     if rules.is_empty() {
@@ -450,3 +872,7 @@ fn base64(bytes: &[u8]) -> String {
 #[cfg(all(test, feature = "figure-export"))]
 #[path = "../tests/private/text_measurement.rs"]
 mod text_measurement;
+
+#[cfg(all(test, feature = "figure-export"))]
+#[path = "../tests/private/sign_glyphs.rs"]
+mod sign_glyphs;

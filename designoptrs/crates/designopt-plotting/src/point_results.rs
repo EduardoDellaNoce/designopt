@@ -8,12 +8,12 @@ use crate::chart::{HistoryLine, HistoryRenderer, draw_stems, has_position};
 use crate::diagnostic::label_check;
 use crate::field::{ContourSegment, FieldLimits, contours_2d, polylines};
 use crate::frame::{
-    ColorMap, Colorbar, Handle, ItemCount, LegendEntry, Omission, Shape, arrow_svg, key_color,
-    line_color, marker_svg, marker_with_edge, number, omit, open_marker_svg,
+    ColorMap, Colorbar, Handle, ItemCount, LegendEntry, Omission, OpenShape, Shape, arrow_svg,
+    key_color, line_color, marker_svg, marker_with_edge, number, omit, open_marker_svg,
 };
 use crate::scene::{SceneRenderExtras, render_scene};
 use crate::style::{
-    BACKGROUND_COLOR, BAD_COLOR, BOUNDS_OUTLINE_COLOR, FIELD_LINE_COLOR, GOOD_COLOR,
+    BACKGROUND_COLOR, BAD_COLOR, BOUNDS_OUTLINE_COLOR, FIELD_LINE_COLOR, FigureColumn, GOOD_COLOR,
     ITEMS_PER_LINE_STYLE, NEUTRAL_COLOR, ORDER_EDGE_COLOR, PHASE_COLOR, POPULATION_RING_COLOR,
     SURFACE_HIGH, SURFACE_LOW, blend, darker_color, hex, item_color,
 };
@@ -71,9 +71,8 @@ pub struct PointHistoryData<'a> {
     /// Upper bound of each design column; `+inf` allowed, NaN and `-inf` rejected; `lower <= upper`.
     pub upper_bounds: &'a [f64],
     /// Optional feasibility verdict of each row. `Some(false)` marks an infeasible design with a
-    /// red cross on the objective history. `Some(true)` marks a feasible record (rows 1 and later)
-    /// with a green circle. Row 0 gets a cross when it is infeasible and never a circle: the view
-    /// marks only an infeasible start. The plotting crate evaluates no constraint, so supply the
+    /// red cross on the objective history. `Some(true)` puts a green ring around the history
+    /// marker of a feasible design. The plotting crate evaluates no constraint, so supply the
     /// verdict of the start, for example from your own constraint evaluation (a `PointTrajectory`
     /// gives `None` for row 0). `None` draws no marks.
     pub feasible: Option<&'a [Option<bool>]>,
@@ -107,7 +106,9 @@ pub struct GradientArrow {
     pub origin: [f64; 2],
     /// Finite gradient of the drawn scalar at `origin`. A zero vector draws no arrow.
     pub gradient: [f64; 2],
-    /// Legend text, such as "gradient at the start (ascent, schematic)". Empty gives no entry.
+    /// Legend name of the gradient, such as "gradient at the start". The legend adds the drawn
+    /// direction: "{label} (ascent, schematic)" for the gradient, or "negative {label} (descent,
+    /// schematic)" when the arrow shows the negative gradient. Empty gives no entry.
     pub label: String,
 }
 
@@ -125,8 +126,8 @@ pub struct PointResultData<'a> {
 /// Arrangement of the dashboard panels.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SubplotStructure {
-    /// Two columns, filled row by row. This is the default; every panel stays readable at one
-    /// page width.
+    /// Two columns, filled row by row, or one column for a single-column figure. This is the
+    /// default; every panel stays readable at one page width.
     #[default]
     Grid,
     /// One row with every panel.
@@ -330,14 +331,18 @@ pub struct PointResultFigure {
 /// | Panel | Condition | Content |
 /// | --- | --- | --- |
 /// | `DesignHistory` | always | every design variable against the iteration; item colors, equal-area markers, a dash for the seventh and later variables; legend above |
-/// | `ObjectiveHistory` | always | the recorded scalar, a dotted line at its final value, green circles at feasible records and red crosses at infeasible designs |
+/// | `ObjectiveHistory` | always | the recorded scalar, a dotted line at its final value, green rings at feasible designs and filled red crosses with a darker edge at infeasible designs |
 /// | `Normalized`, `NormalizedError` | `make_normalized_design_variable_plots` | each column normalized by its two finite bounds, otherwise by its history range (legend suffix `" (history range)"`); fixed intervals and constant histories map to zero; vertical range `[-0.05, 1.05]`, so markers at zero stay whole; then `normalized[last] - normalized` with a dotted zero line |
 /// | `Individual(i)`, `IndividualError(i)` | `make_individual_design_variable_plots`, per column | the values (vertical range from the display limits with `use_design_space_as_axis_limits`) and `x[last] - x` with a dotted zero line; all difference panels share one vertical range |
 /// | `Pairwise([i, j])` | `pairwise_projections`, per pair of `selected_pairs` (default every `[i, j]` with `i < j`) | the recorded path in coordinates `i` (across) and `j` (up) with start and final markers, and every design with a finite recorded scalar colored by that scalar on the order ramp, with a color key `"recorded {scalar_name}"` per panel; the first pairwise panel has the legend |
 /// | `Contour` | two columns and (`show_contour` or drawn constraints) | light objective field and contour lines with a banded color key, hatched infeasible region, constraint boundaries, gradient arrow, and design path with start (open circle) and final (open diamond) markers |
 /// | `Surface` | two columns and `show_surface` | the objective surface over the landscape grid, optionally with the recorded designs at their recorded values |
 ///
-/// Layout: two columns (`Grid`), one row (`Horizontal`), or one column (`Vertical`). At most 64
+/// Layout: two columns (`Grid`), one row (`Horizontal`), or one column (`Vertical`). Each panel
+/// takes the width of `figure`. A grid of several rows keeps the height of `figure` per row on
+/// average and gives a row with a pairwise, contour, or surface panel 1.6 times the height of a
+/// row of histories, so the equal-scale views get the room. `Grid` at `FigureColumn::Single`
+/// stacks the panels in one column, so the figure keeps the single-column width. At most 64
 /// panels: every pair of `n >= 12` variables exceeds that limit together with the history
 /// panels, so `selected_pairs` keeps a large design inside it.
 ///
@@ -383,12 +388,15 @@ pub struct PointResultFigure {
 /// `Some(b)` overrides that rule); without it, the axes fit the grid box and the path, with one
 /// scale only for `style.equal_aspect: Some(true)`.
 ///
-/// Gradient arrow: with grid box corner `low` and side lengths `span`, the displacement is
-/// `d = gradient_arrow_scale * span * g / ||g||` (componentwise), shortened so its head stays in the
-/// grid box. The arrow is a schematic direction cue; its displacement is not a recorded solver step.
+/// Gradient arrow: the arrow starts at its origin. With grid box corner `low` and side lengths
+/// `span`, its displacement is `d = gradient_arrow_scale * span * g / ||g||` (componentwise),
+/// shortened so its head stays in the grid box. When less than half of it fits and more of the
+/// negative gradient `-g` fits, such as at a start in a corner where the ascent leaves the box, the
+/// arrow shows `-g` and the legend says "descent". The arrow is a schematic direction cue; its
+/// displacement is not a recorded solver step.
 ///
 /// Surface panel: two triangles per landscape cell, shaded by the mean height between light and
-/// dark slate, opacity 0.85, under the default camera with normalized axes. A cell with an
+/// dark slate, opacity 0.85, under the default camera with normalized axes, in an open wire box. A cell with an
 /// unavailable corner has no triangles, so the surface has a hole there. The scene spans the
 /// landscape grid; `use_design_space_as_axis_limits` does not change it, because scenes take no
 /// axis limits.
@@ -470,6 +478,7 @@ pub fn point_optimization_results_svg(
         color: item_color(column),
         shape: Shape::of_series(column),
         dash: series_dash(column, dense),
+        open: false,
     };
     let (normalized, history_range) =
         normalized_histories(history.designs, history.lower_bounds, history.upper_bounds);
@@ -493,6 +502,13 @@ pub fn point_optimization_results_svg(
         }),
         true,
     );
+    let columns = match style.subplot_structure {
+        SubplotStructure::Grid if figure.column == FigureColumn::Single => 1,
+        SubplotStructure::Grid => 2.min(plan.panels.len()),
+        SubplotStructure::Horizontal => plan.panels.len(),
+        SubplotStructure::Vertical => 1,
+    };
+    let row_heights = dashboard_row_heights(&plan.panels, columns, figure.height);
     let mut plots = Vec::with_capacity(plan.panels.len());
     // One omission reason per record, over all panels, and the grid values of the surface.
     let mut records = vec![None; history.iterations.len()];
@@ -505,6 +521,7 @@ pub fn point_optimization_results_svg(
         };
         let panel_figure = FigureOptions {
             title,
+            height: row_heights[index / columns],
             ..figure.clone()
         };
         let history_panel = |curves: Vec<Curve>, y_label: &str| HistoryPanel {
@@ -515,6 +532,9 @@ pub fn point_optimization_results_svg(
             ResultPanel::DesignHistory => draw_history_panel(
                 &HistoryPanel {
                     legend: true,
+                    // A flat history gets about two automatic ticks; three let the reader read
+                    // the start and final values, as in DesignOptPy.
+                    min_y_ticks: 3,
                     ..history_panel(
                         (0..n)
                             .map(|c| curve(c, &plan.names[c], history.designs.column(c).to_vec()))
@@ -546,6 +566,7 @@ pub fn point_optimization_results_svg(
                     color: item_color(0),
                     shape: Shape::Circle,
                     dash: None,
+                    open: false,
                 };
                 draw_history_panel(
                     &HistoryPanel {
@@ -656,14 +677,9 @@ pub fn point_optimization_results_svg(
         };
         plots.push(plot);
     }
-    let columns = match style.subplot_structure {
-        SubplotStructure::Grid => 2.min(plots.len()),
-        SubplotStructure::Horizontal => plots.len(),
-        SubplotStructure::Vertical => 1,
-    };
     Ok(PointResultFigure {
         figure: with_count_note(
-            svg_grid(&plots, columns)?,
+            stacked_rows(&plots, columns)?,
             &[
                 Some(ItemCount::of("records", &records, plan.panels.len() > 1)),
                 grid,
@@ -674,6 +690,104 @@ pub fn point_optimization_results_svg(
             figure,
         )?,
         panels: plan.panels,
+    })
+}
+
+/// Height of a dashboard row with a spatial panel (pairwise, contour, or surface), relative to a
+/// row of histories.
+///
+/// A spatial panel draws an equal-scale design slice or a box with its legend and color key, so
+/// it needs the height; a history reads well wider and flatter. DesignOptPy uses the same ratio.
+const SPATIAL_ROW_HEIGHT: f64 = 1.6;
+
+/// Return the panel height of each row of the dashboard grid: the `rows * height` pixels of the
+/// figure, split so that a row with a spatial panel is [`SPATIAL_ROW_HEIGHT`] times as high as a
+/// row of histories. A single row keeps `height`. Each row is at least 200 pixels, the minimum of
+/// [`FigureOptions::validate`].
+fn dashboard_row_heights(panels: &[ResultPanel], columns: usize, height: u32) -> Vec<u32> {
+    let rows: Vec<&[ResultPanel]> = panels.chunks(columns).collect();
+    let ratios: Vec<f64> = rows
+        .iter()
+        .map(|row| {
+            let spatial = row.iter().any(|panel| {
+                matches!(
+                    panel,
+                    ResultPanel::Pairwise(_) | ResultPanel::Contour | ResultPanel::Surface
+                )
+            });
+            if spatial && rows.len() > 1 {
+                SPATIAL_ROW_HEIGHT
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let total = f64::from(height) * rows.len() as f64;
+    let sum: f64 = ratios.iter().sum();
+    ratios
+        .iter()
+        .map(|ratio| ((total * ratio / sum).round() as u32).max(200))
+        .collect()
+}
+
+/// Compose the dashboard panels in rows of `columns`: [`svg_grid`] when all panels have one
+/// height, otherwise one grid per row, stacked with each row at its own height.
+fn stacked_rows(plots: &[SvgPlot], columns: usize) -> Result<SvgPlot> {
+    let heights: Vec<u32> = plots
+        .iter()
+        .map(|plot| {
+            crate::panels::dimension(&plot.svg[..plot.svg.find('>').unwrap_or(0)], "height")
+        })
+        .collect::<Result<_>>()?;
+    if heights.windows(2).all(|pair| pair[0] == pair[1]) {
+        return svg_grid(plots, columns);
+    }
+    let rows: Vec<SvgPlot> = plots
+        .chunks(columns)
+        .map(|row| svg_grid(row, columns.min(row.len())))
+        .collect::<Result<_>>()?;
+    let sizes: Vec<(usize, u32, u32)> = rows
+        .iter()
+        .map(|row| {
+            let end = row.svg.find('>').unwrap_or(0);
+            let root = &row.svg[..end];
+            Ok((
+                end,
+                crate::panels::dimension(root, "width")?,
+                crate::panels::dimension(root, "height")?,
+            ))
+        })
+        .collect::<Result<_>>()?;
+    let width = sizes.iter().map(|s| s.1).max().unwrap_or(0);
+    let height: u32 = sizes.iter().map(|s| s.2).sum();
+    let name = rows
+        .iter()
+        .filter_map(|row| crate::root_title(&row.svg))
+        .collect::<Vec<_>>()
+        .join("; ");
+    let mut svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{width}\" height=\"{height}\" viewBox=\"0 0 {width} {height}\" role=\"img\"><title>{name}</title><rect width=\"100%\" height=\"100%\" fill=\"{}\"/>",
+        hex(BACKGROUND_COLOR)
+    );
+    let mut top = 0;
+    for (index, (row, &(end, w, h))) in rows.iter().zip(&sizes).enumerate() {
+        crate::panels::nest(
+            &mut svg,
+            &row.svg[end + 1..row.svg.len() - 6],
+            index,
+            f64::from(width - w) / 2.0,
+            f64::from(top),
+            (w, h),
+            (w, h),
+        );
+        top += h;
+    }
+    svg.push_str("</svg>");
+    Ok(SvgPlot {
+        svg: crate::coordinate_band::bound_coordinates(svg),
+        plotted: rows.iter().map(|row| row.plotted).sum(),
+        skipped: rows.iter().map(|row| row.skipped).sum(),
+        hidden_back_faces: rows.iter().map(|row| row.hidden_back_faces).sum(),
     })
 }
 
@@ -1056,18 +1170,14 @@ fn series_dash(index: usize, dense: bool) -> Option<&'static str> {
     SERIES_DASHES[if dense { index + group } else { group } % SERIES_DASHES.len()]
 }
 
-/// Return the feasibility marks of the objective panel: `(row, feasible)` pairs. Row 0 gets a
-/// mark only when it is infeasible; later rows get a mark for each recorded verdict.
+/// Return the feasibility marks of the objective panel: `(row, feasible)` pairs, one for each
+/// recorded verdict.
 fn verdict_marks(feasible: Option<&[Option<bool>]>) -> Vec<(usize, bool)> {
     feasible
         .unwrap_or_default()
         .iter()
         .enumerate()
-        .filter_map(|(row, verdict)| match (row, verdict) {
-            (0, Some(false)) => Some((0, false)),
-            (0, _) | (_, None) => None,
-            (_, Some(value)) => Some((row, *value)),
-        })
+        .filter_map(|(row, verdict)| verdict.map(|value| (row, value)))
         .collect()
 }
 
@@ -1321,6 +1431,35 @@ pub(crate) fn arrow_displacement(
     delta.map(|d| ratio * d)
 }
 
+/// Return the displacement of the schematic gradient arrow that starts at `origin`, and whether
+/// it shows the gradient (`true`, ascent) or the negative gradient (`false`, descent).
+///
+/// The arrow shows the gradient with [`arrow_displacement`] when at least half of its length fits
+/// in the box. Otherwise, such as at a start in a corner where the ascent leaves the box, it shows
+/// the negative gradient when more of that fits. So the arrow always starts at the design where
+/// the gradient was evaluated, as a vector is read, and stays visible. Inputs as for
+/// [`arrow_displacement`], with positive spans.
+fn arrow_placement(
+    origin: [f64; 2],
+    gradient: [f64; 2],
+    low: [f64; 2],
+    span: [f64; 2],
+    scale: f64,
+) -> ([f64; 2], bool) {
+    // The fraction of the full length `scale` (in box units) that a displacement keeps.
+    let fraction = |d: [f64; 2]| (d[0] / span[0]).hypot(d[1] / span[1]) / scale;
+    let ascent = arrow_displacement(origin, gradient, low, span, scale);
+    if fraction(ascent) >= 0.5 {
+        return (ascent, true);
+    }
+    let descent = arrow_displacement(origin, [-gradient[0], -gradient[1]], low, span, scale);
+    if fraction(descent) > fraction(ascent) {
+        (descent, false)
+    } else {
+        (ascent, true)
+    }
+}
+
 /// One history curve of a panel.
 struct Curve {
     /// Legend text (plain text); empty gives no legend entry.
@@ -1333,6 +1472,119 @@ struct Curve {
     shape: Shape,
     /// Optional dash pattern.
     dash: Option<&'static str>,
+    /// Draw open markers, for a curve that covers an earlier one (see [`reveal_coincident`]).
+    open: bool,
+}
+
+/// Dash a curve that covers an earlier curve of its panel and give it open markers, so both stay
+/// visible. Normalized objectives often share their end values (1 and 0), and two objectives that
+/// change in proportion share the whole line. Two curves coincide when every value pair is the
+/// same value (see [`same_value`]) on a value axis of `scale`.
+fn reveal_coincident(curves: &mut [Curve], scale: AxisScale) {
+    let tolerance = same_value_tolerance(curves, scale);
+    let same = |a: &[f64], b: &[f64]| {
+        a.len() == b.len()
+            && a.iter()
+                .zip(b)
+                .all(|(&u, &v)| same_value(u, v, tolerance, scale))
+    };
+    for later in 1..curves.len() {
+        if (0..later).any(|earlier| same(&curves[later].values, &curves[earlier].values)) {
+            curves[later].dash = Some("4 3");
+            curves[later].open = true;
+        }
+    }
+}
+
+/// Legend text of the open marker that [`nest_coincident_markers`] draws around a marker of
+/// equal value.
+const NESTED_MARKER_LABEL: &str = "same value as the marker inside";
+
+/// Return the tolerance of [`same_value`] for the curves of one panel: `1e-9` of the span of
+/// their scaled values (see [`AxisScale::scaled`]), so the test does not depend on an offset or a
+/// unit of the values. A panel whose values are all equal gets zero.
+fn same_value_tolerance(curves: &[Curve], scale: AxisScale) -> f64 {
+    let (low, high) = curves
+        .iter()
+        .flat_map(|curve| curve.values.iter())
+        .filter_map(|&value| scale.scaled(value))
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+            (low.min(value), high.max(value))
+        });
+    // Scale before the subtraction, so the span of -1e308 and 1e308 does not overflow.
+    if high > low {
+        1e-9 * high - 1e-9 * low
+    } else {
+        0.0
+    }
+}
+
+/// Return true when two history values are the same value on a value axis of `scale`: equal, both
+/// NaN, or with scaled values (see [`AxisScale::scaled`]) within `tolerance` (see
+/// [`same_value_tolerance`]). A tolerance relative to the span, not to the magnitude, keeps
+/// values that differ by a visible part of the panel apart, also on top of a large offset.
+fn same_value(u: f64, v: f64, tolerance: f64, scale: AxisScale) -> bool {
+    if (u.is_nan() && v.is_nan()) || u == v {
+        return true;
+    }
+    match (scale.scaled(u), scale.scaled(v)) {
+        (Some(a), Some(b)) => (a - b).abs() <= tolerance,
+        _ => false,
+    }
+}
+
+/// Return the nested markers of a panel, as `(earlier, later, row)`: where a later curve has
+/// the finite value of an earlier one (see [`same_value`]), such as two variables with one start
+/// value. The later marker would hide the earlier one, so [`nest_coincident_markers`] draws the
+/// earlier one as a larger open marker around it. Curves that coincide everywhere are left to
+/// [`reveal_coincident`].
+fn nested_markers(panel: &HistoryPanel<'_>) -> Vec<(usize, usize, usize)> {
+    let (curves, scale) = (&panel.curves, panel.scales.y);
+    let tolerance = same_value_tolerance(curves, scale);
+    let same_value = |u: f64, v: f64| same_value(u, v, tolerance, scale);
+    let mut nested = Vec::new();
+    for later in 1..curves.len() {
+        for earlier in 0..later {
+            let (a, b) = (&curves[earlier], &curves[later]);
+            let everywhere = a.values.len() == b.values.len()
+                && a.values
+                    .iter()
+                    .zip(&b.values)
+                    .all(|(&u, &v)| same_value(u, v));
+            if everywhere {
+                continue;
+            }
+            for (row, (&u, &v)) in a.values.iter().zip(&b.values).enumerate() {
+                if u.is_finite() && same_value(u, v) {
+                    nested.push((earlier, later, row));
+                }
+            }
+        }
+    }
+    nested
+}
+
+/// Draw the [`nested_markers`] of a panel: the earlier marker as an open marker on top, so both
+/// stay visible. The open marker grows with the distance of the two curves in the panel order,
+/// so three equal values give two rings. The legend names it (see [`NESTED_MARKER_LABEL`]).
+fn nest_coincident_markers(canvas: &mut Canvas, panel: &HistoryPanel<'_>) {
+    for (earlier, later, row) in nested_markers(panel) {
+        let curve = &panel.curves[earlier];
+        let radius = nested_radius(earlier, later);
+        if let Some((px, py)) = canvas.try_point(panel.iterations[row], curve.values[row]) {
+            open_marker_svg(
+                &mut canvas.svg,
+                curve.shape,
+                px,
+                py,
+                radius,
+                curve.color,
+                NESTED_RING_WIDTH,
+                None,
+                1.0,
+            );
+        }
+    }
 }
 
 /// Line shape and axis scales of one history panel.
@@ -1431,6 +1683,11 @@ struct HistoryPanel<'a> {
     /// About how many ticks both axes take (see `Decor::tick_count`), so a narrow panel keeps
     /// enough ticks; `None` keeps the automatic count.
     tick_count: Option<usize>,
+    /// Smallest number of automatic ticks on a linear value axis (see `Decor::min_y_ticks`).
+    min_y_ticks: usize,
+    /// Color keys whose band the panel reserves right of its data area (see
+    /// `Decor::colorbar_room`), so the panels of a grid column keep one data width beside a key.
+    key_room: Vec<Colorbar>,
 }
 
 impl<'a> HistoryPanel<'a> {
@@ -1461,6 +1718,8 @@ impl<'a> HistoryPanel<'a> {
             message: None,
             top_band: None,
             tick_count: None,
+            min_y_ticks: 2,
+            key_room: Vec::new(),
         }
     }
 
@@ -1572,6 +1831,7 @@ fn draw_history_panel_with_top(
                     width: line_width.max(1.6),
                     dash: curve.dash,
                     marker: (!dense).then_some(curve.shape),
+                    open: curve.open,
                 },
             });
         }
@@ -1583,24 +1843,42 @@ fn draw_history_panel_with_top(
                     width: 1.2,
                     dash: Some(DOT),
                     marker: None,
+                    open: false,
+                },
+            });
+        }
+        // The open marker around a marker of equal value has its own key, so it does not read
+        // as the open ring of a feasible design.
+        if !dense && let Some(&(earlier, later, _)) = nested_markers(panel).first() {
+            let curve = &panel.curves[earlier];
+            legend.push(LegendEntry {
+                text: NESTED_MARKER_LABEL.into(),
+                handle: Handle::OpenMarker {
+                    color: curve.color,
+                    shape: curve.shape,
+                    width: NESTED_RING_WIDTH,
+                    radius: Some(nested_radius(earlier, later)),
                 },
             });
         }
         if drawn_verdicts.iter().any(|v| v.1) {
             legend.push(LegendEntry {
                 text: "feasible design".into(),
-                handle: Handle::Marker {
-                    color: GOOD_COLOR,
-                    shape: Shape::Circle,
+                handle: Handle::OpenShapeMarker {
+                    edge: GOOD_COLOR,
+                    shape: OpenShape::Circle,
+                    dash: None,
+                    radius: FEASIBLE_RING,
+                    width: FEASIBLE_RING_WIDTH,
                 },
             });
         }
         if drawn_verdicts.iter().any(|v| !v.1) {
             legend.push(LegendEntry {
                 text: "infeasible design".into(),
-                handle: Handle::Marker {
+                handle: Handle::OutlinedMarker {
                     color: BAD_COLOR,
-                    shape: Shape::Cross,
+                    shape: Shape::FilledCross,
                 },
             });
         }
@@ -1624,11 +1902,14 @@ fn draw_history_panel_with_top(
     let decor = Decor {
         legend,
         integer_x: true,
+        y_pad_pixels: history_mark_room(panel, dense, !drawn_verdicts.is_empty()),
         x_tick_labels: panel.x_tick_labels,
         left_margin: panel.left_margin,
+        colorbar_room: panel.key_room.clone(),
         reserve_title: panel.reserve_title,
         top_band: panel.top_band,
         tick_count: panel.tick_count,
+        min_y_ticks: panel.min_y_ticks,
         // One curve has one value per record; several curves count their values.
         items: if panel.curves.len() > 1 {
             "values"
@@ -1718,18 +1999,35 @@ fn draw_history_panel_with_top(
             .unwrap();
             if dense { isolated } else { drawn }
         };
-        let radius = if dense { 2.4 } else { 3.2 };
+        let radius = if dense { 2.4 } else { HISTORY_MARKER };
         for (px, py) in marked {
-            marker_svg(
-                &mut canvas.svg,
-                curve.shape,
-                px,
-                py,
-                radius,
-                curve.color,
-                1.0,
-            );
+            if curve.open {
+                open_marker_svg(
+                    &mut canvas.svg,
+                    curve.shape,
+                    px,
+                    py,
+                    radius,
+                    curve.color,
+                    1.2,
+                    None,
+                    1.0,
+                );
+            } else {
+                marker_svg(
+                    &mut canvas.svg,
+                    curve.shape,
+                    px,
+                    py,
+                    radius,
+                    curve.color,
+                    1.0,
+                );
+            }
         }
+    }
+    if !dense {
+        nest_coincident_markers(&mut canvas, panel);
     }
     if let Some(curve) = first {
         for &(row, feasible) in &drawn_verdicts {
@@ -1737,18 +2035,26 @@ fn draw_history_panel_with_top(
                 .try_point(panel.iterations[row], curve.values[row])
                 .expect("a drawn feasibility mark has a position");
             if feasible {
-                marker_with_edge(
+                // A green ring around the history marker: its shape, not only its color, tells
+                // it from the marker of an unclassified record.
+                write!(
+                    canvas.svg,
+                    "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{FEASIBLE_RING}\" fill=\"none\" stroke=\"{}\" stroke-width=\"{FEASIBLE_RING_WIDTH}\"/>",
+                    hex(GOOD_COLOR)
+                )
+                .unwrap();
+            } else {
+                // A filled cross with a darker edge, as DesignOptPy draws its "X" marker.
+                crate::frame::marker_with_edge(
                     &mut canvas.svg,
-                    Shape::Circle,
+                    Shape::FilledCross,
                     px,
                     py,
-                    4.0,
-                    GOOD_COLOR,
+                    INFEASIBLE_ARM,
+                    BAD_COLOR,
                     1.0,
-                    Some([0xFF, 0xFF, 0xFF]),
+                    Some(crate::style::darker_color(BAD_COLOR, 0.6)),
                 );
-            } else {
-                infeasible_cross(&mut canvas.svg, px, py);
             }
         }
     }
@@ -1791,43 +2097,57 @@ fn draw_history_panel_with_top(
     Ok((canvas.finish_scaled(plotted, nonfinite, nonpositive), top))
 }
 
-/// Return the SVG path data of a line through screen points; `None` breaks the line. `step` joins
-/// two points by a horizontal segment and a vertical jump at the later point. Also return the
-/// points that have no neighbor on either side, which need a marker to be seen.
 /// Half length of one arm of the infeasible-design cross, in pixels. With the feasible circle of
 /// radius 4, the cross spans about 1.3 circle diameters, as in DesignOptPy.
 const INFEASIBLE_ARM: f64 = 5.3;
-/// Stroke width of the infeasible-design cross, in pixels.
-const INFEASIBLE_STROKE: f64 = 2.75;
-/// Stroke width of the white halo under the infeasible-design cross, in pixels.
-const INFEASIBLE_HALO: f64 = 5.5;
+/// Radius in pixels of the markers of a sparse history.
+const HISTORY_MARKER: f64 = 3.2;
+/// Radius in pixels of the green ring around a feasible design of a history.
+const FEASIBLE_RING: f64 = 6.3;
+/// Stroke width in pixels of the feasibility ring.
+const FEASIBLE_RING_WIDTH: f64 = 1.6;
+/// Stroke width in pixels of the open marker around a marker of equal value.
+const NESTED_RING_WIDTH: f64 = 1.2;
+/// Radius of the start ring of a design path and its stroke width, in pixels.
+const START_RING: (f64, f64) = (5.5, 1.5);
+/// Radius-equivalent of the final diamond of a design path and its stroke width, in pixels.
+const FINAL_DIAMOND: (f64, f64) = (5.0, 1.6);
 
-/// Draws the infeasible-design cross over a white halo, so it stays visible on lines and circles.
-fn infeasible_cross(svg: &mut String, x: f64, y: f64) {
-    let a = INFEASIBLE_ARM;
-    let d = format!(
-        "M{:.2},{:.2}l{:.2},{:.2}M{:.2},{:.2}l{:.2},{:.2}",
-        x - a,
-        y - a,
-        2.0 * a,
-        2.0 * a,
-        x - a,
-        y + a,
-        2.0 * a,
-        -2.0 * a
-    );
-    for (color, width) in [
-        ("#ffffff".to_string(), INFEASIBLE_HALO),
-        (hex(BAD_COLOR), INFEASIBLE_STROKE),
-    ] {
-        write!(
-            svg,
-            "<path d=\"{d}\" stroke=\"{color}\" stroke-width=\"{width:.2}\" stroke-linecap=\"round\" fill=\"none\"/>"
-        )
-        .unwrap();
+/// Gap in pixels between the largest mark at a panel edge and the axis line.
+const MARK_GAP: f64 = 3.0;
+
+/// Return the room in pixels between an end value of a history panel and its data-area edge:
+/// the largest mark of the panel (a history marker, an open marker around an equal marker, or a
+/// feasibility ring when `verdicts` holds), stroke included, and a gap of 3 pixels, so no mark
+/// is cut or touches an axis line. A dense panel without markers keeps the 4 % pad (zero).
+fn history_mark_room(panel: &HistoryPanel<'_>, dense: bool, verdicts: bool) -> f64 {
+    let mut reach: f64 = 0.0;
+    if !dense {
+        for curve in &panel.curves {
+            reach = reach.max(HISTORY_MARKER * curve.shape.reach() + 0.6);
+        }
+        for (earlier, later, _) in nested_markers(panel) {
+            let shape = panel.curves[earlier].shape;
+            reach =
+                reach.max(nested_radius(earlier, later) * shape.reach() + NESTED_RING_WIDTH / 2.0);
+        }
     }
+    if verdicts {
+        reach = reach.max(FEASIBLE_RING + FEASIBLE_RING_WIDTH / 2.0);
+    }
+    if reach > 0.0 { reach + MARK_GAP } else { 0.0 }
 }
 
+/// Return the radius in pixels of the open marker of curve `earlier` around the equal marker of
+/// curve `later`: it grows with their distance in the panel order, so three equal values give
+/// two rings.
+fn nested_radius(earlier: usize, later: usize) -> f64 {
+    HISTORY_MARKER * (1.0 + 0.5 * (later - earlier) as f64)
+}
+
+/// Return the SVG path data of a line through screen points; `None` breaks the line. `step` joins
+/// two points by a horizontal segment and a vertical jump at the later point. Also return the
+/// points that have no neighbor on either side, which need a marker to be seen.
 fn line_path(points: &[Option<(f64, f64)>], step: bool) -> (String, Vec<(f64, f64)>) {
     let mut path = String::new();
     let mut isolated = Vec::new();
@@ -2015,7 +2335,10 @@ fn draw_contour_panel(
     if style.show_contour {
         notes.insert(
             0,
-            format!("background: {}", figure.text().markup(&style.scalar_name)),
+            format!(
+                "background: {} (lighter = lower)",
+                figure.text().markup(&style.scalar_name)
+            ),
         );
     }
     // Cells with an unavailable corner (`+inf`) are masked: no shade, no line, a grey hatch.
@@ -2087,6 +2410,7 @@ fn draw_contour_panel(
                             width: 1.6,
                             dash,
                             marker: None,
+                            open: false,
                         },
                     });
                 }
@@ -2098,14 +2422,14 @@ fn draw_contour_panel(
     let arrow = data.gradient.as_ref().and_then(|arrow| {
         let norm = arrow.gradient[0].hypot(arrow.gradient[1]);
         (norm > 0.0 && style.gradient_arrow_scale > 0.0).then(|| {
-            let displacement = arrow_displacement(
+            let (displacement, ascent) = arrow_placement(
                 arrow.origin,
                 arrow.gradient,
                 grid_low,
                 span,
                 style.gradient_arrow_scale,
             );
-            (arrow, displacement)
+            (arrow, displacement, ascent)
         })
     });
     // Limits and scaling.
@@ -2142,14 +2466,20 @@ fn draw_contour_panel(
             width: 1.6,
             dash: None,
             marker: (!dense).then_some(Shape::Circle),
+            open: false,
         },
     }];
     legend.extend(path_end_entries([true, true]));
-    if let Some((arrow, _)) = &arrow
+    if let Some((arrow, _, ascent)) = &arrow
         && !arrow.label.is_empty()
     {
+        let label = if *ascent {
+            format!("{} (ascent, schematic)", arrow.label)
+        } else {
+            format!("negative {} (descent, schematic)", arrow.label)
+        };
         legend.push(LegendEntry {
-            text: figure.text().markup(&arrow.label),
+            text: figure.text().markup(&label),
             handle: Handle::Arrow {
                 color: NEUTRAL_COLOR,
             },
@@ -2184,7 +2514,7 @@ fn draw_contour_panel(
         note: notes.join("; "),
         ..Decor::default()
     };
-    let panel_axes = AxesOptions {
+    let mut panel_axes = AxesOptions {
         x_label: plan.names[0].clone(),
         y_label: plan.names[1].clone(),
         x_limits: x_axis,
@@ -2192,6 +2522,32 @@ fn draw_contour_panel(
         ..AxesOptions::default()
     };
     let mut canvas = Canvas::new(figure, &panel_axes, x, y, &decor)?;
+    // The display margin of the bounds keeps the start ring and the final diamond of a design
+    // on a bound clear of the axis lines, by the gap of the history panels. A margin of `f`
+    // times the span on each side gives `f / (1 + 2 f)` of the data length, so `room` pixels
+    // need `f = room / (length - 2 room)`.
+    if style.use_design_space_as_axis_limits {
+        let room = (START_RING.0 + START_RING.1 / 2.0)
+            .max(FINAL_DIAMOND.0 * Shape::Diamond.reach() + FINAL_DIAMOND.1 / 2.0)
+            + MARK_GAP;
+        let widen = |(low, high): (f64, f64), length: f64| {
+            let fraction = room / (length - 2.0 * room);
+            (fraction.is_finite() && fraction > DESIGN_MARGIN).then(|| {
+                let span = high - low;
+                (low - fraction * span, high + fraction * span)
+            })
+        };
+        let wider = [
+            widen(plan.display_limits[0], canvas.width).or(panel_axes.x_limits),
+            widen(plan.display_limits[1], canvas.height).or(panel_axes.y_limits),
+        ];
+        if wider != [panel_axes.x_limits, panel_axes.y_limits] {
+            [panel_axes.x_limits, panel_axes.y_limits] = wider;
+            let x = Axis::from_values(std::iter::empty(), panel_axes.x_limits);
+            let y = Axis::from_values(std::iter::empty(), panel_axes.y_limits);
+            canvas = Canvas::new(figure, &panel_axes, x, y, &decor)?;
+        }
+    }
     // The field: one path per band, each cell in the band of its corner mean.
     if let Some((values, edges, resolved)) = &field {
         let bands = edges.len() - 1;
@@ -2331,17 +2687,19 @@ fn draw_contour_panel(
             );
         }
     }
+    // The start and final markers stay whole at a corner of the bounds, where the 3 % margin is
+    // narrower than a marker: they are drawn outside the clip of the data area.
+    canvas.svg.push_str("</g>");
     draw_path_ends(
         &mut canvas,
         screen.first().copied().flatten(),
         screen.last().copied().flatten(),
     );
-    if let Some((arrow, displacement)) = &arrow {
-        let start = canvas.point(arrow.origin[0], arrow.origin[1]);
-        let end = canvas.point(
-            arrow.origin[0] + displacement[0],
-            arrow.origin[1] + displacement[1],
-        );
+    canvas.svg.push_str("<g clip-path=\"url(#data)\">");
+    if let Some((arrow, displacement, _)) = &arrow {
+        let tail = arrow.origin;
+        let start = canvas.point(tail[0], tail[1]);
+        let end = canvas.point(tail[0] + displacement[0], tail[1] + displacement[1]);
         arrow_svg(&mut canvas.svg, start, end, NEUTRAL_COLOR, 2.0);
     }
     Ok(canvas.finish(path.len(), 0))
@@ -2409,7 +2767,8 @@ fn path_end_entries(drawn: [bool; 2]) -> Vec<LegendEntry> {
         handle: Handle::OpenMarker {
             color: NEUTRAL_COLOR,
             shape: Shape::Circle,
-            width: 1.5,
+            width: START_RING.1,
+            radius: Some(START_RING.0),
         },
     };
     let end = LegendEntry {
@@ -2417,7 +2776,8 @@ fn path_end_entries(drawn: [bool; 2]) -> Vec<LegendEntry> {
         handle: Handle::OpenMarker {
             color: NEUTRAL_COLOR,
             shape: Shape::Diamond,
-            width: 1.6,
+            width: FINAL_DIAMOND.1,
+            radius: Some(FINAL_DIAMOND.0),
         },
     };
     [(drawn[0], start), (drawn[1], end)]
@@ -2433,8 +2793,10 @@ fn draw_path_ends(canvas: &mut Canvas, start: Option<(f64, f64)>, end: Option<(f
     if let Some((px, py)) = start {
         write!(
             canvas.svg,
-            "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"5.5\" fill=\"#ffffff\" stroke=\"{}\" stroke-width=\"1.5\"/>",
-            hex(NEUTRAL_COLOR)
+            "<circle cx=\"{px:.2}\" cy=\"{py:.2}\" r=\"{}\" fill=\"#ffffff\" stroke=\"{}\" stroke-width=\"{}\"/>",
+            START_RING.0,
+            hex(NEUTRAL_COLOR),
+            START_RING.1
         )
         .unwrap();
     }
@@ -2444,9 +2806,9 @@ fn draw_path_ends(canvas: &mut Canvas, start: Option<(f64, f64)>, end: Option<(f
             Shape::Diamond,
             px,
             py,
-            5.0,
+            FINAL_DIAMOND.0,
             NEUTRAL_COLOR,
-            1.6,
+            FINAL_DIAMOND.1,
             None,
             1.0,
         );
@@ -2466,8 +2828,15 @@ struct ProjectionPanel<'a> {
     /// Shared color key of the scalars, or `None` when no scalar is finite (no markers, no key).
     key: Option<ScalarKey>,
     /// Draw the color key beside this panel. One panel of a grid carries the shared key; the
-    /// other panels reserve its band, so all panels keep the same data width.
+    /// other panels reserve its band when `reserve_key` is true, so all panels keep the same data
+    /// width.
     show_key: bool,
+    /// Reserve the band of the color key when this panel does not draw it.
+    reserve_key: bool,
+    /// The panel shows the recorded scalar against the iteration: whole-number horizontal ticks,
+    /// and, with a logarithmic key, a logarithmic vertical axis whose points are base-10
+    /// logarithms.
+    scalar_history: bool,
     /// Label of the color key, plain text, before the note of the key scale.
     key_label: String,
     /// Color, width in pixels, and legend text of the path line.
@@ -2655,6 +3024,8 @@ fn draw_projection_panel(
     let rows = panel.points.len();
     let dense = rows > DENSE_POINTS;
     let markers = panel.key.is_some() && panel.shown.iter().any(|&s| s);
+    // Radius of a recorded design in pixels; its legend key copies it.
+    let radius = if dense { 2.2 } else { 3.5 };
     let (line_color_rgb, line_width, line_label) = panel.line;
     let mut legend = Vec::new();
     if panel.legend {
@@ -2665,6 +3036,7 @@ fn draw_projection_panel(
                 width: line_width.max(1.2),
                 dash: None,
                 marker: None,
+                open: false,
             },
         });
         if markers {
@@ -2687,10 +3059,17 @@ fn draw_projection_panel(
         bands: None,
     });
     let (colorbar, colorbar_room) = if panel.show_key {
-        (key, None)
+        (key, Vec::new())
     } else {
-        (None, key)
+        (
+            None,
+            key.filter(|_| panel.reserve_key).into_iter().collect(),
+        )
     };
+    let log_y = panel.scalar_history
+        && panel
+            .key
+            .is_some_and(|key| key.scale == ScalarKeyScale::Log);
     // The panel pads an automatic range itself (below), so the canvas adds no second margin.
     let decor = Decor {
         legend,
@@ -2701,7 +3080,10 @@ fn draw_projection_panel(
         top_band: panel.top_band,
         tick_count: panel.tick_count,
         left_margin: panel.left_margin,
+        integer_x: panel.scalar_history,
+        axis_scales: log_y,
         items: "designs",
+        legend_marker: Some((radius, 1.0)),
         // The composed figure writes one count note for all panels.
         count_note: crate::frame::CountNote::InFigure,
         ..Decor::default()
@@ -2711,6 +3093,11 @@ fn draw_projection_panel(
         y_label: panel.labels[1].clone(),
         x_limits: panel.axes.x,
         y_limits: panel.axes.y,
+        y_scale: if log_y {
+            AxisScale::Log
+        } else {
+            AxisScale::Linear
+        },
         ..AxesOptions::default()
     };
     let (x, y) = projection_ranges(panel);
@@ -2747,7 +3134,6 @@ fn draw_projection_panel(
     );
     draw_path_ends(&mut canvas, start, last);
     let mut plotted = 0;
-    let radius = if dense { 2.2 } else { 3.5 };
     if let Some(key) = panel.key.filter(|_| markers) {
         for ((point, &shown), &scalar) in screen.iter().zip(&panel.shown).zip(panel.scalars) {
             if let (Some((px, py)), true) = (*point, shown) {
@@ -2818,10 +3204,15 @@ fn draw_projection_panel(
 /// Draw the note "final + n earlier records here" beside the final marker at `point`, with a thin
 /// leader to it.
 ///
-/// The note wraps to the width of the data area. It takes the first of eight places (12 or 26
-/// pixels from the marker, on the side toward the panel center first) that lies in the data area
-/// and covers the fewest points of `screen`. When no place fits, each place moves inside the data
-/// area and the same rule chooses, so the data clip never cuts a line.
+/// The note takes one line, or two lines broken at the space nearest its middle, and at most the
+/// width of the data area. It takes the place that lies in the data area, 4 pixels inside its
+/// edges, and covers the fewest points of `screen` and of the line between them; of equal places,
+/// the first. The places are, nearest first, 12, 26, 40, 60, and 90 pixels above and below the
+/// marker (on the side toward the panel center first): the two diagonal places, and the places
+/// against the left and the right edge of the data area, each with one and with two lines. The
+/// four inner corners of the data area come last. A near place thus wins over a corner, whose long
+/// leader would read as a data line, unless it covers more marks. When no place fits, each place
+/// moves inside the data area and the same rule chooses, so the data clip never cuts a line.
 fn draw_final_stack_note(
     canvas: &mut Canvas,
     point: (f64, f64),
@@ -2833,72 +3224,127 @@ fn draw_final_stack_note(
         if earlier > 1 { "s" } else { "" }
     );
     let font = canvas.text.legend;
-    // A 4-pixel inset on each side keeps the halo of the text inside the data area.
-    let lines = crate::surrogate_views::wrap_note(&escape(&text), canvas.width - 8.0, font);
     let step = font + 2.0;
-    let width = lines
-        .iter()
-        .map(|line| crate::fonts::text_width(line, font))
-        .fold(0.0, f64::max);
-    let height = lines.len() as f64 * step - 2.0;
+    // A 4-pixel inset on each side keeps the halo of the text inside the data area.
+    let one = crate::surrogate_views::wrap_note(&escape(&text), canvas.width - 8.0, font);
+    let middle = text.len() / 2;
+    let two = text
+        .match_indices(' ')
+        .map(|(at, _)| at)
+        .min_by_key(|at| at.abs_diff(middle))
+        .map(|at| vec![escape(&text[..at]), escape(&text[at + 1..])]);
+    // One line where it fits, then the balanced two lines; the wrapped form only when the
+    // balanced lines are wider than the data area.
+    let fits = |lines: &Vec<String>| {
+        lines
+            .iter()
+            .all(|line| crate::fonts::text_width(line, font) <= canvas.width - 8.0)
+    };
+    let mut variants: Vec<Vec<String>> = std::iter::once(one.clone())
+        .filter(|lines| lines.len() == 1)
+        .chain(two.filter(fits))
+        .collect();
+    if variants.is_empty() {
+        variants.push(one);
+    }
+    let size_of = |lines: &[String]| {
+        let width = lines
+            .iter()
+            .map(|line| crate::fonts::text_width(line, font))
+            .fold(0.0, f64::max);
+        (width, lines.len() as f64 * step - 2.0)
+    };
     let center = (
         canvas.left + 0.5 * canvas.width,
         canvas.top + 0.5 * canvas.height,
     );
     let toward = |offset: f64, middle: f64, at: f64| if at <= middle { offset } else { -offset };
-    let mut places = Vec::with_capacity(8);
-    for gap in [12.0, 26.0] {
+    // The note keeps 4 pixels from the edges of the data area, so it does not touch an axis line.
+    let area = [
+        canvas.left + 4.0,
+        canvas.top + 4.0,
+        canvas.left + canvas.width - 4.0,
+        canvas.top + canvas.height - 4.0,
+    ];
+    // Each place: its box [left, top, right, bottom] in screen pixels and its text variant.
+    let mut places: Vec<([f64; 4], usize)> = Vec::new();
+    for gap in [12.0, 26.0, 40.0, 60.0, 90.0] {
         let (across, up) = (
             toward(gap, center.0, point.0),
             toward(gap, center.1, point.1),
         );
-        for (dx, dy) in [(across, up), (-across, up), (across, -up), (-across, -up)] {
-            // The box spans [left, right] x [top, bottom] in screen pixels.
-            let left = if dx > 0.0 {
-                point.0 + dx
-            } else {
-                point.0 + dx - width
-            };
-            let top = if dy > 0.0 {
-                point.1 + dy
-            } else {
-                point.1 + dy - height
-            };
-            places.push([left, top, left + width, top + height]);
+        for dy in [up, -up] {
+            for (variant, lines) in variants.iter().enumerate() {
+                let (width, height) = size_of(lines);
+                let top = if dy > 0.0 {
+                    point.1 + dy
+                } else {
+                    point.1 + dy - height
+                };
+                // Diagonal from the marker, then level with it against the left or right edge of
+                // the data area, where a short vertical leader reaches the marker.
+                let beside = |dx: f64| {
+                    if dx > 0.0 {
+                        point.0 + dx
+                    } else {
+                        point.0 + dx - width
+                    }
+                };
+                for left in [beside(across), beside(-across), area[0], area[2] - width] {
+                    places.push(([left, top, left + width, top + height], variant));
+                }
+            }
         }
     }
-    let area = [
-        canvas.left,
-        canvas.top,
-        canvas.left + canvas.width,
-        canvas.top + canvas.height,
-    ];
+    // The four inner corners of the data area come last, with one line.
+    let (width, height) = size_of(&variants[0]);
+    for (right, bottom) in [(false, false), (true, false), (false, true), (true, true)] {
+        let left = if right { area[2] - width } else { area[0] };
+        let top = if bottom { area[3] - height } else { area[1] };
+        places.push(([left, top, left + width, top + height], 0));
+    }
     let inside =
         |b: &[f64; 4]| b[0] >= area[0] && b[2] <= area[2] && b[1] >= area[1] && b[3] <= area[3];
-    let moved_inside = |b: &[f64; 4]| {
+    let moved_inside = |&(b, variant): &([f64; 4], usize)| {
+        let (width, height) = (b[2] - b[0], b[3] - b[1]);
         let left = b[0].clamp(area[0], (area[2] - width).max(area[0]));
         let top = b[1].clamp(area[1], (area[3] - height).max(area[1]));
-        [left, top, left + width, top + height]
+        ([left, top, left + width, top + height], variant)
     };
+    // The records and points every 4 pixels along the recorded-order line between them, so the
+    // note hides neither a marker nor the line.
+    let mut marks: Vec<(f64, f64)> = screen.iter().flatten().copied().collect();
+    for pair in screen.windows(2) {
+        if let [Some(a), Some(b)] = pair {
+            let steps = ((b.0 - a.0).hypot(b.1 - a.1) / 4.0)
+                .ceil()
+                .clamp(1.0, 500.0) as usize;
+            marks.extend((1..steps).map(|k| {
+                let t = k as f64 / steps as f64;
+                (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1))
+            }));
+        }
+    }
     let covers = |b: &[f64; 4]| {
-        screen
+        marks
             .iter()
-            .flatten()
             .filter(|(x, y)| {
                 (b[0] - 4.0..=b[2] + 4.0).contains(x) && (b[1] - 4.0..=b[3] + 4.0).contains(y)
             })
             .count()
     };
-    let fitting: Vec<[f64; 4]> = places.iter().filter(|b| inside(b)).copied().collect();
-    let candidates = if fitting.is_empty() {
+    let fitting: Vec<([f64; 4], usize)> =
+        places.iter().filter(|(b, _)| inside(b)).copied().collect();
+    let candidates: Vec<([f64; 4], usize)> = if fitting.is_empty() {
         places.iter().map(moved_inside).collect()
     } else {
         fitting
     };
-    let spot = *candidates
+    let (spot, variant) = *candidates
         .iter()
-        .min_by_key(|b| covers(b))
-        .expect("eight places");
+        .min_by_key(|(b, _)| covers(b))
+        .expect("at least four places");
+    let lines = &variants[variant];
     canvas.svg.push_str("<g class=\"final-stack-note\">");
     // The leader starts at the edge of the final diamond, so the marker stays whole. A note that
     // touches the marker needs no leader.
@@ -2915,10 +3361,22 @@ fn draw_final_stack_note(
             point.1 + 5.0 * (end.1 - point.1) / length,
             end.0,
             end.1,
-            hex(PHASE_COLOR),
+            // The note color: a light gray leader parallel to an axis reads as a grid line.
+            crate::style::MUTED_TEXT,
         )
         .unwrap();
     }
+    // An opaque chip under the note hides the grid lines between its words.
+    write!(
+        canvas.svg,
+        "<rect x=\"{:.2}\" y=\"{:.2}\" width=\"{:.2}\" height=\"{:.2}\" rx=\"2\" fill=\"{}\" fill-opacity=\"0.92\"/>",
+        spot[0] - 2.0,
+        spot[1] - 1.0,
+        spot[2] - spot[0] + 4.0,
+        spot[3] - spot[1] + 2.0,
+        hex(BACKGROUND_COLOR),
+    )
+    .unwrap();
     for (index, line) in lines.iter().enumerate() {
         write!(
             canvas.svg,
@@ -2962,6 +3420,8 @@ fn draw_pairwise_panel(
         shown: scalars.iter().map(|v| v.is_finite()).collect(),
         key: ScalarKey::of(scalars),
         show_key: last,
+        reserve_key: true,
+        scalar_history: false,
         key_label: format!("recorded {}", style.scalar_name),
         line: (item_color(0), if dense { 1.0 } else { 1.5 }, "design path"),
         // The start and the final design are always drawn: designs are finite.
@@ -3084,6 +3544,15 @@ fn draw_surface_panel(
         &AxesOptions::default(),
         SceneRenderExtras {
             count_note: Some(String::new()),
+            // The view angles and the axis scaling, as the DesignOptPy dashboard states them.
+            camera_note: false,
+            extra_note: format!(
+                "orthographic view, azimuth {}°, elevation {}°; each axis normalized separately",
+                number(camera.azimuth),
+                number(camera.elevation)
+            ),
+            // An open wire box: panes and grids would crowd the small surface panel.
+            wire_box: true,
             ..SceneRenderExtras::default()
         },
     )?;
@@ -3397,6 +3866,7 @@ pub fn pareto_archive_svg(
                 color: outside_member_color(),
                 shape: Shape::Circle,
                 width: OUTSIDE_MEMBER_WIDTH,
+                radius: None,
             },
         });
     }
@@ -3407,6 +3877,7 @@ pub fn pareto_archive_svg(
                 color: outside_member_color(),
                 shape: Shape::Square,
                 width: OUTSIDE_MEMBER_WIDTH,
+                radius: None,
             },
         });
     }
@@ -3421,6 +3892,7 @@ pub fn pareto_archive_svg(
                 width: 1.2,
                 dash: None,
                 marker: None,
+                open: false,
             },
         });
     }
@@ -3558,6 +4030,7 @@ pub fn pareto_archive_svg(
                         color: darker_color(item_color(c), 0.75),
                         shape: Shape::of_series(c),
                         width: 1.0,
+                        radius: None,
                     }
                 },
             });
@@ -3716,8 +4189,7 @@ fn outside_member_color() -> [u8; 3] {
 const OUTSIDE_MEMBER_WIDTH: f64 = 1.5;
 
 /// Note above the normalized panels of the scalarized view: the reference range of each column.
-const NORMALIZED_OBJECTIVES_NOTE: &str =
-    "each objective scaled to [0, 1]\nby its own recorded minimum and maximum";
+const NORMALIZED_OBJECTIVES_NOTE: &str = "each objective scaled to [0, 1]\nover its recorded range";
 
 /// About how many ticks each axis of the scalarized-objective panels takes, so narrow panels keep
 /// at least four ticks.
@@ -3906,14 +4378,16 @@ fn scalarized_columns(rows: ArrayView2<'_, f64>) -> ScalarizedColumns {
 /// panel. Output: one figure grid of `max(k, 2)` columns for `k` objectives, in row groups; the
 /// empty cells of a group stay empty. The panel height changes so that the whole grid takes the
 /// figure shape nearest to its natural size ([`crate::style::nearest_shape_height`]), at least
-/// 200 pixels per panel. The panels of one row align their data areas.
+/// 200 pixels per panel. The panels of one row align their data areas. Every panel has one data
+/// width: the grid column of the shared key is wider by the key band, and the figure keeps its
+/// width of `max(k, 2)` panels.
 ///
 /// | Row group | Content |
 /// | --- | --- |
 /// | first row, `k` panels | raw objective `i` against the iteration, in the item color, marker, and dash of column `i`; vertical label its name |
-/// | next rows, one panel per pair `i < j` | the recorded designs at `(f_i, f_j)` colored by their recorded scalar on the order ramp (dark navy edge), over a thin grey line in recorded order ("recorded order"), with the start (open circle) and final (open diamond) markers under the colored marker of their design; the note "final + n earlier records here" when n drawn earlier designs lie within one marker diameter of the final design on the page; the first pair panel has the legend, and the last one the shared color key `"recorded {scalar_name}"` |
+/// | next rows, one panel per pair `i < j` | the recorded designs at `(f_i, f_j)` colored by their recorded scalar on the order ramp (dark navy edge), over a thin grey line in recorded order ("recorded order"), with the start (open circle) and final (open diamond) markers under the colored marker of their design; the note "final + n earlier records here" when n drawn earlier designs lie within one marker diameter of the final design on the page; the first pair panel has the legend; the first free cell of these rows shows the recorded scalar against the iteration in the same colors (a logarithmic axis with a logarithmic key) and carries the shared color key `"recorded {scalar_name}"`; without a free cell, the last pair panel carries the key |
 /// | next row, `k` panels | `f_i(final) - f_i` with a dotted zero line, label `"final minus current {name}"`; without a final value, no curve and the centered text "final value unavailable" |
-/// | last row, 2 panels | the normalized values of all objectives (range `[-0.05, 1.05]`, the note "each objective scaled to [0, 1] / by its own recorded minimum and maximum" above the legend, label "normalized objective"), and `normalized[last] - normalized` with a dotted zero line for the columns with a final value (label "final minus current, normalized") |
+/// | last row, 2 panels | the normalized values of all objectives (range `[-0.05, 1.05]`, the note "each objective scaled to [0, 1] / over its recorded range" above the legend, label "normalized objective"), and `normalized[last] - normalized` with a dotted zero line for the columns with a final value (label "final minus current, normalized"); a line that covers an earlier line of its panel is dashed with open markers |
 ///
 /// Masking: a display copy replaces each `+inf` (an unavailable value) with NaN, so every panel
 /// shows it as a gap and the projections leave it out. A design is drawn in a projection only
@@ -4045,6 +4519,34 @@ pub fn scalarized_objectives_svg(
         color: item_color(column),
         shape: Shape::of_series(column),
         dash: series_dash(column, dense),
+        open: false,
+    };
+    // Each pair once: the swapped panel would show the same designs mirrored.
+    let pairs: Vec<[usize; 2]> = (0..k)
+        .flat_map(|i| (i + 1..k).map(move |j| [i, j]))
+        .collect();
+    let key_label = format!("recorded {}", style.scalar_name);
+    // The first free cell of the pair rows shows the recorded scalar against the iteration, in
+    // the colors of the projections, and carries the shared key: the key then reads with a panel
+    // that uses it, the row has no empty cell, and the projections keep the whole cell width.
+    let scalar_history = key.is_some() && pairs.len() < pair_rows * grid_columns;
+    // The key of the scalar history stands in a band right of its panel. Only that grid column is
+    // wider, by the band, and every cell keeps one data width, so the columns compare at one
+    // iteration scale. The figure keeps its width: the band comes out of all the cells.
+    let key_column = pairs.len() % grid_columns;
+    let key_band = match key.filter(|_| scalar_history) {
+        Some(key) => scalar_key_band(key, &key_label, figure)?,
+        None => 0,
+    };
+    let cell_width = figure
+        .width
+        .saturating_sub(key_band.div_ceil(grid_columns as u32));
+    let mut column_widths = vec![cell_width; grid_columns];
+    column_widths[key_column] =
+        (figure.width * grid_columns as u32).saturating_sub(cell_width * (grid_columns as u32 - 1));
+    let cell_figure = FigureOptions {
+        width: cell_width,
+        ..figure.clone()
     };
     let history_figure = |index: usize| FigureOptions {
         title: if index == 0 {
@@ -4052,13 +4554,13 @@ pub fn scalarized_objectives_svg(
         } else {
             String::new()
         },
-        ..figure.clone()
+        ..cell_figure.clone()
     };
     // An empty cell ends a row group, so every group starts a new grid row.
     let blank = SvgPlot {
         svg: format!(
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{0}\" height=\"{1}\" viewBox=\"0 0 {0} {1}\"></svg>",
-            figure.width, figure.height
+            cell_width, figure.height
         ),
         plotted: 0,
         skipped: 0,
@@ -4069,11 +4571,10 @@ pub fn scalarized_objectives_svg(
             plots.push(blank.clone());
         }
     };
-    let mut plots = Vec::with_capacity(4 * grid_columns + pair_rows * grid_columns);
-    // One omission reason per record, over all panels.
-    let mut records = vec![None; rows];
-    for i in 0..k {
-        let panel = HistoryPanel {
+    // The panels are built first, so each grid column gets one left margin: the widest
+    // vertical tick-label band of its panels. The axis lines of one column then align.
+    let raw: Vec<HistoryPanel<'_>> = (0..k)
+        .map(|i| HistoryPanel {
             y_limits: style.fit_objective_axis_limits.then(|| fitted[i]),
             tick_count: Some(SCALARIZED_TICKS),
             ..HistoryPanel::new(
@@ -4082,20 +4583,9 @@ pub fn scalarized_objectives_svg(
                 names[i].clone(),
                 scales,
             )
-        };
-        plots.push(draw_history_panel(
-            &panel,
-            &history_figure(plots.len()),
-            "iteration",
-            &mut records,
-        )?);
-    }
-    end_row(&mut plots);
-    // Each pair once: the swapped panel would show the same designs mirrored.
-    let pairs: Vec<[usize; 2]> = (0..k)
-        .flat_map(|i| (i + 1..k).map(move |j| [i, j]))
+        })
         .collect();
-    let mut projections = Vec::with_capacity(pairs.len());
+    let mut projections = Vec::with_capacity(pairs.len() + 1);
     for (index, &[i, j]) in pairs.iter().enumerate() {
         let points: Vec<[f64; 2]> = columns
             .masked
@@ -4109,15 +4599,17 @@ pub fn scalarized_objectives_svg(
             .zip(&finite_scalars)
             .map(|(p, &finite)| finite && p[0].is_finite() && p[1].is_finite())
             .collect();
-        let panel = ProjectionPanel {
+        projections.push(ProjectionPanel {
             ends: [shown[0], shown[rows - 1]],
             points,
             scalars,
             shown,
             key,
-            // The last pair panel carries the key of all of them.
-            show_key: index + 1 == pairs.len(),
-            key_label: format!("recorded {}", style.scalar_name),
+            // Without the scalar history, the last pair panel carries the key of all of them.
+            show_key: !scalar_history && index + 1 == pairs.len(),
+            reserve_key: !scalar_history,
+            scalar_history: false,
+            key_label: key_label.clone(),
             line: (PHASE_COLOR, 0.8, "recorded order"),
             // The first projection explains its symbols; the others take its band above the
             // data, so the data areas of the row align.
@@ -4133,60 +4625,144 @@ pub fn scalarized_objectives_svg(
             top_band: None,
             tick_count: Some(SCALARIZED_TICKS),
             left_margin: None,
-        };
-        projections.push(panel);
+        });
     }
-    // The widest vertical tick-label band of the row is the left margin of every projection, so
-    // with the reserved key band they keep one data width. One screen scale sets its own widths.
-    if style.equal_aspect != Some(true) {
-        let margin = projections
-            .iter()
-            .map(|panel| {
+    let log = key.is_some_and(|key| key.scale == ScalarKeyScale::Log);
+    if scalar_history {
+        projections.push(ProjectionPanel {
+            // A logarithmic key has positive finite scalars; the axis then takes their logarithms.
+            points: iterations
+                .iter()
+                .zip(scalars)
+                .map(|(&iteration, &scalar)| [iteration, if log { scalar.log10() } else { scalar }])
+                .collect(),
+            scalars,
+            shown: finite_scalars.clone(),
+            key,
+            show_key: true,
+            reserve_key: false,
+            scalar_history: true,
+            key_label: key_label.clone(),
+            line: (PHASE_COLOR, 0.8, "recorded order"),
+            ends: [false, false],
+            legend: false,
+            stack_note: false,
+            labels: ["iteration".into(), key_label.clone()],
+            axes: DesignAxes {
+                x: None,
+                y: None,
+                equal: false,
+                outline: None,
+            },
+            top_band: None,
+            tick_count: Some(SCALARIZED_TICKS),
+            left_margin: None,
+        });
+    }
+    let differences: Vec<HistoryPanel<'_>> = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            let available = columns.masked[[rows - 1, i]].is_finite();
+            // Without a final value, final minus current is unavailable, not zero.
+            HistoryPanel {
+                references: if available {
+                    vec![(0.0, String::new())]
+                } else {
+                    Vec::new()
+                },
+                x_limits: (!available).then(|| finite_limits(iterations[0], iterations[rows - 1])),
+                message: (!available).then_some("final value unavailable"),
+                tick_count: Some(SCALARIZED_TICKS),
+                ..HistoryPanel::new(
+                    iterations,
+                    vec![curve(i, columns.differences.column(i).to_vec())],
+                    format!("final minus current {name}"),
+                    scales,
+                )
+            }
+        })
+        .collect();
+    let mut normalized_curves: Vec<Curve> = (0..k)
+        .map(|c| curve(c, columns.normalized.column(c).to_vec()))
+        .collect();
+    reveal_coincident(&mut normalized_curves, scales.y);
+    let mut normalized = HistoryPanel {
+        legend: true,
+        // The note names the reference range of both normalized panels.
+        note: NORMALIZED_OBJECTIVES_NOTE.into(),
+        y_limits: Some((-0.05, 1.05)),
+        tick_count: Some(SCALARIZED_TICKS),
+        ..HistoryPanel::new(
+            iterations,
+            normalized_curves,
+            "normalized objective".into(),
+            scales,
+        )
+    };
+    let mut difference_curves: Vec<Curve> = (0..k)
+        .filter(|&c| columns.masked[[rows - 1, c]].is_finite())
+        .map(|c| curve(c, columns.normalized_differences.column(c).to_vec()))
+        .collect();
+    reveal_coincident(&mut difference_curves, scales.y);
+    let mut normalized_differences = HistoryPanel {
+        references: vec![(0.0, String::new())],
+        tick_count: Some(SCALARIZED_TICKS),
+        ..HistoryPanel::new(
+            iterations,
+            difference_curves,
+            "final minus current, normalized".into(),
+            scales,
+        )
+    };
+    // One left margin per grid column. A projection with one screen scale sets its own widths.
+    let text = figure.text();
+    let history_margin = |panel: &HistoryPanel<'_>| {
+        let axes = panel.axes();
+        crate::frame::vertical_axis_margin(
+            axes.y,
+            axes.y_limits.is_some(),
+            panel.scales.y,
+            true,
+            text,
+        )
+    };
+    let mut margins = vec![0.0f64; grid_columns];
+    let mut widen = |column: usize, margin: f64| {
+        let column = column % grid_columns;
+        margins[column] = margins[column].max(margin);
+    };
+    for (i, panel) in raw.iter().chain(&differences).enumerate() {
+        widen(i % k, history_margin(panel));
+    }
+    let equal = style.equal_aspect == Some(true);
+    for (index, panel) in projections.iter().enumerate() {
+        if !equal || panel.scalar_history {
+            let scale = if panel.scalar_history && log {
+                AxisScale::Log
+            } else {
+                AxisScale::Linear
+            };
+            widen(
+                index,
                 crate::frame::vertical_axis_margin(
                     projection_ranges(panel).1,
                     true,
-                    AxisScale::Linear,
+                    scale,
                     true,
-                    figure.text(),
-                )
-            })
-            .fold(0.0, f64::max);
-        for panel in &mut projections {
-            panel.left_margin = Some(margin);
+                    text,
+                ),
+            );
         }
     }
-    // The first panel is the history of f1, so a projection has no title.
-    let projection_figure = FigureOptions {
-        title: String::new(),
-        ..figure.clone()
-    };
-    let mut pair_top = None;
-    for mut panel in projections {
-        panel.top_band = pair_top;
-        let (plot, top) = draw_projection_panel(&panel, &projection_figure, &mut records)?;
-        pair_top = pair_top.or(Some(top));
-        plots.push(plot);
-    }
-    end_row(&mut plots);
-    for (i, name) in names.iter().enumerate() {
-        let available = columns.masked[[rows - 1, i]].is_finite();
-        // Without a final value, final minus current is unavailable, not zero.
-        let panel = HistoryPanel {
-            references: if available {
-                vec![(0.0, String::new())]
-            } else {
-                Vec::new()
-            },
-            x_limits: (!available).then(|| finite_limits(iterations[0], iterations[rows - 1])),
-            message: (!available).then_some("final value unavailable"),
-            tick_count: Some(SCALARIZED_TICKS),
-            ..HistoryPanel::new(
-                iterations,
-                vec![curve(i, columns.differences.column(i).to_vec())],
-                format!("final minus current {name}"),
-                scales,
-            )
-        };
+    widen(0, history_margin(&normalized));
+    widen(1, history_margin(&normalized_differences));
+    let margin = |column: usize| Some(margins[column % grid_columns]);
+    let mut plots = Vec::with_capacity(4 * grid_columns + pair_rows * grid_columns);
+    // One omission reason per record, over all panels.
+    let mut records = vec![None; rows];
+    for (i, mut panel) in raw.into_iter().enumerate() {
+        panel.left_margin = margin(i);
         plots.push(draw_history_panel(
             &panel,
             &history_figure(plots.len()),
@@ -4195,21 +4771,44 @@ pub fn scalarized_objectives_svg(
         )?);
     }
     end_row(&mut plots);
-    let normalized = HistoryPanel {
-        legend: true,
-        // The note names the reference range of both normalized panels.
-        note: NORMALIZED_OBJECTIVES_NOTE.into(),
-        y_limits: Some((-0.05, 1.05)),
-        tick_count: Some(SCALARIZED_TICKS),
-        ..HistoryPanel::new(
-            iterations,
-            (0..k)
-                .map(|c| curve(c, columns.normalized.column(c).to_vec()))
-                .collect(),
-            "normalized objective".into(),
-            scales,
-        )
+    // The first panel is the history of f1, so a projection has no title.
+    let projection_figure = FigureOptions {
+        title: String::new(),
+        ..cell_figure.clone()
     };
+    let key_figure = FigureOptions {
+        width: column_widths[key_column],
+        ..projection_figure.clone()
+    };
+    let mut pair_top = None;
+    for (index, mut panel) in projections.into_iter().enumerate() {
+        if !equal || panel.scalar_history {
+            panel.left_margin = margin(index);
+        }
+        panel.top_band = pair_top;
+        // A record without a finite scalar is already counted by the projections, so the scalar
+        // history adds no omission of its own.
+        let panel_figure = if panel.scalar_history {
+            &key_figure
+        } else {
+            &projection_figure
+        };
+        let (plot, top) = draw_projection_panel(&panel, panel_figure, &mut records)?;
+        pair_top = pair_top.or(Some(top));
+        plots.push(plot);
+    }
+    end_row(&mut plots);
+    for (i, mut panel) in differences.into_iter().enumerate() {
+        panel.left_margin = margin(i);
+        plots.push(draw_history_panel(
+            &panel,
+            &history_figure(plots.len()),
+            "iteration",
+            &mut records,
+        )?);
+    }
+    end_row(&mut plots);
+    normalized.left_margin = margin(0);
     let (plot, legend_top) = draw_history_panel_with_top(
         &normalized,
         &history_figure(plots.len()),
@@ -4219,20 +4818,8 @@ pub fn scalarized_objectives_svg(
     plots.push(plot);
     // The legend of the normalized panel names the curves of both panels; the neighbor takes
     // its band above the data, so the two data areas align.
-    let normalized_differences = HistoryPanel {
-        references: vec![(0.0, String::new())],
-        top_band: Some(legend_top),
-        tick_count: Some(SCALARIZED_TICKS),
-        ..HistoryPanel::new(
-            iterations,
-            (0..k)
-                .filter(|&c| columns.masked[[rows - 1, c]].is_finite())
-                .map(|c| curve(c, columns.normalized_differences.column(c).to_vec()))
-                .collect(),
-            "final minus current, normalized".into(),
-            scales,
-        )
-    };
+    normalized_differences.top_band = Some(legend_top);
+    normalized_differences.left_margin = margin(1);
     plots.push(draw_history_panel(
         &normalized_differences,
         &history_figure(plots.len()),
@@ -4241,10 +4828,39 @@ pub fn scalarized_objectives_svg(
     )?);
     end_row(&mut plots);
     with_count_note(
-        svg_grid(&plots, grid_columns)?,
+        crate::panels::svg_grid_with_widths(&plots, &column_widths)?,
         &[ItemCount::of("records", &records, true)],
         figure,
     )
+}
+
+/// Return the width in whole pixels that the color key `key` of the scalarized view adds to the
+/// right margin of its panel: the key margin of [`Canvas::new`] less the margin of a panel without
+/// a key.
+fn scalar_key_band(key: ScalarKey, key_label: &str, figure: &FigureOptions) -> Result<u32> {
+    let decor = Decor {
+        colorbar_room: vec![Colorbar {
+            axis: key.axis,
+            label: figure.text().markup(&key.label(key_label)),
+            map: ColorMap::Order,
+            integer: false,
+            data: None,
+            bands: None,
+        }],
+        count_note: crate::frame::CountNote::InFigure,
+        ..Decor::default()
+    };
+    let probe = FigureOptions {
+        title: String::new(),
+        ..figure.clone()
+    };
+    let unit = Axis {
+        low: 0.0,
+        high: 1.0,
+    };
+    let canvas = Canvas::new(&probe, &AxesOptions::default(), unit, unit, &decor)?;
+    let right = probe.width as f64 - canvas.left - canvas.width;
+    Ok((right - crate::frame::RIGHT_MARGIN).max(0.0).ceil() as u32)
 }
 
 /// Return a composed figure with its one count note of the distinct source items `counts` below
@@ -4452,6 +5068,7 @@ pub fn design_variable_summaries_svg(
             color: item_color(c),
             shape: Shape::of_series(c),
             dash: series_dash(c, dense),
+            open: false,
         };
         let suffix = if history_range[c] {
             " (history range)"
@@ -4539,3 +5156,7 @@ mod reference_vectors;
 #[cfg(test)]
 #[path = "../tests/private/projection_stack_note.rs"]
 mod projection_stack_note;
+
+#[cfg(test)]
+#[path = "../tests/private/equal_value_markers.rs"]
+mod equal_value_markers;

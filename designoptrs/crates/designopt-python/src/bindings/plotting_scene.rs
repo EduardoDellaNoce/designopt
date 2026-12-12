@@ -10,7 +10,8 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
-/// Parse the camera mapping: the view angles and the flag that normalizes each axis on its own.
+/// Parse the camera mapping: the view angles, the flag that normalizes each axis on its own, the
+/// axis labels, and `z_axis_left`, which puts the vertical axis on the left box edge.
 pub(super) fn camera_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Camera3d> {
     let mut result = Camera3d::default();
     if let Some(options) = options {
@@ -20,6 +21,7 @@ pub(super) fn camera_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Ca
                 "elevation" => result.elevation = checked_extract(&value)?,
                 "normalize_axes" => result.normalize_axes = checked_extract(&value)?,
                 "axis_labels" => result.axis_labels = checked_extract(&value)?,
+                "z_axis_left" => result.z_axis_left = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown camera option: {name}"
@@ -79,8 +81,8 @@ impl PyScene3d {
     /// (default) or "mark". The count note counts the design points only; a mark (such as a support
     /// vector ring) repeats or annotates a design. A line has `points`, optional `color`, optional
     /// `width`, `pattern`: "solid" (default), "dashed", or "dotted", `opacity` (default 1), and `layer`:
-    /// "data" (default) or "reference". Reference lines are drawn below the data, and those behind the
-    /// box center at 40 % of their opacity. A legend entry has `label`, optional `color` (default blue),
+    /// "data" (default), "reference", or "reference-shape". Reference lines are drawn below the data, and
+    /// "reference" lines behind the box center at 40 % of their opacity; "reference-shape" lines keep one tone. A legend entry has `label`, optional `color` (default blue),
     /// `symbol`: "surface" (default), "point", "line", "dashed-line", or "dotted-line", and `count`
     /// (default False): with True, a point entry adds the count of finite points of its color. Optional
     /// `axis_limits` holds one finite ordered `[low, high]` range per coordinate; the box axes then span
@@ -487,6 +489,7 @@ fn py_azimuth_rotation_frame<'py>(
     camera.set_item("elevation", view.camera.elevation)?;
     camera.set_item("normalize_axes", view.camera.normalize_axes)?;
     camera.set_item("axis_labels", view.camera.axis_labels.to_vec())?;
+    camera.set_item("z_axis_left", view.camera.z_axis_left)?;
     let output = PyDict::new(py);
     output.set_item("index", view.index)?;
     output.set_item("camera", camera)?;
@@ -693,6 +696,9 @@ fn truss_structure_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Trus
                     Some(camera_options(Some(value.cast::<PyDict>()?))?)
                 }
             }
+            "fit_height" => result.fit_height = checked_extract(&value)?,
+            "key_room" => result.key_room = checked_extract(&value)?,
+            "show_node_movement" => result.show_node_movement = checked_extract(&value)?,
             name => {
                 return Err(PyValueError::new_err(format!(
                     "unknown truss structure option: {name}"
@@ -720,7 +726,10 @@ fn truss_structure_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<Trus
 /// `minimum_linewidth`, `maximum_linewidth`, `truss_options`, `undeformed_options`, `deformed_options`,
 /// `show_bar_numbers`, `bar_number_options`, and `node_markers`), `sample_colors` (empty
 /// or one `[r, g, b]` per sample), `show_wall`, `wall_position`, `wall_margin_fraction`,
-/// `show_loads`, `load_length`, `show_supports`, `show_axes`, `show_legend`, and `camera`. Output:
+/// `show_loads`, `load_length`, `show_supports`, `show_axes`, `show_legend`, `camera`,
+/// `fit_height` (lower a 2D figure to its drawing), `key_room` (`((low, high), label)` pairs of
+/// color keys whose room a 3D scene keeps), and `show_node_movement` (lines from each initial node
+/// to its optimized position). Output:
 /// `plotted` counts the member segments of the displayed layers; `skipped` is 0. The figure runs no
 /// structural analysis. Errors (`ValueError`): invalid input, such as nothing to draw or a design
 /// of the wrong length, and an unknown key.
@@ -814,6 +823,7 @@ fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptio
                 "undeformed_options" => result.undeformed_options = truss_line_style(&value)?,
                 "deformed_options" => result.deformed_options = truss_line_style(&value)?,
                 "bar_number_options" => result.bar_number_options = truss_text_style(&value)?,
+                "key_room" => result.key_room = checked_extract(&value)?,
                 name => {
                     return Err(PyValueError::new_err(format!(
                         "unknown truss plot option: {name}"
@@ -834,8 +844,9 @@ fn truss_options(options: Option<&Bound<'_, PyDict>>) -> PyResult<TrussPlotOptio
 /// `style` keys: `deformation_scale`, `minimum_linewidth`, `maximum_linewidth`, `show_bar_numbers`,
 /// `node_markers`, `response_label`, `area_label`, `response_limits`, `camera`, `truss_options` (the line
 /// style shared by the undeformed and the deformed layer: `color`, `linewidth`, and `linestyle`),
-/// `undeformed_options` and `deformed_options` (they replace the shared fields per layer), and
-/// `bar_number_options` (`fontsize`, `color`, and `bbox`).
+/// `undeformed_options` and `deformed_options` (they replace the shared fields per layer),
+/// `bar_number_options` (`fontsize`, `color`, and `bbox`), and `key_room` (`((low, high), label)`
+/// pairs of color keys whose room a 3D scene keeps without drawing them).
 #[pyfunction(name="truss_diagnostic_svg",signature=(node_positions,connectivity,*,cross_section_areas=None,element_response=None,node_displacements=None,style=None,figure=None,axes=None))]
 #[allow(
     clippy::too_many_arguments,
