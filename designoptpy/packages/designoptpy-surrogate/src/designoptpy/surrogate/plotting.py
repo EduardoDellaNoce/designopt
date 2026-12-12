@@ -1097,12 +1097,17 @@ def plot_cross_validation_predictions(
     residual_height = _RESIDUAL_ASPECT * (panel_width - 0.9) + 0.6 if show_residuals else 0.0
     panel_height = panel_width * (1.0 if narrow else 2.8 / 2.9) + residual_height
     # The grid takes the nearest figure shape, at most sqrt(2) widths high; the panels scale to
-    # fill it.
-    figure_size = nearest_shape_size(
-        *(
-            (5.0, 5.4 + residual_height)
-            if count == 1 and not per_fold
-            else (width, min(0.7 + panel_height * rows, ISO_RATIO * width))
+    # fill it. A grid of many rows would squeeze its panels flat under that cap, so each row
+    # keeps at least 2.2 inches for a comparison panel with its title and tick labels, and 1.0
+    # more for a residual panel. The figure then grows taller than sqrt(2) widths.
+    minimum_height = 0.7 + (2.2 + (1.0 if show_residuals else 0.0)) * rows
+    figure_size = (
+        nearest_shape_size(5.0, 5.4 + residual_height)
+        if count == 1 and not per_fold
+        else nearest_shape_size(
+            width,
+            min(0.7 + panel_height * rows, ISO_RATIO * width),
+            minimum_height=minimum_height,
         )
     )
     # About one tick interval per 0.6 inch of panel side, from three to seven, so a wide

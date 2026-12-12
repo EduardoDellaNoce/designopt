@@ -1439,6 +1439,20 @@ def test_cross_validation_residual_panels_show_prediction_minus_observation() ->
         plt.close(figure)
 
 
+def test_cross_validation_grid_keeps_readable_panels_when_rows_exceed_the_height_cap() -> None:
+    """Six measures in per-fold rows with residuals keep panels at least 0.7 inch high."""
+    x = np.linspace(-1.0, 1.0, 9)[:, None]
+    y = np.column_stack([(index + 1.0) * x[:, 0] + 3.0 for index in range(6)])
+    result = cross_validate(LinearSurrogate, x, y, data_validation_partition=3, rng=0)
+    figure = plot_cross_validation_predictions(result, panels="per-fold", show_residuals=True)
+    try:
+        figure.canvas.draw()
+        heights = [axis.get_position().height * figure.get_figheight() for axis in figure.axes]
+        assert min(heights) >= 0.7
+    finally:
+        plt.close(figure)
+
+
 def affine_cross_validation() -> CrossValidationResult:
     """Cross-validate a line on y = 2x + 3 at nine points with three folds."""
     x = np.linspace(-1.0, 1.0, 9)[:, None]
