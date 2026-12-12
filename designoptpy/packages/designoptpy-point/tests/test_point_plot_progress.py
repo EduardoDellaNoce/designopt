@@ -489,6 +489,22 @@ def test_stem_history_hides_future_segments() -> None:
             assert np.all(segment[:, 0] <= 0.0)
 
 
+def test_path_style_keeps_a_list_markevery_as_marker_positions() -> None:
+    """A list ``markevery`` style marks those positions and differs from a (start, step) tuple."""
+    result = two_step_result(
+        OptimizationProblem(
+            lambda x: np.sum(x * x, axis=1), [[0.0, 0.0]], Bounds([0.0, 0.0], [1.0, 1.0])
+        )
+    )
+    styles = ProgressStyleOptions(path={"gid": "path", "marker": "o", "markevery": [1]})
+    assert styles != ProgressStyleOptions(path={"gid": "path", "marker": "o", "markevery": (1,)})
+    plot = plot_objective_value_progress_nd(result, show_contour=False, style_options=styles)
+    plot.figure.canvas.draw()
+    paths = [line for axis in plot.axes for line in axis.lines if line.get_gid() == "path"]
+    assert paths
+    assert all(line.get_markevery() == [1] for line in paths)
+
+
 def test_sparse_objective_animation_reveals_recorded_iteration_prefixes() -> None:
     """Sparse objective animation plots stored iteration numbers, not frame indices."""
     plotted = plot_objective_value_progress_nd(

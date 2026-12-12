@@ -133,6 +133,7 @@ module = [
     "mpl_toolkits.mplot3d.*",
     "cmocean.*",
     "sympy.*",
+    "fontTools.*",
 ]
 ignore_missing_imports = true
 
