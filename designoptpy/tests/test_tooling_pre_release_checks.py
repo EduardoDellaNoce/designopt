@@ -249,18 +249,39 @@ def test_interrupted_stage_is_recorded_before_the_exception_propagates(
 
 
 def test_stage_deadline_returns_124_and_keeps_the_output_on_console_and_in_log(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A stage past its deadline returns 124 and keeps its output on the console and in the log."""
-    command = (
-        sys.executable,
-        "-c",
-        "import threading; print('started', flush=True); threading.Event().wait()",
-    )
+    deadlines: list[float | None] = []
+
+    @contextmanager
+    def deadline_after_output(
+        command: Sequence[str], *, cwd: Path, env: Mapping[str, str], stdout: int | None = None
+    ) -> Iterator[subprocess.Popen[bytes]]:
+        """Yield a real owned process whose deadline expires only after the process has ended."""
+        with owned_process(command, cwd=cwd, env=env, stdout=stdout) as process:
+
+            def expire_after_exit(timeout: float | None = None) -> int:
+                """Wait for the process to end, then report the expired deadline."""
+                subprocess.Popen.wait(process, timeout=60)
+                deadlines.append(timeout)
+                raise subprocess.TimeoutExpired(process.args, timeout or 0.0)
+
+            # The cleanup of owned_process calls the real wait, so restore it before the exit.
+            with pytest.MonkeyPatch.context() as patch:
+                patch.setattr(process, "wait", expire_after_exit)
+                yield process
+
+    monkeypatch.setattr(checks, "owned_process", deadline_after_output)
     log_file = tmp_path / "logs" / "blocked.log"
     result = checks.run_stage(
-        "Blocked stage", command, dict(os.environ), timeout_seconds=1, log_file=log_file
+        "Blocked stage",
+        (sys.executable, "-c", "print('started', flush=True)"),
+        dict(os.environ),
+        timeout_seconds=7,
+        log_file=log_file,
     )
+    assert deadlines == [7]
     assert result.status == "timed_out"
     assert result.return_code == 124
     assert "started" in log_file.read_text(encoding="utf-8")

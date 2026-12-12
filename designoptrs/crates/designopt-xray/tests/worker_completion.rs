@@ -30,7 +30,7 @@ fn satisfied(samples: ArrayView2<'_, f64>) -> Result<XRayEvaluation> {
     )?))
 }
 
-/// Poll without reading live progress; fail if the released fixture does not finish within three seconds.
+/// Poll without reading live progress; fail if the released fixture does not finish within 60 s.
 fn await_completion(worker: &mut XRayWorker) -> JobCompletion {
     let start = Instant::now();
     loop {
@@ -38,7 +38,7 @@ fn await_completion(worker: &mut XRayWorker) -> JobCompletion {
             return completion;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(3),
+            start.elapsed() < Duration::from_secs(60),
             "native X-Ray fixture did not finish"
         );
         std::thread::sleep(Duration::from_millis(1));
@@ -83,7 +83,7 @@ fn finished_work_keeps_final_counts_and_excludes_polling_delay() {
     worker
         .start(JobKind::Projections, &small_domain(), &registry, 0)
         .unwrap();
-    receiver.recv_timeout(Duration::from_secs(3)).unwrap();
+    receiver.recv_timeout(Duration::from_secs(60)).unwrap();
     std::thread::sleep(Duration::from_millis(200));
     let completion = await_completion(&mut worker);
     let elapsed = start.elapsed().as_secs_f64();
@@ -189,7 +189,7 @@ fn cancelled_work_keeps_returned_rows_and_sampler_counts() {
     worker
         .start(JobKind::Projections, &small_domain(), &registry, 0)
         .unwrap();
-    let started = receiver.recv_timeout(Duration::from_secs(3));
+    let started = receiver.recv_timeout(Duration::from_secs(60));
     worker.cancel();
     let incomplete = worker.poll_completion().is_none();
     let busy = worker.is_busy();

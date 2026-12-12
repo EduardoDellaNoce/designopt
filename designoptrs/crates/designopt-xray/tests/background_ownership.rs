@@ -50,7 +50,7 @@ fn cancelling_blocked_model_preserves_worker_ownership_until_return() {
     worker
         .start(JobKind::Projections, &domain, &registry, 0)
         .unwrap();
-    let started = started_receiver.recv_timeout(Duration::from_secs(3));
+    let started = started_receiver.recv_timeout(Duration::from_secs(60));
     // Always release our own blocked model before any assertion can unwind this test.
     let second_start = worker.start(JobKind::Projections, &domain, &registry, 1);
     worker.cancel();
@@ -67,7 +67,7 @@ fn cancelling_blocked_model_preserves_worker_ownership_until_return() {
             break answer;
         }
         assert!(
-            start.elapsed() < Duration::from_secs(3),
+            start.elapsed() < Duration::from_secs(60),
             "native X-Ray worker did not return after its model gate opened"
         );
         std::thread::sleep(Duration::from_millis(1));

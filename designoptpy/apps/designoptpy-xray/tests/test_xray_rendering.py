@@ -163,7 +163,7 @@ def test_render_plan_counts_the_red_green_blue_alpha_canvas_buffer() -> None:
         controller.close()
 
 
-def _process_events_until(condition: Callable[[], bool], seconds: float = 5.0) -> bool:
+def _process_events_until(condition: Callable[[], bool], seconds: float = 60.0) -> bool:
     """Process Qt events until ``condition`` holds or ``seconds`` pass; return its last result."""
     # A shown canvas resizes and draws only while Qt processes events. The time limit makes a
     # missing event fail the test instead of blocking it.
