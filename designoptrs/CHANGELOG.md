@@ -38,7 +38,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   `figure.max_points`. Before, it counted only the largest population.
 - Every population stage view is `figure.width` wide (640 pixels at full width). A view whose
   content is higher than √2 times the width is φ (1.618) times as high, as in DesignOptPy: the
-  full-width genetic-algorithm and differential-evolution views are 640 x 1036 pixels. Above that
+  full-width genetic-algorithm view of the example is 640 x 1036 pixels, and the
+  differential-evolution view 640 x 1035 pixels (its rows change in whole pixels). Above that
   height, panels of one screen scale, such as the differential evolution panels, narrow with
   equal outer margins and keep square data areas, down to the width that their axes need; other
   panels lose height. Before, a full-width view of two or more columns was 760 pixels wide, and
@@ -82,8 +83,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   `tutorial_09_component_solution_space` is 640 x 1036 pixels (was 640 x 905).
 - A cross-validation figure higher than √2 times its width is φ times as high: the data areas of
   every grid row grow by an equal share, or shrink when the figure is at most 5 % higher. Such a
-  data area shows a wider range on its longer side, so both axes keep one screen scale. The
-  per-fold example figures are 639 x 1034 pixels (were 639 x 1044).
+  data area shows a wider range on its longer side, so both axes keep one screen scale. A figure
+  more than 5 % higher than φ times its width keeps its content height: for example, a one-fold
+  figure with residual panels and 360 x 200 panels stays 304 x 525 pixels. The per-fold example
+  figures are 639 x 1034 pixels (were 639 x 1044).
 - A figure of the SSO frame with a fixed height, such as an evolution grid, reaches that height
   also when its panel titles wrap in the smaller panels. Before, it could be up to one title line
   per row higher.
