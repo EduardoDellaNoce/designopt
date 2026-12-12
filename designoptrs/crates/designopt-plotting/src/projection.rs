@@ -653,8 +653,7 @@ impl ProjectionData<'_> {
                     );
                     // Labels with a shared power-of-ten factor keep the automatic rule.
                     if ticks.factor.is_none() {
-                        axis.ticks =
-                            TickSpec::Fixed(ticks.values.into_iter().zip(ticks.labels).collect());
+                        axis.ticks = TickSpec::Fixed(crate::sso_frame::fixed_ticks(ticks));
                     }
                 }
                 // The last tick label of the last panel of a row is centered on the right end of

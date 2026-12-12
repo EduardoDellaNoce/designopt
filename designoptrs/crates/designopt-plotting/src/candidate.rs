@@ -1285,8 +1285,7 @@ impl CandidateSliceData {
                     false,
                 );
                 if ticks.factor.is_none() {
-                    axis.ticks =
-                        TickSpec::Fixed(ticks.values.into_iter().zip(ticks.labels).collect());
+                    axis.ticks = TickSpec::Fixed(crate::sso_frame::fixed_ticks(ticks));
                 }
             }
             if k == 1 {

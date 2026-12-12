@@ -507,18 +507,14 @@ impl<'a> Run<'a> {
                 count,
                 true,
             );
-            let widest = ticks
-                .labels
-                .iter()
-                .map(|t| text_width(t, self.text.axes))
-                .fold(0.0, f64::max);
             let spacing = data_width * ticks.step / (self.x_range[1] - self.x_range[0]);
-            let kept: Vec<(f64, String)> = ticks
-                .values
-                .into_iter()
-                .zip(ticks.labels)
-                .filter(|(value, _)| *value >= 1.0)
-                .collect();
+            let all = crate::sso_frame::fixed_ticks(ticks);
+            let widest = all
+                .iter()
+                .map(|(_, t)| text_width(t, self.text.axes))
+                .fold(0.0, f64::max);
+            let kept: Vec<(f64, String)> =
+                all.into_iter().filter(|(value, _)| *value >= 1.0).collect();
             (kept, spacing >= widest + 12.0)
         };
         let mut count = ((data_width / 70.0).floor() as usize).clamp(2, 10);

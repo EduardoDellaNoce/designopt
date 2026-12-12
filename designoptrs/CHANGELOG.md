@@ -34,6 +34,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - The metric captions of the cross-validation view (`cross_validation_svg`) write a metric in
   power form as a power with three significant digits ("RMSE = 1.50×10⁻⁵"), as DesignOptPy does.
   Before, they showed the escaped superscript markup as text.
+- An axis whose range holds no tick step, such as [1e-310, 2e-310] or 100000 to the next
+  floating-point number, labels its two ends in power form as powers ("1×10⁻³¹⁰"). This applies
+  to the SSO views, `CandidateSliceData::layered_row_svg`, the component evolution panels, and
+  `ProjectionData::grid_svg`. Before, those end labels showed the escaped superscript markup as
+  text.
 - The scalarized-objectives view gives every panel one data width; the grid column of the shared
   key is wider by the key. The final-design stack note takes one line when it fits. The
   normalized panel note reads "each objective scaled to [0, 1] over its recorded range".

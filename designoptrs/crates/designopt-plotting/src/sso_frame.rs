@@ -203,24 +203,37 @@ impl AxisSpec {
                     wanted += 1;
                     ticks = Ticks::new(axis, wanted, integer);
                 }
-                // A shared power-of-ten factor is written into each label, so every panel of a
-                // stack reads alone.
-                let factor = ticks.factor.is_some();
-                ticks
-                    .values
-                    .iter()
-                    .zip(ticks.labels)
-                    .map(|(&value, label)| {
-                        if factor {
-                            (value, crate::sso_text::math_number(value))
-                        } else {
-                            (value, label)
-                        }
-                    })
-                    .collect()
+                fixed_ticks(ticks)
             }
         }
     }
+}
+
+/// Return the values and labels of linear [`Ticks`] for a [`TickSpec::Fixed`] axis, whose labels
+/// [`tick_markup`] converts as label text.
+///
+/// A shared power-of-ten factor is written into each label, so every panel of a stack reads
+/// alone. The two end labels of the fallback of [`Ticks::new`] (no tick step fits) are SVG
+/// markup for the frame; they are written again as plain number text, which the conversion
+/// writes with a superscript power instead of escaping the markup.
+pub(crate) fn fixed_ticks(ticks: Ticks) -> Vec<(f64, String)> {
+    let factor = ticks.factor.is_some();
+    // Only the fallback of `Ticks::new` has no label decimals.
+    let fallback = ticks.decimals.is_none();
+    ticks
+        .values
+        .into_iter()
+        .zip(ticks.labels)
+        .map(|(value, label)| {
+            if factor {
+                (value, crate::sso_text::math_number(value))
+            } else if fallback {
+                (value, crate::field::number_text(value))
+            } else {
+                (value, label)
+            }
+        })
+        .collect()
 }
 
 /// Return `(low, high)` in increasing order with a positive span.

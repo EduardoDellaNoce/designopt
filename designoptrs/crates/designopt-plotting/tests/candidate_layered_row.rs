@@ -66,3 +66,36 @@ fn layered_row_counts_nonfinite_layer_points_toward_max_points() {
         CandidateSliceData::layered_row_svg(&panels, &[], "region", &figure(9)).unwrap_err();
     assert!(error.to_string().contains("exceeds max_points"));
 }
+
+/// Axis ends that no tick step fits are tick labels with a superscript power, not escaped markup.
+#[test]
+fn layered_row_end_tick_labels_are_not_escaped_markup() {
+    for [low, high] in [
+        [1e-310, 2e-310],
+        [100_000.0, f64::from_bits(100_000f64.to_bits() + 1)],
+    ] {
+        let data = CandidateSliceData {
+            dimensions: vec![0],
+            envelope: vec![[low, high]],
+            intervals: vec![[low, high]],
+            ..CandidateSliceData::default()
+        };
+        let axes = AxesOptions {
+            x_limits: Some((low, high)),
+            ..AxesOptions::default()
+        };
+        let panels = [(&data, &[][..], "panel", &axes)];
+        let svg =
+            CandidateSliceData::layered_row_svg(&panels, &[], "region", &FigureOptions::default())
+                .unwrap()
+                .svg;
+        assert!(
+            !svg.contains("&lt;tspan"),
+            "[{low:e}, {high:e}]: escaped tick markup"
+        );
+        assert!(
+            svg.contains("×10<tspan"),
+            "[{low:e}, {high:e}]: no power-form tick label"
+        );
+    }
+}

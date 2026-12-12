@@ -1108,7 +1108,7 @@ fn two_coordinate_panel(panel: &EvolutionPanel, finite: &[bool], note_size: f64)
         );
         // Labels with a shared power-of-ten factor keep the automatic rule.
         if ticks.factor.is_none() {
-            axis.ticks = TickSpec::Fixed(ticks.values.into_iter().zip(ticks.labels).collect());
+            axis.ticks = TickSpec::Fixed(crate::sso_frame::fixed_ticks(ticks));
         }
     }
     for region in &panel.regions {
