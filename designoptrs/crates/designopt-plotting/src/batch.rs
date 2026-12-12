@@ -878,11 +878,8 @@ pub(crate) fn end_labels(
             } else {
                 Anchor::Middle
             },
-            color: if is_light_color(end.color) {
-                darker_color(end.color, 0.6)
-            } else {
-                end.color
-            },
+            // A run name is text: it takes the readable shade of its run color.
+            color: crate::style::readable_text_color(end.color),
             size,
             clip: false,
         });

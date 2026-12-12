@@ -24,9 +24,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   and 16,777,216-pixel raster caps are removed. The example `PNG:` line gives the pixel size.
 - In PNG and GIF copies, the minus, plus, and equals signs of a label with a white halo draw as
   dark as other signs. Before, they drew light gray (issue 157).
-- A text label of an SSO view whose color has a contrast below 4.5:1 on white draws in a darker
-  tint of that color; the mark keeps its color. The light-blue "S006" label of the batch
-  evaluation comparison is now #6666E9.
+- A run name in a batch figure has at least 4.5:1 contrast on white, with the rule of
+  DesignOptPy: a light run color starts from its 0.6 shade, and the channels shrink by 10 %
+  steps until the contrast reaches 4.5. Periwinkle `#8888EE` writes its names in `#6363AD`,
+  mauve `#BB88AA` in `#88637B`, yellow `#CCBB44` in `#7A7028`, and cyan `#66CCEE` in `#3D7A8E`.
+  The marks keep their color.
 - In the purity panel of the batch sensitivity figure, a stack count ("+n hidden under ...")
   keeps 4 pixels from a value label beside it. Before, the two texts could overlap.
 - `nearest_shape_height` returns at most √2 times the width; a taller content height makes the
