@@ -33,7 +33,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   (genetic algorithm, differential evolution) keeps the height of its four legends and panels.
   The stage legends break long entries to fit their panel width, and a row of four stage panels
   takes the short stage names. The surface panel of the dashboard has a smaller box, three tick
-  intervals per axis, and a three-line view note.
+  intervals per axis, a three-line view note, and a vertical z-axis name.
 - The selective design-space projection and the `"series"` layout of the component evolution
   have the full print width; their panels share 6.4 inches. A projection panel under 2.5
   inches gets four tick intervals, and a series of three or more columns breaks its panel

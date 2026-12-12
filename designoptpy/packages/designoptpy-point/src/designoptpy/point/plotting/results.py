@@ -1079,13 +1079,16 @@ def plot_point_optimization_results(
                 axis.set_proj_type("ortho")
                 axis.view_init(elev=SURFACE_VIEW[1], azim=SURFACE_VIEW[0])
                 axis.set_box_aspect((1.0, 1.0, 1.0), zoom=SURFACE_ZOOM if column == "full" else 0.8)
-                # A wire box without panes or pane grids, and horizontal axis names, as in
-                # DesignOptRs.
+                # A wire box without panes or pane grids, as in DesignOptRs. The x and y names
+                # are horizontal. The z name is vertical: a horizontal name beside the z axis
+                # does not fit between its tick labels and the panel at its left.
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
                     coordinate_axis.set_pane_color((1.0, 1.0, 1.0, 0.0))
                     coordinate_axis.pane.set_edgecolor("none")
                     coordinate_axis.set_rotate_label(False)
-                    coordinate_axis.label.set_rotation(0.0)
+                    coordinate_axis.label.set_rotation(
+                        90.0 if coordinate_axis is axis.zaxis else 0.0
+                    )
                 axis.grid(False)
                 if use_design_space_as_axis_limits:
                     axis.set_xlim(*_design_limits(result, 0))
