@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The figure style draws the micro prefix of a unit upright, as in "μs", from the bundled
+  font `DesignOpt Text Fallback`, a subset of CMU Serif Roman that follows `cmr10` in the font
+  list. Before, the SSO time axes wrote it as the italic mathematics letter `$\mu$`.
 - The Box X-Ray share table of a dense export, and the share list of a dense single-projection
   key, give each sample one performance class: good, or its shown violated requirement (or model
   rejected). These shares add up to 100 %. The physically infeasible share has its own last
