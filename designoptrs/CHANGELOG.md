@@ -36,11 +36,13 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   box is small, and the contour panel shows the same landscape. `Some(true)` keeps the surface.
 - `objective_progress_svg` counts every drawn population of the static view against
   `figure.max_points`. Before, it counted only the largest population.
-- Every population stage view is `figure.width` wide (640 pixels at full width) and at most
-  √2 times as high. Above that height, panels of one screen scale, such as the differential
-  evolution panels, narrow with equal outer margins and keep square data areas, down to the
-  width that their axes need; other panels lose height. Before, a full-width view of two or more
-  columns was 760 pixels wide, and a view of one screen scale could be taller.
+- Every population stage view is `figure.width` wide (640 pixels at full width). A view whose
+  content is higher than √2 times the width is φ (1.618) times as high, as in DesignOptPy: the
+  full-width genetic-algorithm and differential-evolution views are 640 x 1036 pixels. Above that
+  height, panels of one screen scale, such as the differential evolution panels, narrow with
+  equal outer margins and keep square data areas, down to the width that their axes need; other
+  panels lose height. Before, a full-width view of two or more columns was 760 pixels wide, and
+  a view of one screen scale could be taller.
 - A static population stage view moves a stack count ("n ... here") without a free position
   into a footnote line, `stack at (x1, x2) = (a, b): counts`. A count that shares its label
   with a ring name leaves that label when the label has no free position. Before, the count
