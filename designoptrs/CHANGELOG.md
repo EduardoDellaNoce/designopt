@@ -29,6 +29,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   evaluation comparison is now #6666E9.
 - In the purity panel of the batch sensitivity figure, a stack count ("+n hidden under ...")
   keeps 4 pixels from a value label beside it. Before, the two texts could overlap.
+- `nearest_shape_height` returns at most √2 times the width; a taller content height makes the
+  rows smaller. Before, it could return the golden and 2:1 portrait heights.
+- A figure of the SSO frame with a fixed height, such as an evolution grid, reaches that height
+  also when its panel titles wrap in the smaller panels. Before, it could be up to one title line
+  per row higher.
 - A static population stage view moves the ring names of a role into the legend entry of that
   role when one of them has no free position, such as "competing members 1, 2" or "candidates
   1, 2 of the highlighted couple", so no name covers a mark or a link.

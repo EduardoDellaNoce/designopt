@@ -430,13 +430,16 @@ pub(crate) fn fitted_columns(width: u32, columns: usize) -> usize {
 /// A figure whose natural height follows its content (a height per panel row, per bar, or per
 /// legend line) takes this height instead, and its rows fill it. The nearest ratio is the nearest
 /// on a logarithmic scale, so 10 % too wide and 10 % too high count the same. The width stays, so
-/// the text keeps its size relative to the figure. Inputs: `width` positive; `natural_height`
-/// positive and finite. Output: `width / ratio`, rounded to the nearest pixel.
+/// the text keeps its size relative to the figure. A figure is at most √2 times as high as wide,
+/// so the tallest shape is [`FigureShape::IsoPortrait`]: a taller natural height makes the rows
+/// smaller. Inputs: `width` positive; `natural_height` positive and finite. Output:
+/// `width / ratio`, rounded to the nearest pixel.
 pub fn nearest_shape_height(width: u32, natural_height: f64) -> u32 {
     let natural = (f64::from(width) / natural_height).ln();
     let ratio = FigureShape::ALL
         .into_iter()
         .map(FigureShape::ratio)
+        .filter(|&ratio| ratio >= std::f64::consts::FRAC_1_SQRT_2 - 1e-12)
         .min_by(|a, b| {
             (a.ln() - natural)
                 .abs()

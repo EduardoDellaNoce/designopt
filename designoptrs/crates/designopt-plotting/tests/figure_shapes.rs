@@ -143,14 +143,15 @@ fn figure_sizes_follow_the_shape_rules() {
     }
 }
 
-/// A content-driven height keeps the width and takes the nearest allowed side ratio.
+/// A content-driven height keeps the width and takes the nearest side ratio, at most √2 high.
 #[test]
 fn nearest_shape_height_takes_the_nearest_ratio() {
-    // 640 x 593 is nearly square; 640 x 430 is nearest to √2; 720 x 265 is wider than 2:1.
+    // 640 x 593 is nearly square; 640 x 430 is nearest to √2; 720 x 265 is wider than 2:1;
+    // 610 x 1455 is taller than 1:√2.
     assert_eq!(nearest_shape_height(640, 593.0), 640);
     assert_eq!(nearest_shape_height(640, 430.0), 453);
     assert_eq!(nearest_shape_height(720, 265.0), 360);
-    assert_eq!(nearest_shape_height(610, 1455.0), 1220);
+    assert_eq!(nearest_shape_height(610, 1455.0), 863);
 }
 
 /// Shape names round-trip, and the default and `with_shape` sizes follow the shapes.
