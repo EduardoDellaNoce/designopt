@@ -4,6 +4,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The plotting crate and Python wheel keep font credits beside the font licenses. Each `NOTICE` has three lines.
 - The static checks validate local Markdown links, images and heading fragments.
 - The pre-commit hook runs Ruff when the Python bindings or their configuration change.
 - `xtask` prints a focused retry command after a failed check. The new `--step` option records a partial run.

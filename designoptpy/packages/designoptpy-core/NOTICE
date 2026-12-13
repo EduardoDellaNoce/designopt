@@ -1,10 +1,3 @@
 DesignOptPy core library
 Copyright 2026 Eduardo Rodrigues Della Noce
 Source code is available at: https://github.com/EduardoDellaNoce/designopt
-
-This product bundles DesignOpt Text Fallback, a subset of CMU Serif Roman (cmunrm.otf of the
-Computer Modern Unicode fonts, cm-unicode 0.7.0, from CTAN fonts/cm-unicode), in
-src/designoptpy/core/plotting/_fonts. Copyright (C) 2003-2009 Andrey V. Panov, with Reserved Font
-Family Name "Computer Modern Unicode fonts", and the authors of the original METAFONT fonts. The
-font is licensed under the SIL Open Font License, Version 1.1; the license text is in
-src/designoptpy/core/plotting/_fonts/OFL.txt.

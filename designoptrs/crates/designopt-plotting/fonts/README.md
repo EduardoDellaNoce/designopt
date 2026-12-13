@@ -1,15 +1,22 @@
 # Bundled fonts
 
-- `cmunrm.otf` and `cmunti.otf`: CMU Serif Roman and Italic, the files of the Computer Modern
-  Unicode fonts, cm-unicode 0.7.0, from CTAN `fonts/cm-unicode`. SIL Open Font License 1.1;
-  `OFL.txt` holds the copyright notice and the license text.
-- `DesignOptMathItalic-Regular.otf`: the Greek math italic letters of Latin Modern Math 1.959
-  (`latinmodern-math.otf` of CTAN `fonts/lm-math`, as TeX Live 2025 distributes it). It is a
-  derived work, changed by the DesignOpt authors: it holds only the mathematical italic small
-  Greek letters U+1D6FC to U+1D714 and the italic symbol variants U+1D716 to U+1D71B, without the
-  MATH and layout tables, under the family name "DesignOpt Math Italic". The original font is
-  available from CTAN (https://ctan.org/pkg/lm-math). GUST Font License, an instance of the LaTeX
-  Project Public License 1.3c; `GUST-FONT-LICENSE.txt` holds the license text.
+## CMU Serif Roman and Italic
 
-`make_math_italic.py` makes the math italic subset from the original font; its docstring gives the
-command.
+DesignOpt bundles `cmunrm.otf` and `cmunti.otf` unchanged from
+[Computer Modern Unicode 0.7.0](https://ctan.org/pkg/cm-unicode).
+[OFL.txt](OFL.txt) contains the copyright notices and the SIL Open Font License 1.1.
+
+## DesignOpt Math Italic
+
+The DesignOpt authors made `DesignOptMathItalic-Regular.otf` from
+[Latin Modern Math 1.959](https://ctan.org/pkg/lm-math) (`latinmodern-math.otf` from TeX Live 2025).
+They kept the mathematical italic small Greek letters U+1D6FC to U+1D714 and symbol variants U+1D716 to U+1D71B.
+They removed the MATH and layout tables and renamed the family "DesignOpt Math Italic".
+
+Copyright 2012--2014 for Latin Modern Math OTF by B. Jackowski, P. Strzelczyk and P. Pianowski
+(on behalf of TeX users groups).
+
+The [GUST Font License](GUST-FONT-LICENSE.txt) applies to the subset.
+It is an instance of the LaTeX Project Public License 1.3c.
+
+The source repository includes the command to rebuild the subset in `make_math_italic.py`.

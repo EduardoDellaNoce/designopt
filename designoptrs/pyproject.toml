@@ -9,13 +9,12 @@ description = "DesignOptRs native numerical workflows with checked NumPy interfa
 readme = "python/README.md"
 requires-python = ">=3.11"
 license = "MIT OR Apache-2.0"
-# The extension embeds the CMU Serif fonts and the Latin Modern Math subset, so the wheel carries
-# their licenses. Each file keeps its source path under the licenses folder, where the NOTICE path
-# stays valid.
+# The extension embeds the fonts. Keep their attribution and licenses together in the wheel.
 license-files = [
     "LICENSE-APACHE",
     "LICENSE-MIT",
     "NOTICE",
+    "crates/designopt-plotting/fonts/README.md",
     "crates/designopt-plotting/fonts/OFL.txt",
     "crates/designopt-plotting/fonts/GUST-FONT-LICENSE.txt",
 ]
