@@ -13,8 +13,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   line, or a ring), and `SceneSymbol::HollowLine` ("hollow-line") keys hollow members.
 - The name of the z axis of a 3D scene reads upward along its edge, as in DesignOptPy, 6 pixels
   from its tick labels.
-- 3D scenes order dense translucent surfaces somewhat faster. The paint order skips overlap tests
-  and nearer-face searches that cannot change it, so the order is the same as before.
+- 3D scenes order dense translucent surfaces faster, with the same paint order as before. A
+  region of sub-pixel faces in a design-space frame, as in a three-coordinate evolution panel,
+  takes about 4 s instead of 2 to 4 minutes in a release build. The paint order skips overlap
+  tests and nearer-face searches that cannot change it. Two of these skips are rounding-safe
+  bounds: a face of rounding size overlaps nothing, and a pair whose depths stay within the
+  stroke reach over their whole possible overlap gets no order.
 - A projection with the legend beside the plot places its plot at the top, under the title,
   when the legend column is taller than the plot. Before, the plot was centered on the legend.
 - SVG, PNG, and GIF files save on Windows when their path has more than 260 characters.
