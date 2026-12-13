@@ -113,8 +113,9 @@ const MIN_COMPACT_COLUMN_WIDTH: u32 = 150;
 /// Inputs: `history`, `frame`, `contour`, and `options` as for
 /// [`population_stage_data`](super::population_stage_data), and `figure`:
 /// - `figure.width` is the width of the whole view in pixels; the grid columns share it, and the
-///   view is this wide when its legends fit their columns. The height is at most `√2 *
-///   figure.width` (the portrait shape). `figure.height` is the start height of the layout: each
+///   view is this wide when its legends fit their columns. The height follows the standard
+///   heights of [`FigureShape`](crate::style::FigureShape): a view whose content is higher than
+///   `√2 * figure.width` takes `φ * figure.width`. `figure.height` is the start height of the layout: each
 ///   grid cell is first `figure.height / columns` high (at least 200 pixels). When a column would
 ///   be narrower than 300 pixels, the panels take fewer columns in the same order. At
 ///   `FigureColumn::Single`, the panels take compact margins, a column may be 150 pixels wide (so
@@ -125,13 +126,19 @@ const MIN_COMPACT_COLUMN_WIDTH: u32 = 150;
 ///   each grid column is as wide as its panels and its stage legend need, and two panels are
 ///   apart by the label margin only. When some column has such panels, the data areas grow or
 ///   shrink until the columns fill `figure.width`, and the height follows the content: title
-///   lines, legend bands, panel rows, and footnotes. Above the portrait cap, the data areas lose
-///   height; the columns of one screen scale narrow with them, so their data areas keep their
-///   shape, and two equal outer margins take the freed width. A column does not narrow below the
-///   width that its axes need, so such a view can stay taller than the cap. A particle-swarm
-///   legend wider than the columns widens the two outer margins equally, not the columns.
+///   lines, legend bands, panel rows, and footnotes. Above `φ * figure.width`, the data areas
+///   lose height; the columns of one screen scale narrow with them, so their data areas keep their
+///   shape, and two equal outer margins take the freed width. Between `√2 * figure.width` and
+///   `φ * figure.width`, each cell grows by an equal share of the missing height. A
+///   particle-swarm legend wider than the columns widens the two outer margins equally, not the
+///   columns.
 /// - Without such a column, the panel height changes so that the whole view takes the nearest
-///   figure shape up to the portrait cap ([`crate::style::nearest_shape_height`]).
+///   figure shape up to `√2 * figure.width`, or `φ * figure.width` above it.
+/// - A cell is not lower than its smallest height, and a column of one screen scale does not
+///   narrow below the width that its axes need. A view that needs more height than
+///   `φ * figure.width` keeps the height of these floors. At `FigureColumn::Single`, the four
+///   stages of a two-variable view stack their legends in two columns of 150 pixels, so such a
+///   view is about 2.1 to 2.4 times as high as wide.
 /// - `figure.max_points` bounds the total design markers of the figure.
 /// - `figure.title`, when not empty, replaces the first title line (method, pair note, iteration,
 ///   and population size). The highlight line and the footnotes stay, because they explain marks
@@ -223,9 +230,11 @@ pub fn population_stage_svg(
     };
     let height =
         ((f64::from(figure.height) / grid[1] as f64 / rows).round() as u32).max(min_cell as u32);
-    // The view is `figure.width` wide and at most the portrait shape of height / width √2 high.
+    // The view is `figure.width` wide. A view higher than the ISO portrait shape (height / width
+    // √2) takes the golden portrait shape (height / width φ) unless its floors need more.
     let view_width = f64::from(figure.width);
-    let highest = view_width * std::f64::consts::SQRT_2;
+    let iso = view_width * crate::style::ISO_RATIO;
+    let golden = view_width * crate::style::GOLDEN_RATIO;
     let cell = FigureOptions {
         width: figure.width / grid[1] as u32,
         height,
@@ -233,7 +242,7 @@ pub fn population_stage_svg(
     };
     let figure = &cell;
     // The view first draws its cells `figure.height` high, each column as wide as its panels and
-    // legends need. Then it takes the nearest figure shape (`nearest_shape_height`): the cell
+    // legends need. Then it takes the nearest figure shape (`FigureShape`): the cell
     // height changes by the height difference over the rows, and the view is drawn again with the
     // same column widths. Every frame of one history has the same natural size, so every frame
     // gets the same shape.
@@ -277,14 +286,47 @@ pub fn population_stage_svg(
         while width_at(d) > view_width && d > lowest {
             d -= 1.0;
         }
-        // Above the portrait cap, the data areas lose height. Columns of one screen scale narrow
-        // with them, so their data areas keep their shape, down to the width that their axes need
-        // (`StageLayout::axes_floor`); the freed width goes to two equal outer margins, and other
-        // columns keep their width.
-        d = d.min((d0 + (highest - height) / rows).floor()).max(lowest);
-        let margin = ((view_width - width_at(d)) / 2.0).max(0.0).floor();
-        let cell = f64::from(figure.height) + d - d0;
-        return Ok(draw(cell, &first.widths_at(d), margin)?.plot);
+        let fill = d;
+        let layout = |d: f64, grow: f64| {
+            let margin = ((view_width - width_at(d)) / 2.0).max(0.0).floor();
+            draw(
+                f64::from(figure.height) + d - d0 + grow,
+                &first.widths_at(d),
+                margin,
+            )
+        };
+        if height_at(fill) <= iso + 0.5 {
+            return Ok(layout(fill, 0.0)?.plot);
+        }
+        // Above the ISO portrait shape, the view takes the golden portrait height. A higher view
+        // loses data height: columns of one screen scale narrow with their data areas, so these
+        // keep their shape, down to the width that their axes need (`StageLayout::axes_floor`);
+        // the freed width goes to two equal outer margins, and other columns keep their width. A
+        // lower view grows each cell by an equal share of the missing height, because a data area
+        // of one screen scale cannot grow without widening its column. `h` is the change of the
+        // cell height: the data areas follow it up to `fill`.
+        let settled = reach_height(
+            golden,
+            rows,
+            ((golden - height) / rows).floor(),
+            |h| d0 + h < lowest,
+            |h| layout((d0 + h).min(fill).max(lowest), (d0 + h - fill).max(0.0)),
+        )?;
+        return Ok(settled.plot);
+    }
+    // A view higher than the ISO portrait shape takes the golden portrait height: the width does
+    // not change with `d` here, so the cell height changes by the height difference over the rows.
+    if height > first.size[0] * crate::style::ISO_RATIO + 0.5 {
+        let target = first.size[0] * crate::style::GOLDEN_RATIO;
+        let start = f64::from(figure.height);
+        let settled = reach_height(
+            target,
+            rows,
+            ((target - height) / rows).round(),
+            |h| start + h < min_cell,
+            |h| draw(start + h, &first.widths_at(d0), 0.0),
+        )?;
+        return Ok(settled.plot);
     }
     // The width has a floor (the legend) in some columns, so `d` is scanned down from `d0` in
     // one-pixel steps; the first sign change of the shape gap gives the largest `d`. The cell
@@ -306,7 +348,7 @@ pub fn population_stage_svg(
         }
         None
     };
-    // The shapes up to the portrait cap: width / height at least 1 / √2.
+    // The shapes up to the ISO portrait shape: width / height at least 1 / √2.
     let shapes = || {
         crate::style::FigureShape::ALL
             .into_iter()
@@ -362,6 +404,33 @@ pub fn population_stage_svg(
         (columns, 0.0)
     };
     Ok(draw(snapped, &columns, margin)?.plot)
+}
+
+/// Return the view that `layout(h)` draws when its height is nearest to `target` pixels, where `h`
+/// is the change of the cell height in pixels, `rows` the number of grid rows, and `h` the first
+/// guess.
+///
+/// The drawn height can differ from the linear model of `rows * h`: a stage legend or a heading
+/// can wrap in a narrower column. Up to three corrections move `h` by the missing height over the
+/// rows. A correction stops when it is below half a pixel per row or when `below_floor(h)` holds:
+/// the cells are at their smallest height, so the view keeps the height that its floors need.
+fn reach_height(
+    target: f64,
+    rows: f64,
+    mut h: f64,
+    below_floor: impl Fn(f64) -> bool,
+    layout: impl Fn(f64) -> Result<StageLayout>,
+) -> Result<StageLayout> {
+    let mut drawn = layout(h)?;
+    for _ in 0..3 {
+        let step = ((target - drawn.size[1]) / rows).round();
+        if step == 0.0 || below_floor(h.min(h + step)) {
+            break;
+        }
+        h += step;
+        drawn = layout(h)?;
+    }
+    Ok(drawn)
 }
 
 /// One drawn stage view and the widths that decide its shape.

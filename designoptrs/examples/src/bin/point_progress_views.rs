@@ -485,7 +485,7 @@ fn main() -> Result<()> {
                 },
                 &ScalarizedObjectivePlotOptions::default(),
                 // Smaller panels: the grid has four rows of two panels in the column width, and
-                // the figure keeps within the portrait shape (height at most √2 times the width).
+                // the figure stays within the ISO portrait shape (height √2 times the width).
                 &FigureOptions {
                     width: 320,
                     height: 220,

@@ -514,7 +514,7 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         ..Camera3d::default()
     });
     // The three panels and the key fill a 2 x 2 grid below the case title; one row of three would be about 3.7:1.
-    // The panel height makes the whole figure, title band included, the nearest figure shape (ISO 216). A truss
+    // The panel height makes the whole figure, title band included, the nearest figure shape (`nearest_shape_height`). A truss
     // drawing is drawn to scale inside its panel.
     let title_size = FigureOptions::default().title_font_size;
     let band = (title_size + 16.0).ceil();
