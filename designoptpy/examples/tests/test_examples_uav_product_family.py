@@ -616,8 +616,8 @@ def test_uav_figure_size_sets_the_cost_figure_and_keeps_the_proportions(
     assert_allclose(cost.get_size_inches(), half, rtol=0.0, atol=1e-9)
     spaces = _summary_figure(kept, "Component 1: motor solution spaces, all products")
     # The default motor solution-space figure of all products, a 3-D view, keeps its content
-    # height: 6.32 inches plus 0.17 per legend row (three rows), so 6.83 inches.
-    assert_allclose(spaces.get_size_inches(), [3.2, 0.5 * 6.83], rtol=0.0, atol=1e-9)
+    # height, 5.92 inches plus 0.17 per legend row (three rows), tightened to the square.
+    assert_allclose(spaces.get_size_inches(), [3.2, 3.2], rtol=0.0, atol=1e-9)
 
 
 def test_reduced_3d_figure_keeps_its_axis_labels_clear_and_inside(

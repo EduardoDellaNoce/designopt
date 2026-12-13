@@ -373,8 +373,8 @@ class UavFigureOptions:
         and the compensation work counts are 3.955 inches high; a solution-space figure, one
         assignment, and the run distributions grow with their legend rows or panels and take
         the figure shape of ``nearest_shape_size``, at most sqrt(2) times as high as wide. A 3-D
-        view keeps its content height (``locked_aspect``): a 3-D solution-space figure is 6.4
-        inches high for one product and about 6.8 inches for all products. The text
+        view keeps its content height (``locked_aspect``): a 3-D solution-space figure is about
+        6.1 inches high for one product and 6.4 inches for all products. The text
         scales with the figures: for ``figure_size=(W, H)``, its base size is ``10 * scale``
         points with ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 10 points and
         ``(3.2, 2.2)`` gives 5 points. The label offsets of a 3-D view scale too (the Notes of

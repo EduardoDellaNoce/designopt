@@ -555,10 +555,11 @@ def _draw_solution_spaces(
         legend_rows = int(np.ceil(len(handles) / legend_columns))
         # A 2-D view takes the shape nearest to the height of its axes and its legend rows: the
         # golden landscape for one row, the ISO landscape for three; the axes take the added
-        # height. A 3-D view and its axis names fill about a 5.5-inch square at the full width
-        # (the names reach the right edge), so the width limits its box (locked_aspect): the
-        # figure keeps that square plus its title and legend bands, or tightens by at most 5 %.
-        natural = 6.32 + 0.17 * legend_rows if width == 3 else 3.7 + 0.25 * legend_rows
+        # height. The axis names of a 3-D view reach past its box on the right, so the width
+        # limits the box to about a 5.1-inch square with a 10-point margin. The figure keeps
+        # that square plus its title and legend bands (locked_aspect): added height cannot
+        # reach the box.
+        natural = 5.92 + 0.17 * legend_rows if width == 3 else 3.7 + 0.25 * legend_rows
         shape = nearest_shape_size(_FIGURE_WIDTH, natural, locked_aspect=width == 3)
         sink = summary if summary_view else cases
         figure = sink.new(*_size(*shape, options))
