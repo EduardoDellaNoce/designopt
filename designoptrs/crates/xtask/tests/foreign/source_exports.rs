@@ -88,6 +88,7 @@ impl Fixture {
                     targets: Vec::new(),
                     features: BTreeMap::new(),
                     metadata: serde_json::json!({"qualification": {"lane": "foreign"}}),
+                    publish: None,
                 },
                 lane: "foreign".to_owned(),
                 available_lanes: vec!["foreign".to_owned()],

@@ -60,7 +60,7 @@ For each paragraph, ask: would a user read this, and does it change what they do
   Do not keep caveats that record history. The CHANGELOG and Git hold the history.
 - If code and documentation disagree, examine the intended contract.
   If that contract is not clear, ask the user before you change the behavior.
-- A test docstring is one line: the behavior or regression that the test protects.
+- A test docstring follows the rules of other function docstrings. It adds one line that states the regression that the test protects against.
 - Keep one CHANGELOG per implementation. Write one short entry per user-visible change: behavior, feature, or option.
 - Put README images in a `media/` folder of each implementation. Generate each image with a checked-in script.
   Keep each image under 2 MB. Git keeps every version of a binary file, so large images grow the repository permanently.
@@ -133,7 +133,7 @@ Unless the user explicitly says otherwise, do not read files in `.agent-docs` yo
 
 # Terminology
 
-- It is "solution spaces" and "physical feasibility" (no hyphen). "Solution-compensation spaces" has the one hyphen.
+- As nouns, write "solution spaces" and "physical feasibility" (no hyphen). As compound adjectives, keep the hyphen: "solution-space study". Interface names such as `"physical-feasibility"` keep their spelling. "Solution-compensation spaces" has the one hyphen.
 - A good design meets all performance requirements. "Good" means only this. "Bad" means at least one performance requirement is violated.
 - A physically feasible design meets all physical feasibility requirements. A physically infeasible design violates at least one.
 - A valid design is both good and physically feasible.

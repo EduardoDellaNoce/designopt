@@ -145,8 +145,8 @@ The runners read files directly, so they need no Git metadata and include uncomm
 
 | Check | Command | What it protects |
 | --- | --- | --- |
-| Static checks | `run_local_quality_checks.py` | Ruff finds style and coding errors. The repository policy checks build inputs and Markdown links. Mypy checks types. Import Linter checks the dependency directions, after a check that it reads this workspace. |
-| Behavior tests | `run_all_tests.py` | Public behavior. `--fail-on-skips` removes ambient pytest settings and fails on any skipped or unexecuted test, so a pass means every selected test ran. |
+| Static checks | `run_local_quality_checks.py` | Ruff finds style and coding errors. The repository policy checks the layout, distribution names, build inputs, test names, compatibility shims, terminology, README images, and Markdown links (rules in `tooling/repository_policy.py`). Mypy checks types. Import Linter checks the dependency directions, after a check that it reads this workspace. |
+| Behavior tests | `run_all_tests.py` | Public behavior. `--fail-on-skips` removes ambient pytest settings and fails on any skipped or unexecuted test, so a pass means every selected test ran. The state guard (`tooling/pytest_state_guard.py`) fails a test that leaves global state changed and a run that writes workspace source. |
 | Slow tests | `run_all_tests.py --markers slow --fail-on-skips` | Fresh-process imports and complete example scripts. The ordinary suite excludes them. |
 | Method examples | `python -m pytest --doctest-modules packages/designoptpy-point/src/designoptpy/point/methods -p no:cacheprovider` | The executable examples in the docstrings of the point methods. No other runner executes them. |
 | Security | `run_security_checks.py` | Bandit, a credential-name check, and pip-audit of the locked requirements (needs network access). |
@@ -158,6 +158,12 @@ No test process can then outlive the run. The run has no time limit.
 In a strict run, a skipped test fails the run, so it is rerun too.
 The runner also writes `test-timing.json` with the duration of each test file.
 `--sample-profile <path>` samples the Python stack to show where test time goes.
+
+The opt-in Git hook `.githooks/pre-commit` runs Ruff and the repository policy when a commit changes `designoptpy/`.
+Turn it on once per clone with `git config core.hooksPath .githooks`.
+The setting applies to every worktree of the clone, and each worktree runs its own copy of the hook.
+The hook needs `designoptpy/.venv` and reads the working tree, not only the staged files.
+`git commit --no-verify` skips it once. It does not replace the checks above.
 `--coverage` measures statement and branch coverage without a pass threshold.
 
 The security exclusions `B101`, `B404`, and `B603` live in `run_security_checks.py`. Changing them needs security review.

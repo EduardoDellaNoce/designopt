@@ -10,7 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from tooling.documentation_policy import check_python_markdown_local_links_and_anchors_resolve
+from tooling.documentation_policy import (
+    RAW_CONTENT_PREFIX,
+    check_python_markdown_local_links_and_anchors_resolve,
+    check_python_readme_images,
+)
 from tooling.repository import copy_workspace_source
 
 
@@ -155,3 +159,30 @@ def test_nested_list_links_are_checked(tmp_path: Path) -> None:
     (tmp_path / "guide.md").write_text("- Parent\n    - [child](absent.md)\n", encoding="utf-8")
     with pytest.raises(ValueError, match=r"absent\.md"):
         check_python_markdown_local_links_and_anchors_resolve(tmp_path)
+
+
+def test_readme_images_follow_the_media_rules(tmp_path: Path) -> None:
+    """README images are media files, absolute for PyPI READMEs, and each script-made."""
+    media = tmp_path / "media"
+    media.mkdir()
+    (media / "chart.png").write_bytes(b"image")
+    (tmp_path / "make_media.py").write_text("NAME = 'chart.png'\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text('[project]\nreadme = "README.md"\n', encoding="utf-8")
+    (tmp_path / "README.md").write_text(
+        f"![chart]({RAW_CONTENT_PREFIX}media/chart.png)\n", encoding="utf-8"
+    )
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "README.md").write_text("![chart](../media/chart.png)\n", encoding="utf-8")
+    check_python_readme_images(tmp_path)
+
+    (tmp_path / "README.md").write_text("![chart](media/chart.png)\n", encoding="utf-8")
+    (tmp_path / "docs" / "README.md").write_text(
+        f"![chart]({RAW_CONTENT_PREFIX}media/chart.png)\n", encoding="utf-8"
+    )
+    (media / "orphan.gif").write_bytes(b"image")
+    with pytest.raises(ValueError) as failure:
+        check_python_readme_images(tmp_path)
+    lines = str(failure.value).splitlines()
+    assert any(line.startswith("README.md: PyPI shows it") for line in lines)
+    assert any(line.startswith("docs/README.md:") and "relative path" in line for line in lines)
+    assert any(line.startswith("media/orphan.gif: no Python file") for line in lines)

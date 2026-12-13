@@ -34,3 +34,6 @@ designoptpy/**/*.csv text eol=lf
 designoptpy/uv.lock text eol=lf
 # The bundled DesignOptRs catalogue files are the DesignOptPy files byte for byte.
 designoptrs/**/*.csv text eol=lf
+
+# Git runs the opt-in hooks with a POSIX shell, which does not accept CRLF line endings.
+.githooks/* text eol=lf

@@ -9,6 +9,7 @@
 //! the executed checks on the source state of that run.
 
 mod foreign;
+mod repository;
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,7 +27,7 @@ Usage: xtask <inventory|test|static|package|all> --artifacts <directory> [option
 Commands:
   inventory       Save Cargo package, target, feature, and dependency metadata.
   test            Run behavior tests and native binary entry points.
-  static          Check formatting, Clippy warnings, and Rust documentation.
+  static          Check the repository policy, formatting, Clippy warnings, and Rust documentation.
   package         List package contents, build eligible archives, and build release examples.
   all             Run test, static, and package lanes separately, in that order.
 
@@ -103,6 +104,9 @@ struct Package {
     targets: Vec<Target>,
     features: BTreeMap<String, Vec<String>>,
     metadata: serde_json::Value,
+    /// Registries that may receive the package: None for any registry, empty for none (`publish = false`).
+    #[serde(default)]
+    publish: Option<Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -758,8 +762,31 @@ impl Runner {
             if self.options.action != "all" && self.options.action != group {
                 continue;
             }
+            if group == "static" {
+                self.in_process_step(
+                    "repository policy",
+                    "xtask:repository-policy",
+                    |report, _| {
+                        repository::check_repository(&report.workspace_root, &report.packages)
+                    },
+                )?;
+            }
             if group == "static" && self.options.lane == "foreign" {
-                self.foreign_source_checks()?;
+                let inventory = self.in_process_step(
+                    "foreign source policy and header exports",
+                    "xtask:foreign-source",
+                    |report, artifacts| {
+                        foreign::check_sources(
+                            &report.workspace_root,
+                            &report.packages,
+                            &artifacts.join("foreign-source-snapshot"),
+                        )
+                    },
+                )?;
+                if inventory.is_some() {
+                    self.report.foreign_source = inventory;
+                    self.save()?;
+                }
             }
             for package in &selected {
                 self.package_checks(group, package)?;
@@ -768,8 +795,15 @@ impl Runner {
         Ok(())
     }
 
-    /// Run [`foreign::check_sources`] in this process and record it as one static step without an exit code.
-    fn foreign_source_checks(&mut self) -> Result<(), String> {
+    /// Run one source check in this process and record it as one static step without an exit code.
+    /// `check` reads the report and the result folder. It returns the evidence, which the step saves as JSON in its
+    /// stdout log, or the reason for the failure. The function returns the evidence of a passed check.
+    fn in_process_step<T: Serialize>(
+        &mut self,
+        label: &str,
+        program: &str,
+        check: impl FnOnce(&Report, &Path) -> Result<T, String>,
+    ) -> Result<Option<T>, String> {
         let number = self.report.steps.len() + 1;
         let stdout = self
             .options
@@ -781,8 +815,8 @@ impl Runner {
             .join(format!("{number:03}-static.stderr.log"));
         self.report.steps.push(Step {
             group: "static".to_owned(),
-            label: "foreign source policy and header exports".to_owned(),
-            program: "xtask:foreign-source".to_owned(),
+            label: label.to_owned(),
+            program: program.to_owned(),
             arguments: Vec::new(),
             status: if self.stopped { "not_run" } else { "running" }.to_owned(),
             exit_code: None,
@@ -798,25 +832,22 @@ impl Runner {
                 .last_mut()
                 .ok_or("missing source step")?
                 .error = Some("not run after an earlier failure under fail-fast".to_owned());
-            return self.save();
+            self.save()?;
+            return Ok(None);
         }
-        println!("running [static] foreign source policy and header exports");
+        println!("running [static] {label}");
         io::stdout().flush().map_err(io_error)?;
         File::create(&stderr).map_err(io_error)?;
         let started = Instant::now();
-        let result = foreign::check_sources(
-            &self.report.workspace_root,
-            &self.report.packages,
-            &self.options.artifacts.join("foreign-source-snapshot"),
-        );
+        let result = check(&self.report, &self.options.artifacts);
         let step = self.report.steps.last_mut().ok_or("missing source step")?;
         step.elapsed_ms = started.elapsed().as_millis();
-        match result {
-            Ok(inventory) => {
-                serde_json::to_writer_pretty(File::create(stdout).map_err(io_error)?, &inventory)
+        let evidence = match result {
+            Ok(evidence) => {
+                serde_json::to_writer_pretty(File::create(stdout).map_err(io_error)?, &evidence)
                     .map_err(|error| error.to_string())?;
-                self.report.foreign_source = Some(inventory);
                 step.status = "passed".to_owned();
+                Some(evidence)
             }
             Err(reason) => {
                 File::create(stdout).map_err(io_error)?;
@@ -826,13 +857,15 @@ impl Runner {
                 if !self.options.continue_all {
                     self.stopped = true;
                 }
+                None
             }
-        }
+        };
         println!(
             "{} [static] {} ({} ms)",
             step.status, step.label, step.elapsed_ms
         );
-        self.save()
+        self.save()?;
+        Ok(evidence)
     }
 
     /// Run one check group (`test`, `static`, or `package`) for one package, with the feature of the lane.

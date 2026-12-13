@@ -515,6 +515,14 @@ SVM_HYPERPARAMETER_SEED = 0
 A fixed seed makes repeated default fits of the same data select the same hyperparameters.
 """
 
+SVC_RANDOM_STATE = 0
+"""Default ``random_state`` of each ``SVC`` that :func:`train_svm_classifier` fits.
+
+Without an explicit ``random_state``, scikit-learn draws the seed of each fit from the
+legacy global NumPy stream (``numpy.random``), so every fit would advance the stream of the
+caller. The seed does not change a fit without probability estimates.
+"""
+
 _SVM_SEARCH_RANGE = (1e-3, 1e3)
 """Log-uniform search range of the box constraint and of the kernel scale."""
 
@@ -1294,7 +1302,9 @@ def train_svm_classifier(
         also sets ``nu=0.05``. A ``gamma`` override acts on standardized designs, not in
         design units. ``two_class_options`` can set ``C`` and ``gamma`` only with
         ``hyperparameter_trials=None``. A ``class_weight`` option multiplies the
-        class-prior weights.
+        class-prior weights. ``two_class_options`` defaults to
+        ``random_state=SVC_RANDOM_STATE``, and the one-class fit restores the global NumPy
+        stream, so a fit leaves ``numpy.random`` unchanged.
     sample_weight : ndarray of shape (n_sample,) or None, default=None
         Nonnegative observation weights. None means unit weights. Each label needs a
         positive total weight.
@@ -1317,9 +1327,10 @@ def train_svm_classifier(
     search_workers : int, default=1
         Number of threads that fit the search trials, at least 1. Every value selects the
         same pair and score, because every random draw occurs before the fits and the
-        scores are kept by trial index. When a search runs, a value above 1 requires an
-        integer ``random_state`` in ``two_class_options``: without it, each ``SVC`` fit
-        draws its seed from a shared random state in the order of the thread schedule.
+        scores are kept by trial index. When a search runs, a value above 1 requires that
+        ``random_state`` in ``two_class_options`` stays an integer, as it is by default:
+        otherwise each ``SVC`` fit draws its seed from a shared random state in the order
+        of the thread schedule.
         Threads help from about 200 training rows (measured 0.88 s to 0.36 s for one
         search on 200 rows with 4 workers); at 40 rows they gave no gain. Without a
         search, the value has no effect.
@@ -1345,11 +1356,11 @@ def train_svm_classifier(
         is below 1. If a two-class fit gets ``C`` or ``gamma`` in ``two_class_options``
         while ``hyperparameter_trials`` is not None. If ``sample_weight`` is invalid (see
         :func:`~designoptpy.surrogate.fitting.observation_weights`) or a label has zero
-        total weight. If a search runs and ``search_workers`` is above 1 without an
-        integer ``random_state`` in ``two_class_options``. If a search runs and a
-        supplied partition is invalid (see :class:`SvmPartitionValidation`), or the
-        validated rows or the training part of a fold have zero total weight for a label.
-        The search checks these before any fit.
+        total weight. If a search runs and ``search_workers`` is above 1 while
+        ``two_class_options`` sets ``random_state`` to a value that is not an integer. If a
+        search runs and a supplied partition is invalid (see
+        :class:`SvmPartitionValidation`), or the validated rows or the training part of a
+        fold have zero total weight for a label. The search checks these before any fit.
     TypeError
         If ``hyperparameter_trials`` is neither an integer nor None, ``search_workers``
         is not an integer, or ``search_validation`` is neither a validation record nor
@@ -1419,7 +1430,13 @@ def train_svm_classifier(
         if one_class_options is not None:
             options.update(cast(dict[str, Any], dict(one_class_options)))
         estimator = OneClassSVM(**options)
-        estimator.fit((samples - center) / scale, **metadata.keywords(estimator, weights))
+        # OneClassSVM has no random_state option, so its fit draws one seed from the legacy
+        # global NumPy stream. The seed does not change the fit; restore the stream of the caller.
+        global_stream = np.random.get_state()
+        try:
+            estimator.fit((samples - center) / scale, **metadata.keywords(estimator, weights))
+        finally:
+            np.random.set_state(global_stream)
         return SklearnSvmClassifier(
             estimator,
             samples,
@@ -1430,7 +1447,7 @@ def train_svm_classifier(
             kernel_scale=_kernel_scale_of(options["gamma"]),
         )
 
-    options = {"kernel": "rbf"}
+    options = {"kernel": "rbf", "random_state": SVC_RANDOM_STATE}
     if two_class_options is not None:
         options.update(cast(dict[str, Any], dict(two_class_options)))
     if hyperparameter_trials is not None and {"C", "gamma"} & set(options):

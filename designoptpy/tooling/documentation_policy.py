@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check local links, heading anchors, and text encoding in the Python documentation.
+"""Check local links, heading anchors, README images, and text encoding in the documentation.
 
 The documentation is the authored Markdown in the workspace, such as READMEs and
 changelogs, as selected by :func:`tooling.repository.workspace_source_files`. The link
@@ -14,11 +14,18 @@ converts the rendered heading text to lowercase. It removes each character that 
 word character (letter, digit, or underscore), a hyphen, or a space. It then replaces each
 space with a hyphen, without merging repeated hyphens. A repeated anchor gets the suffix
 ``-1``, then ``-2``, and so on.
+
+A README image lives in the ``media`` folder of the workspace, and a checked-in script makes
+it. PyPI (the Python Package Index) shows the README of each distribution, but it cannot
+resolve a relative path. A README that a ``pyproject.toml`` file names as its ``readme`` thus
+links its images with absolute URLs to the GitHub raw content of the ``main`` branch. Every
+other README links them with relative paths, so that the link works in any checkout.
 """
 
 from __future__ import annotations
 
 import re
+import tomllib
 from collections import defaultdict
 from html.parser import HTMLParser
 from pathlib import Path
@@ -27,6 +34,14 @@ from urllib.parse import unquote, urlsplit
 from tooling.repository import workspace_source_files
 
 PYTHON_ROOT = Path(__file__).resolve().parents[1]
+#: Start of the absolute image URL in a README that PyPI shows. A workspace path follows it.
+RAW_CONTENT_PREFIX = (
+    "https://raw.githubusercontent.com/EduardoDellaNoce/designopt/main/designoptpy/"
+)
+#: Largest size of a README image in bytes. Git keeps every version of a binary file.
+MEDIA_SIZE_LIMIT = 2_000_000
+#: File name suffixes of images in the ``media`` folder.
+MEDIA_SUFFIXES = frozenset({".gif", ".jpeg", ".jpg", ".png", ".svg", ".webp"})
 
 
 def _python_markdown(python_root: Path = PYTHON_ROOT) -> tuple[Path, ...]:
@@ -84,6 +99,8 @@ class _RenderedMarkdown(HTMLParser):
     ----------
     targets : list of str
         The ``href`` of each link and the ``src`` of each image, in document order.
+    images : list of str
+        The ``src`` of each image, in document order.
     headings : list of str
         Text of each heading ``h1`` to ``h6``, in document order.
     """
@@ -92,6 +109,7 @@ class _RenderedMarkdown(HTMLParser):
         """Start with no target, no heading, and no open code element."""
         super().__init__(convert_charrefs=True)
         self.targets: list[str] = []
+        self.images: list[str] = []
         self.headings: list[str] = []
         self._code_depth = 0
         self._heading_parts: list[str] | None = None
@@ -122,6 +140,8 @@ class _RenderedMarkdown(HTMLParser):
         )
         if target:
             self.targets.append(target)
+            if tag == "img":
+                self.images.append(target)
 
     def handle_endtag(self, tag: str) -> None:
         """Finish a heading, or leave a code element.
@@ -298,3 +318,91 @@ def check_python_docs_are_utf8_without_known_mojibake(python_root: Path = PYTHON
     ]
     if offenders:
         raise ValueError(f"Known mojibake found in: {offenders}")
+
+
+def _pypi_readmes(python_root: Path) -> set[Path]:
+    """Return the README files that a ``pyproject.toml`` file names as its ``readme``.
+
+    Parameters
+    ----------
+    python_root : pathlib.Path
+        Resolved workspace root.
+
+    Returns
+    -------
+    set of pathlib.Path
+        Resolved README paths. PyPI shows these files.
+    """
+    readmes: set[Path] = set()
+    for metadata in workspace_source_files(python_root):
+        if metadata.name != "pyproject.toml":
+            continue
+        project = tomllib.loads(metadata.read_text(encoding="utf-8")).get("project", {})
+        readme = project.get("readme")
+        name = readme.get("file") if isinstance(readme, dict) else readme
+        if isinstance(name, str):
+            readmes.add((metadata.parent / name).resolve())
+    return readmes
+
+
+def check_python_readme_images(python_root: Path = PYTHON_ROOT) -> None:
+    """Raise an error when a README image breaks the media rules of the module docstring.
+
+    The function checks that each README image resolves to a file in the ``media`` folder,
+    with an absolute URL that starts with ``RAW_CONTENT_PREFIX`` in a README that PyPI shows,
+    and with a relative path elsewhere. It also checks that each image in ``media`` is at most
+    ``MEDIA_SIZE_LIMIT`` bytes and that a Python file of the workspace names it, as the
+    script that makes it does.
+
+    Parameters
+    ----------
+    python_root : pathlib.Path, default=PYTHON_ROOT
+        Workspace root.
+
+    Raises
+    ------
+    ValueError
+        If a rule fails. The message lists each failure on its own line.
+    """
+
+    python_root = python_root.resolve()
+    media = python_root / "media"
+    sources = workspace_source_files(python_root)
+    pypi_readmes = _pypi_readmes(python_root)
+    errors: list[str] = []
+    for document in _python_markdown(python_root):
+        if document.name != "README.md":
+            continue
+        name = document.relative_to(python_root).as_posix()
+        for image in _render_markdown(document).images:
+            if document in pypi_readmes:
+                if not image.startswith(RAW_CONTENT_PREFIX):
+                    errors.append(
+                        f"{name}: PyPI shows it, so {image!r} must start with {RAW_CONTENT_PREFIX}"
+                    )
+                    continue
+                destination = (
+                    python_root / unquote(image.removeprefix(RAW_CONTENT_PREFIX))
+                ).resolve()
+            else:
+                parsed = urlsplit(image)
+                # A rooted path depends on the checkout location, like an absolute URL.
+                if parsed.scheme or image.startswith(("/", "\\")):
+                    errors.append(f"{name}: {image!r} must be a relative path")
+                    continue
+                destination = (document.parent / unquote(parsed.path)).resolve()
+            if destination.parent != media or not destination.is_file():
+                errors.append(f"{name}: {image!r} is not a file in media/")
+    scripts = [path.read_text(encoding="utf-8") for path in sources if path.suffix == ".py"]
+    for image_file in sources:
+        if image_file.parent != media or image_file.suffix.casefold() not in MEDIA_SUFFIXES:
+            continue
+        size = image_file.stat().st_size
+        if size > MEDIA_SIZE_LIMIT:
+            errors.append(f"media/{image_file.name}: {size} bytes, more than {MEDIA_SIZE_LIMIT}")
+        if not any(image_file.name in script for script in scripts):
+            errors.append(
+                f"media/{image_file.name}: no Python file names it, so no script makes it"
+            )
+    if errors:
+        raise ValueError("\n".join(errors))

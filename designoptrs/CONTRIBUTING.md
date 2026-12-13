@@ -52,10 +52,18 @@ for example a short path when a deep Windows path makes the linker fail.
 | Group | Commands | What it protects |
 | --- | --- | --- |
 | Behavior | `cargo test`, then `cargo run --bin NAME` for each headless binary | Library, integration, and documentation tests pass, and every headless lesson binary exits successfully. |
-| Static | `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps` | Formatting, lints as errors, and documentation builds with broken intra-doc links as errors. |
+| Static | The repository policy in the runner process, then `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps` | The repository rules (layout, crate and PyPI names, README images, no deprecation shims, terminology; the module docs of `crates/xtask/src/repository.rs` list them), formatting, lints as errors, and documentation builds with broken intra-doc links as errors. |
 | Package | `cargo package --list`, `cargo package --no-verify`, `cargo build --release`, a release build of each example | Package contents, archives of crates without path dependencies, and release builds. Examples are compiled, never run. |
 
 No group checks Markdown links or heading fragments. Check each changed link and fragment yourself.
+
+The opt-in Git hook `.githooks/pre-commit` runs `cargo fmt --check` for each package that the commit changes,
+and the `static` group of the `xtask` package when a commit changes `designoptrs/`. That group runs the repository policy of the whole workspace.
+Turn the hook on once per clone with `git config core.hooksPath .githooks`.
+The setting applies to every worktree of the clone, and each worktree runs its own copy of the hook.
+The hook builds in `target` and reads the working tree, not only the staged files.
+After a failure, it keeps the result folder in `.artifacts` and prints its path.
+`git commit --no-verify` skips it once. It does not replace the lanes above.
 
 Exit code `0` means every selected check passed, `1` means a check failed, and `2` means invalid input or a report
 error. `results.json` records each command with its arguments, status, exit code, and log paths. A command after a
