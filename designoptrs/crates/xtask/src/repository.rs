@@ -10,6 +10,8 @@
 //!   with `-rs` or `_rs`, because the Rust API Guidelines (C-CASE) advise against this suffix.
 //! - `distribution-name`: the PyPI name in each `pyproject.toml` starts with `designoptrs`.
 //! - `coverage-threshold`: no configuration file sets a coverage threshold (`fail_under`).
+//! - `markdown-link`: relative links and images inside DesignOptRs have targets. Markdown fragments name
+//!   headings. The check skips external URLs and paths outside this workspace, which can be copied alone.
 //! - `readme-image`: a README image is a file in the `media` folder, of at most [`MEDIA_SIZE_LIMIT`] bytes.
 //!   A Rust or Python source file names its file stem, as the program that makes it does. PyPI (the Python
 //!   Package Index) cannot resolve a relative path, so a README that a `pyproject.toml` names as its `readme`
@@ -24,10 +26,12 @@
 //!   as a verb.
 
 use crate::PackageInventory;
+use percent_encoding::percent_decode_str;
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use syn::visit::Visit;
 use toml_edit::DocumentMut;
 
@@ -102,7 +106,8 @@ pub(super) fn check_repository(
     crate_names(packages, &mut errors);
     let pypi_readmes = python_metadata(&files, &mut errors);
     coverage_thresholds(&files, &mut errors);
-    let media = readme_images(workspace, &files, &pypi_readmes, &mut errors);
+    let documents = markdown_documents(workspace, &files, &mut errors);
+    let media = readme_images(workspace, &files, &documents, &pypi_readmes, &mut errors);
     let rust_files = rust_sources(&files, &mut errors);
     terminology(&files, &mut errors);
     if errors.is_empty() {
@@ -337,22 +342,19 @@ fn hyphenated_nouns(text: &str) -> Vec<usize> {
 fn readme_images(
     workspace: &Path,
     files: &[PathBuf],
+    documents: &BTreeMap<PathBuf, Markdown>,
     pypi_readmes: &[PathBuf],
     errors: &mut Vec<String>,
 ) -> Vec<PathBuf> {
     let media = workspace.join("media");
-    for document in files.iter().filter(|path| file_name(path) == "README.md") {
-        let text = match read(document) {
-            Ok(text) => text,
-            Err(error) => {
-                errors.push(format!("readme-image: {error}"));
-                continue;
-            }
-        };
+    for (document, contents) in documents
+        .iter()
+        .filter(|(path, _)| file_name(path) == "README.md")
+    {
         let shown_by_pypi = pypi_readmes
             .iter()
             .any(|readme| same_file(readme, document));
-        for image in markdown_images(&text) {
+        for image in &contents.images {
             let destination = if shown_by_pypi {
                 let Some(path) = image.strip_prefix(RAW_CONTENT_PREFIX) else {
                     errors.push(format!(
@@ -373,7 +375,7 @@ fn readme_images(
                 ));
                 continue;
             } else {
-                document.parent().unwrap_or(workspace).join(&image)
+                document.parent().unwrap_or(workspace).join(image)
             };
             let in_media = destination
                 .parent()
@@ -430,140 +432,136 @@ fn readme_images(
     images
 }
 
-/// Return the target of each Markdown image and HTML image outside code, line by line, Markdown images first.
-///
-/// The scanner reads inline images (`![text](target "title")`), reference images (`![text][label]`,
-/// `![text][]`, and `![label]`, resolved through their `[label]: target` definitions), and HTML images with a
-/// single- or double-quoted `src`. It skips fenced code blocks (with backticks or tildes) and inline code spans.
-/// It reads one line at a time, so it does not read an image whose syntax spans two lines.
-fn markdown_images(text: &str) -> Vec<String> {
-    let mut lines = Vec::new();
-    // The open fence: its marker character and the length of its marker run.
-    let mut fence: Option<(char, usize)> = None;
-    for line in text.lines() {
-        let trimmed = line.trim_start();
-        let marker = ['`', '~'].into_iter().find_map(|marker| {
-            let run = trimmed.len() - trimmed.trim_start_matches(marker).len();
-            (run >= 3).then_some((marker, run, trimmed[run..].trim().is_empty()))
-        });
-        match (fence, marker) {
-            (None, Some((marker, run, _))) => fence = Some((marker, run)),
-            // A closing fence has the same character, at least the same length, and no info text.
-            (Some((open, length)), Some((marker, run, bare)))
-                if open == marker && run >= length && bare =>
-            {
-                fence = None
+/// Collect the visible heading text and actual destinations. CommonMark resolves reference
+/// definitions and keeps link syntax in code separate from links in prose.
+#[derive(Default)]
+struct Markdown {
+    anchors: BTreeSet<String>,
+    links: Vec<String>,
+    images: Vec<String>,
+}
+
+fn parse_markdown(text: &str) -> Markdown {
+    let mut document = Markdown::default();
+    let mut heading = None;
+    let options =
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_FOOTNOTES;
+    for event in Parser::new_ext(text, options) {
+        match event {
+            Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
+            Event::Text(text) | Event::Code(text) => {
+                if let Some(title) = &mut heading {
+                    title.push_str(&text);
+                }
             }
-            (None, None) => lines.push(without_code_spans(line)),
+            Event::End(TagEnd::Heading(_)) => {
+                // GitHub removes punctuation before replacing each space. Adjacent spaces stay distinct.
+                let mut base = heading.take().unwrap_or_default().trim().to_lowercase();
+                base.retain(|c| c.is_alphanumeric() || " _-".contains(c));
+                let base = base.replace(' ', "-");
+                let mut anchor = base.clone();
+                let mut suffix = 0;
+                while !document.anchors.insert(anchor) {
+                    suffix += 1;
+                    anchor = format!("{base}-{suffix}");
+                }
+            }
+            Event::Start(Tag::Link {
+                link_type,
+                dest_url,
+                ..
+            }) if link_type != LinkType::Email => {
+                document.links.push(dest_url.into_string());
+            }
+            Event::Start(Tag::Image { dest_url, .. }) => {
+                document.images.push(dest_url.into_string())
+            }
+            Event::Html(html) | Event::InlineHtml(html) => {
+                // README files can use raw HTML for image dimensions.
+                for tag in html.split("<img").skip(1) {
+                    let tag = tag.split('>').next().unwrap_or_default();
+                    if let Some((_, value)) = tag.split_once("src=")
+                        && let Some(quote @ ('"' | '\'')) = value.chars().next()
+                        && let Some((src, _)) = value[1..].split_once(quote)
+                    {
+                        document.images.push(src.to_owned());
+                    }
+                }
+            }
             _ => {}
         }
     }
-    let mut definitions = BTreeMap::new();
-    for line in &lines {
-        if let Some(rest) = line.trim_start().strip_prefix('[')
-            && let Some((label, target)) = rest.split_once("]:")
-            && let Some(target) = target.split_whitespace().next()
-        {
-            definitions.insert(
-                label.to_lowercase(),
-                target.trim_matches(['<', '>']).to_owned(),
-            );
-        }
-    }
-    let mut images = Vec::new();
-    for line in &lines {
-        let mut rest = line.as_str();
-        while let Some(start) = rest.find("![") {
-            rest = &rest[start + 2..];
-            let Some(close) = rest.find(']') else {
-                break;
-            };
-            let text = &rest[..close];
-            rest = &rest[close + 1..];
-            if let Some(inline) = rest.strip_prefix('(') {
-                let end = inline.find(')').unwrap_or(inline.len());
-                if let Some(target) = inline[..end].split_whitespace().next() {
-                    images.push(target.trim_matches(['<', '>']).to_owned());
-                }
-                rest = &inline[end..];
-                continue;
-            }
-            let label = match rest.strip_prefix('[') {
-                Some(reference) => {
-                    let end = reference.find(']').unwrap_or(reference.len());
-                    rest = &reference[end..];
-                    if reference[..end].is_empty() {
-                        text
-                    } else {
-                        &reference[..end]
-                    }
-                }
-                None => text,
-            };
-            // An undefined reference is literal text, not an image.
-            if let Some(target) = definitions.get(&label.to_lowercase()) {
-                images.push(target.clone());
-            }
-        }
-        let mut rest = line.as_str();
-        while let Some(start) = rest.find("<img") {
-            rest = &rest[start + 4..];
-            let Some(source) = rest.find("src=") else {
-                break;
-            };
-            rest = &rest[source + 4..];
-            let Some(quote) = rest
-                .chars()
-                .next()
-                .filter(|quote| *quote == '"' || *quote == '\'')
-            else {
-                continue;
-            };
-            rest = &rest[1..];
-            let end = rest.find(quote).unwrap_or(rest.len());
-            images.push(rest[..end].to_owned());
-            rest = &rest[end..];
-        }
-    }
-    images
+    document
 }
 
-/// Return `line` without its inline code spans. A run of backticks opens a span that the next run of exactly the
-/// same length closes; an unmatched run is literal text.
-fn without_code_spans(line: &str) -> String {
-    let mut prose = String::new();
-    let mut rest = line;
-    while let Some(start) = rest.find('`') {
-        prose.push_str(&rest[..start]);
-        let run = backtick_run(&rest[start..]);
-        let after = &rest[start + run..];
-        // The closing run has exactly the length of the opening run.
-        let mut offset = 0;
-        let close = loop {
-            let Some(found) = after[offset..].find('`') else {
-                break None;
-            };
-            let length = backtick_run(&after[offset + found..]);
-            if length == run {
-                break Some(offset + found);
+/// Check links after reading all headings, so links to later documents use the same rules as local fragments.
+fn markdown_documents(
+    workspace: &Path,
+    files: &[PathBuf],
+    errors: &mut Vec<String>,
+) -> BTreeMap<PathBuf, Markdown> {
+    let mut documents = BTreeMap::new();
+    for path in files.iter().filter(|path| {
+        path.extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+    }) {
+        match read(path) {
+            Ok(text) => {
+                documents.insert(path.clone(), parse_markdown(&text));
             }
-            offset += found + length;
-        };
-        match close {
-            Some(end) => rest = &after[end + run..],
-            None => {
-                prose.push_str(&rest[start..start + run]);
-                rest = after;
+            Err(error) => errors.push(format!("markdown-link: {error}")),
+        }
+    }
+    for (source, document) in &documents {
+        for target in document.links.iter().chain(&document.images) {
+            let (path, fragment) = target.split_once('#').unwrap_or((target, ""));
+            let path = path.split('?').next().unwrap_or_default();
+            let Some(destination) = local_destination(workspace, source, path) else {
+                continue;
+            };
+            let fragment = percent_decode_str(fragment).decode_utf8_lossy();
+            // Match source file names exactly even on case-insensitive file systems.
+            if files.binary_search(&destination).is_err() && !destination.is_dir() {
+                errors.push(format!(
+                    "markdown-link: {}: missing target {target:?}",
+                    source.display()
+                ));
+            } else if !fragment.is_empty()
+                && let Some(linked) = documents.get(&destination)
+                && !linked.anchors.contains(fragment.as_ref())
+            {
+                errors.push(format!(
+                    "markdown-link: {}: missing heading in {target:?}",
+                    source.display()
+                ));
             }
         }
     }
-    prose.push_str(rest);
-    prose
+    documents
 }
 
-/// Return the number of backticks at the start of `text`.
-fn backtick_run(text: &str) -> usize {
-    text.len() - text.trim_start_matches('`').len()
+/// Resolve relative paths before checking existence. A missing file outside the standalone
+/// workspace must be skipped just like an existing one.
+fn local_destination(workspace: &Path, source: &Path, path: &str) -> Option<PathBuf> {
+    if path.is_empty() {
+        return Some(source.to_owned());
+    }
+    if path.split('/').next()?.contains(':') {
+        return None; // URL scheme.
+    }
+    let decoded = percent_decode_str(path).decode_utf8_lossy();
+    let mut destination = source.parent()?.to_owned();
+    for component in Path::new(decoded.as_ref()).components() {
+        match component {
+            Component::Normal(name) => destination.push(name),
+            Component::CurDir => {}
+            Component::ParentDir if destination != workspace => {
+                destination.pop();
+            }
+            _ => return None,
+        }
+    }
+    Some(destination)
 }
 
 /// Parse each Rust file and add the `compatibility-shim` diagnostics. Return the file count.

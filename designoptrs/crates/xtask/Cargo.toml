@@ -9,7 +9,9 @@ authors.workspace = true
 publish = false
 
 [dependencies]
+percent-encoding = "2"
 proc-macro2 = "1"
+pulldown-cmark = { version = "0.13", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 syn = { version = "2", features = ["full", "visit"] }

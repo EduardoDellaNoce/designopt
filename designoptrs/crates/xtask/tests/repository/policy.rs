@@ -1,7 +1,7 @@
 //! Repository-policy acceptance of a compliant folder and rejection of each rule violation.
 //! The fixtures are small disposable folders; the checks read them directly and launch no command.
 
-use super::{check_repository, hyphenated_nouns, markdown_images};
+use super::{check_repository, hyphenated_nouns, parse_markdown};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -71,9 +71,48 @@ fn image_targets_skip_code_and_resolve_references() {
     let text = concat!(
         "![a](one.png \"title\") <img alt=\"b\" src='two.gif'> ![c][logo] `![d](code.png)`\n",
         "~~~~\n~~~\n![e](fenced.png)\n~~~~\n`a ``` ![f](span.png) `\n",
-        "`unmatched ``![g](double.png)``\n[link](four.png) ![undefined][none]\n[logo]: <three.svg>\n",
+        "`unmatched ``![g](double.png)``\n[link](four.png) ![undefined][none]\n\n[logo]: <three.svg>\n",
     );
-    assert_eq!(markdown_images(text), ["one.png", "three.svg", "two.gif"]);
+    assert_eq!(
+        parse_markdown(text).images,
+        ["one.png", "two.gif", "three.svg"]
+    );
+}
+
+/// A local target or heading can disappear even when every Markdown document still parses.
+#[test]
+fn markdown_links_check_local_files_and_rendered_headings() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "Guide book.md",
+        "# API & `x_y`!\n## **API** & x_y\n[local](#api--x_y)\n",
+    );
+    fixture.write(
+        "docs/index.md",
+        concat!(
+            "[duplicate][guide] [folder](../media/) [external](https://example.com/)\n",
+            "[outside](../../AGENTS.md) `[ignored](missing)` Note[^1]\n",
+            "~~~\n[ignored](missing)\n~~~\n\n",
+            "[guide]: ../Guide%20book.md?view=1#api--x%5Fy-1\n",
+            "\n[^1]: word\n",
+        ),
+    );
+    check_repository(fixture.path(), &[]).expect("all links resolve");
+    fixture.write(
+        "docs/index.md",
+        "[file](missing.md) [section](../Guide%20book.md#old) [case](../readme.md)\n",
+    );
+    let errors = check_repository(fixture.path(), &[]).expect_err("broken links");
+    for target in ["missing.md", "../Guide%20book.md#old", "../readme.md"] {
+        assert!(
+            errors
+                .lines()
+                .any(|line| line.starts_with("markdown-link: ")
+                    && line.contains("index.md")
+                    && line.contains(target)),
+            "{errors}"
+        );
+    }
 }
 
 /// Hyphenated nouns are found, and compound adjectives, names, options, and file names are kept.

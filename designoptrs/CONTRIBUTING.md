@@ -55,14 +55,21 @@ for example a short path when a deep Windows path makes the linker fail.
 | Static | The repository policy in the runner process, then `cargo fmt -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps` | The repository rules (layout, crate and PyPI names, README images, no deprecation shims, terminology; the module docs of `crates/xtask/src/repository.rs` list them), formatting, lints as errors, and documentation builds with broken intra-doc links as errors. |
 | Package | `cargo package --list`, `cargo package --no-verify`, `cargo build --release`, a release build of each example | Package contents, archives of crates without path dependencies, and release builds. Examples are compiled, never run. |
 
-No group checks Markdown links or heading fragments. Check each changed link and fragment yourself.
+The static group checks local Markdown links and images inside DesignOptRs.
+It checks heading fragments in Markdown targets and skips external URLs and paths outside DesignOptRs.
 
 The opt-in Git hook `.githooks/pre-commit` runs `cargo fmt --check` for each package that the commit changes,
 and the `static` group of the `xtask` package when a commit changes `designoptrs/`. That group runs the repository policy of the whole workspace.
+Changes under `designoptrs/python/` or to `designoptrs/pyproject.toml` also run `ruff check python`.
+The hook looks for Ruff in `designoptrs/.venv`, then on `PATH`, then in the offline `uvx` cache.
+Run `uvx ruff --version` once to populate the cache if needed.
 Turn the hook on once per clone with `git config core.hooksPath .githooks`.
 The setting applies to every worktree of the clone, and each worktree runs its own copy of the hook.
-The hook builds in `target` and reads the working tree, not only the staged files.
-After a failure, it keeps the result folder in `.artifacts` and prints its path.
+The hook builds in `target` and reads the working tree.
+It warns when a staged file also has unstaged changes.
+The hook uses the repository's Cargo registry cache when present unless you set `CARGO_HOME`.
+Build `xtask` once with the commands above before working offline.
+After a failed check, the hook prints the report path if the runner wrote a report.
 `git commit --no-verify` skips it once. It does not replace the lanes above.
 
 Exit code `0` means every selected check passed, `1` means a check failed, and `2` means invalid input or a report
@@ -71,6 +78,11 @@ fail-fast stop has the status `not_run`, and a report left at `running` after an
 An empty lane selection fails rather than passing. The runner sets
 `MPLBACKEND=Agg` and `QT_QPA_PLATFORM=offscreen` for child processes. It sets no time limit, and it does not snapshot
 the source, so run it at a coherent checkpoint.
+
+After a test, static or package step fails, the runner prints a retry command with `--step`.
+The exact label selects the failed step and its prerequisites. A partial pass covers only that selection.
+The report records the label in `selected_step`. Each retry needs a new result folder.
+Rebuild the runner before retrying a change to `xtask` itself.
 
 ### Lanes and package metadata
 
