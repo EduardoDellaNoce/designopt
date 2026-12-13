@@ -553,11 +553,13 @@ def _draw_solution_spaces(
             ]
         legend_columns = min(len(handles), 3 if view == 0 else 4)
         legend_rows = int(np.ceil(len(handles) / legend_columns))
-        # A 3-D view fills a square region, so it takes the full-width square. A 2-D view takes
-        # the shape nearest to the height of its axes and its legend rows: the golden landscape
-        # for one row, the ISO landscape for three. The axes take the added height.
-        natural = _FIGURE_WIDTH if width == 3 else 3.7 + 0.25 * legend_rows
-        shape = nearest_shape_size(_FIGURE_WIDTH, natural)
+        # A 2-D view takes the shape nearest to the height of its axes and its legend rows: the
+        # golden landscape for one row, the ISO landscape for three; the axes take the added
+        # height. A 3-D view and its axis names fill about a 5.5-inch square at the full width
+        # (the names reach the right edge), so the width limits its box (locked_aspect): the
+        # figure keeps that square plus its title and legend bands, or tightens by at most 5 %.
+        natural = 6.32 + 0.17 * legend_rows if width == 3 else 3.7 + 0.25 * legend_rows
+        shape = nearest_shape_size(_FIGURE_WIDTH, natural, locked_aspect=width == 3)
         sink = summary if summary_view else cases
         figure = sink.new(*_size(*shape, options))
         figure.suptitle(
@@ -683,11 +685,13 @@ def _draw_assignments(
         number_of_groups = max(labels) + 1
         # The full width holds the legend in two columns below the axes. The legend has one
         # entry per group and up to four keys; each legend row adds height, and the figure
-        # takes the nearest shape.
+        # takes the nearest shape. The width limits a 3-D box, so a taller shape would only
+        # leave a blank band (locked_aspect).
         legend_rows = int(np.ceil((number_of_groups + 4) / 2))
-        figure = sink.new(
-            *_size(*nearest_shape_size(_FIGURE_WIDTH, 4.2 + 0.25 * legend_rows), options)
+        natural = nearest_shape_size(
+            _FIGURE_WIDTH, 4.2 + 0.25 * legend_rows, locked_aspect=width == 3
         )
+        figure = sink.new(*_size(*natural, options))
         axes = _new_axes(figure, width, zoom=0.8, scale=_text_scale(options))
         for product in range(len(products)):
             color = PRODUCT_COLORS[labels[product]]

@@ -11,8 +11,8 @@ use crate::frame::{
 };
 use crate::panels::{COUNT_LINE_GAP, count_lines, nest, write_count_lines};
 use crate::style::{
-    AXIS, BACKGROUND, BLUE, FONT_FAMILY, FigureShape, MUTED_TEXT, NEUTRAL_COLOR, SPINE_PIXELS,
-    TEXT, nearest_shape_height,
+    AXIS, BACKGROUND, BLUE, FONT_FAMILY, FigureShape, GOLDEN_RATIO, ISO_RATIO, MUTED_TEXT,
+    NEUTRAL_COLOR, SPINE_PIXELS, TEXT, nearest_shape_height,
 };
 use crate::{
     AxesOptions, Axis, Canvas, Decor, DesignOptError, FigureOptions, FigureText, Result, SvgPlot,
@@ -67,7 +67,7 @@ pub struct SectionPlotOptions {
     pub panel_width: u32,
     /// Natural height in pixels of a bottom-row panel, which holds the horizontal tick labels and
     /// the axis label; at least 200. Panels of the other rows leave out that band, so every data
-    /// area has the same height. The figure then takes the nearest figure shape
+    /// area has the same height. The figure then takes the standard height of its content
     /// ([`crate::style::nearest_shape_height`]): every data area grows or shrinks by the same
     /// amount, but a bottom-row panel stays at least 200 pixels high. Default: `300`.
     pub panel_height: u32,
@@ -145,6 +145,9 @@ const NOTE_LINE: f64 = 18.0;
 const INNER_LEFT: f64 = 16.0;
 /// Right margin of every panel, as `Canvas::new` lays it out without a color key.
 const RIGHT_MARGIN: f64 = 24.0;
+/// Largest relative excess of a cross-validation figure over the golden portrait height that its
+/// data areas give up to reach that height.
+const TIGHTENING: f64 = 0.05;
 /// Approximate tick count of both axes of every panel.
 const TICKS: usize = 5;
 
@@ -602,10 +605,10 @@ fn section_grid(
         + if single { note_height } else { 0.0 };
     // A small bottom margin: the figure has no count note.
     let footer = if single { 0.0 } else { note_height } + 8.0;
-    // The figure takes the allowed shape nearest to its natural height (see
-    // `nearest_shape_height`): every data area grows or shrinks by the same amount. A data area
-    // keeps the height of the smallest panel (200 pixels); if the nearest shape is too low for
-    // that, the figure takes the lowest shape that is high enough.
+    // The figure takes the standard height of its natural height (see `nearest_shape_height`):
+    // every data area grows or shrinks by the same amount. A data area keeps the height of the
+    // smallest panel (200 pixels); if that height is too low for it, the figure takes the lowest
+    // shape up to the golden portrait shape that is high enough, else its natural height.
     let row_count = measures.len() as f64;
     let bands = (row_count - 1.0) * f64::from(TOP_BAND + INNER_BAND)
         + f64::from(TOP_BAND + BOTTOM_BAND)
@@ -618,6 +621,7 @@ fn section_grid(
     } else {
         FigureShape::ALL
             .into_iter()
+            .filter(|shape| shape.ratio() >= 1.0 / GOLDEN_RATIO - 1e-12)
             .map(|shape| (width / shape.ratio()).round())
             .filter(|&height| height >= natural)
             .fold(f64::INFINITY, f64::min)
@@ -1854,9 +1858,17 @@ fn held_out_marker(count: usize, text: FigureText) -> (f64, f64) {
 ///   values of `fold_index`; the panel of fold `k` shows the rows with `fold_index == k`. Folds run
 ///   left to right, at most `max_columns` per row, and each measure starts a new row.
 ///
-/// Each panel plots the predicted against the observed values on a square data area with one
-/// screen scale. All panels of one measure share one range: the finite observed and predicted
-/// values, padded by 5 % of their span (5 % of `max(|value|, 1)` for a constant value). With
+/// Each panel plots the predicted against the observed values with one screen scale on both
+/// axes. All panels of one measure share one base range: the finite observed and predicted
+/// values, padded by 5 % of their span (5 % of `max(|value|, 1)` for a constant value). The data
+/// area is square, and both axes show the base range. A figure higher than `√2` times its width
+/// takes the standard height of [`FigureShape`], `φ` times its width: the comparison data areas
+/// of every grid row grow by an equal whole-pixel share of the missing height, or shrink when
+/// the figure is up to 5 % higher. The longer side of such a data area shows a wider range around
+/// the center of the base range. A figure more than 5 % higher than `φ` times its width keeps its
+/// height. So does a figure whose base range cannot be widened exactly within `f64`, such as
+/// a range near `f64::MAX` or among subnormal values: truthful axes come first, so such a figure
+/// can lie between `√2` and `φ` times its width. With
 /// `show_metrics`, the panel title holds `R² = <value>, RMSE = <value>` with three significant
 /// digits, after `<name>: ` (`Pooled`) or `fold <k + 1>: ` (`PerFold`). In a grid of four or more
 /// columns, the RMSE takes a second title line. A title wider than its panel also breaks, and
@@ -2136,88 +2148,103 @@ pub fn cross_validation_svg(
         .unwrap();
     };
 
-    // 5. Draw each comparison panel and its residual panel as documents of their own.
+    // 5. Draw each comparison panel and its residual panel as documents of their own. The
+    // comparison data areas of grid row `r` are `extra[r]` pixels higher than the square (lower
+    // when negative). The longer side of such a data area then shows a wider range around the
+    // center of the shared range, so both axes keep one screen scale. The output: the grid row,
+    // grid column, and panels of each stack (tops relative to the stack), the drawn and the
+    // omitted markers, and whether the first panel draws the reference line.
     let items = "held-out predictions";
-    // Grid row, grid column, and the panels of each stack, with tops relative to the stack.
-    let mut stacks: Vec<(usize, usize, Vec<GridCell>)> = Vec::new();
-    let (mut plotted, mut skipped) = (0_usize, 0_usize);
-    let mut first_line = false;
-    for (index, cell) in cells.iter().enumerate() {
-        let measure = cell.measure;
-        let name = &names[measure];
-        let shown: Vec<usize> = (0..rows)
-            .filter(|&row| cell.fold.is_none_or(|fold| data.fold_index[row] == fold))
-            .collect();
-        let axis = ranges[measure].unwrap_or(unit);
-        let fit = |metrics: Option<&RegressionMetricsView<'_>>| {
-            let fit = fit_text(metrics.map(|m| (m.r_squared[measure], m.rmse[measure])));
-            if two_line {
-                fit.replacen(", ", "\n", 1)
+    type Stacks = Vec<(usize, usize, Vec<GridCell>)>;
+    let draw_stacks = |extra: &[f64]| -> Result<(Stacks, usize, usize, bool)> {
+        let mut stacks: Stacks = Vec::new();
+        let (mut plotted, mut skipped) = (0_usize, 0_usize);
+        let mut first_line = false;
+        for (index, cell) in cells.iter().enumerate() {
+            let measure = cell.measure;
+            let name = &names[measure];
+            let shown: Vec<usize> = (0..rows)
+                .filter(|&row| cell.fold.is_none_or(|fold| data.fold_index[row] == fold))
+                .collect();
+            let axis = ranges[measure].unwrap_or(unit);
+            let high = side + extra[cell.row];
+            // Step 7 draws a changed height only when `widened` accepts every range.
+            let (x_axis, y_axis) = if high > side {
+                (axis, widened(axis, high / side).unwrap_or(axis))
+            } else if high < side {
+                (widened(axis, side / high).unwrap_or(axis), axis)
             } else {
-                fit
-            }
-        };
-        let note = match (cell.fold, options.show_metrics) {
-            (None, true) => format!("{name}: {}", fit(Some(&data.metrics))),
-            (None, false) => String::new(),
-            (Some(fold), true) => format!(
-                "fold {}: {}",
-                fold + 1,
-                fit(data.fold_metrics[fold].as_ref())
-            ),
-            (Some(fold), false) => format!("fold {}", fold + 1),
-        };
-        let fold_name = cell
-            .fold
-            .map_or_else(String::new, |fold| format!("fold {}: ", fold + 1));
-        let panel = FigureOptions {
-            title: String::new(),
-            width: cell_width,
-            height: (top_band + side + bottom_band) as u32,
-            text_font_size: text.axes,
-            ..FigureOptions::default()
-        };
-        let panel_axes = AxesOptions {
-            x_label: if cell.bottom && !residuals {
-                format!("observed {name}")
-            } else {
-                String::new()
-            },
-            y_label: if cell.left {
-                format!("predicted {name}")
-            } else {
-                String::new()
-            },
-            x_limits: Some((axis.low, axis.high)),
-            y_limits: Some((axis.low, axis.high)),
-            ..AxesOptions::default()
-        };
-        // The panel title is drawn here, centered on the data area as the axis label; the
-        // method note of the frame is centered on the whole panel. The band above the data
-        // area is the one that the note would take.
-        let decor = Decor {
-            left_margin: Some(gutter),
-            x_tick_labels: !residuals,
-            reserve_x_label: !residuals,
-            tick_count: Some(TICKS),
-            top_band: Some(top_band),
-            // Observed and predicted share one range and one screen scale, so the reference
-            // line has slope 45 degrees and a vertical error has its true length.
-            equal_aspect: true,
-            items,
-            name: Some(format!(
-                "{fold_name}predicted {name} against observed {name}"
-            )),
-            // The figure writes one count note under all panels.
-            count_note: crate::frame::CountNote::InFigure,
-            ..Decor::default()
-        };
-        let mut canvas = Canvas::new(&panel, &panel_axes, axis, axis, &decor)?;
-        let mut title = String::new();
-        let title_lines: Vec<&str> = note.split('\n').filter(|_| !note.is_empty()).collect();
-        let lines = title_lines.len();
-        for (line, text_line) in title_lines.into_iter().enumerate() {
-            write!(
+                (axis, axis)
+            };
+            let fit = |metrics: Option<&RegressionMetricsView<'_>>| {
+                let fit = fit_text(metrics.map(|m| (m.r_squared[measure], m.rmse[measure])));
+                if two_line {
+                    fit.replacen(", ", "\n", 1)
+                } else {
+                    fit
+                }
+            };
+            let note = match (cell.fold, options.show_metrics) {
+                (None, true) => format!("{name}: {}", fit(Some(&data.metrics))),
+                (None, false) => String::new(),
+                (Some(fold), true) => format!(
+                    "fold {}: {}",
+                    fold + 1,
+                    fit(data.fold_metrics[fold].as_ref())
+                ),
+                (Some(fold), false) => format!("fold {}", fold + 1),
+            };
+            let fold_name = cell
+                .fold
+                .map_or_else(String::new, |fold| format!("fold {}: ", fold + 1));
+            let panel = FigureOptions {
+                title: String::new(),
+                width: cell_width,
+                height: (top_band + high + bottom_band) as u32,
+                text_font_size: text.axes,
+                ..FigureOptions::default()
+            };
+            let panel_axes = AxesOptions {
+                x_label: if cell.bottom && !residuals {
+                    format!("observed {name}")
+                } else {
+                    String::new()
+                },
+                y_label: if cell.left {
+                    format!("predicted {name}")
+                } else {
+                    String::new()
+                },
+                x_limits: Some((x_axis.low, x_axis.high)),
+                y_limits: Some((y_axis.low, y_axis.high)),
+                ..AxesOptions::default()
+            };
+            // The panel title is drawn here, centered on the data area as the axis label; the
+            // method note of the frame is centered on the whole panel. The band above the data
+            // area is the one that the note would take.
+            let decor = Decor {
+                left_margin: Some(gutter),
+                x_tick_labels: !residuals,
+                reserve_x_label: !residuals,
+                tick_count: Some(TICKS),
+                top_band: Some(top_band),
+                // Observed and predicted share one range and one screen scale, so the reference
+                // line has slope 45 degrees and a vertical error has its true length.
+                equal_aspect: true,
+                items,
+                name: Some(format!(
+                    "{fold_name}predicted {name} against observed {name}"
+                )),
+                // The figure writes one count note under all panels.
+                count_note: crate::frame::CountNote::InFigure,
+                ..Decor::default()
+            };
+            let mut canvas = Canvas::new(&panel, &panel_axes, x_axis, y_axis, &decor)?;
+            let mut title = String::new();
+            let title_lines: Vec<&str> = note.split('\n').filter(|_| !note.is_empty()).collect();
+            let lines = title_lines.len();
+            for (line, text_line) in title_lines.into_iter().enumerate() {
+                write!(
                 title,
                 "<text x=\"{:.1}\" y=\"{:.1}\" text-anchor=\"middle\" font-family=\"{FONT_FAMILY}\" font-size=\"{}\" fill=\"{MUTED_TEXT}\">{}</text>",
                 canvas.left + canvas.width / 2.0,
@@ -2226,88 +2253,19 @@ pub fn cross_validation_svg(
                 text.markup(text_line)
             )
             .unwrap();
-        }
-        let line = options.show_reference_line && ranges[measure].is_some();
-        if index == 0 {
-            first_line = line;
-        }
-        if line {
-            reference(&mut canvas, (axis.low, axis.low), (axis.high, axis.high));
-        }
-        let (mut drawn, mut omitted) = (0, 0);
-        for &row in &shown {
-            let (observed, prediction) = (truth[[row, measure]], predicted[[row, measure]]);
-            if drawn_markers(observed, prediction).0 {
-                let (px, py) = canvas.point(observed, prediction);
-                marker_with_edge(
-                    &mut canvas.svg,
-                    Shape::Circle,
-                    px,
-                    py,
-                    radius,
-                    blue,
-                    opacity,
-                    edge,
-                );
-                drawn += 1;
-            } else {
-                omitted += 1;
             }
-        }
-        let height = canvas.figure_height;
-        let plot = canvas.finish(drawn, omitted);
-        let mut stack = vec![GridCell {
-            content: panel_content(&plot, "") + &title,
-            left: 0.0,
-            top: 0.0,
-            width: panel.width,
-            height: height as u32,
-        }];
-        plotted += drawn;
-        skipped += omitted;
-        if residuals {
-            let errors = residual_axes[measure];
-            let panel = FigureOptions {
-                title: String::new(),
-                width: cell_width,
-                height: TOP_BAND + residual_height as u32 + BOTTOM_BAND,
-                ..FigureOptions::default()
-            };
-            let panel_axes = AxesOptions {
-                x_label: if cell.bottom {
-                    format!("observed {name}")
-                } else {
-                    String::new()
-                },
-                y_label: if cell.left {
-                    format!("error in {name}")
-                } else {
-                    String::new()
-                },
-                x_limits: Some((axis.low, axis.high)),
-                y_limits: Some((errors.low, errors.high)),
-                ..AxesOptions::default()
-            };
-            let decor = Decor {
-                left_margin: Some(gutter),
-                reserve_x_label: true,
-                tick_count: Some(TICKS),
-                items,
-                name: Some(format!(
-                    "{fold_name}error in {name} against observed {name}"
-                )),
-                count_note: crate::frame::CountNote::InFigure,
-                ..Decor::default()
-            };
-            let mut canvas = Canvas::new(&panel, &panel_axes, axis, errors, &decor)?;
-            if options.show_reference_line {
-                reference(&mut canvas, (axis.low, 0.0), (axis.high, 0.0));
+            let line = options.show_reference_line && ranges[measure].is_some();
+            if index == 0 {
+                first_line = line;
+            }
+            if line {
+                reference(&mut canvas, (axis.low, axis.low), (axis.high, axis.high));
             }
             let (mut drawn, mut omitted) = (0, 0);
             for &row in &shown {
                 let (observed, prediction) = (truth[[row, measure]], predicted[[row, measure]]);
-                if drawn_markers(observed, prediction).1 {
-                    let (px, py) = canvas.point(observed, prediction - observed);
+                if drawn_markers(observed, prediction).0 {
+                    let (px, py) = canvas.point(observed, prediction);
                     marker_with_edge(
                         &mut canvas.svg,
                         Shape::Circle,
@@ -2325,42 +2283,93 @@ pub fn cross_validation_svg(
             }
             let height = canvas.figure_height;
             let plot = canvas.finish(drawn, omitted);
-            stack.push(GridCell {
-                content: panel_content(&plot, ""),
+            let mut stack = vec![GridCell {
+                content: panel_content(&plot, "") + &title,
                 left: 0.0,
-                top: f64::from(stack[0].height),
+                top: 0.0,
                 width: panel.width,
                 height: height as u32,
-            });
+            }];
             plotted += drawn;
             skipped += omitted;
+            if residuals {
+                let errors = residual_axes[measure];
+                let panel = FigureOptions {
+                    title: String::new(),
+                    width: cell_width,
+                    height: TOP_BAND + residual_height as u32 + BOTTOM_BAND,
+                    ..FigureOptions::default()
+                };
+                let panel_axes = AxesOptions {
+                    x_label: if cell.bottom {
+                        format!("observed {name}")
+                    } else {
+                        String::new()
+                    },
+                    y_label: if cell.left {
+                        format!("error in {name}")
+                    } else {
+                        String::new()
+                    },
+                    x_limits: Some((x_axis.low, x_axis.high)),
+                    y_limits: Some((errors.low, errors.high)),
+                    ..AxesOptions::default()
+                };
+                let decor = Decor {
+                    left_margin: Some(gutter),
+                    reserve_x_label: true,
+                    tick_count: Some(TICKS),
+                    items,
+                    name: Some(format!(
+                        "{fold_name}error in {name} against observed {name}"
+                    )),
+                    count_note: crate::frame::CountNote::InFigure,
+                    ..Decor::default()
+                };
+                let mut canvas = Canvas::new(&panel, &panel_axes, x_axis, errors, &decor)?;
+                if options.show_reference_line {
+                    reference(&mut canvas, (axis.low, 0.0), (axis.high, 0.0));
+                }
+                let (mut drawn, mut omitted) = (0, 0);
+                for &row in &shown {
+                    let (observed, prediction) = (truth[[row, measure]], predicted[[row, measure]]);
+                    if drawn_markers(observed, prediction).1 {
+                        let (px, py) = canvas.point(observed, prediction - observed);
+                        marker_with_edge(
+                            &mut canvas.svg,
+                            Shape::Circle,
+                            px,
+                            py,
+                            radius,
+                            blue,
+                            opacity,
+                            edge,
+                        );
+                        drawn += 1;
+                    } else {
+                        omitted += 1;
+                    }
+                }
+                let height = canvas.figure_height;
+                let plot = canvas.finish(drawn, omitted);
+                stack.push(GridCell {
+                    content: panel_content(&plot, ""),
+                    left: 0.0,
+                    top: f64::from(stack[0].height),
+                    width: panel.width,
+                    height: height as u32,
+                });
+                plotted += drawn;
+                skipped += omitted;
+            }
+            stacks.push((cell.row, cell.column, stack));
         }
-        stacks.push((cell.row, cell.column, stack));
-    }
+        Ok((stacks, plotted, skipped, first_line))
+    };
+    let grid_rows = cells.iter().map(|cell| cell.row + 1).max().unwrap_or(0);
+    let (mut stacks, plotted, skipped, first_line) = draw_stacks(&vec![0.0; grid_rows])?;
 
-    // 6. Place the stacks: one row height for each grid row, one width for every column.
-    let grid_rows = stacks.iter().map(|(row, _, _)| row + 1).max().unwrap_or(0);
-    let mut row_heights = vec![0.0_f64; grid_rows];
-    for (row, _, stack) in &stacks {
-        let height = stack
-            .iter()
-            .map(|cell| cell.top + f64::from(cell.height))
-            .fold(0.0, f64::max);
-        row_heights[*row] = row_heights[*row].max(height);
-    }
-    let mut grid = Vec::new();
-    for (row, column, stack) in stacks {
-        let top: f64 = row_heights[..row].iter().sum();
-        for cell in stack {
-            grid.push(GridCell {
-                left: column as f64 * f64::from(cell_width),
-                top: top + cell.top,
-                ..cell
-            });
-        }
-    }
-
-    // 7. The legend above the panels, the residual note and the count note under them.
+    // 6. The legend above the panels, the residual note and the count note under them.
     let mut legend = vec![LegendEntry {
         text: format!(
             "held-out prediction ({}, {})",
@@ -2411,30 +2420,108 @@ pub fn cross_validation_svg(
     if residuals {
         footer.push("error = held-out prediction − observation".into());
     }
-    let svg = compose_figure(ComposedFigure {
-        name: "Cross-validation predictions",
-        text,
-        title: String::new(),
-        header_notes: Vec::new(),
-        legend,
-        legend_marker: Some((radius, opacity)),
-        definitions: String::new(),
-        cells: grid,
-        footer_notes: footer,
-        // The count note appears only when a row was omitted, so a complete figure carries no
-        // implementation counts.
-        count_note: if skipped > 0 {
-            count_note(items, plotted, skipped)
-        } else {
-            String::new()
-        },
-    });
+    // 7. Place the stacks: one row height for each grid row, one width for every column.
+    let place = |stacks: &Stacks| -> Vec<GridCell> {
+        let mut row_heights = vec![0.0_f64; grid_rows];
+        for (row, _, stack) in stacks {
+            let height = stack
+                .iter()
+                .map(|cell| cell.top + f64::from(cell.height))
+                .fold(0.0, f64::max);
+            row_heights[*row] = row_heights[*row].max(height);
+        }
+        let mut grid = Vec::new();
+        for (row, column, stack) in stacks {
+            let top: f64 = row_heights[..*row].iter().sum();
+            for cell in stack {
+                grid.push(GridCell {
+                    content: cell.content.clone(),
+                    left: *column as f64 * f64::from(cell_width),
+                    top: top + cell.top,
+                    width: cell.width,
+                    height: cell.height,
+                });
+            }
+        }
+        grid
+    };
+    let count = if skipped > 0 {
+        count_note(items, plotted, skipped)
+    } else {
+        String::new()
+    };
+    let compose = |cells: Vec<GridCell>| {
+        compose_figure(ComposedFigure {
+            name: "Cross-validation predictions",
+            text,
+            title: String::new(),
+            header_notes: Vec::new(),
+            legend: legend.clone(),
+            legend_marker: Some((radius, opacity)),
+            definitions: String::new(),
+            cells,
+            footer_notes: footer.clone(),
+            // The count note appears only when a row was omitted, so a complete figure carries
+            // no implementation counts.
+            count_note: count.clone(),
+        })
+    };
+    let mut svg = compose(place(&stacks));
+    // A figure higher than the ISO portrait shape takes the standard height of `FigureShape`:
+    // the comparison data areas of every grid row grow by an equal share of the missing height,
+    // or shrink when the figure is at most `TIGHTENING` higher than that height. The width stays.
+    let root = &svg[..svg.find('>').expect("a composed figure has a root")];
+    let size = |name: &str| crate::panels::dimension(root, name);
+    let [width, height] = [f64::from(size("width")?), f64::from(size("height")?)];
+    if height > ISO_RATIO * width + 0.5 {
+        let target = f64::from(nearest_shape_height(width as u32, height));
+        if height <= (1.0 + TIGHTENING) * target {
+            // Whole pixels per row; the first rows take the remainder.
+            let change = (target - height).round();
+            let share = (change / grid_rows as f64).floor();
+            let rest = change - share * grid_rows as f64;
+            let extra: Vec<f64> = (0..grid_rows)
+                .map(|row| share + f64::from(u8::from((row as f64) < rest)))
+                .collect();
+            // A range that `widened` rejects cannot fill a changed data area at one screen
+            // scale; the figure then keeps its natural height.
+            let exact = extra.iter().filter(|&&e| e != 0.0).all(|&e| {
+                let factor = ((side + e) / side).max(side / (side + e));
+                ranges
+                    .iter()
+                    .all(|range| widened(range.unwrap_or(unit), factor).is_some())
+            });
+            if exact {
+                stacks = draw_stacks(&extra)?.0;
+                svg = compose(place(&stacks));
+            }
+        }
+    }
     Ok(SvgPlot {
         svg: crate::coordinate_band::bound_coordinates(svg),
         plotted,
         skipped,
         hidden_back_faces: 0,
     })
+}
+
+/// Return `axis` widened by `factor` (greater than 1) around its midpoint, or `None` when the
+/// widened range is not finite, does not contain `axis`, or is not `factor` times as wide within
+/// a relative `1e-9`.
+///
+/// The check is the guarantee: rounding near `f64::MAX` or among subnormal values can move or
+/// narrow the computed ends, and the caller then keeps the natural height.
+fn widened(axis: Axis, factor: f64) -> Option<Axis> {
+    let center = 0.5 * axis.low + 0.5 * axis.high;
+    let half = (0.5 * axis.high - 0.5 * axis.low) * factor;
+    let (low, high) = (center - half, center + half);
+    let ratio = (0.5 * high - 0.5 * low) / (0.5 * axis.high - 0.5 * axis.low);
+    let exact = low.is_finite()
+        && high.is_finite()
+        && low <= axis.low
+        && high >= axis.high
+        && (ratio - factor).abs() <= 1e-9 * factor;
+    exact.then_some(Axis { low, high })
 }
 
 /// Return the fit text of a cross-validation panel title: `R² = <value>, RMSE = <value>` with

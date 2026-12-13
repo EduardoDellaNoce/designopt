@@ -390,7 +390,7 @@ def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
 
 
 def nearest_shape_size(
-    width: float, height: float, *, minimum_height: float = 0.0
+    width: float, height: float, *, minimum_height: float = 0.0, locked_aspect: bool = False
 ) -> tuple[float, float]:
     """Return ``width`` and the height of the figure shape for a natural figure size.
 
@@ -411,7 +411,10 @@ def nearest_shape_size(
       portrait, such as a long grid of panels of a minimum readable size, keeps that height.
 
     The added height of a shape belongs to the panels: a caller lets its panels grow, and does
-    not move unchanged panels apart.
+    not move unchanged panels apart. Panels of a fixed aspect (square plots, equal axis scales,
+    3-D boxes) whose size the width limits cannot grow. Their caller passes
+    ``locked_aspect=True``: the figure then keeps its natural height, or tightens to a shape at
+    most 5 % lower, and never takes a taller shape.
 
     Parameters
     ----------
@@ -421,12 +424,17 @@ def nearest_shape_size(
         Height in inches below which the content does not fit, finite and not negative. Only
         shapes at least this high are candidates. Pass ``height`` to get the next shape up from
         a figure that has already grown to fit its content.
+    locked_aspect : bool, default=False
+        True when the width limits panels of a fixed aspect, so added height would only move
+        them apart. The result is the highest shape between ``height / 1.05`` and ``height``
+        that keeps ``minimum_height``, else ``max(height, minimum_height)``.
 
     Returns
     -------
     tuple of (float, float)
         ``(width, width / ratio)`` for the chosen ratio of :data:`SHAPE_RATIOS`, or
-        ``(width, minimum_height)`` when the minimum exceeds the golden portrait.
+        ``(width, minimum_height)`` when the minimum exceeds the golden portrait, or the natural
+        height with ``locked_aspect``.
 
     Raises
     ------
@@ -439,6 +447,16 @@ def nearest_shape_size(
     if not (math.isfinite(minimum_height) and minimum_height >= 0.0):
         raise ValueError("minimum_height must be finite and not negative")
     golden = GOLDEN_RATIO * width
+    if locked_aspect:
+        needed = max(height, minimum_height)
+        lower = [
+            width / ratio
+            for ratio in SHAPE_RATIOS.values()
+            if ratio >= 1.0 / GOLDEN_RATIO
+            and needed / 1.05 <= width / ratio <= needed * (1.0 + 1e-9)
+            and width / ratio >= minimum_height * (1.0 - 1e-9)
+        ]
+        return (width, max(lower, default=needed))
     # A relative margin, so that a height already on a shape counts as that shape.
     if minimum_height > golden * (1.0 + 1e-9):
         return (width, minimum_height)

@@ -245,6 +245,37 @@ def test_dense_combined_export_tables_performance_shares_and_infeasible_share_ap
         controller.close()
 
 
+def test_square_export_panels_fill_the_height_without_wider_row_gaps() -> None:
+    """An export of width-limited square panels adds no height between its rows."""
+
+    class FirstCoordinate:
+        """Set one performance requirement on the first coordinate."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return the deficit ``x1 - 0.5`` and no physical feasibility columns."""
+            return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
+
+    variables = tuple(DesignVariable(f"x{i + 1}", 0, 1, 0.25, 0.75) for i in range(4))
+    domain = XRayDomain(
+        FirstCoordinate(),
+        variables,
+        (QuantityOfInterest("q", upper=0.0),),
+        number_samples_per_plot=100,
+    )
+    controller = create_xray_gui(domain, show=False, rng=0)
+    try:
+        with controller._export_layout():
+            height = controller.figure.get_figheight()
+            boxes = [axis.get_position() for axis in controller.axes.values()]
+            bottoms = sorted({round(box.y0 * height, 9) for box in boxes})
+            side = boxes[0].height * height
+            gaps = np.diff(bottoms) - side
+        assert len(gaps) >= 2
+        assert_allclose(gaps, gui._MARGIN_BOTTOM + gui._MARGIN_TOP, rtol=0.0, atol=1e-6)
+    finally:
+        controller.close()
+
+
 def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path: Path) -> None:
     """After failed refresh or save, the figure and the archive keep the same rows."""
     model = _SwitchableDeficits()

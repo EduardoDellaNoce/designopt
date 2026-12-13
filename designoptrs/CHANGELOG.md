@@ -13,8 +13,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   line, or a ring), and `SceneSymbol::HollowLine` ("hollow-line") keys hollow members.
 - The name of the z axis of a 3D scene reads upward along its edge, as in DesignOptPy, 6 pixels
   from its tick labels.
-- 3D scenes order dense translucent surfaces somewhat faster. The paint order skips overlap tests
-  and nearer-face searches that cannot change it, so the order is the same as before.
+- 3D scenes order dense translucent surfaces faster, with the same paint order as before. A
+  region of sub-pixel faces in a design-space frame, as in a three-coordinate evolution panel,
+  takes about 4 s instead of 2 to 4 minutes in a release build. The paint order skips overlap
+  tests and nearer-face searches that cannot change it. Two of these skips are rounding-safe
+  bounds: a face of rounding size overlaps nothing, and a pair whose depths stay within the
+  stroke reach over their whole possible overlap gets no order.
 - A projection with the legend beside the plot places its plot at the top, under the title,
   when the legend column is taller than the plot. Before, the plot was centered on the legend.
 - SVG, PNG, and GIF files save on Windows when their path has more than 260 characters.
@@ -36,11 +40,14 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   box is small, and the contour panel shows the same landscape. `Some(true)` keeps the surface.
 - `objective_progress_svg` counts every drawn population of the static view against
   `figure.max_points`. Before, it counted only the largest population.
-- Every population stage view is `figure.width` wide (640 pixels at full width) and at most
-  √2 times as high. Above that height, panels of one screen scale, such as the differential
-  evolution panels, narrow with equal outer margins and keep square data areas, down to the
-  width that their axes need; other panels lose height. Before, a full-width view of two or more
-  columns was 760 pixels wide, and a view of one screen scale could be taller.
+- Every population stage view is `figure.width` wide (640 pixels at full width). A view whose
+  content is higher than √2 times the width is φ (1.618) times as high, as in DesignOptPy: the
+  full-width genetic-algorithm view of the example is 640 x 1036 pixels, and the
+  differential-evolution view 640 x 1035 pixels (its rows change in whole pixels). Above that
+  height, panels of one screen scale, such as the differential evolution panels, narrow with
+  equal outer margins and keep square data areas, down to the width that their axes need; other
+  panels lose height. Before, a full-width view of two or more columns was 760 pixels wide, and
+  a view of one screen scale could be taller.
 - A static population stage view moves a stack count ("n ... here") without a free position
   into a footnote line, `stack at (x1, x2) = (a, b): counts`. A count that shares its label
   with a ring name leaves that label when the label has no free position. Before, the count
@@ -71,8 +78,20 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   The marks keep their color.
 - In the purity panel of the batch sensitivity figure, a stack count ("+n hidden under ...")
   keeps 4 pixels from a value label beside it. Before, the two texts could overlap.
-- `nearest_shape_height` returns at most √2 times the width; a taller content height makes the
-  rows smaller. Before, it could return the golden and 2:1 portrait heights.
+- `nearest_shape_height` gives the standard height of a content-driven figure, as the
+  `FigureShape` docs state: the nearest shape up to √2 times the width, and φ times the width for
+  a higher content height. The rows then grow or shrink to fill it; a view keeps a higher figure
+  only where its rows reach their smallest height. The SSO frame figures and the section plots
+  follow the same rule. Before, these heights stopped at √2 times the width (rows smaller than
+  their content) or took the 2:1 portrait height. The evolution grid `Component0/Iterations` of
+  `tutorial_09_component_solution_space` is 640 x 1036 pixels (was 640 x 905).
+- A cross-validation figure higher than √2 times its width is φ times as high: the data areas of
+  every grid row grow by an equal share, or shrink when the figure is at most 5 % higher. Such a
+  data area shows a wider range on its longer side, so both axes keep one screen scale. A figure
+  more than 5 % higher than φ times its width keeps its content height: for example, a one-fold
+  figure with residual panels and 360 x 200 panels stays 304 x 525 pixels. So does a figure
+  whose range cannot be widened exactly in `f64`, such as a range near `f64::MAX` or among
+  subnormal values. The per-fold example figures are 639 x 1034 pixels (were 639 x 1044).
 - A figure of the SSO frame with a fixed height, such as an evolution grid, reaches that height
   also when its panel titles wrap in the smaller panels. Before, it could be up to one title line
   per row higher.

@@ -786,9 +786,10 @@ def _draw_design_figure(
     Returns
     -------
     Figure
-        Figure of the full print width with ``m`` panels in rows of at most two, at the
-        figure shape nearest to a height of ``4.1 r`` inches for ``r`` rows, at most an ISO
-        216 portrait (see :func:`designoptpy.core.plotting.style.nearest_shape_size`). Gids:
+        Figure of the full print width with ``m`` panels in rows of at most two. Its height is
+        the content height ``4.1 r`` inches for ``r`` rows, at most an ISO 216 portrait. The
+        panels keep equal axis scales, so the height follows the ``locked_aspect`` rule of
+        :func:`designoptpy.core.plotting.style.nearest_shape_size`. Gids:
         ``panel-<method>`` for each axes and ``design-<method>-<g>`` for the marker of group
         ``g``.
     """
@@ -808,7 +809,11 @@ def _draw_design_figure(
     columns = min(2, len(panels))
     rows = math.ceil(len(panels) / columns)
     width = COLUMN_LAYOUTS["full"].width
-    figure = plt.figure(figsize=nearest_shape_size(width, min(4.1 * rows, ISO_RATIO * width)))
+    # The ellipses keep equal axis scales, so the width limits the panels: a taller shape would
+    # only move them apart.
+    figure = plt.figure(
+        figsize=nearest_shape_size(width, min(4.1 * rows, ISO_RATIO * width), locked_aspect=True)
+    )
     try:
         grid = figure.subplots(rows, columns, squeeze=False, sharex=True, sharey=True).ravel()
         for unused in grid[len(panels) :]:
