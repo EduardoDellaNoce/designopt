@@ -4,6 +4,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `designoptpy-core` keeps font credits in `plotting/_fonts` and limits `NOTICE` to three lines.
 - Tests and local checks must omit the subprocess `timeout` keyword or pass `None` directly.
 - Static checks warn about parameter names that differ between signatures and docstrings.
 - `run_all_tests.py --method-examples` runs point method docstring examples. Failed-test retries restore example collection and strict mode.
