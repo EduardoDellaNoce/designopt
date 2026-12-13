@@ -310,38 +310,54 @@ fn summary_figures_cover_every_component() {
     let study = Study::run();
     let (figures, count) = draw(&study.inputs(), FigureSelection::default());
     let names: Vec<&str> = figures.iter().map(|figure| figure.name.as_str()).collect();
+    let products = study.problem.variant_names.len();
     let expected: Vec<String> = component_folders()
         .iter()
         .flat_map(|folder| {
-            [
-                "solution-spaces",
-                "cost-vs-number-of-designs",
-                "metaheuristic-run-distributions",
-            ]
-            .map(|name| format!("{folder}/{name}"))
+            std::iter::once("solution-spaces-all-products".to_string())
+                .chain((1..=products).map(|p| format!("solution-spaces-product-{p}")))
+                .chain(
+                    [
+                        "cost-vs-number-of-designs",
+                        "metaheuristic-run-distributions",
+                    ]
+                    .map(String::from),
+                )
+                .map(move |name| format!("{folder}/{name}"))
         })
         .collect();
     assert_eq!(names, expected);
     for figure in &figures {
         assert!(figure.plot.svg.starts_with("<svg"), "{}", figure.name);
     }
-    for figure in figures
-        .iter()
-        .filter(|f| f.name.ends_with("/solution-spaces"))
-    {
-        for title in ["All products", "Indoor", "Spot-sprayer"] {
-            assert!(figure.plot.svg.contains(title), "{}: {title}", figure.name);
-        }
+    let motor_spaces = "Component 1: motor solution spaces";
+    for (name, title) in [
+        ("solution-spaces-all-products", "all products"),
+        ("solution-spaces-product-1", "Indoor"),
+        ("solution-spaces-product-5", "Spot-sprayer"),
+    ] {
+        let svg = &figure(&figures, &format!("component-1-motor/{name}"))
+            .plot
+            .svg;
+        assert!(
+            svg.contains(&format!(">{motor_spaces}, {title}</text>")),
+            "{name}"
+        );
     }
     assert!(
-        figures[1]
+        figure(&figures, "component-1-motor/cost-vs-number-of-designs")
             .plot
             .svg
             .contains(">motor: e = -0.01, complexity cost 3.5e+06</text>")
     );
     let motor = &study.metaheuristic[0];
     let failed = motor.runs.len() - motor.statistics.finite_runs;
-    let runs = &figures[2].plot.svg;
+    let runs = &figure(
+        &figures,
+        "component-1-motor/metaheuristic-run-distributions",
+    )
+    .plot
+    .svg;
     assert!(runs.contains(&format!(
         ">motor metaheuristic runs (N = 1, failed = {failed})</text>"
     )));
@@ -350,7 +366,7 @@ fn summary_figures_cover_every_component() {
     assert_eq!(
         count,
         FigureCount {
-            summary: 15,
+            summary: 5 * (products + 3),
             case: 0
         }
     );
@@ -567,12 +583,11 @@ fn figure_size_scales_the_figures_and_their_text() {
     assert_eq!(root_size(cost), [1280, 792]);
     let title = text_size(cost, "motor: e = -0.01, complexity cost 3.5e+06");
     assert!((title - 2.0 * 12.0 * 100.0 / 72.0).abs() < 1e-9, "{title}");
-    let spaces = &figure(&figures, "component-1-motor/solution-spaces")
+    let spaces = &figure(&figures, "component-1-motor/solution-spaces-all-products")
         .plot
         .svg;
-    // Two columns and three rows of 3D tiles of twice 420 x 460, plus a title band of the doubled
-    // title size and 16 pixels, rounded up: ceil(33.33 + 16) = 50.
-    assert_eq!(root_size(spaces), [2 * 840, 3 * 920 + 50]);
-    let title = text_size(spaces, "Component 1: motor solution spaces");
+    // The 3D solution space figure is the 640 x 640 square, doubled.
+    assert_eq!(root_size(spaces), [1280, 1280]);
+    let title = text_size(spaces, "Component 1: motor solution spaces, all products");
     assert!((title - 2.0 * 12.0 * 100.0 / 72.0).abs() < 1e-9, "{title}");
 }

@@ -5,11 +5,12 @@
 //! [`write_family_figures`] draws these figures for each component (the names and order are on
 //! that function):
 //!
-//! - The solution space figure: one tile with all products, then one tile per product. A tile
-//!   shows, per product and in the product color, the box solution space (dashed outline), the
+//! - The solution space figures: one figure with all products, then one figure per product, each at
+//!   the full width, so a 3D scene stays readable. A figure shows, per product and in the product
+//!   color, the box solution space (dashed outline), the
 //!   component solution space (solid outline, light fill), and with step 4 the
 //!   solution-compensation space (dotted outline, darker fill). The catalogue hull, the limit of
-//!   physical feasibility, is black. Components of two coordinates use 2D tiles; components of
+//!   physical feasibility, is black. Components of two coordinates use 2D views; components of
 //!   three coordinates use 3D scenes.
 //! - The cost figure: the family cost of each assignment of each family search against its number
 //!   of component designs, a line through the cheapest cost of each number, and the component cost
@@ -119,14 +120,14 @@ const INDEPENDENT_MARKER: f64 = 14.0;
 /// Each side of the box of [`catalogue_hull_vertices`] lies this many component design widths beyond the design box.
 const HULL_BOX_WIDENING: f64 = 10.0;
 
-/// Width of the box solution space outline of the solution space tiles, in pixels.
+/// Width of the box solution space outline of the solution space figures, in pixels.
 const BOX_WIDTH: f64 = 2.5;
 /// Width of the component solution space outline.
 const COMPONENT_WIDTH: f64 = 1.7;
 /// Width of the solution-compensation space outline.
 const COMPENSATION_WIDTH: f64 = 1.1;
-/// Width of the catalogue hull in the solution space tiles.
-const HULL_TILE_WIDTH: f64 = 2.8;
+/// Width of the catalogue hull in the solution space figures.
+const HULL_SPACES_WIDTH: f64 = 2.8;
 /// 3D views draw facet edges at this fraction of the 2D line width.
 const FACET_EDGE_SCALE: f64 = 0.3;
 
@@ -635,11 +636,12 @@ pub fn cheapest_per_design_count(points: &[(usize, f64)]) -> Vec<(usize, f64)> {
 /// [`UavFigureOptions::figure_size`] replaces. It is the full-width landscape size of
 /// `designopt_plotting::style::figure_size` (width / height is the golden ratio).
 const COST_FIGURE: [u32; 2] = [640, 396];
-/// Default size of one 2D solution space tile in pixels. The tiles of a grid keep their size, because the tile
-/// count sets the frame.
-const TILE_2D: [u32; 2] = [420, 360];
-/// Default size of one 3D solution space tile in pixels, kept as [`TILE_2D`].
-const TILE_3D: [u32; 2] = [420, 460];
+/// Default size of a 2D solution space figure in pixels: the full-width ISO landscape size of
+/// `designopt_plotting::style::figure_size`, so the axes keep a golden landscape below a legend of up to three rows.
+const SPACES_2D: [u32; 2] = [640, 453];
+/// Default size of a 3D solution space figure in pixels: a square of the full width, because a 3D view fills a square
+/// region and the full width gives the scene its largest readable size.
+const SPACES_3D: [u32; 2] = [640, 640];
 /// Default size of one assignment figure in pixels: the full-width square size of
 /// `designopt_plotting::style::figure_size`, because a 3D view fills a square region.
 const ASSIGNMENT_FIGURE: [u32; 2] = [480, 480];
@@ -652,8 +654,8 @@ const WORK_COUNT_FIGURE: [u32; 2] = [640, 396];
 /// Every default figure and panel size, the sizes that [`UavFigureOptions::validate`] checks against the panel limit
 /// after scaling.
 const DEFAULT_SIZES: [[u32; 2]; 6] = [
-    TILE_2D,
-    TILE_3D,
+    SPACES_2D,
+    SPACES_3D,
     COST_FIGURE,
     ASSIGNMENT_FIGURE,
     RUN_PANEL,
@@ -671,12 +673,11 @@ const LARGEST_PANEL_SIDE: u32 = 8192;
 pub struct UavFigureOptions {
     /// Size of the cost figure in pixels, `[width, height]`; every other figure keeps its proportion to it.
     ///
-    /// `None` (default) keeps the default sizes: 2D solution space tiles 420 x 360 (three columns),
-    /// 3D tiles 420 x 460 (two columns), the cost figure 640 x 396, an assignment figure 480 x 480,
-    /// a run-distribution panel 400 x 247, and the work-count figure 640 x 396 pixels. The cost,
+    /// `None` (default) keeps the default sizes: a 2D solution space figure 640 x 453, a 3D solution
+    /// space figure 640 x 640, the cost figure 640 x 396, an assignment figure 480 x 480, a
+    /// run-distribution panel 400 x 247, and the work-count figure 640 x 396 pixels. The cost,
     /// work-count, and run-distribution sizes are landscape (width / height is the golden ratio),
-    /// and the assignment figure is square for its 3D view. A solution space figure keeps the tile
-    /// size, so its frame grows with the tile count. `Some([W, H])` scales every default width by
+    /// and the 3D solution space and assignment figures are square for their 3D views. `Some([W, H])` scales every default width by
     /// `W / 640` and every default height by `H / 396`, rounded to whole pixels, so the cost figure
     /// gets `W x H`.
     ///
@@ -836,8 +837,8 @@ pub struct FigureSelection {
 /// Number of figures that one call of [`write_family_figures`] handed to its sink.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct FigureCount {
-    /// Summary figures: the solution space and cost figures of each component and, with step 6, its
-    /// run-distribution figure.
+    /// Summary figures: the solution space figures (all products and one per product) and the cost figure of each
+    /// component and, with step 6, its run-distribution figure.
     pub summary: usize,
     /// Case figures: the assignment figures, the convergence figures, and the work-count figures.
     pub case: usize,
@@ -977,258 +978,230 @@ fn has_compensation(component: &ComponentFigureData) -> bool {
         .any(|family| family.kind == FamilyKind::Compensation)
 }
 
-/// Draw the solution space figure of one component: a tile of all products, then one tile per product.
+/// Draw one solution space figure of a component: all products (`product` is `None`) or one product (zero-based).
+///
+/// The figure of all products keys each product color and the kinds of space; the figure of one product keys the
+/// kinds of space only, because its title names the product.
 fn solution_space_figure(
     data: &UavFigureData,
     figure: &ComponentFigureData,
+    product: Option<usize>,
     options: &UavFigureOptions,
 ) -> Result<SvgPlot> {
     let component = figure.name;
-    let index = component.output_column();
     let labels = axis_labels(component);
     let names = &data.products;
-    let products = names.len();
     let three = figure.columns.len() == 3;
-    let (tile_size, grid_columns) = solution_space_grid(three);
+    let size = if three { SPACES_3D } else { SPACES_2D };
     let catalogue = figure.catalogue_hull.as_ref();
     let compensation = has_compensation(figure);
-    let mut tiles = Vec::with_capacity(products + 1);
-    for tile in 0..=products {
-        let shown: Vec<usize> = if tile == 0 {
-            (0..products).collect()
-        } else {
-            vec![tile - 1]
+    let shown: Vec<usize> = product.map_or_else(|| (0..names.len()).collect(), |p| vec![p]);
+    let title = format!(
+        "Component {}: {} solution spaces, {}",
+        component.output_column() + 1,
+        component_name(component),
+        product.map_or("all products", |p| names[p].as_str())
+    );
+    // The product keys of the figure of all products.
+    let product_keys: &[String] = if product.is_none() { names } else { &[] };
+    if three {
+        let mut scene = Scene3d {
+            title,
+            ..Default::default()
         };
-        let title = if tile == 0 {
-            "All products".to_string()
-        } else {
-            names[tile - 1].clone()
-        };
-        if three {
-            let mut scene = Scene3d {
-                title,
-                ..Default::default()
-            };
-            for &product in &shown {
-                let color = PRODUCT_COLORS[product];
-                let space = &figure.spaces[product];
-                box_scene_3d(
-                    &mut scene,
-                    &space.box_lower,
-                    &space.box_upper,
-                    color,
-                    (LinePattern::Dashed, LineLayer::Reference),
-                    BOX_WIDTH,
-                )?;
-                if let Some(hull) = &space.component {
-                    hull_scene_3d(
-                        &mut scene,
-                        hull,
-                        color,
-                        0.15,
-                        LinePattern::Solid,
-                        COMPONENT_WIDTH,
-                    );
-                }
-                if let Some(hull) = &space.compensation {
-                    hull_scene_3d(
-                        &mut scene,
-                        hull,
-                        color,
-                        0.3,
-                        LinePattern::Dotted,
-                        COMPENSATION_WIDTH,
-                    );
-                }
-            }
-            if let Some(hull) = catalogue {
+        for &product in &shown {
+            let color = PRODUCT_COLORS[product];
+            let space = &figure.spaces[product];
+            box_scene_3d(
+                &mut scene,
+                &space.box_lower,
+                &space.box_upper,
+                color,
+                (LinePattern::Dashed, LineLayer::Reference),
+                BOX_WIDTH,
+            )?;
+            if let Some(hull) = &space.component {
                 hull_scene_3d(
                     &mut scene,
                     hull,
-                    HULL_COLOR,
-                    0.0,
-                    LinePattern::Solid,
-                    HULL_TILE_WIDTH,
-                );
-            }
-            if tile == 0 {
-                // A surface key takes the mean opacity of the triangles of its color, and product 5 shares the
-                // neutral color, so the kinds of space use line keys with the patterns of their outlines.
-                for (product, name) in names.iter().enumerate() {
-                    scene.legend.push(SceneLegendEntry {
-                        label: name.clone(),
-                        color: PRODUCT_COLORS[product],
-                        symbol: SceneSymbol::Surface,
-                        count: false,
-                    });
-                }
-                let mut kinds = vec![
-                    ("Box-shaped", SceneSymbol::DashedLine),
-                    ("Component", SceneSymbol::Line),
-                ];
-                if compensation {
-                    kinds.push(("Compensation", SceneSymbol::DottedLine));
-                }
-                for (label, symbol) in kinds {
-                    scene.legend.push(SceneLegendEntry {
-                        label: label.into(),
-                        color: NEUTRAL_COLOR,
-                        symbol,
-                        count: false,
-                    });
-                }
-                scene.legend.push(SceneLegendEntry {
-                    label: "Physical feasibility".into(),
-                    color: HULL_COLOR,
-                    symbol: SceneSymbol::Line,
-                    count: false,
-                });
-            }
-            let camera = Camera3d {
-                normalize_axes: true,
-                axis_labels: [labels[0], labels[1], labels[2]].map(String::from),
-                ..Default::default()
-            };
-            tiles.push(scene3d_svg(
-                &scene,
-                &camera,
-                &options.figure_options(tile_size),
-                &AxesOptions::default(),
-            )?);
-        } else {
-            let mut layers = Vec::new();
-            for &product in &shown {
-                let color = PRODUCT_COLORS[product];
-                let space = &figure.spaces[product];
-                box_layer_2d(
-                    &mut layers,
-                    &space.box_lower,
-                    &space.box_upper,
                     color,
-                    LinePattern::Dashed,
-                    BOX_WIDTH,
-                );
-                if let Some(hull) = &space.component {
-                    hull_layer_2d(
-                        &mut layers,
-                        hull,
-                        color,
-                        0.15,
-                        LinePattern::Solid,
-                        COMPONENT_WIDTH,
-                    );
-                }
-                if let Some(hull) = &space.compensation {
-                    hull_layer_2d(
-                        &mut layers,
-                        hull,
-                        color,
-                        0.3,
-                        LinePattern::Dotted,
-                        COMPENSATION_WIDTH,
-                    );
-                }
-            }
-            if let Some(hull) = catalogue {
-                hull_layer_2d(
-                    &mut layers,
-                    hull,
-                    HULL_COLOR,
-                    0.0,
+                    0.15,
                     LinePattern::Solid,
-                    HULL_TILE_WIDTH,
+                    COMPONENT_WIDTH,
                 );
             }
-            if tile == 0 {
-                for (product, name) in names.iter().enumerate() {
-                    layers.push(legend_layer(
-                        name,
-                        PRODUCT_COLORS[product],
-                        OverlayGeometry::Polygon {
-                            vertices: Vec::new(),
-                            fill_opacity: 0.4,
-                            outline: Some(LinePattern::Solid),
-                            line_width: 1.4,
-                        },
-                    ));
-                }
-                layers.push(legend_layer(
-                    "Box-shaped",
-                    NEUTRAL_COLOR,
-                    OverlayGeometry::Polyline {
-                        points: Vec::new(),
-                        pattern: LinePattern::Dashed,
-                        line_width: BOX_WIDTH,
-                    },
-                ));
-                layers.push(legend_layer(
-                    "Component",
-                    NEUTRAL_COLOR,
-                    OverlayGeometry::Polygon {
-                        vertices: Vec::new(),
-                        fill_opacity: 0.15,
-                        outline: Some(LinePattern::Solid),
-                        line_width: COMPONENT_WIDTH,
-                    },
-                ));
-                if compensation {
-                    layers.push(legend_layer(
-                        "Compensation",
-                        NEUTRAL_COLOR,
-                        OverlayGeometry::Polygon {
-                            vertices: Vec::new(),
-                            fill_opacity: 0.3,
-                            outline: Some(LinePattern::Dotted),
-                            line_width: COMPENSATION_WIDTH,
-                        },
-                    ));
-                }
-                layers.push(legend_layer(
-                    "Physical feasibility",
-                    HULL_COLOR,
-                    OverlayGeometry::Polyline {
-                        points: Vec::new(),
-                        pattern: LinePattern::Solid,
-                        line_width: HULL_TILE_WIDTH,
-                    },
-                ));
+            if let Some(hull) = &space.compensation {
+                hull_scene_3d(
+                    &mut scene,
+                    hull,
+                    color,
+                    0.3,
+                    LinePattern::Dotted,
+                    COMPENSATION_WIDTH,
+                );
             }
-            tiles.push(overlay_svg(
-                &layers,
-                &OverlayOptions::default(),
-                &FigureOptions {
-                    title,
-                    ..options.figure_options(tile_size)
-                },
-                &AxesOptions {
-                    x_label: labels[0].into(),
-                    y_label: labels[1].into(),
-                    ..AxesOptions::default()
-                },
-            )?);
+        }
+        if let Some(hull) = catalogue {
+            hull_scene_3d(
+                &mut scene,
+                hull,
+                HULL_COLOR,
+                0.0,
+                LinePattern::Solid,
+                HULL_SPACES_WIDTH,
+            );
+        }
+        // A surface key takes the mean opacity of the triangles of its color, and product 5 shares the neutral
+        // color, so the kinds of space use line keys with the patterns of their outlines.
+        for (product, name) in product_keys.iter().enumerate() {
+            scene.legend.push(SceneLegendEntry {
+                label: name.clone(),
+                color: PRODUCT_COLORS[product],
+                symbol: SceneSymbol::Surface,
+                count: false,
+            });
+        }
+        let mut kinds = vec![
+            ("Box-shaped", SceneSymbol::DashedLine),
+            ("Component", SceneSymbol::Line),
+        ];
+        if compensation {
+            kinds.push(("Compensation", SceneSymbol::DottedLine));
+        }
+        for (label, symbol) in kinds {
+            scene.legend.push(SceneLegendEntry {
+                label: label.into(),
+                color: NEUTRAL_COLOR,
+                symbol,
+                count: false,
+            });
+        }
+        scene.legend.push(SceneLegendEntry {
+            label: "Physical feasibility".into(),
+            color: HULL_COLOR,
+            symbol: SceneSymbol::Line,
+            count: false,
+        });
+        let camera = Camera3d {
+            normalize_axes: true,
+            axis_labels: [labels[0], labels[1], labels[2]].map(String::from),
+            ..Default::default()
+        };
+        return scene3d_svg(
+            &scene,
+            &camera,
+            &options.figure_options(size),
+            &AxesOptions::default(),
+        );
+    }
+    let mut layers = Vec::new();
+    for &product in &shown {
+        let color = PRODUCT_COLORS[product];
+        let space = &figure.spaces[product];
+        box_layer_2d(
+            &mut layers,
+            &space.box_lower,
+            &space.box_upper,
+            color,
+            LinePattern::Dashed,
+            BOX_WIDTH,
+        );
+        if let Some(hull) = &space.component {
+            hull_layer_2d(
+                &mut layers,
+                hull,
+                color,
+                0.15,
+                LinePattern::Solid,
+                COMPONENT_WIDTH,
+            );
+        }
+        if let Some(hull) = &space.compensation {
+            hull_layer_2d(
+                &mut layers,
+                hull,
+                color,
+                0.3,
+                LinePattern::Dotted,
+                COMPENSATION_WIDTH,
+            );
         }
     }
-    svg_grid_with_title(
-        &tiles,
-        grid_columns,
-        &format!(
-            "Component {}: {} solution spaces",
-            index + 1,
-            component_name(component)
-        ),
-        options.figure_options(tile_size).title_font_size,
-    )
-}
-
-/// Return the grid of the solution space figure of a component: the default tile size in pixels and the column
-/// count. Two coordinates give 2D tiles of 420 x 360 pixels in three columns; three coordinates give 3D tiles of
-/// 420 x 460 pixels in two columns.
-const fn solution_space_grid(three_coordinates: bool) -> ([u32; 2], usize) {
-    if three_coordinates {
-        (TILE_3D, 2)
-    } else {
-        (TILE_2D, 3)
+    if let Some(hull) = catalogue {
+        hull_layer_2d(
+            &mut layers,
+            hull,
+            HULL_COLOR,
+            0.0,
+            LinePattern::Solid,
+            HULL_SPACES_WIDTH,
+        );
     }
+    for (product, name) in product_keys.iter().enumerate() {
+        layers.push(legend_layer(
+            name,
+            PRODUCT_COLORS[product],
+            OverlayGeometry::Polygon {
+                vertices: Vec::new(),
+                fill_opacity: 0.4,
+                outline: Some(LinePattern::Solid),
+                line_width: 1.4,
+            },
+        ));
+    }
+    layers.push(legend_layer(
+        "Box-shaped",
+        NEUTRAL_COLOR,
+        OverlayGeometry::Polyline {
+            points: Vec::new(),
+            pattern: LinePattern::Dashed,
+            line_width: BOX_WIDTH,
+        },
+    ));
+    layers.push(legend_layer(
+        "Component",
+        NEUTRAL_COLOR,
+        OverlayGeometry::Polygon {
+            vertices: Vec::new(),
+            fill_opacity: 0.15,
+            outline: Some(LinePattern::Solid),
+            line_width: COMPONENT_WIDTH,
+        },
+    ));
+    if compensation {
+        layers.push(legend_layer(
+            "Compensation",
+            NEUTRAL_COLOR,
+            OverlayGeometry::Polygon {
+                vertices: Vec::new(),
+                fill_opacity: 0.3,
+                outline: Some(LinePattern::Dotted),
+                line_width: COMPENSATION_WIDTH,
+            },
+        ));
+    }
+    layers.push(legend_layer(
+        "Physical feasibility",
+        HULL_COLOR,
+        OverlayGeometry::Polyline {
+            points: Vec::new(),
+            pattern: LinePattern::Solid,
+            line_width: HULL_SPACES_WIDTH,
+        },
+    ));
+    overlay_svg(
+        &layers,
+        &OverlayOptions::default(),
+        &FigureOptions {
+            title,
+            ..options.figure_options(size)
+        },
+        &AxesOptions {
+            x_label: labels[0].into(),
+            y_label: labels[1].into(),
+            ..AxesOptions::default()
+        },
+    )
 }
 
 /// Draw the cost figure of one component: the family cost of each assignment against its number of component
@@ -1841,7 +1814,7 @@ fn search_metric_figures(
 ///
 /// `data` comes from [`UavFigureData::from_study`] of a live run or from a saved `Results.json`.
 /// `sink` receives each figure as a [`NamedPlot`] whose name is its path below the run folder
-/// without extension, such as `component-1-motor/solution-spaces`; the binary saves it as
+/// without extension, such as `component-1-motor/solution-spaces-all-products`; the binary saves it as
 /// `<name>.svg`. `progress` receives the progress lines. The function saves nothing itself.
 ///
 /// Order and progress lines: with `selection.search_metric_figures`, first `Drawing the convergence figures of every
@@ -1852,8 +1825,9 @@ fn search_metric_figures(
 /// When the data hold polytopes that are unavailable (a catalogue hull, a component space, or, with
 /// step 4, a compensation space), the call prints
 /// `{n} solution space regions or catalogue hulls cannot be reconstructed and are not drawn.` Then, for each
-/// component of the data, in its order: `Drawing the figures of component {name}.`, the solution space figure
-/// `component-<k>-<name>/solution-spaces`, the cost figure `component-<k>-<name>/cost-vs-number-of-designs`, with
+/// component of the data, in its order: `Drawing the figures of component {name}.`, the solution space figures
+/// `component-<k>-<name>/solution-spaces-all-products` and `component-<k>-<name>/solution-spaces-product-<p>` for
+/// each one-based product `p`, the cost figure `component-<k>-<name>/cost-vs-number-of-designs`, with
 /// `selection.assignment_figures` the assignment figures of each family search (box, component, then compensation)
 /// as `component-<k>-<name>/<kind>/assignment-<n>` (`n` the one-based position of the assignment in its family;
 /// only an assignment with `searched` gets a figure), with step 6 the run-distribution figure
@@ -1928,14 +1902,20 @@ pub fn write_family_figures(
         progress(&format!("Drawing the figures of component {name}."));
         let folder = format!("component-{}-{name}", component.output_column() + 1);
         sink(NamedPlot {
-            name: format!("{folder}/solution-spaces"),
-            plot: solution_space_figure(data, figure, options)?,
+            name: format!("{folder}/solution-spaces-all-products"),
+            plot: solution_space_figure(data, figure, None, options)?,
         })?;
+        for product in 0..products {
+            sink(NamedPlot {
+                name: format!("{folder}/solution-spaces-product-{}", product + 1),
+                plot: solution_space_figure(data, figure, Some(product), options)?,
+            })?;
+        }
         sink(NamedPlot {
             name: format!("{folder}/cost-vs-number-of-designs"),
             plot: cost_figure(data, figure, options)?,
         })?;
-        count.summary += 2;
+        count.summary += products + 2;
         if selection.assignment_figures {
             for family in &figure.families {
                 for (position, assignment) in family.assignments.iter().enumerate() {

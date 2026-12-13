@@ -21,7 +21,7 @@ from numpy.testing import assert_allclose
 
 from designoptpy.core.geometry import Box
 from designoptpy.core.io import read_run_results, write_run_results
-from designoptpy.core.plotting.style import GOLDEN_RATIO, ISO_RATIO
+from designoptpy.core.plotting.style import GOLDEN_RATIO
 from designoptpy.point import OptimizationResult, OptimizationStatus
 from designoptpy.sso.family import (
     AssignmentScheme,
@@ -530,16 +530,19 @@ def test_saved_figures_are_written_and_only_kept_summary_figures_stay_open(
         search_metric_figures=True,
         keep_figures=True,
     )
-    # Kept: a solution-space, a cost, and a run-distribution figure per component.
-    # Case figures are saved and released at once. The autouse fixture of
-    # conftest.py closes the kept figures.
+    # Kept: the all-products solution-space, the cost, and the run-distribution figure per
+    # component. The per-product solution-space figures and the case figures are saved and
+    # released at once. The autouse fixture of conftest.py closes the kept figures.
     assert len(kept) == 3 * len(COMPONENT_NAMES)
     assert set(plt.get_fignums()) - open_before == {figure.number for figure in kept}
+    assert tiny_study.solution_spaces is not None
     for index, name in enumerate(QUADROTOR_COMPONENTS, start=1):
         folder = default_folder / f"component-{index}-{name}"
-        assert (folder / "solution-spaces.png").is_file()
-        assert (folder / "solution-spaces.pdf").is_file()
-        assert (folder / "solution-spaces.pickle.gz").is_file()
+        assert (folder / "solution-spaces-all-products.png").is_file()
+        assert (folder / "solution-spaces-all-products.pdf").is_file()
+        assert (folder / "solution-spaces-all-products.pickle.gz").is_file()
+        for product in range(1, len(tiny_study.solution_spaces) + 1):
+            assert (folder / f"solution-spaces-product-{product}.png").is_file()
         assert (folder / "cost-vs-number-of-designs.pdf").is_file()
     product = default_folder / "product-1"
     assert (product / "box" / "TotalMeasure.pdf").is_file()
@@ -611,35 +614,33 @@ def test_uav_figure_size_sets_the_cost_figure_and_keeps_the_proportions(
     )
     cost = _summary_figure(kept, "motor: e = -0.01, complexity cost 3.5e+06")
     assert_allclose(cost.get_size_inches(), half, rtol=0.0, atol=1e-9)
-    spaces = _summary_figure(kept, "Component 1: motor solution spaces")
-    # The default motor solution-space figure is the ISO portrait (6.4, 6.4 * ISO_RATIO).
-    assert_allclose(spaces.get_size_inches(), [3.2, 3.2 * ISO_RATIO], rtol=0.0, atol=1e-9)
+    spaces = _summary_figure(kept, "Component 1: motor solution spaces, all products")
+    # The default motor solution-space figure of all products, a 3-D view, keeps its content
+    # height, 5.92 inches plus 0.17 per legend row (three rows), tightened to the square.
+    assert_allclose(spaces.get_size_inches(), [3.2, 3.2], rtol=0.0, atol=1e-9)
 
 
 def test_reduced_3d_figure_keeps_its_axis_labels_clear_and_inside(
     tiny_study: UavFamilyResult,
 ) -> None:
     """At a base size of (3.2, 2.2) inches, the 3-D axis labels stay clear and inside."""
-    # Matplotlib leaves 3-D axis labels out of the constrained layout. The text scales
-    # with the base size, and a reduced 3-D figure gets a right margin.
+    # Matplotlib leaves 3-D axis labels out of the constrained layout. The text and the
+    # label offsets scale with the base size.
     kept = draw_family_figures(
         tiny_study, keep_figures=True, options=UavFigureOptions(figure_size=(3.2, 2.2))
     )
-    spaces = _summary_figure(kept, "Component 1: motor solution spaces")
+    spaces = _summary_figure(kept, "Component 1: motor solution spaces, all products")
     spaces.draw_without_rendering()
     legend = spaces.legends[0].get_window_extent()
     edges = spaces.bbox
-    tiles = [axes for axes in spaces.axes if isinstance(axes, Axes3D)]
-    assert len(tiles) == 6
-    for number, tile in enumerate(tiles):
-        titles = [other.title.get_window_extent() for other in tiles if other is not tile]
-        for axis in (tile.xaxis, tile.yaxis, tile.zaxis):
-            label = axis.label.get_window_extent()
-            name = f"tile {number}: {axis.label.get_text()}"
-            assert not label.overlaps(legend), name
-            assert not any(label.overlaps(title) for title in titles), name
-            assert edges.x0 <= label.x0 and label.x1 <= edges.x1, name
-            assert edges.y0 <= label.y0 and label.y1 <= edges.y1, name
+    (view,) = spaces.axes
+    assert isinstance(view, Axes3D)
+    for axis in (view.xaxis, view.yaxis, view.zaxis):
+        label = axis.label.get_window_extent()
+        name = axis.label.get_text()
+        assert not label.overlaps(legend), name
+        assert edges.x0 <= label.x0 and label.x1 <= edges.x1, name
+        assert edges.y0 <= label.y0 and label.y1 <= edges.y1, name
 
 
 @pytest.mark.parametrize(
@@ -816,8 +817,23 @@ def test_figure_data_round_trips_through_the_results_file(tmp_path: Path) -> Non
         save_folder=tmp_path / "figures",
         options=UavFigureOptions(formats=("png",)),
     )
-    # Five components draw two summary figures each: solution spaces and cost.
-    assert len(_figure_files(tmp_path / "figures")) == 10
+    # Five components draw seven figures each: the solution spaces of all products and of
+    # each of the five products, and the cost.
+    assert len(_figure_files(tmp_path / "figures")) == 35
+
+
+def test_product_views_open_the_solution_spaces_of_chosen_products() -> None:
+    """Without a save folder, ``product_views`` keeps the views of chosen products open."""
+    data = synthetic_figure_data()
+    kept = draw_family_figures(data, keep_figures=True, product_views=(3,))
+    titles = {figure.get_suptitle() for figure in kept}
+    # Per component: all products, product 3, and the cost figure (titled on its axes).
+    assert len(kept) == 3 * len(data.components)
+    for index, component in enumerate(data.components, start=1):
+        spaces = f"Component {index}: {component.name} solution spaces"
+        assert {f"{spaces}, all products", f"{spaces}, {data.products[2]}"} <= titles
+    with pytest.raises(ValueError, match="product_views"):
+        draw_family_figures(data, keep_figures=False, product_views=(len(data.products) + 1,))
 
 
 def _without_product_spaces(component: ComponentFigureData) -> ComponentFigureData:

@@ -54,14 +54,29 @@ current folder: the console log, one checkpoint per product, ``Results.json`` wi
 settings, the results, and the figure data, and the figures (see :func:`run`). Then it shows the
 summary figures and waits until their windows close. ``run(..., results_folder=None)`` writes no
 file, ``show_figures=False`` shows nothing, and ``keep_figures=True`` keeps the summary figures
-open after :func:`run` returns. A saved run can be drawn again without any search, because
-``Results.json`` holds every value that a figure draws::
+open after :func:`run` returns. The summary figures are, per component, the solution spaces of
+all products, the cost against the number of designs, and with step 6 the run distributions.
+The solution-space figure of each single product is saved in the run folder, but it does not
+open. To open the views of one product, for example product 3, draw the figures of the result
+again with ``product_views``; this also works without a run folder::
+
+    import matplotlib.pyplot as plt
+
+    from examples.application_examples.uav_product_family import FAST_FIRST_RUN, run
+    from examples.application_examples.uav_product_family_figures import draw_family_figures
+
+    result = run(FAST_FIRST_RUN, results_folder=None, show_figures=False)
+    draw_family_figures(result, product_views=(3,))
+    plt.show()
+
+A saved run can be drawn again without any search, because ``Results.json`` holds every value
+that a figure draws. :func:`redraw_figures` also takes ``product_views``::
 
     from examples.application_examples.uav_product_family import redraw_figures
 
-    redraw_figures("RESULTS/uav_product_family/<timestamp>/Results.json")
+    redraw_figures("RESULTS/uav_product_family/<timestamp>/Results.json", product_views=(3,))
 
-``python uav_product_family.py --redraw RESULTS_FILE`` does the same from the command line.
+``python uav_product_family.py --redraw RESULTS_FILE`` redraws from the command line.
 
 Terms
 -----
@@ -163,7 +178,7 @@ import functools
 import io
 import logging
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from contextlib import nullcontext, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field, replace
@@ -355,16 +370,16 @@ class UavFigureOptions:
         Width and height in inches of the cost figure, both positive and finite. Every other
         figure keeps its proportion to it: each width scales by ``width / 6.4`` and each height
         by ``height / 3.955``. ``None`` keeps the default sizes, all 6.4 inches wide: the cost
-        and the compensation work counts are 3.955 inches high; the solution spaces, one
-        assignment, and the run distributions grow with their tile rows, legend rows, or panels
-        and take the figure shape of ``nearest_shape_size``, at most sqrt(2) times as high as
-        wide. The text scales with the figures: for ``figure_size=(W, H)``, its base size is
-        ``10 * scale`` points with ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 10
-        points and ``(3.2, 2.2)`` gives 5 points. Below the default size, a 3-D solution-space
-        figure also gets a right margin of ``(1 - scale) * 25`` points for its z labels (the
-        Notes of ``uav_product_family_figures._draw_solution_spaces`` explain why). Tradeoff:
-        markers and line widths keep their point sizes, so they are relatively larger in a
-        reduced figure.
+        and the compensation work counts are 3.955 inches high; a solution-space figure, one
+        assignment, and the run distributions grow with their legend rows or panels and take
+        the figure shape of ``nearest_shape_size``, at most sqrt(2) times as high as wide. A 3-D
+        view keeps its content height (``locked_aspect``): a 3-D solution-space figure is about
+        6.1 inches high for one product and 6.4 inches for all products. The text
+        scales with the figures: for ``figure_size=(W, H)``, its base size is ``10 * scale``
+        points with ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 10 points and
+        ``(3.2, 2.2)`` gives 5 points. The label offsets of a 3-D view scale too (the Notes of
+        ``uav_product_family_figures._new_axes`` explain how). Tradeoff: markers and
+        line widths keep their point sizes, so they are relatively larger in a reduced figure.
         The SSO convergence views keep their own sizes and style.
     formats : tuple of {"png", "pdf", "svg"}, default=("png", "pdf")
         File formats of each saved figure, also of the SSO convergence views: one file per
@@ -3924,9 +3939,10 @@ def run(
     -----
     The run draws figures only when :attr:`UavFamilyOptions.create_figures` holds and the run
     saves, shows, or keeps them; the preview draws none. The summary figures show, for each
-    component, the solution spaces, the family cost against the number of component designs,
-    and with step 6 the run distributions. ``step_seconds["figures"]`` exists only when the
-    run drew figures.
+    component, the solution spaces of all products, the family cost against the number of
+    component designs, and with step 6 the run distributions. The solution spaces of each
+    single product are saved, not shown; the module docstring shows how to open them.
+    ``step_seconds["figures"]`` exists only when the run drew figures.
 
     ``Results.json`` holds the settings (the catalogue as ``"bundled"`` or ``"custom"``, never a
     path) and the results: the status, the products, and the stored-design responses; a
@@ -4191,6 +4207,7 @@ def redraw_figures(
     show_figures: bool = True,
     keep_figures: bool = False,
     case_figures: bool = True,
+    product_views: Collection[int] = (),
     options: UavFigureOptions | None = None,
     input_limits: InputLimits | None = None,
 ) -> tuple[Figure, ...]:
@@ -4211,6 +4228,10 @@ def redraw_figures(
     case_figures : bool, default=True
         Also draw the case figures (assignment and convergence figures); they need a run
         folder, because each one is saved and closed at once.
+    product_views : collection of int, default=()
+        One-based products whose per-product solution-space figures are summary figures, so
+        they are shown and kept also without a run folder (see
+        ``uav_product_family_figures.draw_family_figures``).
     options : UavFigureOptions or None, default=None
         Display settings of the redraw; ``None`` uses ``UavFigureOptions()``. The saved settings
         of the run are informative only.
@@ -4227,8 +4248,9 @@ def redraw_figures(
     ------
     ValueError
         If the file is not a valid results file, holds no figure data (a preview or an
-        unfinished run), or holds malformed figure data. The file is read before any folder is
-        created, so a bad file creates no folder.
+        unfinished run), or holds malformed figure data, or if a ``product_views`` entry is not
+        a product number. The file and ``product_views`` are checked before any folder is
+        created, so a bad input creates no folder.
 
     Notes
     -----
@@ -4236,6 +4258,11 @@ def redraw_figures(
     of the run (the formats follow ``options``).
     """
     data = read_uav_figure_data(results_file, input_limits=input_limits)
+    if not set(product_views) <= set(range(1, len(data.products) + 1)):
+        raise ValueError(
+            f"product_views must hold product numbers from 1 to {len(data.products)}, "
+            f"not {sorted(set(product_views))}"
+        )
     settings = UavFigureOptions() if options is None else options
     figures: tuple[Figure, ...] = ()
     # Matplotlib loads only when figures are drawn.
@@ -4259,6 +4286,7 @@ def redraw_figures(
             assignment_figures=case,
             search_metric_figures=case,
             keep_figures=show_figures or keep_figures,
+            product_views=product_views,
             options=settings,
         )
     if figures:

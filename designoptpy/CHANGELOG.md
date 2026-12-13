@@ -105,8 +105,12 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   the tick labels are short. The 3-D panels of `bead_slide_solution_spaces.py` keep the axis
   names clear of the tick labels, and the 2-D panels write the fewest decimals.
 - The quadrotor product-family figures (`uav_product_family_figures.py`) have the full print
-  width (6.4 inches) and the base text size. The solution spaces take two tile columns, so more
-  products add rows, up to sqrt(2) times the width. The run distributions stack their panels
+  width (6.4 inches) and the base text size. Each component has one solution-space figure of
+  all products (`solution-spaces-all-products`) and, with a save folder, one per product
+  (`solution-spaces-product-<p>`), so a 3-D view has the full width. Only the
+  all-products figure stays open; `product_views` of `draw_family_figures` and
+  `redraw_figures` opens the views of chosen products, also without a save folder. The run
+  distributions stack their panels
   and use whole-number count ticks. An assignment figure has its legend below the axes, with
   long group names on two lines, and a two-line title. The 3-D views take at most four ticks
   per axis.
