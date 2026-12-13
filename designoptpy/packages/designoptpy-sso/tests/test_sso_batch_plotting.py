@@ -8,6 +8,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Callable
 from dataclasses import replace
+from decimal import Context, Inexact, localcontext
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -27,11 +28,18 @@ from designoptpy.sso import (
 )
 from designoptpy.sso.batch_plotting import (
     _count_hidden,
+    _label_color,
     _outline,
     plot_batch_box_metrics,
     plot_batch_component_metrics,
     plot_sso_comparison_box_component_metrics,
 )
+
+
+def test_run_name_color_accepts_rgb_tuples_and_reaches_text_contrast() -> None:
+    """A run style with RGB tuple colors gives a run-name color, and a light color is darkened."""
+    assert _label_color({"color": (0.0, 0.0, 0.0)}) == "#000000"
+    assert _label_color({"color": "#8888ee"}) == "#6363ad"
 
 
 def _sampled_metrics(
@@ -410,6 +418,40 @@ def test_infinite_total_evaluations_keep_the_comparison_views_drawable() -> None
     assert figures[-2].axes[-1].get_xlabel() == "total evaluations"
     alone = plot_sso_comparison_box_component_metrics((unavailable,), ())
     np.testing.assert_allclose(alone[-1].axes[2].get_xlim(), (0.0, 1.0))
+
+
+@pytest.mark.parametrize(
+    ("measures", "power"),
+    [
+        ((1e-309,), -309),
+        ((1e-320,), -320),
+        ((5e-324,), -324),
+        ((1e308,), 308),
+        ((5e-324, 1e-320), -320),
+        ((1.01e-4, 1.04e-4), -4),
+    ],
+)
+def test_extreme_final_measure_keeps_the_comparison_views_drawable(
+    measures: tuple[float, ...], power: int
+) -> None:
+    """Extreme final measures are drawn exactly in units of their power of ten, inside the axis."""
+    _, box, _component = _metric_fixture()
+    shape = np.shape(box.normalized_measure)
+    runs = tuple(replace(box, normalized_measure=np.full(shape, value)) for value in measures)
+    # A coarse caller decimal context must neither round nor trap the shift.
+    with localcontext(Context(prec=2, traps=[Inexact])):
+        final = plot_sso_comparison_box_component_metrics(runs, ())[-1]
+    final.canvas.draw()
+    axis = final.axes[0]
+    assert f"10^{{{power}}}" in axis.get_xlabel()
+    low, high = axis.get_xlim()
+    points = [point for line in axis.lines for point in line.get_xdata()]
+    assert len(set(points)) == len(measures)
+    assert all(low < point < high for point in points)
+    assert all(low < text.xy[0] < high for text in axis.texts)
+    assert 0.01 < high - low < 100.0 and np.all(np.isfinite(axis.get_xticks()))
+    labels = [label.get_text().lower() for label in axis.get_xticklabels()]
+    assert labels and not any("inf" in label or "nan" in label for label in labels)
 
 
 def test_comparison_of_runs_without_iterations_has_no_figures() -> None:

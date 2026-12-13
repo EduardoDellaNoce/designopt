@@ -495,7 +495,7 @@ def _draw_order(
     axes.minorticks_on()
     axes.grid(True, which="both", alpha=0.3)
     # One column keeps the legend inside the width of the square figure.
-    axes.figure.legend(loc="outside lower center", ncols=1, fontsize="small")
+    axes.figure.legend(loc="outside lower center", ncols=1)
 
 
 if __name__ == "__main__":

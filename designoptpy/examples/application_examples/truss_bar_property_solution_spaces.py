@@ -129,6 +129,7 @@ from matplotlib.figure import Figure
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from matplotlib.ticker import FuncFormatter
 from matplotlib.transforms import Bbox
 from mpl_toolkits.mplot3d import Axes3D
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
@@ -147,6 +148,7 @@ from designoptpy.core.geometry import Box
 from designoptpy.core.io import RunArchive, RunResultsValue, write_run_results
 from designoptpy.core.plotting.figures import save_print_figure, set_figure_size
 from designoptpy.core.plotting.style import (
+    COLUMN_LAYOUTS,
     NEUTRAL_COLOR,
     TOL_BRIGHT,
     figure_size,
@@ -224,13 +226,30 @@ _VALIDATION_SEED_OFFSET: Final[int] = 104_729
 # square (designoptpy.core.plotting.style.figure_size). Raster files have the shared
 # resolution of 200 dots per inch.
 _FIGURE_SIZE_CM: Final[tuple[float, float]] = ((1.0 + math.sqrt(5.0)) / 2.0 * 8.5, 8.5)
-# A planar truss of a bar-property study is long and flat, so its figure is 2:1 at the same
-# height: the truss then fills more of the frame.
-_PLANAR_TRUSS_FIGURE_SIZE_CM: Final[tuple[float, float]] = (2.0 * 8.5, 8.5)
-_ELEMENT_LABELS: Final[dict[int, tuple[str, ...]]] = {
-    3: ("Element radius [m]", "Element thickness [m]", "Young's modulus [Pa]"),
-    2: ("Element thickness [m]", "Young's modulus [Pa]"),
+# A planar truss of a bar-property study is long and flat, so its figure is 2:1 at the full
+# print width: the truss then fills more of the frame.
+_PLANAR_TRUSS_FIGURE_SIZE_CM: Final[tuple[float, float]] = (
+    COLUMN_LAYOUTS["full"].width * 2.54,
+    COLUMN_LAYOUTS["full"].width * 2.54 / 2.0,
+)
+_ELEMENT_AXES: Final[dict[int, tuple[tuple[str, float], ...]]] = {
+    3: (
+        ("Element radius [mm]", 1e3),
+        ("Element thickness [mm]", 1e3),
+        ("Young's modulus [GPa]", 1e-9),
+    ),
+    2: (("Element thickness [mm]", 1e3), ("Young's modulus [GPa]", 1e-9)),
 }
+"""Axis name and display scale of each element variable, by the number of variables per element.
+
+The variables are in meters and pascals. The axes write millimeters and gigapascals, so the tick
+labels are short and need no offset text such as "x10^11".
+"""
+
+
+def _scaled_formatter(scale: float) -> FuncFormatter:
+    """Return a tick formatter that writes each value times ``scale`` with ``:g``."""
+    return FuncFormatter(lambda value, _position: f"{value * scale:g}")
 
 
 class BarPropertySettings(TypedDict, total=False):
@@ -1464,7 +1483,7 @@ def _plot_case_figures(case: BarPropertyCase, folder: Path) -> None:
     bar_count = len(layout.indices)
     digits = len(str(bar_count))
     three_d = case.variables_per_element == 3
-    labels = _ELEMENT_LABELS[case.variables_per_element]
+    element_axes = _ELEMENT_AXES[case.variables_per_element]
 
     with plt.rc_context(figure_style()):
         # One unmanaged figure per bar; the component plotters draw each bar on its own axes.
@@ -1508,10 +1527,12 @@ def _plot_case_figures(case: BarPropertyCase, folder: Path) -> None:
                 axes_list, corner, step_size=0.01, colors=[_METHOD_COLORS["corner"]], alpha=0.4
             )
         for bar, (figure, axes) in enumerate(zip(figures, axes_list, strict=True)):
-            axes.set_xlabel(labels[0])
-            axes.set_ylabel(labels[1])
+            coordinate_axes = [axes.xaxis, axes.yaxis]
             if three_d:
-                cast(Axes3D, axes).set_zlabel(labels[2])
+                coordinate_axes.append(cast(Axes3D, axes).zaxis)
+            for coordinate_axis, (name, scale) in zip(coordinate_axes, element_axes, strict=True):
+                coordinate_axis.set_label_text(name)
+                coordinate_axis.set_major_formatter(_scaled_formatter(scale))
             axes.set_title(f"Element {bar + 1}")
             # A region without drawn geometry gets no legend entry. Each patch has the face
             # opacity of its region.

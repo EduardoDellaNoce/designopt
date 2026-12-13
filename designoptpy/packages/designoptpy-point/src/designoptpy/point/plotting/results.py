@@ -185,7 +185,7 @@ LANDSCAPE_COLUMN_WIDTH = 1.3
 SURFACE_VIEW = (35.0, 25.0)
 """Azimuth and elevation in degrees of the three-dimensional surface panel, as in DesignOptRs."""
 
-SURFACE_ZOOM = 1.1
+SURFACE_ZOOM = 0.95
 """Zoom of the three-dimensional surface box in its panel; the labels stay inside the panel."""
 
 SPATIAL_ROW_HEIGHT = 1.6
@@ -352,7 +352,11 @@ def plot_results(
         figure, axes_array = plt.subplots(
             1,
             panel_count,
-            figsize=nearest_shape_size(3.2 * panel_count, 4.3),
+            # The panels share the full print width.
+            figsize=nearest_shape_size(
+                COLUMN_LAYOUTS["full"].width,
+                4.3 * COLUMN_LAYOUTS["full"].width / (3.2 * panel_count),
+            ),
             width_ratios=(1.0, 1.0, LANDSCAPE_COLUMN_WIDTH) if panel_count == 3 else None,
         )
         axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
@@ -745,13 +749,19 @@ def plot_point_optimization_results(
         if column == "single":
             # A history row of SINGLE_ROW_HEIGHT holds its legend, axis, and labels at the
             # single-column text size. The height follows the rows, up to the page height, and
-            # takes a figure shape when one is high enough.
+            # takes the tall-figure shape of nearest_shape_size. With a surface panel the rows
+            # need about 2.4 widths, clearly more than the golden portrait, so the figure keeps
+            # the height of its rows.
             width = COLUMN_LAYOUTS["single"].width
             natural = min(SINGLE_ROW_HEIGHT * sum(row_heights), PORTRAIT_HEIGHT_LIMIT)
             size = nearest_shape_size(width, natural, minimum_height=natural)
         else:
-            # ISO 216 (sqrt 2) cells, so a 2 x 2 dashboard is an ISO 216 figure too.
-            size = nearest_shape_size(4.6 * columns, 4.6 / ISO_RATIO * rows)
+            # The columns share the full print width. A history row has ISO 216 (sqrt 2)
+            # cells, and a row of spatial panels is taller. The height takes the nearest figure
+            # shape, at most the ISO portrait, and the rows share it.
+            width = COLUMN_LAYOUTS["full"].width
+            natural = width / columns / ISO_RATIO * sum(row_heights)
+            size = nearest_shape_size(width, min(natural, ISO_RATIO * width))
         figure = plt.figure(figsize=size)
         grid = figure.add_gridspec(rows, columns, height_ratios=row_heights)
         axes_list: list[Axes] = []
@@ -1065,19 +1075,22 @@ def plot_point_optimization_results(
                 pad = 6.0 if column == "full" else 1.0
                 axis.set_xlabel(names[0], labelpad=pad)
                 axis.set_ylabel(names[1], labelpad=pad)
-                axis.set_zlabel(scalar, labelpad=14.0 if column == "full" else 8.0)
+                axis.set_zlabel(scalar, labelpad=8.0)
                 # The view of DesignOptRs: orthographic, so the axes keep their scale in depth,
                 # and a cube box: each axis range takes one length.
                 axis.set_proj_type("ortho")
                 axis.view_init(elev=SURFACE_VIEW[1], azim=SURFACE_VIEW[0])
                 axis.set_box_aspect((1.0, 1.0, 1.0), zoom=SURFACE_ZOOM if column == "full" else 0.8)
-                # A wire box without panes or pane grids, and horizontal axis names, as in
-                # DesignOptRs.
+                # A wire box without panes or pane grids, as in DesignOptRs. The x and y names
+                # are horizontal. The z name is vertical: a horizontal name beside the z axis
+                # does not fit between its tick labels and the panel at its left.
                 for coordinate_axis in (axis.xaxis, axis.yaxis, axis.zaxis):
                     coordinate_axis.set_pane_color((1.0, 1.0, 1.0, 0.0))
                     coordinate_axis.pane.set_edgecolor("none")
                     coordinate_axis.set_rotate_label(False)
-                    coordinate_axis.label.set_rotation(0.0)
+                    coordinate_axis.label.set_rotation(
+                        90.0 if coordinate_axis is axis.zaxis else 0.0
+                    )
                 axis.grid(False)
                 if use_design_space_as_axis_limits:
                     axis.set_xlim(*_design_limits(result, 0))
@@ -1085,8 +1098,8 @@ def plot_point_optimization_results(
                 _surface_box(axis)
                 # At least three ticks at the allowed steps give each axis a readable scale. The
                 # x axis leaves out a tick at its upper end, the front corner, where the end tick
-                # of the y axis stands. The small single-column box has room for fewer labels.
-                bins = 4 if column == "full" else 3
+                # of the y axis stands. The box has room for three intervals per axis.
+                bins = 3
                 axis.yaxis.set_major_locator(tick_locator(bins, min_n_ticks=3))
                 low, high = axis.get_xlim()
                 x_ticks = tick_locator(bins, min_n_ticks=3).tick_values(low, high)
@@ -1123,7 +1136,8 @@ def plot_point_optimization_results(
                 )
                 _secondary_heading(
                     axis.set_title(
-                        f"orthographic view, azimuth ${SURFACE_VIEW[0]:g}^\\circ$, "
+                        "orthographic view,\n"
+                        f"azimuth ${SURFACE_VIEW[0]:g}^\\circ$, "
                         f"elevation ${SURFACE_VIEW[1]:g}^\\circ$;\n"
                         "each axis normalized separately",
                         loc="center",
@@ -2550,7 +2564,7 @@ def plot_point_multiobjective_optimization_results(
         styles.optimum_candidate,
     )
     with _figure_context(True):
-        figure, axes_array = plt.subplots(1, 2, figsize=(9.6, 4.8))
+        figure, axes_array = plt.subplots(1, 2, figsize=figure_size("double_landscape"))
         axes = tuple(np.asarray(axes_array, dtype=object).reshape(-1))
         objective_axis, design_axis = axes
         symbols: list[Artist] = []
@@ -2617,12 +2631,11 @@ def plot_point_multiobjective_optimization_results(
             objective_axis,
             symbols,
             title=(
-                "objective space; archive: non-dominated set found,\nnot a certified Pareto front"
+                "objective space;\narchive: non-dominated set found,\nnot a certified Pareto front"
             ),
+            # Two columns when they fit the panel column; the legend leaves the layout (see
+            # _center_legends below), so a legend wider than the panel does not narrow it.
             max_columns=2,
-            # Two columns fit; the legend leaves the layout (see _center_legends below), so a
-            # legend wider than the panel does not narrow it.
-            width_factor=2.0,
         )
         _secondary_heading(objective_axis.get_legend().get_title())
         if value_colors:
@@ -3211,7 +3224,12 @@ def plot_point_scalarized_objective_results(
     row_count = pair_rows + 3
 
     with _figure_context(True):
-        figure = plt.figure(figsize=nearest_shape_size(3.2 * columns, 3.2 * row_count))
+        # The columns share the full print width; more rows make the figure taller, up to
+        # sqrt(2) widths.
+        width = COLUMN_LAYOUTS["full"].width
+        figure = plt.figure(
+            figsize=nearest_shape_size(width, min(width / columns * row_count, ISO_RATIO * width))
+        )
         # The colorbar of the projections has a narrow grid column of its own, so it does not
         # narrow the panels of its column in every row.
         grid = figure.add_gridspec(

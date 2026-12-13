@@ -48,7 +48,7 @@ from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
 from matplotlib.contour import ContourSet
 from matplotlib.figure import Figure
-from matplotlib.ticker import ScalarFormatter
+from matplotlib.ticker import Locator, MultipleLocator, ScalarFormatter
 from matplotlib.transforms import Bbox
 
 from designoptpy.core.choices import parse_choice
@@ -59,11 +59,13 @@ from designoptpy.core.plotting.figures import (
     tick_locator,
 )
 from designoptpy.core.plotting.style import (
+    COLUMN_LAYOUTS,
     NEUTRAL_COLOR,
     NOTE_LINE_SPACING,
     FigureColumn,
     figure_size,
     item_color,
+    nearest_shape_size,
     text_size,
 )
 from designoptpy.point.results import PopulationIteration, PopulationOptimizationResult
@@ -115,6 +117,7 @@ from .stages import (
     ONE_BAND_NOTE,
     STACK_FOOTNOTE_GID,
     STACK_TOLERANCE,
+    TITLE_LINES,
     FrameUpdate,
     _add_footnote,
     _contour_note,
@@ -125,7 +128,10 @@ from .stages import (
     _move_crowded_names,
     _resolve_population_stage,
     _set_stage_title,
+    _stage_height,
     _stage_panels,
+    _style_size,
+    _title_height,
 )
 
 ZOOM_SPAN = 1.0 / 3.0
@@ -216,7 +222,7 @@ def plot_population(
         figure, axes_array = plt.subplots(
             1,
             2,
-            figsize=(9.4, 4.7),
+            figsize=figure_size("double_landscape"),
             # The strip of one variable needs little width; the history takes the rest.
             gridspec_kw={"width_ratios": (1.0, 1.5)} if dimension == 1 else None,
         )
@@ -403,44 +409,60 @@ def animate_population(
     return controller.animation
 
 
-def _one_column_slider(
-    figure: Figure, frame_count: int, animation_options: AnimationOptions | None
+def _stage_slider(
+    figure: Figure, frame_count: int, animation_options: AnimationOptions | None, full: bool
 ) -> AnimationOptions:
-    """Fit a one-column stage animation to its frame slider.
+    """Fit a stage animation to its footnote and its frame slider.
 
     Parameters
     ----------
     figure : matplotlib.figure.Figure
-        One-column stage figure before the animation adds its slider; its height grows here.
+        Stage figure before the animation adds its slider; its height changes here.
     frame_count : int
         Number of animation frames; one frame gets no slider.
     animation_options : AnimationOptions or None
         Caller animation options; None uses the defaults.
+    full : bool
+        Whether the figure has the full print width.
 
     Returns
     -------
     AnimationOptions
-        The options to pass on. A slider with the default rectangle starts at 0.16 of the
-        figure width and ends at 0.9, so the label ``"frame"`` stays inside the figure. A caller
-        rectangle is kept.
+        The options to pass on. At one column, a slider with the default rectangle starts at
+        0.16 of the figure width and ends at 0.9, so the label ``"frame"`` stays inside the
+        figure. A caller rectangle is kept.
 
     Notes
     -----
-    The slider takes a band of ``bottom + height + 0.04`` of the figure height below the panels.
-    The figure grows to ``height / (1 - band)``, so the panels keep the height of the static
-    figure and the room that their names and counts were placed for.
+    The frames keep one figure size, so a full-width figure takes the notes that the footnote
+    gained after the figure was made and a title of ``TITLE_LINES`` lines. The slider takes a
+    band of ``bottom + height + 0.04`` of the figure height below the panels. A figure that
+    keeps the height of its content (one column, or a staged figure) grows to the tall-figure
+    shape of ``height / (1 - band)`` (:func:`~designoptpy.core.plotting.style.nearest_shape_size`),
+    so the panels keep about the height of the static figure and the room that their names and
+    counts were placed for.
     """
     options = AnimationOptions() if animation_options is None else animation_options
+    limited = True
+    if full and figure in _UNTITLED_HEIGHTS:
+        untitled, limited = _UNTITLED_HEIGHTS[figure]
+        title = _title_height(TITLE_LINES, _style_size("figure.titlesize"))
+        figure.set_figheight(_stage_height(figure.get_figwidth(), untitled + title, limited))
     slider = options.slider
     if not slider.enabled or frame_count <= 1:
         return options
     default = SliderOptions()
-    if (slider.left, slider.width) == (default.left, default.width):
+    if not full and (slider.left, slider.width) == (default.left, default.width):
         slider = replace(slider, left=0.16, width=0.74)
         options = replace(options, slider=slider)
+    if full and limited:
+        return options
     band = slider.bottom + slider.height + 0.04
     if band < 1.0:
-        figure.set_figheight(figure.get_figheight() / (1.0 - band))
+        grown = figure.get_figheight() / (1.0 - band)
+        figure.set_figheight(
+            nearest_shape_size(figure.get_figwidth(), grown, minimum_height=grown)[1]
+        )
     return options
 
 
@@ -627,8 +649,9 @@ def plot_population_progress(
             column=column,
         )
         if animate:
-            if column != "full":
-                animation_options = _one_column_slider(figure, len(frames), animation_options)
+            animation_options = _stage_slider(
+                figure, len(frames), animation_options, column == "full"
+            )
             return plot_create_gif_video_slider(
                 figure, len(frames), update, animation_options=animation_options
             )
@@ -1387,8 +1410,9 @@ def _current_next_panels(
         axes = (axis,)
     else:
         # A square figure: the matrix is square, and the title and legend take the band that
-        # the tick labels leave free at the left.
-        side = 2.6 * matrix_size + 1.0
+        # the tick labels leave free at the left. It has at most the full print width, so
+        # more variables make the panels smaller.
+        side = min(2.6 * matrix_size + 1.0, COLUMN_LAYOUTS["full"].width)
         figure, axes_array = plt.subplots(
             matrix_size,
             matrix_size,
@@ -1470,6 +1494,21 @@ def _current_next_panels(
             axis.tick_params(labelbottom=bottom, labelleft=left)
         if use_design_space_as_axis_limits:
             _set_design_axis_limits(axis, result, across, up)
+            if matrix_size >= 4:
+                # Panels of about 1.4 inches keep their tick labels apart with at most three
+                # intervals; equal scaling keeps one tick step on both axes.
+                if axis.get_aspect() == 1.0:
+                    span = max(np.ptp(axis.get_xlim()), np.ptp(axis.get_ylim()))
+                    ticks = tick_locator(3).tick_values(0.0, span)
+                    step = float(ticks[1] - ticks[0]) if len(ticks) > 1 else span
+                    locators: tuple[Locator, Locator] = (
+                        MultipleLocator(step),
+                        MultipleLocator(step),
+                    )
+                else:
+                    locators = (tick_locator(3), tick_locator(3))
+                axis.xaxis.set_major_locator(locators[0])
+                axis.yaxis.set_major_locator(locators[1])
         else:
             assert observed is not None
             axis.update_datalim(observed[:, [across, up]])

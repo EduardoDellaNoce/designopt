@@ -1165,6 +1165,7 @@ def _plot_component_figure(
     from matplotlib.patches import Patch
     from mpl_toolkits.mplot3d import Axes3D
 
+    from designoptpy.core.plotting.figures import use_exact_decimal_ticks
     from designoptpy.core.plotting.style import figure_size
     from designoptpy.sso.plotting import plot_box, plot_region
 
@@ -1219,6 +1220,10 @@ def _plot_component_figure(
             )
             axes.set_ylabel(labels[1])
             cast(Axes3D, axes).set_zlabel(labels[2])
+            # Tick labels close to the axes and axis names farther out keep the two apart.
+            axes.tick_params(pad=0.0)
+            for coordinate_axis in (axes.xaxis, axes.yaxis, cast(Axes3D, axes).zaxis):
+                coordinate_axis.labelpad = 8.0
         axes.set_xlabel(labels[0])
         axes.grid(True)
         planar_measures, corner_measures = component_measures
@@ -1236,6 +1241,8 @@ def _plot_component_figure(
             ncols=3,
             frameon=False,
         )
+        # The labels of an axis share the fewest decimals: 0, 0.5, 1.
+        use_exact_decimal_ticks(figure)
     except BaseException:
         plt.close(figure)
         raise

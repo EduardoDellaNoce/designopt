@@ -67,6 +67,7 @@ from designoptpy.core.choices import choice_key
 from designoptpy.core.plotting import figure_style, save_figure
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
+    COLUMN_LAYOUTS,
     GOOD_COLOR,
     ISO_RATIO,
     ITEM_LINESTYLES,
@@ -446,10 +447,10 @@ def _draw_panels(
 def _add_legends(
     figure: Figure, body: SubFigure, training: list[Artist], errors: list[Artist]
 ) -> None:
-    """Add the two legends, one row each, and widen the figure to the wider legend row.
+    """Add the two legends, two columns each, and widen the figure to the wider legend.
 
     The training legend sits above the panels and the error legend below them. When a legend
-    row is wider than the figure, the function sets the figure width to that row plus
+    is wider than the figure, the function sets the figure width to that row plus
     :data:`_LEGEND_MARGIN`, so that a window shows every legend entry. The height stays.
 
     Parameters
@@ -461,18 +462,18 @@ def _add_legends(
         figure stays clear of the upper legend.
     training, errors : list of matplotlib.artist.Artist
         Objects of the first training panel and of the first error panel; each legend serves
-        every panel of its row.
+        every panel of its column.
 
     Notes
     -----
-    A legend row holds up to five entries, so it can be wider than one or two panel columns. A
-    centered row that is wider than the figure extends past both edges, and a window cuts off
-    its outer entries. The size of a legend depends only on its entries and fonts, not on the
-    layout, so one measurement before the first draw is sufficient.
+    Two columns of entries fit the full print width. A centered legend that is wider than the
+    figure extends past both edges, and a window cuts off its outer entries. The size of a
+    legend depends only on its entries and fonts, not on the layout, so one measurement before
+    the first draw is sufficient.
     """
     legends = (
-        body.legend(handles=training, loc="outside upper center", ncol=len(training)),
-        body.legend(handles=errors, loc="outside lower center", ncol=len(errors)),
+        body.legend(handles=training, loc="outside upper center", ncol=2),
+        body.legend(handles=errors, loc="outside lower center", ncol=2),
     )
     # The window extent is in display pixels; divided by the figure dpi it is in inches.
     needed = max(legend.get_window_extent().width for legend in legends) / figure.dpi
@@ -560,20 +561,27 @@ def _results_figure(
     Returns
     -------
     matplotlib.figure.Figure
-        A pyplot figure with two rows and one column per method.
+        A pyplot figure with one row per method: the training panel left, the error panel
+        right.
     """
     title = f"{record.benchmark.display_name}, run {record.run}"
     count = len(record.methods)
     dimension = record.benchmark.design_space_lower_bound.size
-    figure = plt.figure(figsize=nearest_shape_size(2.5 * count + 0.6, 6.8), layout="constrained")
+    # The figure has the full print width, so more methods take more rows, up to an ISO 216
+    # portrait; more rows then share that height.
+    width = COLUMN_LAYOUTS["full"].width
+    figure = plt.figure(
+        figsize=nearest_shape_size(width, min(2.3 * count + 1.6, ISO_RATIO * width)),
+        layout="constrained",
+    )
     figure.set_label(f"{title}: results")
     figure.suptitle(f"{title}: {_response_label(record, output_index)}")
     body = _panel_body(figure)
     legends: tuple[list[Artist], list[Artist]] | None = None
     for column, method in enumerate(record.methods):
         handles = _draw_panels(
-            _panel_axes(body, 2, count, column + 1, dimension),
-            _panel_axes(body, 2, count, count + column + 1, dimension),
+            _panel_axes(body, count, 2, 2 * column + 1, dimension),
+            _panel_axes(body, count, 2, 2 * column + 2, dimension),
             record,
             method,
             method.sample_counts.size - 1,
@@ -616,7 +624,7 @@ def _snapshot_figure(
     title = f"{record.benchmark.display_name}, run {record.run}"
     count = int(method.sample_counts[model_index])
     dimension = record.benchmark.design_space_lower_bound.size
-    figure = plt.figure(figsize=(8.2, 8.2 / ISO_RATIO), layout="constrained")
+    figure = plt.figure(figsize=figure_size("iso_landscape"), layout="constrained")
     figure.set_label(f"{title}: {method.name}, n={count}")
     figure.suptitle(
         f"{title}: {method.name}, checkpoint {model_index + 1} of {method.sample_counts.size}"

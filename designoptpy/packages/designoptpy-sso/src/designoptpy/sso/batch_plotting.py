@@ -87,6 +87,7 @@ import textwrap
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
+from decimal import Decimal
 from hashlib import sha256
 from itertools import pairwise
 from pathlib import Path
@@ -109,7 +110,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 from matplotlib.path import Path as MplPath
 from matplotlib.text import Text
-from matplotlib.ticker import MaxNLocator
+from matplotlib.ticker import MaxNLocator, NullFormatter
 from matplotlib.transforms import (
     Bbox,
     BboxBase,
@@ -145,6 +146,7 @@ from designoptpy.core.plotting.style import (
     is_light_color,
     item_color,
     nearest_shape_size,
+    text_color,
     text_size,
 )
 
@@ -561,13 +563,17 @@ _IDENTIFIER_ESCAPES = {
 
 
 def _label_color(style: Mapping[str, Any]) -> str:
-    """Return the text color of a run name: a 0.6 shade of a light run color, else the line color.
+    """Return the text color of a run name: a shade of the run color with 4.5:1 contrast on white.
 
     A light run color keeps its marker face and gets a darker line (``_line_shade``). Text
-    needs more contrast than a line, so it takes a darker shade of the face.
+    needs more contrast than a line, so it starts from a 0.6 shade of a light face, else from
+    the line color. :func:`~designoptpy.core.plotting.style.text_color` then darkens it to a
+    4.5:1 contrast on white: periwinkle ``#8888EE`` (3.1:1) becomes ``#6363AD``.
     """
-    face = str(style.get("markerfacecolor", style["color"]))
-    return to_hex(darker_color(face, 0.6)) if is_light_color(face) else str(style["color"])
+    # A style can hold a color name or an RGB tuple; to_hex accepts both.
+    face = to_hex(style.get("markerfacecolor", style["color"]))
+    red, green, blue, _ = to_rgba(style["color"])
+    return text_color(darker_color(face, 0.6) if is_light_color(face) else (red, green, blue))
 
 
 def _line_shade(color: str) -> str:
@@ -1195,7 +1201,8 @@ def _minimum_span(axis: Axes, values: Sequence[float], which: str = "y") -> None
     if scale_name != "linear":
         return
     low, high = axis.get_xlim() if which == "x" else axis.get_ylim()
-    center = 0.5 * (float(finite.min()) + float(finite.max()))
+    # Halving each end first keeps the sum of two measures near 1e308 finite.
+    center = 0.5 * float(finite.min()) + 0.5 * float(finite.max())
     span = 0.10 * max(abs(center), float(np.abs(finite).max()))
     if span <= 0.0 or high - low >= span:
         return
@@ -1386,6 +1393,9 @@ def _break_axes(strip: Axes, main: Axes, threshold: float, values: Sequence[np.n
     smallest = float(upper.min())
     if largest > 10.0 * smallest:
         _set_log_scale(strip)
+        # Values over a factor of ten apart put a labeled decade in the strip; labels at the
+        # minor ticks would crowd the short panel.
+        strip.yaxis.set_minor_formatter(NullFormatter())
         strip.set_ylim(max(smallest / 1.3, threshold + 0.5 * (smallest - threshold)), largest * 1.3)
     else:
         spread = largest - smallest if largest > smallest else 0.2 * smallest
@@ -1599,8 +1609,9 @@ def _end_labels(
     dpi = figure.dpi
     size = text_size("text")
     # One line of text plus the halo on both sides, so a halo never cuts into the next name;
-    # smaller text needs a smaller gap.
-    gap = 1.47 * size * dpi / 72.0
+    # smaller text needs a smaller gap. A superscript, such as the degree sign of a run with
+    # a last sample purity below 1, makes a line taller than the text size.
+    gap = 1.6 * size * dpi / 72.0
     offset = 7.0 * dpi / 72.0
     to_display = axis.transData
     ends = [to_display.transform((entry[0], entry[1])) for entry in kept]
@@ -5750,7 +5761,31 @@ def _comparison_final_figure(
         ],
         dtype=float,
     )
-    for axis, values in zip(axes, (last_measure, purity, evaluations), strict=True):
+    # A measure axis below 10^-2 or above 10^3 is drawn in units of 10^exponent, and its name
+    # carries that power of ten on its own line. Matplotlib would write it as an offset text
+    # at the axis end, on top of the two-line axis name, and it cannot scale a range of
+    # subnormal values: it widens a linear one below about 1e-287 to +-0.001. The decimal
+    # exponent of the shortest repr names 1e-320 as 10^-320. The shift changes only the
+    # exponent of the exact decimal value, so no decimal context rounds it.
+    finite_measure = last_measure[np.isfinite(last_measure)]
+    largest_measure = float(np.max(np.abs(finite_measure), initial=0.0))
+    exponent = Decimal(repr(largest_measure)).adjusted() if largest_measure > 0.0 else 0
+
+    def shifted(value: float) -> float:
+        if not np.isfinite(value):
+            return value
+        sign, digits, power = Decimal(value).as_tuple()
+        return float(Decimal((sign, digits, int(power) - exponent)))
+
+    drawn_measure = last_measure
+    if exponent < -2 or exponent > 3:
+        drawn_measure = np.asarray([shifted(float(value)) for value in last_measure])
+        # A range over about 600 decades would shift a nonzero mark to zero; it is not shifted.
+        if np.any((drawn_measure == 0.0) & (last_measure != 0.0)):
+            drawn_measure = last_measure
+    if drawn_measure is last_measure:
+        exponent = 0
+    for axis, values in zip(axes, (drawn_measure, purity, evaluations), strict=True):
         for row, (_, _, style) in enumerate(rows):
             if not np.isfinite(values[row]):
                 axis.annotate(
@@ -5794,11 +5829,18 @@ def _comparison_final_figure(
     # Two short lines: one line "last normalized measure" is wider than the panel and runs
     # into the label of the purity panel.
     axes[0].set_xlabel(_panel_label("last normalized\nmeasure " + normalized_label))
-    finite_measure = last_measure[np.isfinite(last_measure)]
+    finite_measure = drawn_measure[np.isfinite(drawn_measure)]
     if finite_measure.size:
         _log_if_wide(axes[0], [finite_measure], "x")
         axes[0].margins(x=0.12)
         _minimum_span(axes[0], list(finite_measure), "x")
+        if exponent:
+            axes[0].set_xlabel(
+                _panel_label(
+                    f"last normalized\nmeasure {normalized_label}\n"
+                    rf"($\times 10^{{{exponent}}}$)"
+                )
+            )
         if axes[0].get_xscale() == "linear":
             if _one_column():
                 _two_ticks(axes[0])
@@ -5821,7 +5863,7 @@ def _comparison_final_figure(
     axes[2].set_xlim(0.0, 1.12 * largest if largest > 0.0 else 1.0)
     _thousands_axis(axes[2], largest, _panel_label("total evaluations"))
     # Exact end values for lookup, as in the batch final-value view.
-    _write_row_values(axes[0], last_measure, positions, _fixed_decimals(last_measure))
+    _write_row_values(axes[0], drawn_measure, positions, _fixed_decimals(last_measure))
     _write_row_values(axes[1], purity, positions, [f"{float(value):.3f}" for value in purity])
     _write_row_values(
         axes[2],
@@ -5925,8 +5967,8 @@ def plot_sso_comparison_box_component_metrics(
         ``general_options``.
     column : {"full", "single"}, default="full"
         Print width of every view, as in :func:`plot_batch_box_metrics`.
-        ``PurityNormalizedMeasure`` is 7.2 inches wide at the full width. At one column, it has
-        two small panels per row instead of three. Caller line options keep their sizes.
+        ``PurityNormalizedMeasure`` has three small panels per row at the full width and two
+        at one column. Caller line options keep their sizes.
 
     Returns
     -------
@@ -6770,13 +6812,13 @@ def plot_sso_comparison_box_component_metrics(
         if not window:
             # No point reaches purity 0.9: there is no crowded end region to detail.
             detailed = []
-        # Four small panels per row at most (two at one column), so each path keeps a
+        # Three small panels per row at most (two at one column), so each path keeps a
         # readable width; each method starts a new row, and its rows hold about equal
         # numbers of panels.
         columns = max(
             1,
             min(
-                2 if _one_column() else 4,
+                2 if _one_column() else 3,
                 max(
                     len([position for position in members if position in detailed])
                     for members in path_groups
@@ -6796,7 +6838,7 @@ def plot_sso_comparison_box_component_metrics(
             )
             detail_rows += -(-len(shown) // per_row)
         figure = Figure(
-            figsize=_figure_size(7.2, 4.4 + 2.5 * detail_rows, 2.2 + 1.35 * detail_rows)
+            figsize=_figure_size(6.4, 4.4 + 2.5 * detail_rows, 2.2 + 1.35 * detail_rows)
         )
         FigureCanvasAgg(figure)
         # One grid for all panels: with an odd count of small panels per row and two

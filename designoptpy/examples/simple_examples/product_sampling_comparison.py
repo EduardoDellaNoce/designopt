@@ -339,7 +339,13 @@ def draw_comparison(comparison: ProductSamplingComparison) -> Figure:
     """
     import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.style import ITEM_COLORS, NEUTRAL_COLOR, figure_style
+    from designoptpy.core.plotting.figures import use_exact_decimal_ticks
+    from designoptpy.core.plotting.style import (
+        ITEM_COLORS,
+        NEUTRAL_COLOR,
+        figure_size,
+        figure_style,
+    )
 
     individual = comparison.individual.samples
     joint = comparison.all_feasible.samples
@@ -347,7 +353,8 @@ def draw_comparison(comparison: ProductSamplingComparison) -> Figure:
     individual_label = r"sample$\_$individual$\_$feasible"
     joint_label = r"sample$\_$all$\_$feasible"
     with plt.rc_context(figure_style()):
-        figure = plt.figure(figsize=(9.0, 4.5))
+        # Two square panels share the full print width; the legend takes rows above them.
+        figure = plt.figure(figsize=figure_size("golden_landscape"))
         try:
             disk_axes, product_axes = figure.subplots(1, 2)
             angles = np.linspace(0.0, 2.0 * np.pi, 200)
@@ -388,7 +395,7 @@ def draw_comparison(comparison: ProductSamplingComparison) -> Figure:
                 axes.set_ylabel(f"$x_{{{columns[1] + 1}}}$")
             disk_axes.set_title("Component 0: disk", fontsize="medium")
             product_axes.set_title(
-                "Components 1 and 2: membership tests "
+                "Components 1 and 2\nmembership tests: "
                 f"{comparison.individual_membership_tests} vs "
                 f"{comparison.all_feasible_membership_tests}",
                 fontsize="medium",
@@ -400,6 +407,8 @@ def draw_comparison(comparison: ProductSamplingComparison) -> Figure:
             figure.legend(
                 list(handles.values()), list(handles), loc="outside upper center", ncols=2
             )
+            # The labels of an axis share the fewest decimals: 0, 0.2, ..., 1.
+            use_exact_decimal_ticks(figure)
         except BaseException:
             plt.close(figure)
             raise

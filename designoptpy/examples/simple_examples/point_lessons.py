@@ -786,7 +786,6 @@ def plot_point_lesson(
                     0.02,
                     "An exact zero error has no logarithm and is not drawn.",
                     transform=axes.transAxes,
-                    fontsize=9,
                     color=NEUTRAL_COLOR,
                     gid="zero-error-note",
                 )

@@ -68,6 +68,7 @@ from designoptpy.core.plotting.figures import ExactDecimalFormatter
 from designoptpy.core.plotting.level_sets import crosses_level, marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
+    COLUMN_LAYOUTS,
     GOOD_COLOR,
     NEUTRAL_COLOR,
     NOTE_LINE_SPACING,
@@ -1236,13 +1237,10 @@ def plot_classifier_slices(
     heights[np.abs(heights) <= 1e-3 * float(edges[-1] - edges[0])] = 0.0
     columns = min(count, column_limit)
     rows = -(-count // columns)
-    # An 8-inch width gives three slices about 2.4 inches each, so the panels, not the
-    # legend, take most of the figure.
-    panel = (8.0 - 0.9) / columns
+    # The slices share the full print width.
+    panel = (COLUMN_LAYOUTS["full"].width - 0.9) / columns
     with plt.rc_context(cast(Any, figure_style())):
-        figure = plt.figure(
-            figsize=_slice_figure_size(rows, panel, 4, 0, footer_lines=1, width=8.0)
-        )
+        figure = plt.figure(figsize=_slice_figure_size(rows, panel, 4, 0, footer_lines=1))
         try:
             grid = figure.add_gridspec(rows, columns)
             axes_list: list[Axes] = []

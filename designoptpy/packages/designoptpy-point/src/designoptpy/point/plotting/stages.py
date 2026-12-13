@@ -75,11 +75,12 @@ from designoptpy.core.plotting.figures import wrap_note
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
     COLUMN_LAYOUTS,
+    GOLDEN_RATIO,
     GOOD_COLOR,
+    ISO_RATIO,
     NEUTRAL_COLOR,
     NOTE_LINE_SPACING,
     PHASE_COLOR,
-    SHAPE_RATIOS,
     ColumnLayout,
     FigureColumn,
     column_layout,
@@ -279,13 +280,11 @@ def _style_size(key: Literal["figure.titlesize", "legend.fontsize"]) -> float:
 
 
 TITLE_LINES = 5
-"""Number of title lines that a one-column stage figure has room for until its title is fit."""
+"""Number of title lines that a stage figure has room for until its title is fit."""
 
 _UNTITLED_HEIGHTS: WeakKeyDictionary[Figure, tuple[float, bool]] = WeakKeyDictionary()
-"""Height in inches of each one-column stage figure without its title, and whether it is shaped.
-
-A shaped figure has at most two panel rows; :func:`_one_column_height` gives it an allowed shape.
-"""
+"""Height in inches of the content of each stage figure without its title, and whether the
+height limit of :func:`_stage_height` applies."""
 
 
 def _title_height(lines: int, size: float) -> float:
@@ -306,12 +305,18 @@ def _title_height(lines: int, size: float) -> float:
     return lines * 1.25 * size / 72.0 + 0.15
 
 
-def _one_column_height(width: float, needed: float, shaped: bool) -> float:
-    """Return the height of a one-column stage figure.
+def _stage_height(width: float, needed: float, limited: bool) -> float:
+    """Return the height of a stage figure: the height of its content, at most sqrt(2) widths.
 
-    A shaped figure (at most two panel rows) takes the lowest shape that holds its content, at
-    most the 2:1 portrait shape; its constrained layout shrinks the panels to fit. A figure of
-    more rows is taller than any shape at 3.4 inches and keeps the height of its content.
+    A stage figure has the print width of its column. More panels make it taller, up to the
+    ISO 216 portrait shape; past it, the constrained layout shrinks the panels to fit. The one
+    exception is a staged figure (genetic algorithm, differential evolution): its four stage
+    legends and panels need about 1.6 widths at full width and 2.5 at one column. At sqrt(2)
+    widths the panels shrink under the legends, to about 1.2 inches at full width and to strips
+    at one column, so the figure takes the tall-figure shape of its content
+    (:func:`~designoptpy.core.plotting.style.nearest_shape_size`): the golden portrait at full
+    width, and the height of its content at one column. Content up to 5 % above the golden
+    portrait (a three-line title) tightens to it: the panels give up that height.
 
     Parameters
     ----------
@@ -319,18 +324,19 @@ def _one_column_height(width: float, needed: float, shaped: bool) -> float:
         Figure width in inches, positive.
     needed : float
         Height in inches of the content and the title, positive.
-    shaped : bool
-        True for a figure of at most two panel rows.
+    limited : bool
+        False for a staged figure, which takes the tall-figure shape of its content.
 
     Returns
     -------
     float
-        Figure height in inches.
+        Figure height in inches: ``min(needed, sqrt(2) * width)``, or the tall-figure height.
     """
-    if not shaped:
-        return needed
-    tallest = width / min(SHAPE_RATIOS.values())
-    return min(nearest_shape_size(width, needed, minimum_height=needed)[1], tallest)
+    if limited:
+        return min(needed, ISO_RATIO * width)
+    if needed <= 1.05 * GOLDEN_RATIO * width:
+        needed = min(needed, GOLDEN_RATIO * width)
+    return nearest_shape_size(width, needed, minimum_height=needed)[1]
 
 
 def _set_stage_title(
@@ -357,9 +363,9 @@ def _set_stage_title(
         animation writes its titles after the style context has ended, so its frame callback
         passes the size that it read when the figure was built.
     fit_height : bool
-        True sets the height of a one-column figure from its height without the title plus the
-        height of this title (see :func:`_one_column_height`). Only a static figure fits its
-        height, once its title is final: the frames of an animation keep one size.
+        True sets the figure height from its height without the title plus the height of this
+        title (see :func:`_stage_height`). Only a static figure fits its height, once its title
+        is final: the frames of an animation keep one size.
     """
     title_size = _style_size("figure.titlesize") if size is None else size
     title = figure.suptitle(" ", fontsize=title_size)
@@ -376,9 +382,9 @@ def _set_stage_title(
     title.set_text(wrapped)
     if fit_height and figure in _UNTITLED_HEIGHTS:
         lines = wrapped.count("\n") + 1
-        untitled, shaped = _UNTITLED_HEIGHTS[figure]
+        untitled, limited = _UNTITLED_HEIGHTS[figure]
         needed = untitled + _title_height(lines, title_size)
-        figure.set_figheight(_one_column_height(figure.get_figwidth(), needed, shaped))
+        figure.set_figheight(_stage_height(figure.get_figwidth(), needed, limited))
 
 
 def _entry_labels(
@@ -387,7 +393,7 @@ def _entry_labels(
     columns: int = 2,
     counted: Sequence[str] = (),
 ) -> list[str]:
-    """Break long legend entries of a one-column figure into lines.
+    """Break long legend entries into lines that fit their share of the figure width.
 
     Call it inside the style context of the figure, because it reads the legend font size there.
 
@@ -396,7 +402,7 @@ def _entry_labels(
     labels : Sequence[str]
         Legend entry texts.
     layout : ColumnLayout
-        Print width of the figure; the full width keeps every entry on one line.
+        Print width of the figure.
     columns : int
         Number of legends or legend columns side by side across the figure width.
     counted : Sequence[str]
@@ -406,12 +412,10 @@ def _entry_labels(
     Returns
     -------
     list[str]
-        Entry texts. At one column, each text breaks at spaces to fit its share of the figure
-        width, less 34 points for the legend symbol, its gap, the column spacing, and a margin
-        for the estimated text width.
+        Entry texts. Each text breaks at spaces to fit its share of the figure width, less 34
+        points for the legend symbol, its gap, the column spacing, and a margin for the
+        estimated text width.
     """
-    if _is_full_width(layout):
-        return list(labels)
     size = _style_size("legend.fontsize")
     width = 72.0 * layout.width / columns - 34.0
     # Five characters of half the font size each: ": 300".
@@ -1782,8 +1786,8 @@ def _add_footnote(figure: Figure, note: str) -> None:
     """Append a note to the footnote of a population figure, before the stack-count definition.
 
     The title keeps the method and the highlighted decision only. Notes about how the panels are
-    drawn (a connector sample, a zoom, a rule) go to the footnote in its smaller font. A
-    one-column figure grows by the added lines, so its panels keep their size.
+    drawn (a connector sample, a zoom, a rule) go to the footnote in its smaller font. The
+    figure grows by the added lines, up to its height limit (:func:`_stage_height`).
 
     Parameters
     ----------
@@ -1802,9 +1806,9 @@ def _add_footnote(figure: Figure, note: str) -> None:
     _FOOTNOTE_LINES[figure] = ("\n".join([*rest, note, *contour]), stack)
     _set_footnote_text(figure, [*_FOOTNOTE_LINES[figure][0].split("\n"), stack])
     if figure in _UNTITLED_HEIGHTS:
-        untitled, shaped = _UNTITLED_HEIGHTS[figure]
+        untitled, limited = _UNTITLED_HEIGHTS[figure]
         added = (wrapped.count("\n") + 1) * 1.2 * size / 72.0
-        _UNTITLED_HEIGHTS[figure] = (untitled + added, shaped)
+        _UNTITLED_HEIGHTS[figure] = (untitled + added, limited)
 
 
 _STACK_DOTS: WeakKeyDictionary[Annotation, Line2D] = WeakKeyDictionary()
@@ -2053,26 +2057,25 @@ def _stage_row_legends(
     """Place a legend above each stage panel, with about equal heights along each panel row.
 
     Shorter legends get transparent one-line rows at the end, so the panel tops and the stage
-    names line up. At one column, the stages stand in two rows of two, and each row aligns its
-    own legends.
+    names line up. The stages of one pair stand in one row of four or in two rows of two, and
+    each row aligns its own legends. A row of four has narrow panels, so its legends take the
+    short stage names of :func:`_short_title`.
 
     Parameters
     ----------
     axes : Sequence[Axes]
         Stage panels of the first pair, in stage order.
     titles : Sequence[str]
-        Stage names, the legend headings. At one column, the shorter heading of
-        :func:`_short_title` replaces each.
+        Stage names, the legend headings.
     entries : Sequence[tuple[list[Artist], list[str]]]
         Legend symbols and texts of each panel.
     layout : ColumnLayout
         Print width.
     """
-    if _is_full_width(layout):
-        rows = [range(len(axes))]
-    else:
+    per_row = _row_panels(axes[0])
+    if per_row > 2 or not _is_full_width(layout):
         titles = [_short_title(title) for title in titles]
-        rows = [range(start, min(start + 2, len(axes))) for start in range(0, len(axes), 2)]
+    rows = [range(start, min(start + per_row, len(axes))) for start in range(0, len(axes), per_row)]
 
     def height(labels: Sequence[str]) -> float:
         """Return the height of legend entries in font sizes: 1.2 per line and 0.5 between."""
@@ -2104,8 +2107,14 @@ def _stage_row_legends(
                     text.set_alpha(0.0)
 
 
+def _row_panels(axis: Axes) -> int:
+    """Return the number of panels in a row of the grid of a stage panel."""
+    spec = axis.get_subplotspec()
+    return 1 if spec is None else spec.get_gridspec().ncols
+
+
 def _short_title(title: str) -> str:
-    """Return the one-column heading of a stage: without the donor rule."""
+    """Return the heading of a narrow stage panel: without the donor rule."""
     return title.split(": $")[0]
 
 
@@ -2409,9 +2418,9 @@ def _stage_panels(
             number_rows, number_columns = len(pairs), 4
         axis_pairs = tuple(pairs[index // 4] for index in range(4 * len(pairs)))
     panel_titles = _STAGE_TITLES[stage]
-    if not full_width:
-        # At one column, the donor-panel heading leaves out the donor rule, which is wider than
-        # the panel; the footnote states the rule.
+    if not full_width or number_columns > 2:
+        # A narrow panel (one column, or a row of four) has a donor-panel heading without the
+        # donor rule, which is wider than the panel; the footnote states the rule.
         panel_titles = tuple(_short_title(title) for title in panel_titles)
     figure, axes = _create_stage_axes(
         result,
@@ -2581,58 +2590,42 @@ def _create_stage_axes(
         panels sits between the title and the panels. A figure legend of the root figure would
         overlap the figure title.
     layout : ColumnLayout
-        Print width. The full width sizes the figure for its panel grid. The one-column height
-        leaves room for a title of :data:`TITLE_LINES` lines until :func:`_set_stage_title` fits
-        it.
+        Print width, the figure width. The height leaves room for a title of
+        :data:`TITLE_LINES` lines until :func:`_set_stage_title` fits it.
 
     Returns
     -------
     tuple[Figure, tuple[Axes, ...]]
         New figure and its axes in row order, including hidden cells.
     """
-    # A legend for all panels (particle swarm, and the stages at one column) takes its own band
-    # above the panels. The two-by-two stage grid of one pair has a legend above each row, so its
-    # rows are taller.
-    two_by_two = number_rows == 2 and number_columns == 2 and not shared_legend
+    # The figure has the print width of its column; its height follows the panel rows, up to
+    # the limit of _stage_height. A legend for all panels (particle swarm) takes its own band
+    # above the panels. The stage legends stand above their panels: above each row of two
+    # panels (one pair), or above the one row of four panels of the first pair.
     staged = bool(panel_titles)
-    untitled: float | None = None
-    if _is_full_width(layout):
-        # The natural size follows the panel grid; the figure takes the nearest shape, and the
-        # constrained layout fits the panels into it.
-        size = nearest_shape_size(
-            7.6 if two_by_two else max(6.4, 3.6 * number_columns),
-            (4.4 if two_by_two else 3.3) * number_rows
-            + (2.0 if shared_legend else 1.2)
-            # The stage legends above the first row take a band of their own, so the panels
-            # keep their size however many entries the legends list.
-            + (1.7 if include_legend and not shared_legend and not two_by_two else 0.0)
-            # The footnote that defines the stack counts.
-            + 0.25,
-        )
+    full = _is_full_width(layout)
+    if not staged:
+        # Square panels (equal scaling) of at most 4 inches, below the shared legend band.
+        panel = min((layout.width - 0.3) / number_columns, 4.0) + 0.35
+        panels = panel * number_rows + ((1.3 if full else 1.05) if include_legend else 0.0)
+    elif number_columns == 2:
+        # Two rows of two stage panels per pair. A row of 2 inches at one column gives each
+        # panel about 1.4 inches of width and height, so the stack counts and names of a
+        # crowded panel have room to stand apart; the legends of a row take 1.3 inches more.
+        row = 2.9 if full else 2.0
+        panels = (row + ((1.5 if full else 1.3) if include_legend else 0.0)) * number_rows
     else:
-        if not staged:
-            # Particle swarm at one column: square panels (equal scaling) in one or two
-            # columns, below a band for the shared legend.
-            panel = (layout.width - 0.3) / number_columns + 0.35
-            panels = panel * number_rows + (1.05 if include_legend else 0.0)
-        else:
-            # Staged figure at one column: each pair takes two rows of two panels, each row below
-            # the legends of its two stages. A row of 2 inches gives each panel about 1.4 inches
-            # of width and height, so the stack counts and names of a crowded panel have room
-            # to stand apart; the legends of a row take about 1.3 inches more.
-            panels = (2.0 + (1.3 if include_legend else 0.0)) * number_rows
-        # The two lines of the footnote take 0.3 inches; the title, until its text is known,
-        # takes TITLE_LINES lines.
-        untitled = panels + 0.3
-        size = (
-            layout.width,
-            untitled + _title_height(TITLE_LINES, _style_size("figure.titlesize")),
-        )
-    figure = plt.figure(figsize=size)
-    if untitled is not None:
-        # A staged figure keeps the height of its content: the 2:1 portrait shape would shrink
-        # its panels to about 0.7 inches of height.
-        _UNTITLED_HEIGHTS[figure] = (untitled, number_rows <= 2 and not staged)
+        # One row of four stage panels per pair, below one band of the stage legends.
+        panels = 2.1 * number_rows + (2.5 if include_legend else 0.0)
+    # The two lines of the footnote take 0.3 inches; the title, until its text is known,
+    # takes TITLE_LINES lines.
+    untitled = panels + 0.3
+    limited = not staged
+    title = _title_height(TITLE_LINES, _style_size("figure.titlesize"))
+    figure = plt.figure(
+        figsize=(layout.width, _stage_height(layout.width, untitled + title, limited))
+    )
+    _UNTITLED_HEIGHTS[figure] = (untitled, limited)
     # Every stage figure can count stacked designs; the footnote states once what such a
     # count includes, so each count note stays short. Above it, a figure with an objective
     # background says what the shading shows.
@@ -3194,9 +3187,9 @@ def _differential_evolution_stage_update(
             for symbol in _unavailable_symbols((selection_axis,)):
                 entries[0][0].append(symbol)
                 entries[0][1].append(str(symbol.get_label()))
-            # At one column, two legends stand side by side; long entries break into lines.
+            # The legends of a panel row stand side by side; long entries break into lines.
             entries = [
-                (handles, _entry_labels(labels, layout, counted=counted))
+                (handles, _entry_labels(labels, layout, _row_panels(selection_axis), counted))
                 for handles, labels in entries
             ]
             _stage_row_legends(
@@ -3584,9 +3577,9 @@ def _genetic_algorithm_stage_update(
             for symbol in _unavailable_symbols((selection_axis,)):
                 entries[0][0].append(symbol)
                 entries[0][1].append(str(symbol.get_label()))
-            # At one column, two legends stand side by side; long entries break into lines.
+            # The legends of a panel row stand side by side; long entries break into lines.
             entries = [
-                (handles, _entry_labels(labels, layout, counted=counted))
+                (handles, _entry_labels(labels, layout, _row_panels(selection_axis), counted))
                 for handles, labels in entries
             ]
             _stage_row_legends(

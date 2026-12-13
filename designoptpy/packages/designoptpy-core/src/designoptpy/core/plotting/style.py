@@ -80,8 +80,7 @@ shape. Size limits keep a figure and its caption on one page and on one screen.
 
 The save functions of :mod:`designoptpy.core.plotting.figures` save the whole canvas by
 default, so the saved image has the figure shape too. They write raster images (PNG, JPEG, or
-TIFF) at :data:`RASTER_DPI`; :func:`~designoptpy.core.plotting.figures.save_figure` lowers the
-resolution of an image whose long side would exceed :data:`RASTER_MAX_SIDE`. Vector files (PDF,
+TIFF) at the resolution of :func:`raster_dpi` unless the caller gives one. Vector files (PDF,
 SVG, and EPS) have no resolution. Animation frames and GIF rotations keep their own resolution
 settings.
 """
@@ -96,7 +95,7 @@ from types import MappingProxyType
 from typing import TYPE_CHECKING, Final, Literal
 
 from matplotlib import font_manager, rcParams
-from matplotlib.colors import LinearSegmentedColormap, to_rgba
+from matplotlib.colors import LinearSegmentedColormap, to_hex, to_rgba
 
 from designoptpy.core.choices import parse_choice
 
@@ -144,22 +143,63 @@ SHAPE_RATIOS: Final[Mapping[FigureShape, float]] = MappingProxyType(
 """Width / height of each :data:`FigureShape`, from the widest to the tallest."""
 
 RASTER_DPI: Final[int] = 200
-"""Resolution of the saved raster images in dots (pixels) per inch (DPI) of figure size.
+"""Preferred resolution of saved raster images in dots (pixels) per inch (DPI) of figure size.
 
-At 200 DPI a full-width figure (6.4 inches) is 1280 pixels wide and a single-column figure
-(3.4 inches) 680 pixels wide. Text, lines, and markers have sizes in points (1/72 inch), so the
-resolution changes only the sharpness of a saved image, not its layout. Tradeoff: in one
-measurement, a 200-DPI PNG file had about 2.3 times the bytes of a 100-DPI file and took about
-80 ms more to write.
+At 200 DPI a full-width figure (6.4 inches) is 1280 pixels wide. Text, lines, and markers have
+sizes in points (1/72 inch), so the resolution changes only the sharpness of a saved image, not
+its layout. :func:`raster_dpi` uses another resolution for a figure whose image at this one
+would be too small or too large.
 """
 
-RASTER_MAX_SIDE: Final[int] = 1920
-"""Largest long side of a saved raster image in pixels, so an image fits a common screen.
+RASTER_SHORT_SIDE: Final[tuple[int, int]] = (600, 1000)
+"""Smallest and largest shorter side, in pixels, of a raster image at the default resolution.
 
-:func:`~designoptpy.core.plotting.figures.save_figure` lowers the resolution of a figure whose
-image at :data:`RASTER_DPI` would be larger. Tradeoff: such an image has fewer pixels per inch
-than a smaller figure, so thin lines and small text are coarser when zoomed.
+Six hundred pixels keep 8-point text sharp on a screen; one thousand pixels keep a tall or wide
+figure at a file size and a draw time like those of a full-width figure.
 """
+
+
+def raster_dpi(width: float, height: float) -> int:
+    """Return the default resolution of a raster image of a figure size.
+
+    The shorter side of the image falls in :data:`RASTER_SHORT_SIDE`. :data:`RASTER_DPI` is
+    used when it gives such an image. Otherwise the result is the whole DPI that puts the
+    shorter side at the nearest bound: a small figure, such as a single-column one, gets a
+    higher resolution, and a large figure a lower one. No limit applies to the longer side.
+
+    Parameters
+    ----------
+    width, height : float
+        Size in inches of the saved region, positive and finite. The shorter side is 0.01 to
+        400 inches: a whole DPI then always reaches the range, and the DPI stays below 60001.
+
+    Returns
+    -------
+    int
+        Positive resolution in dots per inch (DPI). A figure of 6.4 by 3.955 inches gets 200
+        (1280 by 791 pixels); one of 3.4 by 2.101 inches gets 286 (972 by 600 pixels); one of
+        9.6 by 9.6 inches gets 104 (998 by 998 pixels).
+
+    Raises
+    ------
+    ValueError
+        If ``width`` or ``height`` is not positive and finite, or the shorter side is outside
+        0.01 to 400 inches.
+    """
+    if not (math.isfinite(width) and math.isfinite(height) and width > 0.0 and height > 0.0):
+        raise ValueError("width and height must be positive and finite")
+    shorter = min(width, height)
+    if not 0.01 <= shorter <= 400.0:
+        raise ValueError(f"the shorter side must be 0.01 to 400 inches, got {shorter:g}")
+    smallest, largest = RASTER_SHORT_SIDE
+    # Agg truncates a side of L inches to floor(L * DPI) pixels, so the lower bound rounds the
+    # DPI up and the upper bound rounds it down.
+    if shorter * RASTER_DPI < smallest:
+        return math.ceil(smallest / shorter)
+    if shorter * RASTER_DPI > largest:
+        return math.floor(largest / shorter)
+    return RASTER_DPI
+
 
 PORTRAIT_HEIGHT_LIMIT: Final[float] = 8.5
 """Largest height in inches of a portrait figure, so that a figure and its caption fit a page."""
@@ -350,14 +390,31 @@ def figure_size(shape: str, column: str = "full") -> tuple[float, float]:
 
 
 def nearest_shape_size(
-    width: float, height: float, *, minimum_height: float = 0.0
+    width: float, height: float, *, minimum_height: float = 0.0, locked_aspect: bool = False
 ) -> tuple[float, float]:
-    """Return ``width`` and the height of the shape whose side ratio is nearest to the given size.
+    """Return ``width`` and the height of the figure shape for a natural figure size.
 
     A figure whose natural height follows its content (a height per panel row, per bar, or per
     legend line) passes that size and takes the result instead. Its panels then fill the shape.
-    The nearest ratio is the nearest on a logarithmic scale, so 10 % too wide and 10 % too high
-    count the same. The width stays, so the text keeps its size relative to the print width.
+    The width stays, so the text keeps its size relative to the print width.
+
+    The shape rule:
+
+    - Up to ``ISO_RATIO`` (sqrt(2)) widths, the result is the shape of :data:`SHAPE_RATIOS`
+      nearest to the natural size, among the shapes at least ``minimum_height`` high. The
+      nearest ratio is the nearest on a logarithmic scale, so 10 % too wide and 10 % too high
+      count the same, and the result can be lower than the natural height.
+    - Above sqrt(2) widths, a figure is tall: it takes the golden portrait (``GOLDEN_RATIO``
+      widths). A caller whose minimum lies a little above it (within about 5 %) tightens its
+      own spacing to fit it.
+    - A minimum height always holds: a figure whose content needs more than the golden
+      portrait, such as a long grid of panels of a minimum readable size, keeps that height.
+
+    The added height of a shape belongs to the panels: a caller lets its panels grow, and does
+    not move unchanged panels apart. Panels of a fixed aspect (square plots, equal axis scales,
+    3-D boxes) whose size the width limits cannot grow. Their caller passes
+    ``locked_aspect=True``: the figure then keeps its natural height, or tightens to a shape at
+    most 5 % lower, and never takes a taller shape.
 
     Parameters
     ----------
@@ -365,15 +422,19 @@ def nearest_shape_size(
         Natural figure size in inches, positive and finite.
     minimum_height : float, default=0.0
         Height in inches below which the content does not fit, finite and not negative. Only
-        shapes at least this high are candidates. Pass ``height`` to get the lowest shape that
-        holds a figure that has already grown to fit its content.
+        shapes at least this high are candidates. Pass ``height`` to get the next shape up from
+        a figure that has already grown to fit its content.
+    locked_aspect : bool, default=False
+        True when the width limits panels of a fixed aspect, so added height would only move
+        them apart. The result is the highest shape between ``height / 1.05`` and ``height``
+        that keeps ``minimum_height``, else ``max(height, minimum_height)``.
 
     Returns
     -------
     tuple of (float, float)
-        ``(width, width / ratio)`` for the candidate ratio of :data:`SHAPE_RATIOS` nearest to
-        ``width / height``. If no shape is ``minimum_height`` high, ``(width, minimum_height)``:
-        that figure is taller than 1:2 and has no allowed shape.
+        ``(width, width / ratio)`` for the chosen ratio of :data:`SHAPE_RATIOS`, or
+        ``(width, minimum_height)`` when the minimum exceeds the golden portrait, or the natural
+        height with ``locked_aspect``.
 
     Raises
     ------
@@ -385,14 +446,30 @@ def nearest_shape_size(
         raise ValueError("width and height must be positive and finite")
     if not (math.isfinite(minimum_height) and minimum_height >= 0.0):
         raise ValueError("minimum_height must be finite and not negative")
-    # The difference of logarithms, because width / height can overflow or underflow.
-    natural = math.log(width) - math.log(height)
+    golden = GOLDEN_RATIO * width
+    if locked_aspect:
+        needed = max(height, minimum_height)
+        lower = [
+            width / ratio
+            for ratio in SHAPE_RATIOS.values()
+            if ratio >= 1.0 / GOLDEN_RATIO
+            and needed / 1.05 <= width / ratio <= needed * (1.0 + 1e-9)
+            and width / ratio >= minimum_height * (1.0 - 1e-9)
+        ]
+        return (width, max(lower, default=needed))
     # A relative margin, so that a height already on a shape counts as that shape.
-    candidates = [
-        ratio for ratio in SHAPE_RATIOS.values() if width / ratio >= minimum_height * (1.0 - 1e-9)
-    ]
-    if not candidates:
+    if minimum_height > golden * (1.0 + 1e-9):
         return (width, minimum_height)
+    if height > ISO_RATIO * width * (1.0 + 1e-9):
+        return (width, golden)
+    # The difference of logarithms, because width / height can overflow or underflow. The
+    # golden portrait is the only candidate above sqrt(2) widths, for a minimum that needs it.
+    natural = math.log(width) - math.log(height)
+    candidates = [
+        ratio
+        for ratio in SHAPE_RATIOS.values()
+        if ratio >= 1.0 / GOLDEN_RATIO and width / ratio >= minimum_height * (1.0 - 1e-9)
+    ]
     ratio = min(candidates, key=lambda value: abs(math.log(value) - natural))
     return (width, width / ratio)
 
@@ -595,6 +672,43 @@ def is_light_color(color: str) -> bool:
     """
     red, green, blue, _ = to_rgba(color)
     return 0.2126 * red + 0.7152 * green + 0.0722 * blue > 0.6
+
+
+def text_color(color: str | tuple[float, float, float]) -> str:
+    """Return the shade of a color that text in it needs to stay readable on white.
+
+    Parameters
+    ----------
+    color : str or tuple of float
+        Matplotlib color: a name, a hex code, or red, green, and blue channels in ``[0, 1]``.
+
+    Returns
+    -------
+    str
+        ``#rrggbb`` hex color: ``color`` itself, or its channels scaled down in steps of 10 %
+        until the contrast ratio on white reaches 4.5:1. That is the ratio for normal-size
+        text in the Web Content Accessibility Guidelines (WCAG 2.1, criterion 1.4.3).
+
+    Notes
+    -----
+    Scaling keeps the hue, so the text still reads as the color of its mark. The channels
+    are rounded down to 8 bits, which keeps the ratio at or above 4.5.
+    """
+
+    def contrast_on_white(channels: list[float]) -> float:
+        """Return the WCAG contrast ratio of sRGB channels on white."""
+        linear = [
+            value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4
+            for value in channels
+        ]
+        luminance = 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        return 1.05 / (luminance + 0.05)
+
+    channels = list(to_rgba(color)[:3])
+    while contrast_on_white(channels) < 4.5:
+        channels = [0.9 * value for value in channels]
+    red, green, blue = (math.floor(255.0 * value) / 255.0 for value in channels)
+    return to_hex((red, green, blue))
 
 
 def figure_style(

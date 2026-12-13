@@ -79,6 +79,7 @@ from designoptpy.core.plotting.figures import (
     set_figure_size,
 )
 from designoptpy.core.plotting.style import (
+    COLUMN_LAYOUTS,
     NEUTRAL_COLOR,
     SHAPE_RATIOS,
     TOL_BRIGHT,
@@ -160,16 +161,17 @@ _WALL_MARGIN_3D: Final[float] = 0.2
 # only about half of it. The zoom brings the wall and the load node near the frame. The rotating
 # view is drawn without it (see save_movable_node_figure).
 _ZOOM_3D: Final[float] = 1.2
-# Planar figures are drawn in the ISO 216 landscape shape (sqrt(2):1), 17 cm wide times the figure
-# size multiplier of the catalogue entry, so two legend columns fit above the truss and the truss
-# gets the full width. A spatial scene is about as tall as it is wide, so spatial figures are
-# square, with the height of the planar shape: the scene keeps its scale without blank side bands.
+# Planar figures are drawn in the ISO 216 landscape shape (sqrt(2):1), at the full print width
+# (6.4 inches) times the figure size multiplier of the catalogue entry, so two legend columns
+# fit above the truss and the truss gets the full width. A spatial scene is about as tall as it
+# is wide, so spatial figures are square, with the height of the planar shape: the scene keeps
+# its scale without blank side bands.
 # The saved file is cut to the drawn content; a spatial one is padded back to the square. A long,
 # flat planar truss, whose drawing is wider than 3:1, gets a 4:1 drawing band under its legend
 # instead: a drawing to scale cannot reflow, and in the ISO shape a 10:1 truss would fill only a
 # strip of the picture.
-# Raster files have the shared resolution of 200 dots per inch.
-_FIGURE_WIDTH_CM: Final[float] = 17.0
+# Raster files have the default resolution of save_figure.
+_FIGURE_WIDTH_CM: Final[float] = COLUMN_LAYOUTS["full"].width * 2.54
 _FIGURE_SHAPE: Final[float] = SHAPE_RATIOS["iso_landscape"]
 _FIGURE_SHAPE_3D: Final[float] = SHAPE_RATIOS["square"]
 _FIGURE_SHAPE_LONG: Final[float] = 4.0
@@ -1000,7 +1002,8 @@ def _shape_frame(figure: Figure) -> Bbox:
     """Return the drawn content of ``figure``, for a spatial truss padded to a square.
 
     The frame is the tight bounding box in inches with a 0.1-inch margin, as a tight crop. A
-    planar truss keeps this frame, so its saved file has no blank band. For a spatial truss (a
+    planar truss keeps this frame, so its saved file has no blank band; its side margins
+    shrink so that the frame is not wider than the figure. For a spatial truss (a
     figure with 3-D axes), the width or height then grows, centered, to the square shape: a
     scene wider than the square gets white margins above and below, a taller one at its sides.
     The frame stays inside the figure where the figure is large enough, so a margin can lie on
@@ -1029,7 +1032,11 @@ def _shape_frame(figure: Figure) -> Bbox:
             (height_px - rows.min()) / figure.dpi,
         ).padded(0.1)
     else:
-        return figure.get_tightbbox().padded(0.1)
+        tight = figure.get_tightbbox()
+        # The side margins shrink when the content nearly fills the figure width, so the file
+        # keeps at most the print width of the figure.
+        side = min(0.1, max(0.0, (figure.get_figwidth() - tight.width) / 2.0))
+        return Bbox.from_extents(tight.x0 - side, tight.y0 - 0.1, tight.x1 + side, tight.y1 + 0.1)
     target = _FIGURE_SHAPE_3D
     width, height = max(frame.width, frame.height * target), max(frame.height, frame.width / target)
     center_x, center_y = (frame.x0 + frame.x1) / 2.0, (frame.y0 + frame.y1) / 2.0

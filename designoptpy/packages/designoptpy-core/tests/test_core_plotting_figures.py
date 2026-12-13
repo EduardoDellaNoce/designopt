@@ -8,6 +8,7 @@ Exports write through staged files, so a failure keeps the prior output bytes.
 
 from __future__ import annotations
 
+import base64
 import gc
 import gzip
 import locale
@@ -28,6 +29,7 @@ from matplotlib.artist import Artist
 from matplotlib.backend_bases import RendererBase
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
+from matplotlib.patches import Rectangle
 from matplotlib.text import Text
 from matplotlib.ticker import FixedLocator, ScalarFormatter
 from numpy.testing import assert_allclose
@@ -47,6 +49,7 @@ from designoptpy.core.plotting import (
     use_exact_decimal_ticks,
 )
 from designoptpy.core.plotting.figures import DecadeLocator, ItemCount, set_omission_note
+from designoptpy.core.plotting.style import figure_style, raster_dpi
 
 
 @pytest.fixture
@@ -312,49 +315,82 @@ def test_axes_grid_disable_and_minimum_tick_sizes_are_honored(figure: Figure) ->
 
 
 def test_figure_size_in_pixels_is_the_saved_image_size(figure: Figure, tmp_path: Path) -> None:
-    """A size in pixels is the pixel size of the PNG that save_figure writes by default."""
-    assert set_figure_size(figure, [320, 240], units="pixels", position=[20, 30]) is figure
+    """A size in pixels is the size of the default PNG when its shorter side is in range."""
+    assert set_figure_size(figure, [1280, 800], units="pixels", position=[20, 30]) is figure
     save_figure(figure, tmp_path / "pixels", formats=("png",), pickle_file=False)
     with Image.open(tmp_path / "pixels.png") as image:
-        assert image.size == (320, 240)
+        assert image.size == (1280, 800)
 
 
-def test_save_figure_caps_the_long_side_of_a_large_raster_image(
-    figure: Figure, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+def test_default_raster_resolution_keeps_the_shorter_side_in_range(
+    figure: Figure, tmp_path: Path
 ) -> None:
-    """A raster image above the 1920-pixel cap gets a lower DPI, and a console line says so."""
-    figure.set_size_inches(12.0, 6.0)
-    save_figure(figure, tmp_path / "wide", formats=("png", "pdf"), pickle_file=False)
-    with Image.open(tmp_path / "wide.png") as image:
-        assert image.size == (1920, 960)
-    assert "(1920x960 pixels, 160 DPI: the 1920-pixel cap)" in capsys.readouterr().out
-
-
-def test_save_figure_caps_the_saved_image_also_past_the_canvas(
-    figure: Figure, tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
-    """The cap, at the largest fitting DPI, and its console line use the saved image."""
-    figure.set_size_inches(6.0, 3.0)
-    figure.add_subplot().plot([0, 1], [0, 1])
-    figure.text(1.35, 0.5, "Outside annotation", fontsize=18)
-    for name, size in (("cropped", (6.0, 3.0)), ("fractional", (12.004, 6.004))):
+    """The default PNG has a shorter side of 600 to 1000 pixels; an explicit DPI is exact."""
+    for size in ((3.4, 2.1), (6.4, 3.955), (12.0, 12.0), (20.0, 1.0)):
         figure.set_size_inches(*size)
-        save_figure(figure, tmp_path / name, crop=name == "cropped", pickle_file=False)
-        line = capsys.readouterr().out
-        with Image.open(tmp_path / f"{name}.png") as image:
-            assert max(image.size) <= 1920
-            assert f"({image.size[0]}x{image.size[1]} pixels" in line
-        dpi = int(re.findall(r"(\d+) DPI", line)[0]) + 1
-        save_figure(
-            figure,
-            tmp_path / "above",
-            dpi=dpi,
-            max_raster_side=None,
-            crop=name == "cropped",
-            pickle_file=False,
-        )
-        with Image.open(tmp_path / "above.png") as image:
-            assert max(image.size) > 1920
+        save_figure(figure, tmp_path / "default", pickle_file=False)
+        with Image.open(tmp_path / "default.png") as image:
+            assert 600 <= min(image.size) <= 1000
+    save_figure(figure, tmp_path / "exact", dpi=50, pickle_file=False)
+    with Image.open(tmp_path / "exact.png") as image:
+        assert image.size == (1000, 50)
+
+
+@pytest.mark.parametrize("size", [(3.4, 2.1), (1.2, 0.8)])
+def test_cropped_default_resolution_keeps_the_shorter_side_in_range(
+    size: tuple[float, float], tmp_path: Path
+) -> None:
+    """A cropped labeled figure keeps 600 to 1000 pixels; raster_dpi rejects other domains."""
+    with rc_context(figure_style()):
+        labeled = Figure(figsize=size, layout="constrained")
+        axes = labeled.add_subplot()
+        axes.set(title="title", xlabel="x label", ylabel="y label")
+    save_figure(labeled, tmp_path / "cropped", crop=True, pickle_file=False)
+    save_print_figure(labeled, tmp_path / "printed", crop=True, pickle_file=False)
+    for name in ("cropped.png", "printed.png"):
+        with Image.open(tmp_path / name) as image:
+            assert 600 <= min(image.size) <= 1000, name
+    # No whole DPI puts a 501-inch side in range, and 600 / 1e-310 overflows.
+    for side in (501.0, 1e-310):
+        with pytest.raises(ValueError, match="shorter side"):
+            raster_dpi(side, side)
+
+
+def test_default_resolution_corrects_its_measure_and_spares_vector_only_exports(
+    tmp_path: Path,
+) -> None:
+    """Cropped saves reach the range after correction, with layout pads; tiny vector saves work."""
+    with rc_context(figure_style()):
+        tall = Figure(figsize=(1.19, 5.0), dpi=72, layout="constrained")
+        square = Figure(figsize=(6.0, 6.0), layout="constrained")
+        for labeled in (tall, square):
+            labeled.add_subplot().set(title="Axis title", xlabel="coordinate", ylabel="response")
+    save_figure(tall, tmp_path / "tall", crop=True, pickle_file=False)
+    layout_pads = {"pad_inches": "layout"}
+    save_figure(
+        square, tmp_path / "square", crop=True, pickle_file=False, savefig_options=layout_pads
+    )
+    for name in ("tall.png", "square.png"):
+        with Image.open(tmp_path / name) as image:
+            assert 600 <= min(image.size) <= 1000, name
+    tiny = Figure(figsize=(0.005, 0.005))
+    save_figure(tiny, tmp_path / "tiny", formats=("svg",), pickle_file=False)
+    save_print_figure(tiny, tmp_path / "printed", print_format=("svg",), pickle_file=False)
+    save_print_figure(tiny, tmp_path / "editable", print_format=("pickle",))
+    # A later candidate box outside the domain (a 2-point "i" cropped without padding) also
+    # falls back, and the fallback is the figure DPI, not rcParams["savefig.dpi"].
+    with rc_context({"savefig.pad_inches": 0.0, "savefig.dpi": 4000}):
+        letter = Figure(figsize=(0.01, 0.03), dpi=72)
+        letter.text(0.5, 0.5, "i", fontsize=2)
+        save_figure(letter, tmp_path / "letter", formats=("svg",), crop=True, pickle_file=False)
+        save_print_figure(letter, tmp_path / "letter", print_format=("svg",), crop=True)
+        strip = Figure(figsize=(0.005, 1.0), dpi=1000)
+        strip.add_artist(Rectangle((0, 0), 1, 1, transform=strip.transFigure, rasterized=True))
+        save_figure(strip, tmp_path / "strip", formats=("svg",), pickle_file=False)
+    encoded = re.search(r"base64,([^\"]+)", (tmp_path / "strip.svg").read_text())
+    assert encoded is not None
+    with Image.open(BytesIO(base64.b64decode(encoded.group(1)))) as embedded:
+        assert embedded.size == (5, 1000)
 
 
 def test_figure_size_in_centimeters_converts_to_inches(figure: Figure) -> None:
@@ -551,8 +587,8 @@ def test_unpicklable_figure_still_saves_its_image_and_warns(tmp_path: Path) -> N
     assert not (tmp_path / "lambda.pickle.gz").exists()
 
 
-def test_default_raster_saves_have_200_pixels_per_inch(figure: Figure, tmp_path: Path) -> None:
-    """Both save functions default to 200 pixels per inch on the whole canvas."""
+def test_both_save_functions_share_the_default_resolution(figure: Figure, tmp_path: Path) -> None:
+    """Both save functions save the whole canvas at the default resolution."""
     figure.set_size_inches(2.0, 1.0)
     figure.set_dpi(50)
     figure.subplots().plot([0, 1], [0, 1])
@@ -561,9 +597,9 @@ def test_default_raster_saves_have_200_pixels_per_inch(figure: Figure, tmp_path:
     # Only a resolution of zero uses the figure DPI of 50.
     save_print_figure(figure, tmp_path / "figure-dpi", resolution=0)
     with Image.open(tmp_path / "shared.png") as image:
-        assert image.size == (400, 200)
+        assert image.size == (1200, 600)
     with Image.open(tmp_path / "print.png") as image:
-        assert image.size == (400, 200)
+        assert image.size == (1200, 600)
     with Image.open(tmp_path / "figure-dpi.png") as image:
         assert image.size == (100, 50)
 
@@ -576,17 +612,19 @@ def test_whole_canvas_saves_ignore_a_global_tight_bounding_box(
     figure.subplots().plot([0, 1], [0, 1])
     # Matplotlib reads bbox_inches=None as this global setting. rc_context restores it.
     with rc_context({"savefig.bbox": "tight"}):
-        save_figure(figure, tmp_path / "shared", pickle_file=False)
+        save_figure(figure, tmp_path / "shared", dpi=200, pickle_file=False)
         save_print_figure(
             figure,
             tmp_path / "print",
             print_format=("png", "eps"),
+            resolution=200,
             eps_bounding_box="loose",
             pickle_file=False,
         )
         save_figure(
             figure,
             tmp_path / "explicit",
+            dpi=200,
             savefig_options={"bbox_inches": "tight"},
             pickle_file=False,
         )

@@ -34,11 +34,12 @@ from matplotlib.animation import AbstractMovieWriter, FuncAnimation, writers
 from matplotlib.artist import Artist
 from matplotlib.figure import Figure
 from matplotlib.layout_engine import ConstrainedLayoutEngine
+from matplotlib.text import Text
 from matplotlib.widgets import Slider
 
 from designoptpy.core.arrays import ImmutableArrayRecord
 from designoptpy.core.io.outputs import rename_staged, staged_output_files
-from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, text_size
+from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, raster_dpi, text_size
 from designoptpy.point.problem import _as_real_scalar
 
 from .base import _close_new_figures_on_error, _savefig_keywords, _sync_legend_entries
@@ -149,8 +150,10 @@ class AnimationOptions(ImmutableArrayRecord):
     writer_options : Mapping[str, object] | None, default=None
         Options for constructing the writer. They need a writer name, or no writer and a
         ``.gif`` path, which selects Pillow; otherwise the export raises ``ValueError``.
-    dpi : int, default=100
-        Output resolution in dots per inch, a positive integer.
+    dpi : int | None, default=None
+        Output resolution in dots per inch, a positive integer, used exactly. None uses
+        :func:`~designoptpy.core.plotting.style.raster_dpi` of the figure size, so the shorter
+        side of each image has 600 to 1000 pixels.
     pause_between_frames : bool, default=False
         True makes :meth:`AnimationController.set_frame` wait ``1 / frames_per_second`` seconds
         after its redraw request. This paces interactive steps: slider changes and explicit
@@ -176,7 +179,7 @@ class AnimationOptions(ImmutableArrayRecord):
     frame_save_options: Mapping[str, object] | None = None
     writer: str | AbstractMovieWriter | None = field(default=None, metadata={"immutable": "opaque"})
     writer_options: Mapping[str, object] | None = None
-    dpi: int = 100
+    dpi: int | None = None
     pause_between_frames: bool = False
 
     def __post_init__(self) -> None:
@@ -184,10 +187,11 @@ class AnimationOptions(ImmutableArrayRecord):
         rate = float(self.frames_per_second)
         if not np.isfinite(rate) or rate <= 0.0:
             raise ValueError("frames_per_second must be finite and positive.")
-        if isinstance(self.dpi, bool) or not isinstance(self.dpi, (int, np.integer)):
-            raise TypeError("dpi must be an integer.")
-        if self.dpi < 1:
-            raise ValueError("dpi must be positive.")
+        if self.dpi is not None:
+            if isinstance(self.dpi, bool) or not isinstance(self.dpi, (int, np.integer)):
+                raise TypeError("dpi must be an integer or None.")
+            if self.dpi < 1:
+                raise ValueError("dpi must be positive.")
         if not isinstance(self.pause_between_frames, bool):
             raise TypeError("pause_between_frames must be a boolean.")
         if "{frame" not in self.frame_filename:
@@ -231,6 +235,10 @@ class AnimationController:
         Wait of :meth:`set_frame` after its redraw request, in seconds.
     configuration : AnimationOptions
         Options whose rate, resolution, and writer :meth:`save` uses by default.
+    footer_y : float | None
+        Height in figure fractions at which every frame draws the footer label
+        (``Figure.supxlabel``) above the slider, or None to leave the label where its figure
+        puts it.
     """
 
     figure: Figure
@@ -242,6 +250,18 @@ class AnimationController:
     export_frames: tuple[int, ...] = ()
     pause_seconds: float = 0.0
     configuration: AnimationOptions = field(default_factory=AnimationOptions)
+    footer_y: float | None = None
+
+    def resolution(self) -> int:
+        """Return the export resolution in dots per inch.
+
+        It is the configured ``dpi``, else
+        :func:`~designoptpy.core.plotting.style.raster_dpi` of the current figure size.
+        """
+        if self.configuration.dpi is not None:
+            return int(self.configuration.dpi)
+        width, height = self.figure.get_size_inches()
+        return raster_dpi(float(width), float(height))
 
     def close(self) -> None:
         """Stop playback and close the figure of this controller."""
@@ -290,6 +310,10 @@ class AnimationController:
             raise IndexError("frame is outside the animation range.")
         self.current_frame = int(frame)
         artists = tuple(self.update(self.current_frame))
+        footer = _footer_label(self.figure)
+        if self.footer_y is not None and footer is not None:
+            # A frame that writes its footer again puts the label back at the figure bottom.
+            footer.set_y(self.footer_y)
         # Legend entries of features that this frame does not show are faded, in place; a note
         # below the slider explains the faded entries while there are any.
         faded = _sync_legend_entries(self.figure, keep_slots=True)
@@ -364,7 +388,7 @@ class AnimationController:
         frames_per_second : float | None
             Frame rate of the file, finite and positive. None uses the configured rate.
         dpi : int | None
-            Resolution in dots per inch, a positive integer. None uses the configured resolution.
+            Resolution in dots per inch, a positive integer. None uses :meth:`resolution`.
         writer : str | AbstractMovieWriter | None
             Writer name or instance. None uses the configured writer. The method sets the ``fps`` of
             a writer instance to the frame rate.
@@ -388,7 +412,7 @@ class AnimationController:
             if frames_per_second is None
             else cast(Any, frames_per_second)
         )
-        dpi = self.configuration.dpi if dpi is None else dpi
+        dpi = self.resolution() if dpi is None else dpi
         writer = self.configuration.writer if writer is None else writer
         writer_options = (
             self.configuration.writer_options if writer_options is None else writer_options
@@ -437,6 +461,14 @@ class AnimationController:
 
 
 @_close_new_figures_on_error
+def _footer_label(figure: Figure) -> Text | None:
+    """Return the footer label (``Figure.supxlabel``) of a figure, or None when it has none.
+
+    Matplotlib has no public accessor for the label artist; ``get_supxlabel`` returns its text.
+    """
+    return cast("Text | None", getattr(figure, "_supxlabel", None))
+
+
 def plot_create_gif_video_slider(
     figure: Figure,
     frame_count: int,
@@ -604,6 +636,13 @@ def plot_create_gif_video_slider(
         # frame is computed once and then frozen, so changing tick labels and titles do not
         # move the panels from frame to frame.
         figure.draw_without_rendering()
+        footer = _footer_label(figure)
+        if slider is not None and footer is not None:
+            # The constrained layout reserves the room of the footer label at the bottom of its
+            # rectangle, which starts above the slider, but it draws the label at the bottom of
+            # the figure, over the slider. The label moves up into its room.
+            layout = cast(ConstrainedLayoutEngine, figure.get_layout_engine())
+            controller.footer_y = footer.get_position()[1] + layout.get()["rect"][1]
         figure.set_layout_engine("none")
         # Annotations placed in data coordinates (names beside rings) are placed again in the
         # final panel geometry.
@@ -623,7 +662,7 @@ def plot_create_gif_video_slider(
                 figure.savefig(
                     staged,
                     **{
-                        "dpi": configuration.dpi,
+                        "dpi": controller.resolution(),
                         **_savefig_keywords(configuration.frame_save_options),
                     },
                 )

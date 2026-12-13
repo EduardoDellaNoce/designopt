@@ -354,25 +354,26 @@ class UavFigureOptions:
     figure_size : tuple of (float, float) or None, default=None
         Width and height in inches of the cost figure, both positive and finite. Every other
         figure keeps its proportion to it: each width scales by ``width / 6.4`` and each height
-        by ``height / 3.955``. ``None`` keeps the default sizes: solution spaces
-        ``(12.6, 8.0)`` for a two-coordinate component and ``(8.4, 14.6)`` for a
-        three-coordinate component, cost ``(6.4, 3.955)``, one assignment ``(4.8, 4.8)`` for
-        three coordinates and ``(6.4, 5.0)`` for two, run distributions ``(4.0, 2.472)`` per
-        panel, and compensation work counts ``(6.4, 3.955)``. The text scales with the
-        figures: for ``figure_size=(W, H)``, its base size is ``10 * scale`` points with
-        ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 10 points and ``(3.2, 2.2)``
-        gives 5 points. Below the default size, a 3-D solution-space figure also gets a right
-        margin of ``(1 - scale) * 25`` points for its z labels (the Notes of
-        ``uav_product_family_figures._draw_solution_spaces`` explain why). Tradeoff: markers
-        and line widths keep their point sizes, so they are relatively larger in a reduced
-        figure. The SSO convergence views keep their own sizes and style.
+        by ``height / 3.955``. ``None`` keeps the default sizes, all 6.4 inches wide: the cost
+        and the compensation work counts are 3.955 inches high; the solution spaces, one
+        assignment, and the run distributions grow with their tile rows, legend rows, or panels
+        and take the figure shape of ``nearest_shape_size``, at most sqrt(2) times as high as
+        wide. The text scales with the figures: for ``figure_size=(W, H)``, its base size is
+        ``10 * scale`` points with ``scale = min(W / 6.4, H / 3.955)``, so ``None`` keeps 10
+        points and ``(3.2, 2.2)`` gives 5 points. Below the default size, a 3-D solution-space
+        figure also gets a right margin of ``(1 - scale) * 25`` points for its z labels (the
+        Notes of ``uav_product_family_figures._draw_solution_spaces`` explain why). Tradeoff:
+        markers and line widths keep their point sizes, so they are relatively larger in a
+        reduced figure.
+        The SSO convergence views keep their own sizes and style.
     formats : tuple of {"png", "pdf", "svg"}, default=("png", "pdf")
         File formats of each saved figure, also of the SSO convergence views: one file per
-        format with the same name, Portable Network Graphics (PNG) at 200 dots per inch,
-        Portable Document Format (PDF), or Scalable Vector Graphics (SVG). A nonempty tuple of
-        distinct values; a list is converted to a tuple. The formats select the image files
-        only; ``pickle_file`` adds the editable figure file. Tradeoff: the default writes
-        twice the image files of ``("png",)`` and spends more time saving them.
+        format with the same name, Portable Network Graphics (PNG) at the default resolution of
+        ``designoptpy.core.plotting.save_figure``, Portable Document Format (PDF), or Scalable
+        Vector Graphics (SVG). A nonempty tuple of distinct values; a list is converted to a
+        tuple. The formats select the image files only; ``pickle_file`` adds the editable figure
+        file. Tradeoff: the default writes twice the image files of ``("png",)`` and spends more
+        time saving them.
     pickle_file : bool, default=True
         Also write the editable figure file ``<name>.pickle.gz`` of each saved figure, also
         of the SSO convergence views; ``designoptpy.core.plotting.load_figure`` opens it

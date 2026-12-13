@@ -52,6 +52,7 @@ folder and never stay open. This module never calls ``plt.show()``;
 from __future__ import annotations
 
 import functools
+import textwrap
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Final
@@ -62,17 +63,19 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from matplotlib.ticker import MaxNLocator, ScalarFormatter
+from matplotlib.ticker import ScalarFormatter
 from mpl_toolkits.mplot3d import Axes3D
 from mpl_toolkits.mplot3d.art3d import Poly3DCollection
 from numpy.typing import NDArray
 
 from designoptpy.core.plotting import save_figure
+from designoptpy.core.plotting.figures import tick_locator, use_exact_decimal_ticks
 from designoptpy.core.plotting.style import (
     FONT_SIZE,
     ITEM_COLORS,
     NEUTRAL_COLOR,
     TOL_BRIGHT,
+    column_layout,
     figure_size,
     figure_style,
     nearest_shape_size,
@@ -128,6 +131,8 @@ SERIES_STYLE: Final[dict[str, tuple[str, str, str, str]]] = {
 #: Default size of the cost figure in inches, a golden landscape of 6.4 by 3.955 inches;
 #: ``UavFigureOptions.figure_size`` replaces it and scales every other figure in proportion.
 _COST_FIGURE_SIZE: Final[tuple[float, float]] = figure_size("golden_landscape")
+#: Default width of every figure in inches, the full print width.
+_FIGURE_WIDTH: Final[float] = column_layout("full").width
 
 
 def _size(width: float, height: float, options: UavFigureOptions) -> tuple[float, float]:
@@ -430,6 +435,11 @@ def _new_axes(figure: Figure, rows: int, columns: int, index: int, width: int) -
     if isinstance(axes, Axes3D):
         # A smaller 3-D box leaves room for the axis labels inside the tile.
         axes.set_box_aspect(None, zoom=0.8)
+        # A 3-D axis is short on the page: at most four ticks keep its labels apart, and the
+        # tick labels sit close to the axis, so the axis names have room inside the tile.
+        for axis in (axes.xaxis, axes.yaxis, axes.zaxis):
+            axis.set_major_locator(tick_locator(3))
+        axes.tick_params(pad=0.0)
     return axes
 
 
@@ -440,6 +450,10 @@ def _label_axes(axes: Axes, name: ComponentName) -> None:
     axes.set_ylabel(labels[1])
     if len(labels) == 3 and isinstance(axes, Axes3D):
         axes.set_zlabel(labels[2])
+        # A rotated tick label reaches farther from its axis than its pad: the extra space
+        # keeps the axis name clear of the tick labels.
+        for axis in (axes.xaxis, axes.yaxis, axes.zaxis):
+            axis.labelpad = 8.0
     axes.grid(True)
 
 
@@ -478,15 +492,14 @@ def _draw_solution_spaces(
         else None
     )
     catalogue = component.catalogue_hull
-    tile_columns = 3 if width == 2 else 2
+    # Two tile columns at the full width; more products add rows. The grid takes the shape of
+    # nearest_shape_size, and 2-D tiles scale to fill it. The width limits the 3-D boxes, so a
+    # taller shape would only move them apart (locked_aspect). A 3-D tile is higher, so its axis
+    # names fit.
+    tile_columns = 2
     tile_rows = int(np.ceil((len(products) + 1) / tile_columns))
-    # The tile grid takes the nearest figure shape; the tiles scale to fill it. A 3-D tile is
-    # wider, so its tick labels stay apart and the two columns hold the five-column legend.
-    natural = (
-        (3.2 if width == 2 else 4.2) * tile_columns,
-        (2.8 if width == 2 else 3.8) * tile_rows + 0.8,
-    )
-    figure = sink.new(*_size(*nearest_shape_size(*natural), options))
+    natural = (_FIGURE_WIDTH, (2.6 if width == 2 else 2.8) * tile_rows + 1.0)
+    figure = sink.new(*_size(*nearest_shape_size(*natural, locked_aspect=width == 3), options))
     figure.suptitle(f"Component {index + 1}: {name} solution spaces")
     for tile in range(len(products) + 1):
         axes = _new_axes(figure, tile_rows, tile_columns, tile + 1, width)
@@ -531,15 +544,21 @@ def _draw_solution_spaces(
             )
         )
     handles.append(Line2D([], [], color="black", lw=2.0, label="Physical feasibility"))
-    figure.legend(handles=handles, loc="outside lower center", ncols=min(len(handles), 5))
+    figure.legend(handles=handles, loc="outside lower center", ncols=min(len(handles), 3))
     if width == 3:
         # The z label of the right column lies beyond the layout box (see the Notes). The
         # layout area (rect, in figure fractions) stops (1 - text scale) * 25 points short of
-        # the right edge; the default size has no margin.
+        # the right edge; the default size has no margin. The axis names below a tile also lie
+        # outside the layout, so a larger row gap (h_pad, in inches) keeps them off the next
+        # title. The gap does not scale with the text, as the label offset does not.
         margin = max(0.0, 1.0 - _text_scale(options)) * 25.0 / 72.0
         figure.set_layout_engine(
-            "constrained", rect=(0.0, 0.0, 1.0 - margin / figure.get_figwidth(), 1.0)
+            "constrained",
+            rect=(0.0, 0.0, 1.0 - margin / figure.get_figwidth(), 1.0),
+            h_pad=0.2,
         )
+    else:
+        use_exact_decimal_ticks(figure)
     sink.finish(figure, folder, "solution-spaces")
 
 
@@ -591,9 +610,11 @@ def _draw_cost_comparison(
         axes.set_title(f"{name}: cost against the number of designs")
     axes.set_xlabel("Number of component designs")
     axes.set_ylabel("Cost [$]")
-    axes.xaxis.set_major_locator(MaxNLocator(integer=True))
+    # Design counts are whole numbers, also when only one count occurs.
+    axes.xaxis.set_major_locator(tick_locator(integer=True, min_n_ticks=1))
     axes.grid(True)
-    axes.legend(loc="best", fontsize="small")
+    axes.legend(loc="best")
+    use_exact_decimal_ticks(figure)
     sink.finish(figure, folder, "cost-vs-number-of-designs")
 
 
@@ -630,10 +651,15 @@ def _draw_assignments(
             continue
         labels = candidate.groups
         number_of_groups = max(labels) + 1
-        # A three-dimensional view is square. A two-coordinate view keeps 6.4 by 5.0 inches: its
-        # axes have different units, and its legend of up to nine entries lies inside them.
-        shape = "square" if width == 3 else "iso_landscape"
-        figure = sink.new(*_size(*figure_size(shape), options))
+        # The full width holds the legend in two columns below the axes. The legend has one
+        # entry per group and up to four keys; each legend row adds height, and the figure
+        # takes the nearest shape. The width limits a 3-D box, so a taller shape would only
+        # leave a blank band (locked_aspect).
+        legend_rows = int(np.ceil((number_of_groups + 4) / 2))
+        natural = nearest_shape_size(
+            _FIGURE_WIDTH, 4.2 + 0.25 * legend_rows, locked_aspect=width == 3
+        )
+        figure = sink.new(*_size(*natural, options))
         axes = _new_axes(figure, 1, 1, 1, width)
         for product in range(len(products)):
             color = PRODUCT_COLORS[labels[product]]
@@ -674,9 +700,8 @@ def _draw_assignments(
                     axes.plot([point[0]], [point[1]], marker, color=color, ms=7, mew=2)
         groups_text = ", ".join(str(label + 1) for label in labels)
         axes.set_title(
-            f"{name}, {SERIES_STYLE[family.kind][0]}: groups [{groups_text}]; "
-            f"cost {f'{cost:.4g}' if np.isfinite(cost) else 'unavailable'}",
-            fontsize="small",
+            f"{name}, {SERIES_STYLE[family.kind][0]}\ngroups [{groups_text}]; "
+            f"cost {f'{cost:.4g}' if np.isfinite(cost) else 'unavailable'}"
         )
         _label_axes(axes, name)
         # Label-only legend entries: one per group with its members, then the neutral keys of
@@ -685,11 +710,15 @@ def _draw_assignments(
             Patch(
                 facecolor=(*_rgb(PRODUCT_COLORS[group]), 0.1),
                 edgecolor=PRODUCT_COLORS[group],
-                label=f"Group {group + 1}: "
-                + ", ".join(
-                    product
-                    for product, label in zip(products, labels, strict=True)
-                    if label == group
+                # A group of many products wraps, so the legend keeps two columns.
+                label=textwrap.fill(
+                    f"Group {group + 1}: "
+                    + ", ".join(
+                        product
+                        for product, label in zip(products, labels, strict=True)
+                        if label == group
+                    ),
+                    width=34,
                 ),
             )
             for group in range(number_of_groups)
@@ -719,14 +748,12 @@ def _draw_assignments(
             )
         if catalogue is not None:
             handles.append(Line2D([], [], color="black", lw=1.5, label="Physical feasibility"))
-        if isinstance(axes, Axes3D):
-            # A 3-D view fills its axes, so no corner is free: inside the axes the legend
-            # covers the plot or the tick labels. The constrained layout reserves rows for it
-            # below the axes. Two columns fit the longest group label (one group of all
-            # products) in the default figure width.
-            figure.legend(handles=handles, loc="outside lower center", ncols=2, fontsize="small")
-        else:
-            axes.legend(handles=handles, loc="best", fontsize="small")
+        # Inside the axes, the legend would cover the regions: a 3-D view has no free corner,
+        # and a 2-D view has up to nine entries. The constrained layout reserves rows for it
+        # below the axes.
+        figure.legend(handles=handles, loc="outside lower center", ncols=2)
+        if not isinstance(axes, Axes3D):
+            use_exact_decimal_ticks(figure)
         sink.finish(figure, f"{folder}/{family.kind}", f"assignment-{number}")
 
 
@@ -745,8 +772,8 @@ def _draw_run_distributions(
     The assignment counts are integers, so their panel uses unit bins centered on the
     integers; the square-root rule would merge neighboring counts into one fractional bin.
     Nearly equal large values, such as converged final costs, get a tick offset under the
-    right end of their axis; the axis labels of all panels then move below it, so the offset
-    and the labels do not overlap.
+    right end of their axis; the axis label of that panel then moves below it, so the offset
+    and the label do not overlap.
     """
     costs = study.costs
     finite = costs[np.isfinite(costs)]
@@ -781,18 +808,14 @@ def _draw_run_distributions(
                 None,
             )
         )
-    # One row of histograms in a 2:1 frame: the histograms tolerate tall panels, and a row
-    # that keeps the panel height of a golden panel would be up to 5:1.
-    figure = sink.new(*_size(3.2 * len(panels), 1.6 * len(panels), options))
+    # One histogram per row at the full width, so each value axis has room for its ticks.
+    figure = sink.new(*_size(*nearest_shape_size(_FIGURE_WIDTH, 2.0 * len(panels) + 0.4), options))
     figure.suptitle(
         f"{study.name} metaheuristic runs (N = {costs.size}, failed = "
         f"{costs.size - study.finite_runs})"
     )
-    # Extra space between the tick labels and the axis label of every panel, in points.
-    label_pad = 0.0
-    drawn: list[Axes] = []
     for number, (values, label, best, median, bins) in enumerate(panels, start=1):
-        axes = figure.add_subplot(1, len(panels), number)
+        axes = figure.add_subplot(len(panels), 1, number)
         if values.size == 0:
             axes.text(
                 0.5,
@@ -805,12 +828,16 @@ def _draw_run_distributions(
             )
             axes.set_axis_off()
             continue
-        axes.hist(
+        heights, _, _ = axes.hist(
             values,
             bins=min(10, max(1, int(np.ceil(np.sqrt(values.size))))) if bins is None else bins,
             color=TOL_BRIGHT["blue"],
             edgecolor="white",
         )
+        if bins is not None:
+            # Unit bins hold whole counts, so the ticks are whole numbers, also when only one
+            # count occurs.
+            axes.xaxis.set_major_locator(tick_locator(integer=True, min_n_ticks=1))
         if np.isfinite(best):
             axes.axvline(best, color=NEUTRAL_COLOR, lw=1.5, label="Best")
         if median is not None and np.isfinite(median):
@@ -824,15 +851,15 @@ def _draw_run_distributions(
             formatter.set_locs(axes.xaxis.get_majorticklocs().tolist())
             if formatter.get_offset():
                 offset_size = float(axes.xaxis.get_offset_text().get_fontsize())
-                label_pad = max(label_pad, axes.xaxis.OFFSETTEXTPAD + 1.5 * offset_size)
+                axes.xaxis.labelpad += axes.xaxis.OFFSETTEXTPAD + 1.5 * offset_size
         axes.set_ylabel("Number of runs")
+        # Run counts are whole numbers.
+        axes.yaxis.set_major_locator(tick_locator(integer=True))
         axes.grid(True)
         if axes.get_legend_handles_labels()[0]:
-            axes.legend(fontsize="small")
-        drawn.append(axes)
-    # Every panel moves its axis label by the same amount, so the labels stay on one line.
-    for axes in drawn:
-        axes.xaxis.labelpad += label_pad
+            # The top 40 % of the panel stays free of bars, so the legend covers none.
+            axes.set_ylim(0.0, float(np.max(heights)) / 0.6)
+            axes.legend(loc="upper right")
     sink.finish(figure, folder, "metaheuristic-run-distributions")
 
 
@@ -893,7 +920,7 @@ def _draw_search_metrics(sink: _FigureSink, data: UavFigureData, options: UavFig
                 if series.observed_subtotal is None
                 else f"observed subtotal {series.observed_subtotal}"
             )
-            axes.set_title(f"Compensation evaluations per iteration ({subtotal})", fontsize="small")
+            axes.set_title(f"Compensation evaluations per iteration ({subtotal})")
             axes.set_xlabel("Iteration")
             axes.set_ylabel("Base-model evaluations")
             axes.grid(True)

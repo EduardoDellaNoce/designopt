@@ -403,6 +403,7 @@ def run(
                 ITEM_COLORS,
                 NEUTRAL_COLOR,
                 darker_color,
+                figure_size,
                 figure_style,
             )
             from designoptpy.sso.plotting import (
@@ -416,7 +417,7 @@ def run(
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
                     # pyplot registers the figure, so plt.show() can display it in a window.
-                    figure = plt.figure(figsize=(9.6, 4.8))
+                    figure = plt.figure(figsize=figure_size("double_landscape"))
                     figures.append(figure)
                     disk_axes, interval_axes = figure.subplots(
                         1, 2, gridspec_kw={"width_ratios": (1.0, 1.0)}
@@ -528,8 +529,9 @@ def run(
                                 # The maximum-volume product of a disk and an interval
                                 # inside the sphere, not the largest disk or interval alone.
                                 label=(
-                                    r"analytic optimum: maximum-volume disk $\times$ interval "
-                                    "in the sphere"
+                                    # Two lines, so the two legend columns fit the width.
+                                    "analytic optimum: maximum-volume\n"
+                                    r"disk $\times$ interval in the sphere"
                                 ),
                             ),
                         ],

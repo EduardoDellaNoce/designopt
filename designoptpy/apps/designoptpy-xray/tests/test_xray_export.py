@@ -245,6 +245,37 @@ def test_dense_combined_export_tables_performance_shares_and_infeasible_share_ap
         controller.close()
 
 
+def test_square_export_panels_fill_the_height_without_wider_row_gaps() -> None:
+    """An export of width-limited square panels adds no height between its rows."""
+
+    class FirstCoordinate:
+        """Set one performance requirement on the first coordinate."""
+
+        def evaluate(self, samples: np.ndarray) -> DesignEvaluation:
+            """Return the deficit ``x1 - 0.5`` and no physical feasibility columns."""
+            return DesignEvaluation(samples[:, :1] - 0.5, np.empty((len(samples), 0)))
+
+    variables = tuple(DesignVariable(f"x{i + 1}", 0, 1, 0.25, 0.75) for i in range(4))
+    domain = XRayDomain(
+        FirstCoordinate(),
+        variables,
+        (QuantityOfInterest("q", upper=0.0),),
+        number_samples_per_plot=100,
+    )
+    controller = create_xray_gui(domain, show=False, rng=0)
+    try:
+        with controller._export_layout():
+            height = controller.figure.get_figheight()
+            boxes = [axis.get_position() for axis in controller.axes.values()]
+            bottoms = sorted({round(box.y0 * height, 9) for box in boxes})
+            side = boxes[0].height * height
+            gaps = np.diff(bottoms) - side
+        assert len(gaps) >= 2
+        assert_allclose(gaps, gui._MARGIN_BOTTOM + gui._MARGIN_TOP, rtol=0.0, atol=1e-6)
+    finally:
+        controller.close()
+
+
 def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path: Path) -> None:
     """After failed refresh or save, the figure and the archive keep the same rows."""
     model = _SwitchableDeficits()
@@ -272,18 +303,29 @@ def test_saved_figure_and_archive_always_show_the_same_projection_rows(tmp_path:
         controller.close()
 
 
+def test_default_export_resolution_keeps_the_shorter_side_in_range(tmp_path: Path) -> None:
+    """Without an export resolution, the combined export has a shorter side of 600-1000 pixels."""
+    controller = editing_controller(tmp_path)
+    try:
+        folder = controller.save(tmp_path / "export")
+        with Image.open(folder / "projections.png") as image:
+            assert 600 <= min(image.size) <= 1000
+    finally:
+        controller.close()
+
+
 def test_save_accepts_a_figure_width_just_below_a_whole_pixel(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A save succeeds when the export width lies a rounding error below a whole pixel."""
     # One projection and a full legend tile: 2 * 4.02 inches at 200 DPI give 1607.9999999999998
-    # pixels. Matplotlib rounds a size within 1e-8 pixel below an integer up to 1608. The export
-    # is wider than the golden ratio, so its figure shape grows the height and keeps this width.
+    # pixels. Matplotlib rounds a size within 1e-8 pixel below an integer up to 1608.
     monkeypatch.setattr(gui, "_ALONE_TILE", 4.02)
     monkeypatch.setattr(gui, "_ROW_LEGEND_SHARE", 1.0)
+    monkeypatch.setattr(gui, "_EXPORT_WIDTH", 2 * 4.02)
     controller = editing_controller(tmp_path)
+    controller.render_policy = XRayRenderPolicy(export_dpi=200.0)
     try:
-        assert controller.render_policy.export_dpi == 200
         folder = controller.save(tmp_path / "export")
         with Image.open(folder / "projections.png") as image:
             assert image.width == 1608

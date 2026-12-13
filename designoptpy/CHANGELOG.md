@@ -4,6 +4,112 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Tall figures: `nearest_shape_size` keeps the nearest shape up to sqrt(2) widths; a figure
+  above that takes the golden portrait (1.618 widths), and only a `minimum_height` above the
+  golden portrait makes it taller. It no longer picks the 1:2 double portrait. The staged stage
+  views and their animations take their height from it; a full-width staged view is 6.4 by
+  10.36 inches, and one up to 5 % taller tightens to it. New option `locked_aspect`: panels of
+  a fixed aspect that the width limits cannot use added height, so such a figure keeps its
+  natural height, or a shape at most 5 % lower. The cross-validation slice views, the ellipse
+  family designs, the 3-D quadrotor family figures, and the 3-D boxes of tutorial 8 use it.
+- `save_figure` and `save_print_figure` no longer cap the long side of a raster image
+  (`RASTER_MAX_SIDE` and the option `max_raster_side` are removed). An explicit `dpi` or
+  `resolution` is used exactly. The default resolution is the new `raster_dpi`: `RASTER_DPI`
+  (200) when it gives an image whose shorter side is 600 to 1000 pixels (`RASTER_SHORT_SIDE`),
+  otherwise the DPI that puts the shorter side at the nearest bound. A single-column figure
+  therefore gets a sharper image, and a large figure a smaller file. `raster_dpi` accepts a
+  shorter side of 0.01 to 400 inches and raises `ValueError` outside it. A cropped save
+  checks each candidate resolution against its region measured at that resolution, with the
+  pads of `pad_inches="layout"`, also in `save_print_figure(crop=True)`. If four
+  corrections do not reach the range, it keeps the nearest candidate. A vector-only or
+  pickle-only export outside that domain uses the figure DPI instead of raising.
+- The truss-case figures of `truss_analysis_cases.py` have the full print width (6.4 inches
+  square) and a one-column legend, so their text has the size of the style table. The 3-D
+  panels take the tick step of their longest side, and every axis writes the fewest decimals.
+  A 3-D colorbar starts at the panel top, so the y-axis name stays clear of it.
+- The movable-node truss figures and the candidate-region figures of
+  `candidate_region_growth_and_update.py` have the full print width (6.4 inches). The
+  candidate-region tick labels share the fewest decimals (0, 0.5, 1).
+- `set_omission_note` wraps a footer line wider than the figure, as it wraps the note.
+- The surrogate views have the full print width: `plot_cross_validation_predictions`,
+  `plot_data_scatter_full`, `plot_surrogate_sections`, the measure-variable scatter matrix,
+  `plot_classifier_slices`, and `plot_top_down_learning_history`. More panels make a figure
+  taller, up to sqrt(2) times its width; a cross-validation grid of many rows takes a tall
+  shape, so its panels keep a readable height. A cross-validation grid drops the height that
+  its square panels cannot use, so it has no blank band. The default `max_columns` of
+  `plot_cross_validation_predictions` is 3 instead of 5. A panel under 2.5 inches breaks its
+  title after the fold metrics, puts the fold or measure on its own line when the title is too
+  wide, and can take ticks in steps of 4 instead of crowding six labels.
+- A Box X-Ray combined export has at most the full print width (6.4 inches): its tiles are 2.0
+  to 2.4 inches, and more tiles take more rows. The share table reaches below the last row when
+  one tile is too short for it. A matrix export of more than three variables stays wider, with
+  2.0-inch tiles. The export chooses the tick values again for its tile size. The combined
+  export has the size of its content instead of the next figure shape, so it has no blank band
+  between the tiles and the note.
+- `XRayRenderPolicy.export_dpi` defaults to None: an export then uses `raster_dpi` of the
+  combined figure (new `XRayRenderPolicy.export_resolution`). An explicit value is used exactly.
+- The point-optimization dashboard and the population stage views have the full print width
+  (6.4 inches) instead of 7.6 to 9.2 inches, so their text has the size of the style table.
+  More panels make a figure taller, up to sqrt(2) times its width. A staged view (genetic
+  algorithm, differential evolution) takes the tall-figure shape of its four legends and panels
+  (the golden portrait at full width), so its panels stay about 2.5 inches wide; its animation
+  also grows by its slider band.
+  The stage legends break long entries to fit their panel width, and a row of four stage panels
+  takes the short stage names. The surface panel of the dashboard has a smaller box, three tick
+  intervals per axis, a three-line view note, and a vertical z-axis name.
+- The selective design-space projection and the `"series"` layout of the component evolution
+  have the full print width; their panels share 6.4 inches. A projection panel under 2.5
+  inches gets four tick intervals, and a series of three or more columns breaks its panel
+  titles into two lines. The tutorial 9 component figure is a 6.4 by 3.2 inch figure.
+- The point progress, gradient, population, and multiobjective views have the full print width
+  (6.4 inches) instead of 8.6 to 9.6 inches. The gradient progress view stacks the local view
+  above the whole design space, and the constrained progress view is square. The objective
+  progress of three or more variables and the scalarized-objective view grow in height, up to
+  sqrt(2) times the width.
+- A run name in a batch figure has at least a 4.5:1 contrast on white: periwinkle `#8888EE`
+  writes its names in `#6363AD`, and mauve `#BB88AA` in `#88637B`. The marks keep their color.
+- A batch figure accepts a run style whose color is an RGB tuple; the run-name color no longer
+  fails on it.
+- The component evolution frames, the purity-normalized box metrics, the population scatter
+  matrix, and the top-down learning progress have at most the full print width (6.4 inches).
+  The box metrics take three panels per row instead of four. A scatter matrix of four or more
+  variables and the slice panels of the component evolution take at most three tick intervals.
+- The example figures wider than 6.4 inches have the full print width, and more panels make them
+  taller, up to sqrt(2) times the width: `growth_and_measure_alternatives.py`,
+  `product_sampling_comparison.py`, `benchmarking_surrogate_figures.py`,
+  `visualize_benchmark_functions.py` (Hartman 3-D projection), `color_gallery.py`,
+  `trimming_proposals.py`, `product_family_ellipses.py`, `truss_bar_property_solution_spaces.py`,
+  and tutorials 3, 4, 6, and 8. Their tick labels share the fewest decimals. The trimming-method
+  schematics write their legends at the base text size.
+- The README animations `differential_evolution.gif` and `quasi_newton.gif` show the full-width
+  figures at the default resolution (shorter side 600 to 1000 pixels), except
+  `differential_evolution.gif`, which takes 94 DPI (600 pixels) to stay under 2 MB.
+- `AnimationOptions.dpi` defaults to None: a saved animation or frame then uses `raster_dpi` of
+  the figure size (new `AnimationController.resolution`). An explicit value is used exactly.
+- An animation with a frame slider keeps its footer line above the slider in every frame.
+- New `text_color` in `designoptpy.core.plotting`: a shade of a color with at least a 4.5:1
+  contrast on white, for text that names a colored mark. The batch figures, the SSO views, and
+  `product_family_ellipses.py` use it; the ellipse product numbers now meet 4.5:1.
+- The logarithmic strip of a broken axis in a batch figure shows no minor tick labels, so they
+  no longer overlap the major labels. The final-measure comparison draws very small or very
+  large measures in units of their power of ten and writes it in the axis name, so measures
+  from 5e-324 to 1e308 draw. The run names at the line ends keep
+  more space between them, so superscripts do not overlap.
+- The example legends have the base text size instead of `"small"`:
+  `candidate_space_geometry.py`, `compensation_evaluation_order.py`,
+  `growth_rate_update_factors.py`, `partial_commonality_score.py`, `trimming_slack.py`, and
+  `point_lessons.py`. The trimming-order numbers of `candidate_space_geometry.py` move to the
+  free side of a design near the left edge.
+- `performance_score_contour.py` labels five contour levels with exact values in a dark shade of
+  each line color. `truss_bar_property_solution_spaces.py` writes its axes in mm and GPa, so
+  the tick labels are short. The 3-D panels of `bead_slide_solution_spaces.py` keep the axis
+  names clear of the tick labels, and the 2-D panels write the fewest decimals.
+- The quadrotor product-family figures (`uav_product_family_figures.py`) have the full print
+  width (6.4 inches) and the base text size. The solution spaces take two tile columns, so more
+  products add rows, up to sqrt(2) times the width. The run distributions stack their panels
+  and use whole-number count ticks. An assignment figure has its legend below the axes, with
+  long group names on two lines, and a two-line title. The 3-D views take at most four ticks
+  per axis.
 - `plot_truss_element_response` draws compression bars hollow by default: an outline in the bar
   color around a white core. The option `compression_style` ("hollow", "dashed", or "solid")
   replaces `negative_linestyle`. The sign key reads "tension" and "compression", and the new

@@ -132,12 +132,15 @@ from designoptpy.core.plotting.figures import (
 from designoptpy.core.plotting.level_sets import marching_tetrahedra
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
+    COLUMN_LAYOUTS,
+    ISO_RATIO,
     MARKER_SIZE,
     NEUTRAL_COLOR,
     NOTE_LINE_SPACING,
     PHASE_COLOR,
     SHAPE_RATIOS,
     darker_color,
+    figure_size,
     figure_style,
     is_light_color,
     item_color,
@@ -392,9 +395,9 @@ class _PairKey(_OverlayKey):
 _LEGEND_RESERVE: WeakKeyDictionary[Figure, float] = WeakKeyDictionary()
 
 
-# A map or a volume view of one round: a square figure with the two-column legend above the
-# plot, the layout of the classifier views. Seven inches hold the two legend columns.
-_PROGRESS_FIGURE_SIZE = (7.0, 7.0)
+# A map or a volume view of one round: a square figure of the full print width with the
+# two-column legend above the plot, the layout of the classifier views.
+_PROGRESS_FIGURE_SIZE = (COLUMN_LAYOUTS["full"].width,) * 2
 
 
 def _slice_figure_size(
@@ -403,12 +406,12 @@ def _slice_figure_size(
     legend_rows: int,
     title_lines: int,
     footer_lines: int,
-    width: float = 6.4,
 ) -> tuple[float, float]:
-    """Return the size in inches of a slice figure, 6.4 inches wide by default.
+    """Return the size in inches of a slice figure of the full print width.
 
     The content height sums the legend, title, panels, and footer, so the panels stay square at
-    the full column width. The figure then takes the lowest allowed shape that holds it.
+    the full column width. Square panels cannot take added height, so the figure keeps this
+    height (``locked_aspect`` of :func:`nearest_shape_size`).
     """
     height = (
         0.24 * legend_rows
@@ -418,7 +421,9 @@ def _slice_figure_size(
         + 0.45
         + 0.2 * footer_lines
     )
-    return nearest_shape_size(width, height, minimum_height=height)
+    return nearest_shape_size(
+        COLUMN_LAYOUTS["full"].width, height, minimum_height=height, locked_aspect=True
+    )
 
 
 def _tick_label(value: float, _: object) -> str:
@@ -512,8 +517,9 @@ def _fit_height_to_content(figure: Figure, *, lower_shape: bool = True) -> None:
     leaves empty bands between the legend above the panels, the panels, and the footer below
     them. With ``lower_shape``, the figure first takes the lowest allowed shape of the same
     width that holds the drawn content; the panels then shrink by at most 3 %. The legend and
-    the footer then move next to the panels, and the remaining spare height becomes equal
-    margins at the top and bottom edge.
+    the footer then move next to the panels. With ``lower_shape``, the figure then loses the
+    remaining spare height, so a shape never adds blank bands; without it, the spare height
+    becomes equal margins at the top and bottom edge.
 
     Parameters
     ----------
@@ -521,7 +527,7 @@ def _fit_height_to_content(figure: Figure, *, lower_shape: bool = True) -> None:
         Complete figure with the constrained layout of :func:`figure_style`, after
         :func:`_keep_off_edges`, with at most one legend.
     lower_shape : bool, default=True
-        Allow a lower figure shape of the same width.
+        Allow a lower figure height of the same width.
     """
     engine = figure.get_layout_engine()
     if not isinstance(engine, ConstrainedLayoutEngine):
@@ -558,7 +564,12 @@ def _fit_height_to_content(figure: Figure, *, lower_shape: bool = True) -> None:
     # The layout pads its rectangle by h_pad on each side, which is the gap to the legend
     # and to the footer.
     pad = 2.0 * float(engine.get()["h_pad"]) * figure.dpi
-    margin = max(0.015 * pixels, 0.5 * (pixels - legend_height - footer_height - content - pad))
+    needed = legend_height + footer_height + content + pad
+    if lower_shape and needed < 0.97 * pixels:
+        # The panels keep their size: they did not use the spare height.
+        pixels = needed / 0.97
+        figure.set_size_inches(width, pixels / figure.dpi)
+    margin = max(0.015 * pixels, 0.5 * (pixels - needed))
     top = pixels - margin - legend_height
     bottom = margin + footer_height
     if legend is not None:
@@ -776,7 +787,8 @@ def plot_data_scatter_full(
     # grid row and the grid column where the first measure begins.
     variable_count = designs.shape[1]
     split = 0 < variable_count < size
-    side = max(4.8, 1.1 + 1.15 * size + 0.25 * split)
+    # The square grid takes the full print width.
+    side = COLUMN_LAYOUTS["full"].width
     with plt.rc_context(cast(Any, figure_style())):
         figure = plt.figure(figsize=(side, side))
         try:
@@ -915,7 +927,11 @@ def _measure_variable_matrix(
     options = _with_defaults(
         {"s": area, "alpha": alpha, "color": _PREDICTION_COLOR}, scatter_options or {}
     )
-    figure_size = nearest_shape_size(max(4.8, 1.2 + 1.6 * columns), max(3.6, 1.4 + 1.6 * rows))
+    # The columns share the full print width; the panels are about square, and the figure is
+    # at most sqrt(2) widths high.
+    width = COLUMN_LAYOUTS["full"].width
+    panel = (width - 1.2) / columns
+    figure_size = nearest_shape_size(width, min(max(3.6, 1.4 + panel * rows), ISO_RATIO * width))
     with plt.rc_context(cast(Any, figure_style())):
         figure, axes = plt.subplots(
             rows, columns, squeeze=False, sharex="col", sharey="row", figsize=figure_size
@@ -959,7 +975,7 @@ def plot_cross_validation_predictions(
     show_metrics: bool = True,
     show_residuals: bool = False,
     panels: CrossValidationPanels = "pooled",
-    max_columns: int = 5,
+    max_columns: int = 3,
     scatter_options: dict[str, object] | None = None,
     reference_line_options: dict[str, object] | None = None,
 ) -> Figure:
@@ -999,10 +1015,11 @@ def plot_cross_validation_predictions(
         zero-based fold ``k``. All panels of one measure share one range, so the folds compare
         directly. Cost: the figure holds the measure count times the fold count of panels,
         and twice that with ``show_residuals``.
-    max_columns : int, default=5
-        Largest number of panels per figure row, at least one. One gives a single column, for
+    max_columns : int, default=3
+        Largest number of panels per figure row, at least one. The panels of a row share the
+        full print width, so more columns give smaller panels. One gives a single column, for
         example for one column of a paper. With ``panels="per-fold"``, each measure starts a
-        new row, so the default gives one row per measure for up to five folds.
+        new row.
     scatter_options : dict or None, default=None
         Properties that override the default style of the prediction points in every panel.
     reference_line_options : dict or None, default=None
@@ -1079,20 +1096,29 @@ def plot_cross_validation_predictions(
     # With residuals, every panel takes a tall cell for the comparison and a short cell
     # below it for the residuals.
     cells_per_measure = 2 if show_residuals else 1
-    # Rows of four or more panels take narrower panels, so a row of five folds stays within
-    # a screen width; their titles then break after the fold metrics.
-    narrow = columns >= 4
-    panel_width = 1.85 if narrow else 2.9
+    # The panels share the full print width. A panel narrower than 2.5 inches is narrow: its
+    # title breaks after the fold metrics.
+    width = COLUMN_LAYOUTS["full"].width
+    panel_width = (width - 0.6) / columns
+    narrow = panel_width < 2.5
     # A residual panel is 0.8 times as high as wide: high enough to show a trend, and two
     # measures with residual panels then fill a square figure without a wide gap.
     residual_height = _RESIDUAL_ASPECT * (panel_width - 0.9) + 0.6 if show_residuals else 0.0
-    panel_height = (1.85 if narrow else 2.8) + residual_height
-    # The grid takes the nearest figure shape; the panels scale to fill it.
-    figure_size = nearest_shape_size(
-        *(
-            (5.0, 5.4 + residual_height)
-            if count == 1 and not per_fold
-            else (0.6 + panel_width * columns, 0.7 + panel_height * rows)
+    panel_height = panel_width * (1.0 if narrow else 2.8 / 2.9) + residual_height
+    # The grid takes the nearest figure shape, at most sqrt(2) widths high; the panels scale to
+    # fill it. A grid of many rows would squeeze its panels flat under that cap, so each row
+    # keeps at least 2.2 inches for a comparison panel with its title and tick labels, and 1.0
+    # more for a residual panel. The figure then takes a taller shape (see nearest_shape_size).
+    # The square panels cannot use height that the width denies them; _fit_height_to_content
+    # removes it at the end.
+    minimum_height = 0.7 + (2.2 + (1.0 if show_residuals else 0.0)) * rows
+    figure_size = (
+        nearest_shape_size(5.0, 5.4 + residual_height)
+        if count == 1 and not per_fold
+        else nearest_shape_size(
+            width,
+            min(0.7 + panel_height * rows, ISO_RATIO * width),
+            minimum_height=minimum_height,
         )
     )
     # About one tick interval per 0.6 inch of panel side, from three to seven, so a wide
@@ -1167,13 +1193,15 @@ def plot_cross_validation_predictions(
                 # A square box with equal limits gives both axes the same scale, and the
                 # residual panel below keeps the same width.
                 axis.set_box_aspect(1.0)
-                # Four intervals at most keep narrow panels readable; at least three ticks
-                # keep a wide range from showing only two.
+                # At least three ticks keep a wide range from showing only two. A step of 4
+                # gives such a range three ticks, such as 0, 4, 8, where steps of 2 would
+                # crowd six labels into a narrow panel.
+                steps = [1.0, 2.0, 4.0, 5.0, 10.0]
                 axis.xaxis.set_major_locator(
-                    MaxNLocator(nbins=tick_intervals, steps=_TICK_STEPS, min_n_ticks=3)
+                    MaxNLocator(nbins=tick_intervals, steps=steps, min_n_ticks=3)
                 )
                 axis.yaxis.set_major_locator(
-                    MaxNLocator(nbins=tick_intervals, steps=_TICK_STEPS, min_n_ticks=3)
+                    MaxNLocator(nbins=tick_intervals, steps=steps, min_n_ticks=3)
                 )
                 # The metrics sit above the panel, so they never cover a point: the pooled
                 # metrics, or those of the panel's own fold.
@@ -1188,7 +1216,13 @@ def plot_cross_validation_predictions(
                     # its top.
                     title = f"{name}: {fit}" if fold is None else f"{title}: {fit}"
                 if title:
-                    axis.set_title(title, fontsize=text_size("panel_title"), color=NEUTRAL_COLOR)
+                    text = axis.set_title(
+                        title, fontsize=text_size("panel_title"), color=NEUTRAL_COLOR
+                    )
+                    # A long fit such as R^2 = 1 - 9.18e-4 would run into the next panel's title,
+                    # so the fold or measure then takes a line of its own.
+                    if narrow and text.get_window_extent().width / figure.dpi > 0.9 * panel_width:
+                        text.set_text(title.replace(": ", "\n", 1))
                 if left:
                     axis.set_ylabel(f"predicted {name}")
                 if residual_axis is None:
@@ -1348,8 +1382,13 @@ def plot_surrogate_sections(
     # projections of designs whose other coordinates differ from the centroid.
     projected = designs.shape[1] > 1
     single = rows == 1 and columns == 1
+    # The columns share the full print width; a panel is 0.9 times as high as wide, and the
+    # figure is at most sqrt(2) widths high.
+    width = COLUMN_LAYOUTS["full"].width
+    panel = (width - 1.2) / columns
     figure_size = nearest_shape_size(
-        *((6.4, 4.8) if single else (max(6.4, 1.2 + 2.0 * columns), max(4.8, 1.4 + 1.8 * rows)))
+        width,
+        4.8 if single else min(max(4.8, 1.4 + 0.9 * panel * rows), ISO_RATIO * width),
     )
     options: dict[str, object] = {"linewidth": 1.8, "color": _PREDICTION_COLOR, "zorder": 3}
     options.update(line_options or {})
@@ -3617,8 +3656,7 @@ def plot_top_down_learning_history(
     with plt.rc_context(cast(Any, figure_style())):
         # Two histories over the rounds: an ISO landscape. The share panel takes two thirds
         # of the height, so its three-line label fits beside it under the two-line title.
-        # The width of 7.2 inches holds the legend in three columns.
-        figure = plt.figure(figsize=nearest_shape_size(7.2, 7.2 / np.sqrt(2.0)))
+        figure = plt.figure(figsize=figure_size("iso_landscape"))
         try:
             share_axis, count_axis = figure.subplots(
                 2, 1, sharex=True, gridspec_kw={"height_ratios": [2.0, 1.0]}

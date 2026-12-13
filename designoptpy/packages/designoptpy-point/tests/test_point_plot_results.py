@@ -990,8 +990,8 @@ def test_pareto_design_axis_limits_need_finite_displayed_bounds() -> None:
     assert_allclose(bounded.axes[1].get_ylim(), (0.0, 1.0), atol=1e-12)
 
 
-def test_pareto_objective_legend_takes_two_columns_without_shrinking_the_panel() -> None:
-    """The three-entry objective legend takes two columns that fit in the panel column."""
+def test_pareto_objective_legend_fits_its_column_without_shrinking_the_panel() -> None:
+    """The three-entry objective legend fits in the panel column and does not narrow the panel."""
     # A dense archive of 41 designs has no joining line, so the legend lists the archive and
     # the archived and not archived final members.
     first = np.linspace(0.0, 1.0, 41)
@@ -1015,13 +1015,12 @@ def test_pareto_objective_legend_takes_two_columns_without_shrinking_the_panel()
     legend = objective_axis.get_legend()
     assert legend is not None
     assert len(legend.get_texts()) == 3
-    assert legend._ncols == 2
     plotted.figure.draw_without_rendering()
     assert objective_axis.get_window_extent().width >= 0.95 * design_axis.get_window_extent().width
     box = legend.get_window_extent()
     assert box.x0 >= 0.0
     assert box.x1 <= plotted.figure.bbox.width
-    # The two columns fit in the grid column of the panel: half the figure width.
+    # The legend fits in the grid column of the panel: half the figure width.
     assert box.width <= 0.5 * plotted.figure.bbox.width
 
 

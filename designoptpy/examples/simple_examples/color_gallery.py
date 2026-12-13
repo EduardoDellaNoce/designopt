@@ -338,19 +338,21 @@ def run(
             import matplotlib.pyplot as plt
 
             from designoptpy.core.plotting.figures import save_figure
-            from designoptpy.core.plotting.style import figure_style
+            from designoptpy.core.plotting.style import COLUMN_LAYOUTS, figure_size, figure_style
 
             # plt.ioff() keeps an interactive session from showing a figure before the show
             # step. figure_style() gives the figures the font and sizes of the library views.
             with plt.ioff(), plt.rc_context(figure_style()):
                 try:
-                    figure = plt.figure(figsize=(9.0, 6.4), dpi=100)
+                    # Each figure has the full print width; its rows set the height.
+                    side = COLUMN_LAYOUTS["full"].width
+                    figure = plt.figure(figsize=(side, side))
                     figures.append(figure)
                     _draw_palettes(figure, gallery.palettes)
                     if archive is not None:
                         assert archive.path is not None
                         save_figure(figure, archive.path / "palettes.png")
-                    figure = plt.figure(figsize=(9.0, 6.4), dpi=100)
+                    figure = plt.figure(figsize=figure_size("iso_portrait"))
                     figures.append(figure)
                     _draw_colormaps(figure, gallery.colormaps)
                     if archive is not None:
@@ -384,7 +386,7 @@ def _draw_palettes(figure: Figure, palettes: Sequence[PaletteEntry]) -> None:
     columns = max(palette.colors.shape[0] for palette in palettes)
     tiles = figure.subplots(2, 1, height_ratios=[len(upper) + 1, len(lower) + 1])
     for axes, group, title in (
-        (tiles[0], upper, "color roles, color_palette_ibm(), color_palette_okabe_ito()"),
+        (tiles[0], upper, "color roles, color_palette_ibm(),\ncolor_palette_okabe_ito()"),
         (tiles[1], lower, "color_palette_tol(palette_type=...)"),
     ):
         rectangles: list[FloatArray] = []
@@ -420,10 +422,10 @@ def _draw_colormaps(figure: Figure, colormaps: Sequence[ColormapEntry]) -> None:
         (
             "upper",
             upper,
-            "SIGNED_COLORMAP, MAGNITUDE_COLORMAP, colormap_viridis(map_name, number_levels)",
+            "SIGNED_COLORMAP, MAGNITUDE_COLORMAP,\ncolormap_viridis(map_name, number_levels)",
         ),
-        ("normal", normal, "colormap_cmocean(map_name, number_levels)"),
-        ("inverted", inverted, "colormap_cmocean(map_name, number_levels, invert=True)"),
+        ("normal", normal, "colormap_cmocean(map_name,\nnumber_levels)"),
+        ("inverted", inverted, "colormap_cmocean(map_name,\nnumber_levels, invert=True)"),
     ):
         axes = layout[key]
         rectangles: list[FloatArray] = []
@@ -448,7 +450,7 @@ def _rectangle(left: float, right: float, bottom: float, top: float) -> FloatArr
 def _format_tile(axes: Axes, names: Sequence[str], title: str) -> None:
     """Give a gallery tile its row names (first at the top), its title, and no ruler lines."""
     axes.set_ylim(len(names) - 0.5, -0.5)
-    axes.set_yticks(range(len(names)), list(names), fontsize=8)
+    axes.set_yticks(range(len(names)), list(names))
     axes.tick_params(length=0)
     axes.get_xaxis().set_visible(False)
     axes.grid(False)
@@ -456,7 +458,7 @@ def _format_tile(axes: Axes, names: Sequence[str], title: str) -> None:
         spine.set_visible(False)
     # The titles name code. A monospace font shows them as code, and it has an underscore
     # glyph, which the Computer Modern text font of the figure style lacks.
-    axes.set_title(title, fontsize=9, fontweight="normal", fontfamily="monospace")
+    axes.set_title(title, fontweight="normal", fontfamily="monospace")
 
 
 if __name__ == "__main__":

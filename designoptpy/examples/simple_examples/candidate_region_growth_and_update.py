@@ -129,9 +129,6 @@ _ANNULUS_LAYOUT: Final = ComponentLayout((np.array([0, 1]),), dimension=2)
 #: axis, 63,001 nodes per region.
 _STAGE_STEP: Final = 0.004
 
-#: Width of one stage panel in inches. It fits the longest panel title in the small text size.
-_PANEL_SIZE: Final = 3.4
-
 
 @dataclass(frozen=True, slots=True, eq=False)
 class GrowthLesson(ImmutableArrayRecord):
@@ -1032,8 +1029,9 @@ def _stage_figure(
     from matplotlib.colors import to_hex, to_rgba
     from matplotlib.patches import Patch
 
-    from designoptpy.core.plotting.figures import set_omission_note
+    from designoptpy.core.plotting.figures import set_omission_note, use_exact_decimal_ticks
     from designoptpy.core.plotting.style import (
+        COLUMN_LAYOUTS,
         ITEM_COLORS,
         darker_color,
         figure_style,
@@ -1041,9 +1039,11 @@ def _stage_figure(
     )
 
     with plt.rc_context(figure_style()):
-        # The legend row and each note line take about 0.25 inch above and below the panels.
-        height = len(rows) * _PANEL_SIZE + 0.65 + 0.25 * (note.count("\n") + 1)
-        figure = plt.figure(figsize=nearest_shape_size(3 * _PANEL_SIZE, height))
+        # The three panels of a row share the full print width. The legend row and each note
+        # line take about 0.25 inch above and below the panels.
+        width = COLUMN_LAYOUTS["full"].width
+        height = len(rows) * width / 3 + 0.65 + 0.25 * (note.count("\n") + 1)
+        figure = plt.figure(figsize=nearest_shape_size(width, height))
         try:
             # Every panel spans the same limits, so the panels share their axes and only the
             # outer panels carry tick labels and axis labels.
@@ -1133,6 +1133,8 @@ def _stage_figure(
             corner.set_yticks(
                 [tick for tick in corner.get_xticks() if limits[0] <= tick <= limits[1]]
             )
+            # The labels of an axis share the fewest decimals: 0, 0.5, 1.
+            use_exact_decimal_ticks(figure)
             fit_height()
         except BaseException:
             plt.close(figure)
@@ -1358,7 +1360,7 @@ def draw_growth_update(lesson: GrowthUpdateLesson) -> Figure:
     )
     if any(excluded):
         membership = membership.removesuffix(".") + (
-            ",\nso component 2 ($x_2$) excludes the not acceptable samples inside the candidate"
+            ", so component 2 ($x_2$) excludes the not acceptable samples inside the candidate"
             " region of component 1 (triangles; count by panel, left to right:"
             f" {_counts(excluded)})."
         )

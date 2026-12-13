@@ -133,6 +133,7 @@ from designoptpy.core.configuration import (
 from designoptpy.core.plotting.figures import ExactDecimalFormatter
 from designoptpy.core.plotting.style import (
     BAD_COLOR,
+    COLUMN_LAYOUTS,
     FONT_SIZE,
     GOOD_COLOR,
     INFEASIBLE_RING_COLOR,
@@ -270,10 +271,15 @@ _KEY_GAP = 0.15
 # Height, in inches, of the projection of a single-projection image of an export, with its title
 # and labels. At the export resolution of 200 DPI, the image is at least 600 pixels high.
 _SINGLE_HEIGHT = 3.0
-# Side, in inches, of one tile of an export: a projection with its labels and title. A fixed
-# size gives every saved figure the same text-to-plot ratio, whatever the window size. Four
-# columns at 200 DPI give about 1920 pixels, so the text stays readable at report width.
+# Width, in inches, of a combined export: the full print width, so its text has the size of the
+# style table at report width.
+_EXPORT_WIDTH = COLUMN_LAYOUTS["full"].width
+# Largest and smallest side, in inches, of one tile of an export: a projection with its labels
+# and title. The tile size does not follow the window size, so every saved figure has about the
+# same text-to-plot ratio. A smaller tile crowds the two-line title and the tick labels, so an
+# export with more tiles takes more rows.
 _EXPORT_TILE = 2.4
+_EXPORT_TILE_MIN = 2.0
 # Tile side, in inches, of an export with one projection: its plot then has about the side of the
 # plot of a single-projection image (_SINGLE_HEIGHT with its title and labels).
 _ALONE_TILE = 3.1
@@ -684,9 +690,10 @@ def _write_export_files(
     Notes
     -----
     A crop and the whole figure use the same encoder call, so a save gives the same image bytes on
-    the controller thread and on the worker. A single-projection image is the tight render of its
-    projection with its key beside it and its note below (:class:`_KeyedImage`), so the writer
-    centers it on a margin of the figure background, up to the smallest figure shape of
+    the controller thread and on the worker. ``projections.png`` is the whole figure as rendered.
+    A single-projection image is the tight render of its projection with its key beside it and its
+    note below (:class:`_KeyedImage`), so the writer centers it on a margin of the figure
+    background, up to the smallest figure shape of
     :func:`~designoptpy.xray._rendering.export_shape_size`. That margin is at least
     ``_CROP_MARGIN`` wide, so a tick label at the edge of the tight box keeps clear of the image
     edge, as with the padding of Matplotlib ``bbox_inches="tight"``.
@@ -702,13 +709,12 @@ def _write_export_files(
             else:
                 top, left, height, width = source
                 image = export.pixels[top : top + height, left : left + width]
+            # The whole figure already has the size of its content (see _export_layout).
+            if filename != "projections.png":
+                image = _padded_to_shape(image, export.background, round(_CROP_MARGIN * export.dpi))
             mpimg.imsave(
                 staging / filename,
-                _padded_to_shape(
-                    image,
-                    export.background,
-                    0 if filename == "projections.png" else round(_CROP_MARGIN * export.dpi),
-                ),
+                image,
                 format="png",
                 origin="upper",
                 dpi=export.dpi,
@@ -836,6 +842,9 @@ class XRayController:
     # Height, in inches, of the legend band of a matrix export, above the note band; 0 outside a
     # save. See _export_layout.
     _legend_band_inches: float = field(init=False, default=0.0, repr=False)
+    # Height, in inches, by which the share-table tile of an export reaches below the last row of
+    # projections, so the table fits; 0 outside a save. See _export_layout.
+    _table_extra_inches: float = field(init=False, default=0.0, repr=False)
     # Number of grid rows that the legend tile of an export spans: 2 when its entries do not fit
     # one tile and the grid has a free slot below it; 1 otherwise. See _export_layout.
     _legend_rows: int = field(init=False, default=1, repr=False)
@@ -2143,7 +2152,7 @@ class XRayController:
             New timestamped folder ``XRay-YYYYmmdd-HHMMSS-ffffff``. It holds ``projections.png``,
             one ``plot_axis_x-<name>_y-<name>.png`` per projection, ``results.csv`` when the session
             holds projections, and ``data.npz``. The images have the resolution
-            ``render_policy.export_dpi``.
+            ``render_policy.export_resolution`` gives for the size of ``projections.png``.
 
         Raises
         ------
@@ -2280,19 +2289,22 @@ class XRayController:
         """Give the figure its export layout until the block ends.
 
         The window shows the legend in a strip outside the figure, but a saved figure must hold its
-        own legend and the sampling note of :meth:`_sampling_note`. The method lays out tiles of
-        side ``_EXPORT_TILE``, whatever the window size, with one legend tile before the first
-        projection and a note band below the projections. With at most one row of projections,
-        the legend takes a narrower column at the end of that row (``_ROW_LEGEND_SHARE`` of a
-        tile), so no row holds the legend alone, and one projection takes a tile of
-        ``_ALONE_TILE``. In the matrix view, the legend lies in a band below the grid, so
-        row ``i`` still holds variable ``i``. A legend that does not fit one tile also takes the
-        slot below it when the last row has a free slot. The figure then grows to the smallest
-        figure shape of :func:`~designoptpy.xray._rendering.export_shape_size`; the extra width or
-        height widens the tiles or the rows evenly. When the dashed current box lies on the solid
+        own legend and the sampling note of :meth:`_sampling_note`. The method lays out tiles,
+        whatever the window size, with one legend tile before the first projection and a note band
+        below the projections. The tiles fill at most the full print width (``_EXPORT_WIDTH``),
+        with sides from ``_EXPORT_TILE_MIN`` to ``_EXPORT_TILE``, so more tiles take more rows.
+        When one row of projections fits that width, the legend takes a narrower column at the end
+        of that row (``_ROW_LEGEND_SHARE`` of a tile), so no row holds the legend alone, and one
+        projection takes a tile of ``_ALONE_TILE``. In the matrix view, the legend lies in a band
+        below the grid, so row ``i`` still holds variable ``i``; a matrix of more than three
+        variables has no readable tile at that width and grows wider, with tiles of
+        ``_EXPORT_TILE_MIN``. A legend that does not fit one tile also takes the
+        slot below it when the last row has a free slot. The figure has the size of its content,
+        so it has no blank band. When the dashed current box lies on the solid
         box, the export draws the solid box alone and its texts name it the solution box. When a
         projection is dense at the plot size of the export (see :meth:`_dense_scatter`), a table
-        of the class shares inside the box takes one more tile after the projections; see
+        of the class shares inside the box takes one more tile after the projections, and it
+        reaches below the last row when one tile is too short for it; see
         :meth:`_draw_share_table`. Every projection of such an export then draws the full box
         stroke above its marks, as a dense single image does. At the end, the method restores the
         window layout and redraws the canvas, so the kept pixels match the window again.
@@ -2304,8 +2316,8 @@ class XRayController:
         width, height = figure.get_size_inches()
         grid = self._grid_shape
         rows, columns = grid
-        # Every export tile has the side _EXPORT_TILE, whatever the window size, so every saved
-        # figure has the same ratio of text to plot.
+        # Every export tile has a side from _EXPORT_TILE_MIN to _EXPORT_TILE, whatever the window
+        # size, so every saved figure has about the same ratio of text to plot.
         tile = _EXPORT_TILE
         # Overlapping marks hide the mix of classes in a dense projection, so a table of the class
         # shares inside the box takes one tile after the projections.
@@ -2320,21 +2332,30 @@ class XRayController:
             # The legend lies in a band below the grid, so row i holds variable i.
             rows, columns = self._default_grid(len(self.axes))
             self._grid_shape = (rows, columns)
+            room = (_EXPORT_WIDTH - 2.0 * _MATRIX_GUTTER) / columns
+            tile = max(_EXPORT_TILE_MIN, min(tile, room))
             export_width = tile * columns + 2.0 * _MATRIX_GUTTER
             export_rows = rows
-        elif len(self.axes) <= columns:
+        elif len(self.axes) <= columns and (
+            _EXPORT_WIDTH / (len(self.axes) + _ROW_LEGEND_SHARE + table) >= _EXPORT_TILE_MIN
+        ):
             # One row of projections: the legend takes a narrower column at the end of the same
             # row, so the export has no row that holds the legend alone. One projection has the
-            # plot size of a single-projection image.
-            if len(self.axes) == 1:
-                tile = _ALONE_TILE
+            # plot size of a single-projection image. The row fits the export width.
+            units = len(self.axes) + _ROW_LEGEND_SHARE + table
+            tile = min(_ALONE_TILE if len(self.axes) == 1 else tile, _EXPORT_WIDTH / units)
             columns = len(self.axes) + 1 + table
             self._grid_shape = (rows, columns)
-            export_width = tile * (len(self.axes) + _ROW_LEGEND_SHARE + table)
+            export_width = tile * units
             export_rows = 1
         else:
-            export_width = tile * columns
+            # The rows hold as many tiles as the export width holds at the smallest tile side,
+            # at most the columns of the window.
+            columns = min(columns, floor(_EXPORT_WIDTH / _EXPORT_TILE_MIN))
             export_rows = ceil((len(self.axes) + self._legend_tiles() + table) / columns)
+            self._grid_shape = (export_rows, columns)
+            tile = min(tile, _EXPORT_WIDTH / columns)
+            export_width = tile * columns
         # A saved figure shows current evidence, so the dashed current box normally lies on the
         # solid box of the samples. The export then draws the solid box alone, as one clean line,
         # and its texts name it the solution box.
@@ -2365,14 +2386,24 @@ class XRayController:
         # The note uses the full width of the export, so it takes few lines.
         note = self._wrapped_note(self._sampling_note(), export_width - 2 * _LEGEND_INSET)
         footer = (note.count("\n") + 1) * _NOTE_SIZE * 1.3 / 72.0 + 2 * _LEGEND_INSET
-        # A saved figure keeps one of the figure shapes. _place_axes spreads the extra size over
-        # the tiles, so the plots keep their size and their spacing stays even.
-        export_width, export_height = export_shape_size(
-            export_width, tile * export_rows + band + footer
-        )
+        # The share table holds a two-line heading, the column heads, and one row per
+        # projection, at least at MINIMUM_TEXT_SIZE (see _draw_share_table). Its tile reaches
+        # below the last row of projections when one tile is too short for it.
+        extra = 0.0
+        if table:
+            table_lines = 2 + 1.4 + len(self.axes) + 1
+            needed = table_lines * 1.3 * MINIMUM_TEXT_SIZE / 72.0 + _MARGIN_TOP + _LEGEND_INSET
+            extra = max(needed - tile, 0.0)
+        # The figure has the size of its content, so no blank band lies between the tiles and the
+        # note. Many projections can make it taller than sqrt(2) x width: the tiles keep the
+        # smallest readable side, _EXPORT_TILE_MIN, and the rows hold no more of them. The export
+        # does not snap to a figure shape: the width limits its square plots, so added height
+        # would only move the rows apart (see nearest_shape_size).
+        export_height = tile * export_rows + extra + band + footer
         figure.set_size_inches(export_width, export_height, forward=False)
         self._footer_inches = footer
         self._legend_band_inches = band
+        self._table_extra_inches = extra
         with _plot_style():
             note_text = figure.text(
                 0.5,
@@ -2399,8 +2430,9 @@ class XRayController:
             line.set_zorder(Line2D.zorder)
         try:
             self._place_axes(legend_tile=True)
-            # The export tiles can differ in size from the window tiles, so the Auto marker size
-            # is chosen again for them.
+            # The export tiles can differ in size from the window tiles, so the ticks and the
+            # Auto marker size are chosen again for them.
+            self._fit_ticks()
             self._rescale_auto_markers()
             # One column first: a legend that does not fit takes a second slot or a larger
             # figure before it splits into two columns.
@@ -2410,15 +2442,14 @@ class XRayController:
             one_row = export_rows == 1 and not self._matrix_view
             if not fits and one_row:
                 # A one-row export has no slot below its legend, so the figure grows by the
-                # missing legend height, to the next figure shape.
+                # missing legend height.
                 need = cast(Legend, legend_axes.get_legend()).get_window_extent(renderer).height
                 room = legend_axes.get_window_extent(renderer).height
-                export_width, export_height = export_shape_size(
-                    export_width, export_height + (need - room) / figure.dpi + _LEGEND_INSET
-                )
+                export_height += (need - room) / figure.dpi + _LEGEND_INSET
                 figure.set_size_inches(export_width, export_height, forward=False)
                 note_text.set_position((0.5, (footer - _LEGEND_INSET) / export_height))
                 self._place_axes(legend_tile=True)
+                self._fit_ticks()
                 self._rescale_auto_markers()
                 with _plot_style():
                     self._fit_legend_tile()
@@ -2450,6 +2481,7 @@ class XRayController:
                     # legend also takes the slot below it. The figure keeps its size.
                     self._legend_rows = 2
                     self._place_axes(legend_tile=True)
+                    self._fit_ticks()
                     self._rescale_auto_markers()
                 with _plot_style():
                     self._fit_legend_tile()
@@ -2465,6 +2497,7 @@ class XRayController:
             note_text.remove()
             self._footer_inches = 0.0
             self._legend_band_inches = 0.0
+            self._table_extra_inches = 0.0
             self._legend_rows = 1
             self._single_box = False
             self._full_titles.clear()
@@ -2479,6 +2512,7 @@ class XRayController:
             self._grid_shape = grid
             figure.set_size_inches(width, height, forward=False)
             self._place_axes()
+            self._fit_ticks()
             self._rescale_auto_markers()
             self._background = None
             cast(Any, figure.canvas).draw()
@@ -2559,8 +2593,8 @@ class XRayController:
         clipped to their axes, so they cannot enlarge a box.
         """
         self._admit_canvas()
-        dpi = self.render_policy.export_dpi
         figure_size = self.figure.get_size_inches()
+        dpi = self.render_policy.export_resolution(float(figure_size[0]), float(figure_size[1]))
         self.render_policy.plan(
             len(self.axes),
             float(figure_size[0]),
@@ -2585,11 +2619,12 @@ class XRayController:
     ) -> _PreparedExport:
         """Render the figure once for a save and plan one cropped image per projection.
 
-        The method renders the whole figure once at ``render_policy.export_dpi``. The render becomes
-        ``projections.png``, and each projection image is a crop of it. Files are named after their
-        variable pairs, without invalid filename characters. When two names differ only in letter
-        case or are equal, the method adds the pair indices, then a counter. It encodes and writes
-        no file; :func:`_write_export_files` does that from the returned record.
+        The method renders the whole figure once at the export resolution of ``render_policy``
+        (:meth:`~designoptpy.xray._rendering.XRayRenderPolicy.export_resolution`). The render
+        becomes ``projections.png``, and each projection image is a crop of it. Files are named
+        after their variable pairs, without invalid filename characters. When two names differ only
+        in letter case or are equal, the method adds the pair indices, then a counter. It encodes
+        and writes no file; :func:`_write_export_files` does that from the returned record.
 
         Parameters
         ----------
@@ -2620,7 +2655,8 @@ class XRayController:
         own ``savefig`` call.
         """
 
-        dpi = self.render_policy.export_dpi
+        figure_width, figure_height = (float(size) for size in self.figure.get_size_inches())
+        dpi = self.render_policy.export_resolution(figure_width, figure_height)
         markers = [ring for pair in self._selection_markers.values() for ring in pair]
         shown = [ring.get_visible() for ring in markers]
         for ring in markers:
@@ -4612,6 +4648,8 @@ class XRayController:
         # above it; see _export_layout.
         footer = self._footer_inches
         band = self._legend_band_inches if band_legend else 0.0
+        # The share table of an export may reach below the last row; see _export_layout.
+        extra = self._table_extra_inches if table is not None else 0.0
         # A one-row export gives its legend tile a smaller share of the row than a projection, and
         # puts it after the projections, as the key beside a single-projection image.
         trail = bool(lead) and rows == 1
@@ -4620,11 +4658,10 @@ class XRayController:
         gutter = _MATRIX_GUTTER if band_legend else 0.0
         tile_width = (width - 2.0 * gutter) / (columns - lead + lead * share)
         legend_width = share * tile_width
-        tile_height = (height - footer - band) / rows
+        tile_height = (height - footer - band - extra) / rows
         if band_legend:
             # The rows of a matrix export keep about the pitch of the columns, with a small gap
-            # for the titles; the rest of the height that the figure shape adds lies between the
-            # grid and the legend band.
+            # for the titles; any height left over lies between the grid and the legend band.
             tile_height = min(tile_height, _MATRIX_ROW_PITCH * tile_width)
 
         def left_of(column: int) -> float:
@@ -4695,9 +4732,9 @@ class XRayController:
                 axes.set_position(
                     (
                         (left_of(column) + _LEGEND_INSET) / width,
-                        (height - (row + 1) * tile_height + _LEGEND_INSET) / height,
+                        (height - (row + 1) * tile_height - extra + _LEGEND_INSET) / height,
                         max(tile_width - 2.0 * _LEGEND_INSET, 0.1) / width,
-                        max(tile_height - top - _LEGEND_INSET, 0.1) / height,
+                        max(tile_height + extra - top - _LEGEND_INSET, 0.1) / height,
                     )
                 )
                 continue
@@ -6173,6 +6210,14 @@ class XRayController:
                 else EngFormatter(sep="", useMathText=True)
             )
 
+    def _fit_ticks(self) -> None:
+        """Choose the ticks of every projection, and of the matrix profiles, for their plot size."""
+        for pair, axes in self.axes.items():
+            self._set_ticks(axes, pair)
+        if self._matrix_view:
+            for variable, cell in enumerate(self._diagonal_axes):
+                self._set_profile_ticks(cell, variable)
+
     def _set_ticks(self, axes: Axes, pair: tuple[int, int]) -> None:
         """Choose round ticks for the design spaces of a projection at its current size.
 
@@ -6592,12 +6637,8 @@ class XRayController:
             self._resized_stamp, self._render_stamp = self._render_stamp, None
         self._background = None
         self._place_axes()
-        for pair, axes in self.axes.items():
-            self._set_ticks(axes, pair)
+        self._fit_ticks()
         self._rescale_auto_markers()
-        if self._matrix_view:
-            for variable, cell in enumerate(self._diagonal_axes):
-                self._set_profile_ticks(cell, variable)
 
     def _move_boundaries(self, freshness: _Freshness | None = None) -> None:
         """Move the bound overlays to the current domain bounds, without sampling.

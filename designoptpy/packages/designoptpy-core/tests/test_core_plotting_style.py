@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Check the print widths and figure shapes of the shared figure style."""
+"""Check the print widths, figure shapes, and text colors of the shared figure style."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from designoptpy.core.plotting.style import (
     figure_size,
     figure_style,
     nearest_shape_size,
+    text_color,
     text_size,
 )
 
@@ -91,7 +92,12 @@ def test_figure_shapes_have_their_side_ratios_and_size_limits(column: str) -> No
 
 @pytest.mark.parametrize(
     ("natural", "expected_ratio"),
-    [((6.4, 6.82), 1.0), ((6.4, 4.4), ISO_RATIO), ((7.2, 3.0), 2.0), ((6.4, 30.0), 0.5)],
+    [
+        ((6.4, 6.82), 1.0),
+        ((6.4, 4.4), ISO_RATIO),
+        ((7.2, 3.0), 2.0),
+        ((6.4, 10.0), 1 / GOLDEN_RATIO),
+    ],
 )
 def test_nearest_shape_size_keeps_the_width_and_takes_the_nearest_ratio(
     natural: tuple[float, float], expected_ratio: float
@@ -103,9 +109,26 @@ def test_nearest_shape_size_keeps_the_width_and_takes_the_nearest_ratio(
 
 
 def test_nearest_shape_size_with_a_minimum_height_takes_a_shape_that_holds_it() -> None:
-    """A minimum height excludes lower shapes, and a height above 1:2 stays as it is."""
+    """A minimum height excludes lower shapes; above sqrt(2) a figure is tall, locked panels not."""
     # 6.4 x 4.6 is nearest to the ISO shape (4.525 high), which is lower than 4.6.
     assert nearest_shape_size(6.4, 4.6, minimum_height=4.6) == pytest.approx((6.4, 6.4))
     assert nearest_shape_size(6.4, 4.6, minimum_height=0.0) == pytest.approx((6.4, 6.4 / ISO_RATIO))
     assert nearest_shape_size(6.4, 3.2, minimum_height=3.2) == pytest.approx((6.4, 3.2))
-    assert nearest_shape_size(6.4, 14.0, minimum_height=14.0) == (6.4, 14.0)
+    # Above sqrt(2) widths a figure takes the golden portrait; only a minimum makes it taller.
+    golden = GOLDEN_RATIO * 6.4
+    assert nearest_shape_size(6.4, 9.3) == pytest.approx((6.4, golden))
+    assert nearest_shape_size(6.4, 10.33, minimum_height=10.33) == pytest.approx((6.4, golden))
+    assert nearest_shape_size(6.4, 14.0) == pytest.approx((6.4, golden))
+    assert nearest_shape_size(6.4, 11.0, minimum_height=11.0) == (6.4, 11.0)
+    # Locked panels never take a taller shape, and tighten to one at most 5 % lower.
+    assert nearest_shape_size(6.4, 8.2, locked_aspect=True) == (6.4, 8.2)
+    assert nearest_shape_size(6.4, 9.4, locked_aspect=True) == pytest.approx((6.4, 6.4 * ISO_RATIO))
+
+
+def test_text_color_keeps_dark_colors_and_darkens_light_ones_to_text_contrast() -> None:
+    """A color with 4.5:1 contrast on white stays; a lighter one is scaled down until it has it."""
+    assert text_color("#4477aa") == "#4477aa"
+    assert text_color((0.0, 0.0, 0.0)) == "#000000"
+    # Cyan (1.8:1) and its 0.7 outline shade (3.7:1) keep their hue and reach at least 4.5:1.
+    assert text_color("#66ccee") == "#3c788c"
+    assert text_color("#478fa7") == "#397387"
