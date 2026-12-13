@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Tests and local checks must omit the subprocess `timeout` keyword or pass `None` directly.
+- Static checks warn about parameter names that differ between signatures and docstrings.
+- `run_all_tests.py --method-examples` runs point method docstring examples. Failed-test retries restore example collection and strict mode.
 - `train_svm_classifier` and `svm_regression_surrogate` no longer advance the legacy global
   NumPy stream (`numpy.random`). `two_class_options` defaults to
   `random_state=SVC_RANDOM_STATE` (0); the one-class and the regression fits restore the

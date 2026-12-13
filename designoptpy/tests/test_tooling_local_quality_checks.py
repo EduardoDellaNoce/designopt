@@ -33,11 +33,18 @@ def test_quality_report_records_the_checker_outcome(tmp_path: Path, return_code:
         log_file: Path,
     ) -> StageResult:
         """Return the test's controlled checker status without launching a checker."""
+        if log_file.stem == "docstring-parameters":
+            log_file.parent.mkdir(exist_ok=True)
+            log_file.write_text("demo.py:1: warning: stale name\n", encoding="utf-8")
+            return StageResult(name, command, 0.0, return_code, log_file=str(log_file))
         return StageResult(name, command, 0.0, return_code)
 
     assert run_local_quality_checks.main((str(tmp_path),), stage_executor=execute) == return_code
     report = _report(tmp_path)
     assert report["passed"] is (return_code == 0)
+    assert report["docstring_parameter_warnings"] == (
+        ["demo.py:1: warning: stale name"] if return_code == 0 else None
+    )
     assert report["scope"] == "static-quality"
     assert report["behavior_tests_run"] is False
     assert report["artifact_root"] == str(tmp_path.resolve())

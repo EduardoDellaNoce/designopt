@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The static checks validate local Markdown links, images and heading fragments.
+- The pre-commit hook runs Ruff when the Python bindings or their configuration change.
+- `xtask` prints a focused retry command after a failed check. The new `--step` option records a partial run.
 - `truss_diagnostic_svg` draws compression members hollow by default, also in 3D scenes: an
   outline in the member color around a white core. `TrussPlotOptions::compression_style`
   (`CompressionStyle`: hollow, dashed, or solid; Python key `compression_style`) replaces

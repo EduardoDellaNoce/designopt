@@ -104,6 +104,13 @@ fn invalid_options_reject_conflicting_policies_and_unknown_lanes() {
             "--continue-all",
         ],
         vec!["inventory", "--artifacts", "unused", "--lane", "unknown"],
+        vec![
+            "all",
+            "--artifacts",
+            "unused",
+            "--step",
+            "repository policy",
+        ],
         vec!["inventory"],
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
@@ -403,6 +410,16 @@ fn native_binary_discovery_runs_entry_points_and_preserves_exit_codes() {
         .expect("automatically discovered unsuccessful binary");
     assert_eq!(unsuccessful["status"], "failed");
     assert_eq!(unsuccessful["exit_code"], 7);
+    let retry = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        retry.contains("Partial retry") && retry.contains("--step"),
+        "{retry}"
+    );
+    assert!(
+        retry.contains("native_first: binary first_discovered") && retry.contains("--offline"),
+        "{retry}"
+    );
+    assert!(!retry.contains("newly_added"), "{retry}");
     let successful = steps
         .iter()
         .find(|step| step["label"] == "native_first: binary newly_added")
@@ -413,6 +430,28 @@ fn native_binary_discovery_runs_entry_points_and_preserves_exit_codes() {
     let stdout = fs::read_to_string(successful["stdout"].as_str().expect("stdout log"))
         .expect("read binary output");
     assert!(stdout.contains("new binary ran with no options"));
+}
+
+/// A partial retry selects the named step alone and fails if the step no longer exists.
+#[test]
+fn retry_runs_only_the_requested_step_and_requires_a_match() {
+    let fixture = Fixture::new();
+    let label = "native_first: format";
+    let output = fixture.execute("static", "retry", &["--step", label]);
+    let report = fixture.report("retry");
+    assert!(output.status.success(), "{report}");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("partial"));
+    assert_eq!(report["selected_step"], label);
+    let steps = report["steps"].as_array().expect("recorded steps");
+    let checks: Vec<_> = steps
+        .iter()
+        .filter(|step| step["group"] != "inventory")
+        .collect();
+    assert_eq!(checks.len(), 1);
+    assert_eq!(checks[0]["label"], label);
+    let missing = fixture.execute("static", "missing", &["--step", "removed: format"]);
+    assert_eq!(missing.status.code(), Some(1));
+    assert_eq!(fixture.report("missing")["status"], "failed");
 }
 
 /// Each executed binary receives the package default arguments, then its own arguments, and the report records all of them.

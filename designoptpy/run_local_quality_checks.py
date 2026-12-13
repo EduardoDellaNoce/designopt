@@ -12,6 +12,7 @@ so uncommitted changes are included. They do not run the behavior tests; run
 Each checker runs in its own process tree. Its output appears on the console while it runs
 and is also saved in ``logs/<check>.log`` in the artifact folder. The runner prints the
 artifact folder before the checks. The first failing check stops the run.
+``tooling.docstring_parameters`` gives advice only. A parameter warning does not fail the run.
 ``local-quality-report.json`` records the outcome and duration of each check.
 
 Import Linter checks the intended dependency directions between the packages, which
@@ -86,6 +87,11 @@ def quality_commands() -> tuple[StageDefinition, ...]:
             "Build and documentation policy",
             (sys.executable, "-m", "tooling.repository_policy"),
         ),
+        StageDefinition(
+            "docstring-parameters",
+            "Docstring parameters (advisory)",
+            (sys.executable, "-m", "tooling.docstring_parameters"),
+        ),
         StageDefinition("mypy", "Strict type checks", (sys.executable, "-m", "mypy")),
         StageDefinition(
             "import-sources",
@@ -139,6 +145,7 @@ def main(
     print(f"Artifacts: {artifact_root}", flush=True)
     execute = run_stage if stage_executor is None else stage_executor
     results: list[StageResult] = []
+    docstring_warnings: list[str] | None = None
     return_code = 1
     terminal_failure: dict[str, str] | None = None
     try:
@@ -158,6 +165,11 @@ def main(
                 if status != "passed":
                     return_code = result.return_code or 1
                     break
+                if definition.stage_id == "docstring-parameters" and result.log_file:
+                    output = Path(result.log_file).read_text(encoding="utf-8", errors="replace")
+                    docstring_warnings = [
+                        line for line in output.splitlines() if ": warning:" in line
+                    ]
             else:
                 return_code = 0
     except BaseException as error:
@@ -167,6 +179,7 @@ def main(
         report: dict[str, object] = {
             "passed": return_code == 0 and terminal_failure is None,
             "stages": [asdict(result) for result in results],
+            "docstring_parameter_warnings": docstring_warnings,
             "scope": "static-quality",
             "behavior_tests_run": False,
             "workspace": str(PYTHON_ROOT),

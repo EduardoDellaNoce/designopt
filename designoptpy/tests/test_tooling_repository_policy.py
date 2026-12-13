@@ -98,6 +98,77 @@ def test_source_rules_name_shadowing_tests_and_shims(tmp_path: Path) -> None:
     ]
 
 
+def test_subprocess_limits_are_diagnosed_only_for_tests_and_checks(tmp_path: Path) -> None:
+    """A nested test run must finish even when product deadlines and cleanup waits exist."""
+    (tmp_path / "tests").mkdir()
+    test = tmp_path / "tests" / "test_demo.py"
+    test.write_text(
+        "import subprocess\n"
+        "subprocess.run(['pytest'], timeout=60)\n"
+        "subprocess.run(['pytest'], timeout=None)\n"
+        "subprocess.run(['pytest'])\n"
+        "worker.join(timeout=10)\n"
+        "model.run(timeout=3)\n"
+        "limit = 60\n"
+        "subprocess.run(['pytest'], timeout=limit)\n"
+        "subprocess.run(['pytest'], timeout=5 * 60)\n",
+        encoding="utf-8",
+    )
+    runner = tmp_path / "run_checks.py"
+    command = "from subprocess import check_call as run\nrun(['check'], timeout=1.5)\n"
+    runner.write_text(command, encoding="utf-8")
+    (tmp_path / "product.py").write_text(command, encoding="utf-8")
+    errors = python_source_errors(tmp_path, [_project(tmp_path)], workspace_source_files(tmp_path))
+    assert sorted((error.rule, error.path) for error in errors) == [
+        ("subprocess-timeout", f"{runner}:2"),
+        ("subprocess-timeout", f"{test}:2"),
+        ("subprocess-timeout", f"{test}:8"),
+        ("subprocess-timeout", f"{test}:9"),
+    ]
+
+
+def test_local_callbacks_hide_subprocess_imports_only_in_their_scope(tmp_path: Path) -> None:
+    """A callback deadline must not block a commit or hide a real subprocess timeout elsewhere."""
+    runner = tmp_path / "run_checks.py"
+    runner.write_text(
+        "from subprocess import run\n"
+        "import subprocess\n"
+        "def invoke(run):\n"
+        "    run(timeout=1)\n"
+        "def other(worker):\n"
+        "    subprocess = worker\n"
+        "    subprocess.run(timeout=1)\n"
+        "def capture(callback):\n"
+        "    [(run := callback) for _ in range(1)]\n"
+        "    run(timeout=1)\n"
+        "def original(callbacks):\n"
+        "    [run(timeout=1) for run in callbacks]\n"
+        "    run(['pytest'], timeout=1)\n",
+        encoding="utf-8",
+    )
+    errors = python_source_errors(tmp_path, [_project(tmp_path)], [runner])
+    assert [(error.rule, error.path) for error in errors] == [
+        ("subprocess-timeout", f"{runner}:13")
+    ]
+
+
+def test_default_expressions_bind_names_in_the_defining_scope(tmp_path: Path) -> None:
+    """A default can hide an outer subprocess import but cannot hide a local import."""
+    runner = tmp_path / "run_checks.py"
+    runner.write_text(
+        "from subprocess import run\n"
+        "def invoke(callback):\n"
+        "    def inner(default=[(run := callback) for _ in range(1)]): pass\n"
+        "    run(timeout=1)\n"
+        "def check(*, default=[(command := None) for _ in range(1)]):\n"
+        "    from subprocess import run as command\n"
+        "    command(['pytest'], timeout=1)\n",
+        encoding="utf-8",
+    )
+    errors = python_source_errors(tmp_path, [_project(tmp_path)], [runner])
+    assert [(error.rule, error.path) for error in errors] == [("subprocess-timeout", f"{runner}:7")]
+
+
 def test_terminology_rule_names_hyphenated_nouns_only(tmp_path: Path) -> None:
     """The terminology rule reports hyphenated nouns and keeps adjectives and names."""
     # "~" stands for the hyphen, so that this test file does not violate the rule itself.

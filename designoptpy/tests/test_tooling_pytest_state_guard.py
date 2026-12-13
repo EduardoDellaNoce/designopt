@@ -43,7 +43,6 @@ def _run_guard(root: Path, source: str) -> subprocess.CompletedProcess[str]:
         env=qualification_environment(root),
         text=True,
         capture_output=True,
-        timeout=60,
         check=False,
     )
 

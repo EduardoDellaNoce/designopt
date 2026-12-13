@@ -17,6 +17,10 @@ check. Each rule has an identifier, which each diagnostic names:
 - ``test-name``: a module-level function or class of a test file does not have the name of a
   public module-level function or class in the production source of its project. A test
   module that imports the production object would otherwise replace it with the test.
+- ``subprocess-timeout``: tests and local checks let subprocesses finish. Direct calls to
+  subprocess.run, call, check_call, and check_output omit ``timeout`` or pass literal ``None``.
+  This includes test folders, conftest.py, tooling, and workspace runners. The check skips
+  ambiguous calls. It cannot verify values passed through variables or unpacked keywords.
 - ``compatibility-shim``: production source keeps no shim for an older interface: no
   ``warnings.warn`` call with a deprecation category, no ``deprecated`` decorator, and no
   module-level ``__getattr__``, the usual mechanism that keeps a removed name importable.
@@ -264,16 +268,6 @@ def _owner(path: Path, projects: Sequence[WorkspaceProject]) -> WorkspaceProject
     )
 
 
-def _is_test_file(path: Path, root: Path, project: WorkspaceProject) -> bool:
-    """Return whether ``path`` is a pytest test file in a test folder of its project.
-
-    The file names are those that pytest collects by default: ``test_*.py`` and ``*_test.py``.
-    """
-    return (path.name.startswith("test_") or path.stem.endswith("_test")) and any(
-        path.is_relative_to(root / test_root) for test_root in project.test_roots
-    )
-
-
 def _public_names(module: ast.Module) -> set[str]:
     """Return the public module-level function and class names of one module."""
     return {
@@ -284,21 +278,25 @@ def _public_names(module: ast.Module) -> set[str]:
     }
 
 
-def _deprecation_shims(module: ast.Module, source: str) -> list[tuple[int, str]]:
-    """Return the line and a description of each compatibility shim in one module.
+def _module_errors(
+    path: Path, module: ast.Module, source: str, *, check_shims: bool, check_timeouts: bool
+) -> list[Diagnostic]:
+    """Resolve import aliases once for both the shim and subprocess rules."""
+    errors: list[Diagnostic] = []
 
-    See the ``compatibility-shim`` rule in the module docstring. ``source`` is the text of the
-    module.
-    """
-    shims: list[tuple[int, str]] = [
-        (node.lineno, "module-level __getattr__")
-        for node in module.body
-        if isinstance(node, ast.FunctionDef) and node.name == "__getattr__"
-    ]
+    def shim(line: int, description: str) -> None:
+        errors.append(
+            Diagnostic("compatibility-shim", f"{path}:{line}", f"Remove the {description}")
+        )
 
-    def scan(scope: ast.AST, enclosing: tuple[dict[str, str], ...]) -> None:
-        """Record the shims of one lexical scope, then scan its nested scopes."""
-        nodes = list(_scope_nodes(scope))
+    if check_shims:
+        for node in module.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "__getattr__":
+                shim(node.lineno, "module-level __getattr__")
+
+    def scan(scope: ast.AST, enclosing: dict[str, str], outer_commands: dict[str, str]) -> None:
+        """Check one lexical scope, then scan its nested scopes."""
+        nodes = _scope_nodes(scope)
         # Map each name that this scope imports to its full name, so an alias, such as
         # ``import warnings as w``, resolves to ``warnings``. An inner scope hides outer names.
         imported: dict[str, str] = {}
@@ -318,29 +316,62 @@ def _deprecation_shims(module: ast.Module, source: str) -> list[tuple[int, str]]
                         for alias in statement.names
                     }
                 )
-        scopes = (imported, *enclosing)
+        aliases = enclosing | imported
+        commands = outer_commands | imported
+        if check_timeouts:
+            # A local binding can hide an import. Without following control flow we
+            # cannot prove which object is called, so leave that name unchecked.
+            for binding in nodes:
+                if isinstance(binding, ast.arg):
+                    commands.pop(binding.arg, None)
+                elif isinstance(binding, ast.Name) and isinstance(binding.ctx, ast.Store):
+                    commands.pop(binding.id, None)
+                elif isinstance(binding, _NAMED_BINDINGS) and binding.name:
+                    commands.pop(binding.name, None)
+                elif isinstance(binding, ast.MatchMapping) and binding.rest:
+                    commands.pop(binding.rest, None)
 
-        def full_name(expression: ast.expr) -> str:
+        def full_name(expression: ast.expr, *, command: bool = False) -> str:
             """Return the dotted name of a name or attribute chain, with imports resolved."""
             if isinstance(expression, ast.Name):
-                return next(
-                    (names[expression.id] for names in scopes if expression.id in names),
-                    expression.id,
-                )
+                if command:
+                    return commands.get(expression.id, "")
+                return aliases.get(expression.id, expression.id)
             if isinstance(expression, ast.Attribute):
-                return f"{full_name(expression.value)}.{expression.attr}"
+                return f"{full_name(expression.value, command=command)}.{expression.attr}"
             return ""
 
         for node in nodes:
-            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if check_shims and isinstance(
+                node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef
+            ):
                 # Decorators run in the enclosing scope.
                 for decorator in node.decorator_list:
                     target = decorator.func if isinstance(decorator, ast.Call) else decorator
                     if full_name(target).rpartition(".")[2] == "deprecated":
-                        shims.append((node.lineno, "deprecated decorator"))
+                        shim(node.lineno, "deprecated decorator")
             if isinstance(node, _SCOPE_TYPES):
-                scan(node, scopes)
-            elif isinstance(node, ast.Call) and full_name(node.func) in {"warn", "warnings.warn"}:
+                scan(node, aliases, commands)
+            if not isinstance(node, ast.Call):
+                continue
+            if check_timeouts and (name := full_name(node.func, command=True)) in {
+                "subprocess.run",
+                "subprocess.call",
+                "subprocess.check_call",
+                "subprocess.check_output",
+            }:
+                for keyword in node.keywords:
+                    if keyword.arg == "timeout" and not (
+                        isinstance(keyword.value, ast.Constant) and keyword.value.value is None
+                    ):
+                        errors.append(
+                            Diagnostic(
+                                "subprocess-timeout",
+                                f"{path}:{keyword.lineno}",
+                                f"Omit timeout or pass None directly to {name}",
+                            )
+                        )
+            if check_shims and full_name(node.func) in {"warn", "warnings.warn"}:
                 arguments = [
                     *node.args[1:2],
                     *(keyword.value for keyword in node.keywords if keyword.arg == "category"),
@@ -349,29 +380,53 @@ def _deprecation_shims(module: ast.Module, source: str) -> list[tuple[int, str]]
                     full_name(argument).rpartition(".")[2] in DEPRECATION_CATEGORIES
                     for argument in arguments
                 ):
-                    shims.append((node.lineno, "warnings.warn with a deprecation category"))
+                    shim(node.lineno, "warnings.warn with a deprecation category")
 
-    # Each call and decorator form names "warn" or "deprecated" in the source, also through an
-    # import alias. The scope scan is the slow part of the policy, so a module without these
-    # words skips it. Python normalizes non-ASCII identifiers (NFKC), so such a module is
-    # always scanned.
-    if not source.isascii() or "warn" in source or "deprecated" in source:
-        scan(module, ())
-    return sorted(shims)
+    # Skip the scope scan when no relevant spelling occurs. Python normalizes non-ASCII
+    # identifiers, so the spelling check is reliable only for ASCII source.
+    if (
+        (check_shims and ("warn" in source or "deprecated" in source))
+        or (check_timeouts and "timeout" in source)
+        or not source.isascii()
+    ):
+        scan(module, {}, {})
+    errors.sort(key=lambda error: int(error.path.rsplit(":", 1)[1]))
+    return errors
 
 
-# Nodes that open a lexical scope for the names that they import.
-_SCOPE_TYPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+_DEFINITIONS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+_NAMED_BINDINGS = (*_DEFINITIONS, ast.ExceptHandler, ast.MatchAs, ast.MatchStar)
+_COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
+_SCOPE_TYPES = (*_DEFINITIONS, ast.Lambda, *_COMPREHENSIONS)
 
 
 def _scope_nodes(scope: ast.AST) -> list[ast.AST]:
-    """Return the nodes of one lexical scope, with each nested scope node but not its content."""
+    """Return one scope's nodes, including assignment targets bound by comprehensions."""
     nodes: list[ast.AST] = []
     pending = list(ast.iter_child_nodes(scope))
     while pending:
         node = pending.pop()
         nodes.append(node)
-        if not isinstance(node, _SCOPE_TYPES):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda):
+            # Python evaluates defaults when it defines the function in this scope.
+            pending.extend(node.args.defaults)
+            pending.extend(value for value in node.args.kw_defaults if value is not None)
+        elif isinstance(node, ast.arguments):
+            # Only the parameters belong to the function body scope.
+            pending.extend(arg for arg in ast.iter_child_nodes(node) if isinstance(arg, ast.arg))
+        elif isinstance(node, _COMPREHENSIONS) and not isinstance(scope, _COMPREHENSIONS):
+            # Loop variables stay local. A := target binds in the containing scope,
+            # even through nested comprehensions. A lambda body starts a new scope.
+            inner = list(ast.iter_child_nodes(node))
+            while inner:
+                child = inner.pop()
+                if isinstance(child, ast.NamedExpr):
+                    nodes.append(child.target)
+                if isinstance(child, ast.Lambda):
+                    inner.append(child.args)
+                else:
+                    inner.extend(ast.iter_child_nodes(child))
+        elif not isinstance(node, _SCOPE_TYPES):
             pending.extend(ast.iter_child_nodes(node))
     return nodes
 
@@ -379,11 +434,11 @@ def _scope_nodes(scope: ast.AST) -> list[ast.AST]:
 def python_source_errors(
     root: Path, projects: Sequence[WorkspaceProject], sources: Sequence[Path]
 ) -> list[Diagnostic]:
-    """Return the ``test-name`` and ``compatibility-shim`` diagnostics.
+    """Check test names, compatibility shims, and subprocess time limits.
 
     The function parses each selected Python file once. A file belongs to the project with
-    the deepest root that contains it. Production source is every other Python file of that
-    project, except ``conftest.py`` files.
+    the deepest root that contains it. Only pytest test files and ``conftest.py`` files
+    are exempt from the shim rule.
 
     Parameters
     ----------
@@ -403,19 +458,31 @@ def python_source_errors(
     test_modules: list[tuple[Path, WorkspaceProject, ast.Module]] = []
     errors: list[Diagnostic] = []
     for path in sources:
-        if path.suffix != ".py" or path.name == "conftest.py":
+        if path.suffix != ".py":
             continue
         project = _owner(path, projects)
         source = path.read_text(encoding="utf-8")
         module = ast.parse(source, filename=str(path))
-        if _is_test_file(path, root, project):
-            test_modules.append((path, project, module))
-            continue
-        public.setdefault(project.root, set()).update(_public_names(module))
+        in_tests = any(path.is_relative_to(root / folder) for folder in project.test_roots)
+        test = in_tests and (path.name.startswith("test_") or path.stem.endswith("_test"))
+        fixture = path.name == "conftest.py"
+        runner = path.parent == root and (path.name == "noxfile.py" or path.name.startswith("run_"))
         errors.extend(
-            Diagnostic("compatibility-shim", f"{path}:{line}", f"Remove the {description}")
-            for line, description in _deprecation_shims(module, source)
+            _module_errors(
+                path,
+                module,
+                source,
+                check_shims=not (test or fixture),
+                check_timeouts=in_tests
+                or fixture
+                or runner
+                or path.is_relative_to(root / "tooling"),
+            )
         )
+        if test:
+            test_modules.append((path, project, module))
+        elif not fixture:
+            public.setdefault(project.root, set()).update(_public_names(module))
     for path, project, module in test_modules:
         for name in sorted(_public_names(module) & public.get(project.root, set())):
             errors.append(Diagnostic("test-name", str(path), f"{name} shadows a production name"))

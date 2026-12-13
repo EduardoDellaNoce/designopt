@@ -9,6 +9,10 @@ private temporary folders. The test output streams while the tests run. A select
 is searched without its generated ``results``, ``reports``, and ``artifacts`` folders, in
 any letter case (``norecursedirs`` in ``pyproject.toml``).
 
+``--method-examples`` selects the executable docstring examples of the point methods.
+This separate run uses pytest's doctest collector to compare each example with its
+expected output. Ordinary test runs keep their usual selection.
+
 A strict run is a qualification run: its result counts as evidence that the selected tests
 pass. ``--fail-on-skips`` or the environment variable ``DESIGNOPTPY_QUALIFICATION=1``
 selects it. In a strict run, a skipped test fails the run, and so does a selected test
@@ -46,6 +50,7 @@ from tooling.process_tree import owned_process
 from tooling.qualification import dated_artifact_root, qualification_environment
 
 PYTHON_ROOT = Path(__file__).resolve().parent
+METHODS_FOLDER = PYTHON_ROOT / "packages/designoptpy-point/src/designoptpy/point/methods"
 # List of failed node identifiers that the pytest process writes in its private folder.
 FAILURES_FILE_NAME = "failed-tests.txt"
 # Exit status, failed tests, and selection options of the last run, which ``--rerun-failed``
@@ -69,7 +74,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "Write JUnit XML to this path (default for strict runs: junit.xml in a new "
-            ".artifacts/YYYY-MM-DD-HH-MM-SS_tests folder)."
+            "run folder under .artifacts)."
         ),
     )
     parser.add_argument(
@@ -77,7 +82,7 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         help=(
             "Write the duration of each test file as JSON (default: test-timing.json in a new "
-            ".artifacts/YYYY-MM-DD-HH-MM-SS_tests folder)."
+            "run folder under .artifacts)."
         ),
     )
     parser.add_argument(
@@ -115,12 +120,18 @@ def _parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Fail on skips or missing execution outcomes for selected tests.",
     )
-    parser.add_argument(
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument(
+        "--method-examples",
+        action="store_true",
+        help="Run the point method docstring examples only. This option takes no test paths.",
+    )
+    selection.add_argument(
         "--rerun-failed",
         action="store_true",
         help=(
-            "Run only the tests that failed in the last run, with its --fail-on-skips and "
-            "--markers selection. It does not take test paths."
+            "Run only the failed tests of the last run. Restore its example collection, "
+            "skip policy and marker selection. This option takes no test paths."
         ),
     )
     return parser
@@ -137,7 +148,7 @@ def _prepare_parent(path: Path) -> Path:
 def _select_outputs(options: argparse.Namespace, strict: bool) -> None:
     """Set the default timing and JUnit report paths of this run in ``options``.
 
-    A default path lies in a new ``.artifacts/YYYY-MM-DD-HH-MM-SS_tests`` folder. The folder is
+    A default path lies in a new dated folder for tests or method examples. The folder is
     created with ``exist_ok=False``, so two runs never share one folder. It is created only when
     a default path is used, so explicit paths leave the workspace unchanged.
 
@@ -156,7 +167,7 @@ def _select_outputs(options: argparse.Namespace, strict: bool) -> None:
         same second.
     """
     if options.timing_file is None or (strict and options.junit_file is None):
-        folder = dated_artifact_root("tests")
+        folder = dated_artifact_root("method-examples" if options.method_examples else "tests")
         folder.mkdir(parents=True, exist_ok=False)
         if options.timing_file is None:
             options.timing_file = folder / "test-timing.json"
@@ -264,6 +275,8 @@ def _pytest_command(options: argparse.Namespace, base_temp: Path) -> tuple[str, 
         )
     if options.fail_on_skips:
         command.append("--fail-on-skips")
+    if options.method_examples:
+        command.append("--doctest-modules")
     if options.markers is not None:
         command.extend(("-o", "addopts=--strict-config --strict-markers", "-m", options.markers))
 
@@ -286,8 +299,8 @@ def _load_last_failed(options: argparse.Namespace) -> tuple[list[str], int]:
     Parameters
     ----------
     options : argparse.Namespace
-        Parsed options of a ``--rerun-failed`` run, changed in place: ``fail_on_skips`` and
-        ``markers`` take the values of the last run unless this run sets them.
+        Parsed options of a ``--rerun-failed`` run. The last run selects the example collector
+        and supplies ``fail_on_skips`` and ``markers`` unless this run sets them.
 
     Returns
     -------
@@ -309,6 +322,7 @@ def _load_last_failed(options: argparse.Namespace) -> tuple[list[str], int]:
     except FileNotFoundError:
         _parser().error(f"no earlier run recorded its failed tests in {LAST_FAILED_FILE}")
     options.fail_on_skips = options.fail_on_skips or bool(record["fail_on_skips"])
+    options.method_examples = bool(record.get("method_examples", False))
     if options.markers is None:
         options.markers = record["markers"]
     return [str(node) for node in record["node_ids"]], int(record["status"])
@@ -341,6 +355,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     """
 
     options = _parser().parse_args(argv)
+    if options.method_examples:
+        if options.test_paths:
+            _parser().error("--method-examples does not take test paths")
+        options.test_paths = [str(METHODS_FOLDER)]
     rerun: list[str] | None = None
     if options.rerun_failed:
         rerun, last_status = _load_last_failed(options)
@@ -386,7 +404,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     record = {
         "status": status,
         "node_ids": failed,
-        "fail_on_skips": options.fail_on_skips,
+        "fail_on_skips": strict,
+        "method_examples": options.method_examples,
         "markers": options.markers,
     }
     LAST_FAILED_FILE.parent.mkdir(parents=True, exist_ok=True)

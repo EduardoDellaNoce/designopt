@@ -12,6 +12,14 @@ set -eu
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 
+# Both status columns contain a change when the staged and working copies differ.
+partial=$(git status --porcelain=v1 --untracked-files=no -- designoptpy designoptrs |
+    grep -E '^[ACMRT][MDT] ' || true)
+if [ -n "$partial" ]; then
+    echo "pre-commit: these staged paths also have unstaged changes. Checks read the working copy." >&2
+    printf '%s\n' "$partial" >&2
+fi
+
 # git diff --quiet exits with 1 when the staged content of the folder differs.
 if ! git diff --cached --quiet -- designoptpy; then
     python="$root/designoptpy/.venv/Scripts/python.exe"
@@ -35,6 +43,24 @@ if ! git diff --cached --quiet -- designoptpy; then
 fi
 
 if ! git diff --cached --quiet -- designoptrs; then
+    if ! git diff --cached --quiet -- designoptrs/python designoptrs/pyproject.toml; then
+        echo "pre-commit: DesignOptRs Python bindings"
+        (
+            cd "$root/designoptrs"
+            if [ -x .venv/Scripts/ruff.exe ]; then
+                .venv/Scripts/ruff.exe check python
+            elif [ -x .venv/bin/ruff ]; then
+                .venv/bin/ruff check python
+            elif command -v ruff >/dev/null 2>&1; then
+                ruff check python
+            elif command -v uvx >/dev/null 2>&1; then
+                uvx --offline ruff check python
+            else
+                echo "pre-commit: install Ruff in designoptrs/.venv or put ruff on PATH." >&2
+                exit 1
+            fi
+        )
+    fi
     if ! command -v cargo >/dev/null 2>&1; then
         echo "pre-commit: cargo is missing; DesignOptRs needs a Rust toolchain." >&2
         exit 1
@@ -43,6 +69,10 @@ if ! git diff --cached --quiet -- designoptrs; then
     artifacts="$root/.artifacts/$(date +%Y-%m-%d-%H-%M-%S)_pre-commit"
     (
         cd "$root/designoptrs"
+        # Reuse the registry cache prepared by the local qualification commands.
+        if [ -z "${CARGO_HOME:-}" ] && [ -d "$root/.cargo-home/registry" ]; then
+            export CARGO_HOME="$root/.cargo-home"
+        fi
         # Check the format one package at a time: on Windows, cargo fmt --all passes every file
         # on one command line, which exceeds the length limit of the workspace.
         for folder in crates/*/ examples/; do
@@ -58,7 +88,11 @@ if ! git diff --cached --quiet -- designoptrs; then
         cargo run --quiet --package xtask --target-dir target -- static --package xtask \
             --lane development --target-dir target --artifacts "$artifacts" >/dev/null || status=$?
         if [ "$status" -ne 0 ]; then
-            echo "pre-commit: xtask static failed; see $artifacts" >&2
+            if [ -f "$artifacts/results.json" ]; then
+                echo "pre-commit: xtask static failed; see $artifacts" >&2
+            else
+                echo "pre-commit: xtask could not write a report. See the error above." >&2
+            fi
             exit "$status"
         fi
         rm -rf "$artifacts"

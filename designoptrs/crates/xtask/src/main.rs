@@ -36,6 +36,7 @@ Options:
   --manifest-path PATH Workspace Cargo.toml (default: this source workspace).
   --target-dir PATH    Explicit Cargo build directory; useful for short snapshot paths.
   --package NAME       Select an exact workspace package; repeat for more packages.
+  --step LABEL         Run only this exact test, static, or package step and its prerequisites.
   --lane NAME          native (default), python, gui, development, or foreign.
   --fail-fast          Stop after the first failed command (default).
   --continue-all       Continue independent checks after failures; still exit with failure.
@@ -52,6 +53,8 @@ metadata declares: first the package-level opt-out list (binary_default_argument
 such as --no-save, then the list of the binary (binary_arguments), such as a fast run.
 Unknown GUI-capable binary runtimes require explicit invocation.
 Examples are compiled, never executed.
+After a test, static, or package step fails, xtask suggests a partial retry when it can quote the command safely.
+The label includes the package name when present. A partial pass covers only the selected step.
 No toolchain is installed.
 Exit codes: 0 = selected checks passed; 1 = a check failed; 2 = invalid input or report error.
 ";
@@ -63,11 +66,21 @@ struct Options {
     manifest: PathBuf,
     target: Option<PathBuf>,
     packages: BTreeSet<String>,
+    step: Option<String>,
     lane: String,
     continue_all: bool,
     offline: bool,
     locked: bool,
     cargo: String,
+}
+
+impl Options {
+    /// A named retry selects one check within its group. Metadata validation always runs first.
+    fn selects_step(&self, label: &str) -> bool {
+        self.step
+            .as_deref()
+            .is_none_or(|selected| selected == label)
+    }
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -171,6 +184,8 @@ struct Report {
     cargo_home: PathBuf,
     target_directory: PathBuf,
     selected_packages: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selected_step: Option<String>,
     packages: Vec<PackageInventory>,
     limitations: Vec<String>,
     error: Option<String>,
@@ -219,6 +234,7 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
         manifest: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml"),
         target: None,
         packages: BTreeSet::new(),
+        step: None,
         lane: "native".to_owned(),
         continue_all: false,
         offline: false,
@@ -229,7 +245,7 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
     while let Some(argument) = values.next() {
         match argument.as_str() {
             "--artifacts" | "--manifest-path" | "--target-dir" | "--package" | "--lane"
-            | "--cargo" => {
+            | "--cargo" | "--step" => {
                 let value = values
                     .next()
                     .filter(|value| !value.starts_with("--"))
@@ -242,6 +258,14 @@ fn parse_options(arguments: Vec<String>) -> Result<Options, String> {
                         options.packages.insert(value);
                     }
                     "--lane" => options.lane = value,
+                    "--step" => {
+                        if options.step.is_some()
+                            || matches!(options.action.as_str(), "inventory" | "all")
+                        {
+                            return Err("use --step once with test, static, or package".to_owned());
+                        }
+                        options.step = Some(value);
+                    }
                     _ => options.cargo = value,
                 }
             }
@@ -360,6 +384,7 @@ fn run(mut options: Options) -> Result<bool, String> {
         cargo_home: repository.join(".cargo-home"),
         target_directory,
         selected_packages: Vec::new(),
+        selected_step: options.step.clone(),
         packages: Vec::new(),
         limitations: vec![
             "Results describe these commands and this source state. They do not establish feature or language parity.".to_owned(),
@@ -378,6 +403,11 @@ fn run(mut options: Options) -> Result<bool, String> {
         started: Instant::now(),
         stopped: false,
     };
+    if let Some(label) = &runner.options.step {
+        runner.report.limitations.push(format!(
+            "Partial run. The result covers only {label:?} and its prerequisites."
+        ));
+    }
     runner.save()?;
     if let Err(error) = runner.qualify() {
         runner.report.error = Some(error);
@@ -390,15 +420,85 @@ fn run(mut options: Options) -> Result<bool, String> {
             .all(|step| step.status == "passed");
     runner.report.status = if passed { "passed" } else { "failed" }.to_owned();
     runner.save()?;
+    let scope = if runner.options.step.is_some() {
+        " (partial)"
+    } else {
+        ""
+    };
     println!(
-        "{}: {}",
+        "{}{scope}: {}",
         runner.report.status,
         runner.options.artifacts.join("results.json").display()
     );
+    if !passed {
+        runner.print_retries();
+    }
     Ok(passed)
 }
 
 impl Runner {
+    /// Suggest one fresh invocation per failed check. The runner rebuilds the commands from current metadata.
+    fn print_retries(&self) {
+        let Ok(executable) = env::current_exe() else {
+            return;
+        };
+        let path = |value: &Path| without_extended_length_prefix(value).display().to_string();
+        for (index, step) in self.report.steps.iter().enumerate() {
+            if step.status != "failed"
+                || !matches!(step.group.as_str(), "test" | "static" | "package")
+            {
+                continue;
+            }
+            let mut args = vec![
+                path(&executable),
+                step.group.clone(),
+                "--step".to_owned(),
+                step.label.clone(),
+                "--artifacts".to_owned(),
+                format!("{}_retry-{}", path(&self.options.artifacts), index + 1),
+                "--manifest-path".to_owned(),
+                path(&self.options.manifest),
+                "--lane".to_owned(),
+                self.options.lane.clone(),
+                "--cargo".to_owned(),
+                self.options.cargo.clone(),
+            ];
+            for package in &self.options.packages {
+                args.extend(["--package".to_owned(), package.clone()]);
+            }
+            if self.options.target.is_some() {
+                args.extend([
+                    "--target-dir".to_owned(),
+                    path(&self.report.target_directory),
+                ]);
+            }
+            if self.options.offline {
+                args.push("--offline".to_owned());
+            }
+            if self.options.locked {
+                args.push("--locked".to_owned());
+            }
+            // PowerShell treats typographic apostrophes as delimiters too. Avoid ambiguous commands.
+            if args
+                .iter()
+                .any(|arg| arg.contains(char::is_control) || arg.contains(['‘', '’', '‚', '‛']))
+            {
+                continue;
+            }
+            let (shell, prefix, escape) = if cfg!(windows) {
+                ("PowerShell", "& ", "''")
+            } else {
+                ("sh", "", "'\\''")
+            };
+            let command = args
+                .iter()
+                .map(|arg| format!("'{}'", arg.replace('\'', escape)))
+                .collect::<Vec<_>>()
+                .join(" ");
+            eprintln!("Partial retry ({shell}): {prefix}{command}");
+        }
+    }
+
     /// Write the current report and elapsed time to `results.json`.
     /// An interrupted run keeps the status `running`, so it cannot pass for a completed run.
     fn save(&mut self) -> Result<(), String> {
@@ -746,18 +846,20 @@ impl Runner {
         if self.options.action == "inventory" {
             return Ok(());
         }
-        self.step(
-            "toolchain",
-            "Cargo version".to_owned(),
-            self.options.cargo.clone(),
-            vec!["--version".to_owned()],
-        )?;
-        self.step(
-            "toolchain",
-            "Rust compiler version".to_owned(),
-            "rustc".to_owned(),
-            vec!["--version".to_owned()],
-        )?;
+        if self.options.step.is_none() {
+            self.step(
+                "toolchain",
+                "Cargo version".to_owned(),
+                self.options.cargo.clone(),
+                vec!["--version".to_owned()],
+            )?;
+            self.step(
+                "toolchain",
+                "Rust compiler version".to_owned(),
+                "rustc".to_owned(),
+                vec!["--version".to_owned()],
+            )?;
+        }
         for group in ["test", "static", "package"] {
             if self.options.action != "all" && self.options.action != group {
                 continue;
@@ -792,6 +894,18 @@ impl Runner {
                 self.package_checks(group, package)?;
             }
         }
+        if let Some(label) = &self.options.step
+            && !self
+                .report
+                .steps
+                .iter()
+                .any(|step| step.group == self.options.action && step.label == *label)
+        {
+            return Err(format!(
+                "no matching {} step {label:?}",
+                self.options.action
+            ));
+        }
         Ok(())
     }
 
@@ -804,6 +918,9 @@ impl Runner {
         program: &str,
         check: impl FnOnce(&Report, &Path) -> Result<T, String>,
     ) -> Result<Option<T>, String> {
+        if !self.options.selects_step(label) {
+            return Ok(None);
+        }
         let number = self.report.steps.len() + 1;
         let stdout = self
             .options
@@ -943,6 +1060,14 @@ impl Runner {
             }
         }
         for (label, command, required_features) in commands {
+            let step_label = if command[0] == "run" {
+                format!("{}: binary {label}", package.name)
+            } else {
+                format!("{}: {label}", package.name)
+            };
+            if !self.options.selects_step(&step_label) {
+                continue;
+            }
             let is_format = command[0] == "fmt";
             let is_clippy = command[0] == "clippy";
             // Cargo fmt is a separate product. It does not accept Cargo's network flags.
@@ -997,20 +1122,15 @@ impl Runner {
                     arguments.extend(program);
                 }
             }
-            let label = if command[0] == "run" {
-                format!("{}: binary {label}", package.name)
-            } else {
-                format!("{}: {label}", package.name)
-            };
             if self.options.lane == "native"
                 && !required_features.is_empty()
                 && !self.stopped
                 && let Some(reason) = self.native_example_features(package, required_features)?
             {
-                self.reject_command(group, label, arguments, reason)?;
+                self.reject_command(group, step_label, arguments, reason)?;
                 continue;
             }
-            self.step(group, label, self.options.cargo.clone(), arguments)?;
+            self.step(group, step_label, self.options.cargo.clone(), arguments)?;
         }
         Ok(())
     }

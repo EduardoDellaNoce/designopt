@@ -203,6 +203,34 @@ def test_rerun_failed_runs_only_the_failed_tests_of_the_last_run(
     assert "test_fails[a &quot;b&quot; $(c)]" in report
 
 
+def test_method_examples_rerun_only_the_failed_docstring(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retry collects the failed example even when a sibling docstring passed."""
+    methods = _suite(
+        tmp_path / "methods",
+        {
+            "solver.py": (
+                '"""A passing module example.\n\n>>> 1 + 1\n2\n"""\n'
+                'def solve():\n    """A failing example.\n\n    >>> 1 + 1\n    3\n    """\n'
+            )
+        },
+    )
+    monkeypatch.setattr(run_all_tests, "METHODS_FOLDER", methods)
+    first = tmp_path / "first"
+    retry = tmp_path / "retry"
+    monkeypatch.setenv("DESIGNOPTPY_QUALIFICATION", "1")
+    assert run_all_tests.main(["--method-examples", *_outputs(first)]) == 1
+    assert (first / "junit.xml").read_text(encoding="utf-8").count("<testcase ") == 2
+    # The retry must retain strict mode and ignore the ambient deselection.
+    monkeypatch.delenv("DESIGNOPTPY_QUALIFICATION")
+    monkeypatch.setenv("PYTEST_ADDOPTS", "-k absent")
+    assert run_all_tests.main(["--rerun-failed", *_outputs(retry)]) == 1
+    report = (retry / "junit.xml").read_text(encoding="utf-8")
+    assert report.count("<testcase ") == 1
+    assert "solver.solve" in report
+
+
 def test_rerun_failed_repeats_strict_skips_and_nothing_after_a_passing_run(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
