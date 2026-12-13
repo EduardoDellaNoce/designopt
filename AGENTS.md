@@ -71,15 +71,14 @@ Keep tests to a minimum. Their goal is to increase confidence in changing code s
 - Put each test in the test folder of the component that owns the code under test.
   Name test files and tests after the behavior they protect.
 - Restore each global state that a test changes. Use fixtures, `try`/`finally`, or scope guards.
-  This includes the current folder, the path, random streams, warnings, environment variables, figures, and writes into the repository tree.
 - Use small fixtures whenever possible. Create simple-to-understand tests that cover each one desired behavior.
 - If a product or dependency is missing, fail with a message that names it, or inject the dependency.
 - Do not show figures from automated tasks. Remove these figures after use.
 
 # Reports
 
-When you consider writing a report (when making a plan, or after an audit, or after long-running work, among others), write that as html inside a subfolder in the `.agent-docs` folder. Make it dark mode friendly, easy to navigate and parse, and comprehensive.
-Make sure no folder with the same name is present. The naming scheme for the folder is `YYYY-MM-DD-<three-digit-index>_descriptive-name`, where `<three-digit-index>` is dependent on how many other folders were created in the same day (the first one should be 001, the second 002, and so on). 
+Write comprehensive HTML reports that are easy to navigate and read in dark mode.
+From the repository root, run `python tools/new_report.py descriptive-name` to create the report folder in `.agent-docs`.
 If the report references data or files present in `.artifacts`, copy those to the report folder. Reference those copies instead. If you use links to files, use relative links so that they work even if the folder is moved.
 Unless the user explicitly says otherwise, do not read files in `.agent-docs` you (or a subagent) did not write yourself.
 
@@ -93,7 +92,7 @@ Unless the user explicitly says otherwise, do not read files in `.agent-docs` yo
   Delete your folder when the task ends. Copy results that matter to the report folder in `.agent-docs`.
 - Keep behavior tests, static checks, and package qualification separate.
 - Do not set time limits on QA commands, test runs, or waits in tests.
-  After a failure, rerun only the failed tests or stage, not the full suite.
+- Rerun failed tests or stages first. Expand the selection when the fix can affect other behavior.
 - Ordinary source checks must work without Git metadata.
 - Calculate current source inventories and dependency relationships automatically. 
   Do not require unrelated manual inventory updates for changes.
