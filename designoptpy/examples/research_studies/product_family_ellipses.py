@@ -786,9 +786,10 @@ def _draw_design_figure(
     Returns
     -------
     Figure
-        Figure of the full print width with ``m`` panels in rows of at most two, at the
-        figure shape nearest to a height of ``4.1 r`` inches for ``r`` rows, at most an ISO
-        216 portrait (see :func:`designoptpy.core.plotting.style.nearest_shape_size`). Gids:
+        Figure of the full print width with ``m`` panels in rows of at most two. Its height is
+        the content height ``4.1 r`` inches for ``r`` rows, at most an ISO 216 portrait. The
+        panels keep equal axis scales, so the height follows the ``locked_aspect`` rule of
+        :func:`designoptpy.core.plotting.style.nearest_shape_size`. Gids:
         ``panel-<method>`` for each axes and ``design-<method>-<g>`` for the marker of group
         ``g``.
     """
