@@ -583,26 +583,45 @@ fn low_panel_with_a_broken_title_renders() -> Result<()> {
     Ok(())
 }
 
-/// A grid higher than √2 reaches φ with taller data areas, not with gaps, also near `f64::MAX`.
+/// A grid higher than √2 reaches φ with taller data areas, or keeps its natural height when its
+/// range cannot be widened exactly; no finite marker is clipped and no gap appears between rows.
 #[test]
 fn tall_grid_grows_its_panels_to_the_golden_portrait() -> Result<()> {
-    // Three measures of six folds in rows of five: six grid rows, 1285 x 1872 pixels at the
-    // natural panel height, where each data area is a square of 176 pixels.
+    // Six held-out rows of identical values per measure, in rows of five folds, 320 x 280 pixel
+    // panels. Three measures of six folds give six grid rows, 1285 x 1872 pixels at the natural
+    // panel height, where each data area is a square of 176 pixels. Seven or eight measures of
+    // five folds give one grid row per measure. Widened subnormal ends round away from the data,
+    // and widened ends at `-f64::MAX` overflow.
     let attribute = |tag: &str, name: &str| -> f64 {
         let value = tag.split(&format!(" {name}=\"")).nth(1).expect("attribute");
         value[..value.find('"').expect("closed")]
             .parse()
             .expect("number")
     };
-    for magnitude in [1.0, 1e306] {
-        let truth = Array2::from_shape_fn((6, 3), |(row, _)| row as f64 * magnitude);
-        let predictions = &truth + 0.1 * magnitude;
-        let fit = (Array1::from_elem(3, 0.99), Array1::from_elem(3, 0.1));
-        let folds = vec![Some(metric_view(&fit)); 6];
+    let u = f64::from_bits(1);
+    let ordinary = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+    let large = ordinary.map(|value| value * 1e306);
+    let subnormal = [3.0 * u, 3.0 * u, 3.0 * u, 3.0 * u, 3.0 * u, 7.0 * u];
+    let six_folds = [0, 1, 2, 3, 4, 5];
+    let five_folds = [0, 1, 2, 3, 4, 0];
+    // (name, values, measures, folds, golden height expected)
+    let cases = [
+        ("ordinary", ordinary, 3, &six_folds, true),
+        ("large", large, 3, &six_folds, true),
+        ("subnormal", subnormal, 8, &five_folds, false),
+        ("-f64::MAX", [-f64::MAX; 6], 7, &five_folds, false),
+    ];
+    for (name, values, measures, fold_index, golden_expected) in cases {
+        let truth = Array2::from_shape_fn((6, measures), |(row, _)| values[row]);
+        let fit = (
+            Array1::from_elem(measures, 0.99),
+            Array1::from_elem(measures, 0.1),
+        );
+        let folds = vec![Some(metric_view(&fit)); fold_index.iter().max().unwrap() + 1];
         let data = CrossValidationData {
             true_measures: truth.view(),
-            predictions: predictions.view(),
-            fold_index: &[0, 1, 2, 3, 4, 5],
+            predictions: truth.view(),
+            fold_index,
             metrics: metric_view(&fit),
             fold_metrics: &folds,
         };
@@ -614,31 +633,48 @@ fn tall_grid_grows_its_panels_to_the_golden_portrait() -> Result<()> {
             ..Default::default()
         };
         let plot = cross_validation_svg(&data, &options)?;
-        let [width, height] = plot.size()?;
-        let golden = (f64::from(width) * std::f64::consts::GOLDEN_RATIO).round() as u32;
-        assert_eq!(height, golden, "magnitude {magnitude}");
         // The first panel of each grid row starts where the row above it ends.
-        let rows: Vec<(f64, f64)> = panels(&plot.svg)
-            .into_iter()
+        let panels = panels(&plot.svg);
+        let rows: Vec<(f64, f64)> = panels
+            .iter()
             .filter(|panel| panel.starts_with("0\""))
             .map(|panel| (attribute(panel, "y"), attribute(panel, "height")))
             .collect();
-        assert_eq!(rows.len(), 6);
         for pair in rows.windows(2) {
             assert!(
                 (pair[1].0 - (pair[0].0 + pair[0].1)).abs() < 1e-9,
-                "{rows:?}"
+                "{name}: {rows:?}"
             );
         }
-        // The first data area takes the added height: 176 pixels wide and higher than wide.
-        let clip = plot
-            .svg
-            .split("id=\"panel-0-data\"><rect")
-            .nth(1)
-            .expect("data area");
-        let area = (attribute(clip, "width"), attribute(clip, "height"));
-        assert_eq!(area.0, 176.0, "magnitude {magnitude}");
-        assert!(area.1 > 200.0, "magnitude {magnitude}: data area {area:?}");
+        // Every marker center lies in the data area of its panel, within the written rounding.
+        let mut markers = 0;
+        for panel in &panels {
+            let clip = panel.split("-data\"><rect").nth(1).expect("data area");
+            let (x, y) = (attribute(clip, "x"), attribute(clip, "y"));
+            let (right, bottom) = (x + attribute(clip, "width"), y + attribute(clip, "height"));
+            for circle in panel.split("<circle").skip(1) {
+                let (cx, cy) = (attribute(circle, "cx"), attribute(circle, "cy"));
+                assert!(
+                    (x - 0.01..=right + 0.01).contains(&cx)
+                        && (y - 0.01..=bottom + 0.01).contains(&cy),
+                    "{name}: marker ({cx}, {cy}) outside ({x}, {y})..({right}, {bottom})"
+                );
+                markers += 1;
+            }
+        }
+        assert_eq!(markers, 6 * measures, "{name}");
+        let [width, height] = plot.size()?;
+        let golden = (f64::from(width) * std::f64::consts::GOLDEN_RATIO).round() as u32;
+        if golden_expected {
+            assert_eq!(height, golden, "{name}");
+            // The first data area takes the added height: 176 pixels wide and higher than wide.
+            let clip = panels[0].split("-data\"><rect").nth(1).expect("data area");
+            let area = (attribute(clip, "width"), attribute(clip, "height"));
+            assert_eq!(area.0, 176.0, "{name}");
+            assert!(area.1 > 200.0, "{name}: data area {area:?}");
+        } else {
+            assert!(height < golden, "{name}: {width} x {height}");
+        }
     }
     Ok(())
 }

@@ -85,8 +85,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
   every grid row grow by an equal share, or shrink when the figure is at most 5 % higher. Such a
   data area shows a wider range on its longer side, so both axes keep one screen scale. A figure
   more than 5 % higher than φ times its width keeps its content height: for example, a one-fold
-  figure with residual panels and 360 x 200 panels stays 304 x 525 pixels. The per-fold example
-  figures are 639 x 1034 pixels (were 639 x 1044).
+  figure with residual panels and 360 x 200 panels stays 304 x 525 pixels. So does a figure
+  whose range cannot be widened exactly in `f64`, such as a range near `f64::MAX` or among
+  subnormal values. The per-fold example figures are 639 x 1034 pixels (were 639 x 1044).
 - A figure of the SSO frame with a fixed height, such as an evolution grid, reaches that height
   also when its panel titles wrap in the smaller panels. Before, it could be up to one title line
   per row higher.

@@ -1866,7 +1866,9 @@ fn held_out_marker(count: usize, text: FigureText) -> (f64, f64) {
 /// of every grid row grow by an equal whole-pixel share of the missing height, or shrink when
 /// the figure is up to 5 % higher. The longer side of such a data area shows a wider range around
 /// the center of the base range. A figure more than 5 % higher than `φ` times its width keeps its
-/// height, and so does a figure whose widened range would not be finite. With
+/// height. So does a figure whose base range cannot be widened exactly within `f64`, such as
+/// a range near `f64::MAX` or among subnormal values: truthful axes come first, so such a figure
+/// can lie between `√2` and `φ` times its width. With
 /// `show_metrics`, the panel title holds `R² = <value>, RMSE = <value>` with three significant
 /// digits, after `<name>: ` (`Pooled`) or `fold <k + 1>: ` (`PerFold`). In a grid of four or more
 /// columns, the RMSE takes a second title line. A title wider than its panel also breaks, and
@@ -2166,7 +2168,7 @@ pub fn cross_validation_svg(
                 .collect();
             let axis = ranges[measure].unwrap_or(unit);
             let high = side + extra[cell.row];
-            // Step 7 draws a changed height only when every widened range is finite.
+            // Step 7 draws a changed height only when `widened` accepts every range.
             let (x_axis, y_axis) = if high > side {
                 (axis, widened(axis, high / side).unwrap_or(axis))
             } else if high < side {
@@ -2481,16 +2483,15 @@ pub fn cross_validation_svg(
             let extra: Vec<f64> = (0..grid_rows)
                 .map(|row| share + f64::from(u8::from((row as f64) < rest)))
                 .collect();
-            // A range whose widened ends are not finite cannot fill a changed data area at one
-            // screen scale; the figure then keeps its natural height.
-            let factor = extra
-                .iter()
-                .map(|&e| ((side + e) / side).max(side / (side + e)))
-                .fold(1.0, f64::max);
-            let finite = ranges
-                .iter()
-                .all(|range| widened(range.unwrap_or(unit), factor).is_some());
-            if finite {
+            // A range that `widened` rejects cannot fill a changed data area at one screen
+            // scale; the figure then keeps its natural height.
+            let exact = extra.iter().filter(|&&e| e != 0.0).all(|&e| {
+                let factor = ((side + e) / side).max(side / (side + e));
+                ranges
+                    .iter()
+                    .all(|range| widened(range.unwrap_or(unit), factor).is_some())
+            });
+            if exact {
                 stacks = draw_stacks(&extra)?.0;
                 svg = compose(place(&stacks));
             }
@@ -2504,16 +2505,23 @@ pub fn cross_validation_svg(
     })
 }
 
-/// Return `axis` widened by `factor` (at least 1) around its midpoint, or `None` when a widened
-/// end is not finite.
+/// Return `axis` widened by `factor` (greater than 1) around its midpoint, or `None` when the
+/// widened range is not finite, does not contain `axis`, or is not `factor` times as wide within
+/// a relative `1e-9`.
 ///
-/// The midpoint and the half span use halves of the ends, so no intermediate value overflows for a
-/// finite range whose widened ends are finite, such as a range near `1e307`.
+/// The check is the guarantee: rounding near `f64::MAX` or among subnormal values can move or
+/// narrow the computed ends, and the caller then keeps the natural height.
 fn widened(axis: Axis, factor: f64) -> Option<Axis> {
     let center = 0.5 * axis.low + 0.5 * axis.high;
     let half = (0.5 * axis.high - 0.5 * axis.low) * factor;
     let (low, high) = (center - half, center + half);
-    (low.is_finite() && high.is_finite()).then_some(Axis { low, high })
+    let ratio = (0.5 * high - 0.5 * low) / (0.5 * axis.high - 0.5 * axis.low);
+    let exact = low.is_finite()
+        && high.is_finite()
+        && low <= axis.low
+        && high >= axis.high
+        && (ratio - factor).abs() <= 1e-9 * factor;
+    exact.then_some(Axis { low, high })
 }
 
 /// Return the fit text of a cross-validation panel title: `R² = <value>, RMSE = <value>` with
