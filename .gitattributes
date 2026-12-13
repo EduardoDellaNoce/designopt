@@ -16,6 +16,7 @@ AGENTS.md text eol=lf
 *.jpeg binary
 *.pdf binary
 
+tools/**/*.py text eol=lf
 designoptpy/README.md text eol=lf
 designoptpy/**/*.py text eol=lf
 designoptpy/**/*.pyi text eol=lf

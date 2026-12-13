@@ -85,16 +85,9 @@ Read [AGENTS.md](AGENTS.md) for the shared rules, then the CONTRIBUTING guide of
 [DesignOptPy](designoptpy/CONTRIBUTING.md) or [DesignOptRs](designoptrs/CONTRIBUTING.md).
 Community expectations are in [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md).
 
-Run these optional helpers from the repository root with Python 3.11 or later.
-
-- `python tools/review_changelog.py main` compares tracked work with the common ancestor of `main` and `HEAD`.
-  Replace `main` with the review base. The [reminder](tools/review_changelog.py) uses product paths as a signal.
-  It prints a message for each affected product without a new bullet under `## Unreleased`.
-  Reviewers decide which changes affect users. Only this helper needs Git.
-- `python tools/new_report.py solver-review` [reserves a numbered folder](tools/new_report.py) in `.agent-docs`
-  and prints its path. Write the HTML report there.
-
-Run `python -m unittest discover -s tools/tests` from the repository root to test both helpers.
+From the repository root, run `python tools/new_report.py solver-review` with Python 3.11 or later.
+The [report helper](tools/new_report.py) reserves a numbered folder in `.agent-docs` and prints its path.
+Run `python -m unittest discover -s tools/tests` to test the helper.
 
 DesignOpt is licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
 It started as an independent reimplementation of the algorithms of the
