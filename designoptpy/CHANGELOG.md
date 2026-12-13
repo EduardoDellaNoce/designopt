@@ -7,8 +7,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Tall figures: `nearest_shape_size` keeps the nearest shape up to sqrt(2) widths; a figure
   above that takes the golden portrait (1.618 widths), and only a `minimum_height` above the
   golden portrait makes it taller. It no longer picks the 1:2 double portrait. The staged stage
-  views, their animations, and the portrait Box X-Ray exports take their height from it; a
-  full-width staged view is 6.4 by 10.36 inches, and one up to 5 % taller tightens to it.
+  views and their animations take their height from it; a full-width staged view is 6.4 by
+  10.36 inches, and one up to 5 % taller tightens to it. New option `locked_aspect`: panels of
+  a fixed aspect that the width limits cannot use added height, so such a figure keeps its
+  natural height, or a shape at most 5 % lower. The cross-validation slice views, the ellipse
+  family designs, the 3-D quadrotor family figures, and the 3-D boxes of tutorial 8 use it.
 - `save_figure` and `save_print_figure` no longer cap the long side of a raster image
   (`RASTER_MAX_SIDE` and the option `max_raster_side` are removed). An explicit `dpi` or
   `resolution` is used exactly. The default resolution is the new `raster_dpi`: `RASTER_DPI`
@@ -32,7 +35,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   `plot_data_scatter_full`, `plot_surrogate_sections`, the measure-variable scatter matrix,
   `plot_classifier_slices`, and `plot_top_down_learning_history`. More panels make a figure
   taller, up to sqrt(2) times its width; a cross-validation grid of many rows takes a tall
-  shape, so its panels keep a readable height. The default `max_columns` of
+  shape, so its panels keep a readable height. A cross-validation grid drops the height that
+  its square panels cannot use, so it has no blank band. The default `max_columns` of
   `plot_cross_validation_predictions` is 3 instead of 5. A panel under 2.5 inches breaks its
   title after the fold metrics, puts the fold or measure on its own line when the title is too
   wide, and can take ticks in steps of 4 instead of crowding six labels.
@@ -40,8 +44,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   to 2.4 inches, and more tiles take more rows. The share table reaches below the last row when
   one tile is too short for it. A matrix export of more than three variables stays wider, with
   2.0-inch tiles. The export chooses the tick values again for its tile size. The combined
-  export has the size of its content, and a portrait export the next tall-figure shape whose
-  added height goes to the rows, so it has no blank band between the tiles and the note.
+  export has the size of its content instead of the next figure shape, so it has no blank band
+  between the tiles and the note.
 - `XRayRenderPolicy.export_dpi` defaults to None: an export then uses `raster_dpi` of the
   combined figure (new `XRayRenderPolicy.export_resolution`). An explicit value is used exactly.
 - The point-optimization dashboard and the population stage views have the full print width
@@ -102,7 +106,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
   names clear of the tick labels, and the 2-D panels write the fewest decimals.
 - The quadrotor product-family figures (`uav_product_family_figures.py`) have the full print
   width (6.4 inches) and the base text size. The solution spaces take two tile columns, so more
-  products add rows, up to the golden portrait. The run distributions stack their panels
+  products add rows, up to sqrt(2) times the width. The run distributions stack their panels
   and use whole-number count ticks. An assignment figure has its legend below the axes, with
   long group names on two lines, and a two-line title. The 3-D views take at most four ticks
   per axis.

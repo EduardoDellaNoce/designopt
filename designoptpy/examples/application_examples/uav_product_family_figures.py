@@ -492,13 +492,14 @@ def _draw_solution_spaces(
         else None
     )
     catalogue = component.catalogue_hull
-    # Two tile columns at the full width; more products add rows. The grid takes the shape
-    # of nearest_shape_size and the tiles scale to fill it. Three rows of 3-D tiles (four or five
-    # products) take the golden portrait. A 3-D tile is higher, so its axis names fit.
+    # Two tile columns at the full width; more products add rows. The grid takes the shape of
+    # nearest_shape_size, and 2-D tiles scale to fill it. The width limits the 3-D boxes, so a
+    # taller shape would only move them apart (locked_aspect). A 3-D tile is higher, so its axis
+    # names fit.
     tile_columns = 2
     tile_rows = int(np.ceil((len(products) + 1) / tile_columns))
     natural = (_FIGURE_WIDTH, (2.6 if width == 2 else 2.8) * tile_rows + 1.0)
-    figure = sink.new(*_size(*nearest_shape_size(*natural), options))
+    figure = sink.new(*_size(*nearest_shape_size(*natural, locked_aspect=width == 3), options))
     figure.suptitle(f"Component {index + 1}: {name} solution spaces")
     for tile in range(len(products) + 1):
         axes = _new_axes(figure, tile_rows, tile_columns, tile + 1, width)
@@ -652,11 +653,13 @@ def _draw_assignments(
         number_of_groups = max(labels) + 1
         # The full width holds the legend in two columns below the axes. The legend has one
         # entry per group and up to four keys; each legend row adds height, and the figure
-        # takes the nearest shape.
+        # takes the nearest shape. The width limits a 3-D box, so a taller shape would only
+        # leave a blank band (locked_aspect).
         legend_rows = int(np.ceil((number_of_groups + 4) / 2))
-        figure = sink.new(
-            *_size(*nearest_shape_size(_FIGURE_WIDTH, 4.2 + 0.25 * legend_rows), options)
+        natural = nearest_shape_size(
+            _FIGURE_WIDTH, 4.2 + 0.25 * legend_rows, locked_aspect=width == 3
         )
+        figure = sink.new(*_size(*natural, options))
         axes = _new_axes(figure, 1, 1, 1, width)
         for product in range(len(products)):
             color = PRODUCT_COLORS[labels[product]]

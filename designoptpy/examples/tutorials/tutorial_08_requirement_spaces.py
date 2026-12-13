@@ -441,8 +441,12 @@ def run(
                     columns = min(2, len(rules))
                     rows = math.ceil(len(rules) / columns)
                     # pyplot registers the figure, so plt.show() can display it in a window.
-                    # The panels share the full print width; more searches take more rows.
-                    figure = plt.figure(figsize=nearest_shape_size(6.4, 3.2 * rows + 0.5))
+                    # The panels share the full print width; more searches take more rows. The
+                    # 3-D boxes keep their aspect, so another shape would only move them apart
+                    # or shrink them (see locked_aspect of nearest_shape_size).
+                    figure = plt.figure(
+                        figsize=nearest_shape_size(6.4, 3.2 * rows + 0.5, locked_aspect=True)
+                    )
                     figures.append(figure)
                     for index, (name, result) in enumerate(searches.items()):
                         axes = cast(

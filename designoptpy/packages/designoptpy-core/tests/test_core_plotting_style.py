@@ -109,7 +109,7 @@ def test_nearest_shape_size_keeps_the_width_and_takes_the_nearest_ratio(
 
 
 def test_nearest_shape_size_with_a_minimum_height_takes_a_shape_that_holds_it() -> None:
-    """A minimum height excludes lower shapes; above sqrt(2) widths a figure is tall."""
+    """A minimum height excludes lower shapes; above sqrt(2) a figure is tall, locked panels not."""
     # 6.4 x 4.6 is nearest to the ISO shape (4.525 high), which is lower than 4.6.
     assert nearest_shape_size(6.4, 4.6, minimum_height=4.6) == pytest.approx((6.4, 6.4))
     assert nearest_shape_size(6.4, 4.6, minimum_height=0.0) == pytest.approx((6.4, 6.4 / ISO_RATIO))
@@ -120,6 +120,9 @@ def test_nearest_shape_size_with_a_minimum_height_takes_a_shape_that_holds_it() 
     assert nearest_shape_size(6.4, 10.33, minimum_height=10.33) == pytest.approx((6.4, golden))
     assert nearest_shape_size(6.4, 14.0) == pytest.approx((6.4, golden))
     assert nearest_shape_size(6.4, 11.0, minimum_height=11.0) == (6.4, 11.0)
+    # Locked panels never take a taller shape, and tighten to one at most 5 % lower.
+    assert nearest_shape_size(6.4, 8.2, locked_aspect=True) == (6.4, 8.2)
+    assert nearest_shape_size(6.4, 9.4, locked_aspect=True) == pytest.approx((6.4, 6.4 * ISO_RATIO))
 
 
 def test_text_color_keeps_dark_colors_and_darkens_light_ones_to_text_contrast() -> None:

@@ -410,7 +410,8 @@ def _slice_figure_size(
     """Return the size in inches of a slice figure of the full print width.
 
     The content height sums the legend, title, panels, and footer, so the panels stay square at
-    the full column width. The figure then takes the lowest allowed shape that holds it.
+    the full column width. Square panels cannot take added height, so the figure keeps this
+    height (``locked_aspect`` of :func:`nearest_shape_size`).
     """
     height = (
         0.24 * legend_rows
@@ -420,7 +421,9 @@ def _slice_figure_size(
         + 0.45
         + 0.2 * footer_lines
     )
-    return nearest_shape_size(COLUMN_LAYOUTS["full"].width, height, minimum_height=height)
+    return nearest_shape_size(
+        COLUMN_LAYOUTS["full"].width, height, minimum_height=height, locked_aspect=True
+    )
 
 
 def _tick_label(value: float, _: object) -> str:
@@ -514,8 +517,9 @@ def _fit_height_to_content(figure: Figure, *, lower_shape: bool = True) -> None:
     leaves empty bands between the legend above the panels, the panels, and the footer below
     them. With ``lower_shape``, the figure first takes the lowest allowed shape of the same
     width that holds the drawn content; the panels then shrink by at most 3 %. The legend and
-    the footer then move next to the panels, and the remaining spare height becomes equal
-    margins at the top and bottom edge.
+    the footer then move next to the panels. With ``lower_shape``, the figure then loses the
+    remaining spare height, so a shape never adds blank bands; without it, the spare height
+    becomes equal margins at the top and bottom edge.
 
     Parameters
     ----------
@@ -523,7 +527,7 @@ def _fit_height_to_content(figure: Figure, *, lower_shape: bool = True) -> None:
         Complete figure with the constrained layout of :func:`figure_style`, after
         :func:`_keep_off_edges`, with at most one legend.
     lower_shape : bool, default=True
-        Allow a lower figure shape of the same width.
+        Allow a lower figure height of the same width.
     """
     engine = figure.get_layout_engine()
     if not isinstance(engine, ConstrainedLayoutEngine):
@@ -560,7 +564,12 @@ def _fit_height_to_content(figure: Figure, *, lower_shape: bool = True) -> None:
     # The layout pads its rectangle by h_pad on each side, which is the gap to the legend
     # and to the footer.
     pad = 2.0 * float(engine.get()["h_pad"]) * figure.dpi
-    margin = max(0.015 * pixels, 0.5 * (pixels - legend_height - footer_height - content - pad))
+    needed = legend_height + footer_height + content + pad
+    if lower_shape and needed < 0.97 * pixels:
+        # The panels keep their size: they did not use the spare height.
+        pixels = needed / 0.97
+        figure.set_size_inches(width, pixels / figure.dpi)
+    margin = max(0.015 * pixels, 0.5 * (pixels - needed))
     top = pixels - margin - legend_height
     bottom = margin + footer_height
     if legend is not None:
@@ -1100,6 +1109,8 @@ def plot_cross_validation_predictions(
     # fill it. A grid of many rows would squeeze its panels flat under that cap, so each row
     # keeps at least 2.2 inches for a comparison panel with its title and tick labels, and 1.0
     # more for a residual panel. The figure then takes a taller shape (see nearest_shape_size).
+    # The square panels cannot use height that the width denies them; _fit_height_to_content
+    # removes it at the end.
     minimum_height = 0.7 + (2.2 + (1.0 if show_residuals else 0.0)) * rows
     figure_size = (
         nearest_shape_size(5.0, 5.4 + residual_height)

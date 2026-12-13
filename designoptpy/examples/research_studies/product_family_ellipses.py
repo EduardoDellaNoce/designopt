@@ -808,7 +808,11 @@ def _draw_design_figure(
     columns = min(2, len(panels))
     rows = math.ceil(len(panels) / columns)
     width = COLUMN_LAYOUTS["full"].width
-    figure = plt.figure(figsize=nearest_shape_size(width, min(4.1 * rows, ISO_RATIO * width)))
+    # The ellipses keep equal axis scales, so the width limits the panels: a taller shape would
+    # only move them apart.
+    figure = plt.figure(
+        figsize=nearest_shape_size(width, min(4.1 * rows, ISO_RATIO * width), locked_aspect=True)
+    )
     try:
         grid = figure.subplots(rows, columns, squeeze=False, sharex=True, sharey=True).ravel()
         for unused in grid[len(panels) :]:
