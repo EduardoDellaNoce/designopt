@@ -109,14 +109,14 @@ pub fn variable_name(index: usize) -> String {
     format!("$x_{{{}}}$", index + 1)
 }
 
-/// Return the height of a figure of [`designopt_plotting::EvolutionPanel::grid_svg`] at the nearest figure shape.
+/// Return the height of a figure of [`designopt_plotting::EvolutionPanel::grid_svg`] at its standard figure shape.
 ///
 /// Inputs: the first panel and the legend of the figure, which give the legend rows
 /// ([`component_evolution_legend_height`] at the figure width), the panel count, the column count (positive), and
 /// the figure width in pixels. The natural height holds the legend, then per row the panel title, a data area, and
 /// the axis bands, then the notes of the legend and the count note. A data area of two coordinates is a square of the cell width less the axis
-/// margins (at least 120 pixels); one of one coordinate is 200 pixels high. The result is the height of the figure
-/// shape nearest to that natural height (`nearest_shape_height`), so every panel keeps about its natural size.
+/// margins (at least 120 pixels); one of one coordinate is 200 pixels high. The result is the standard height of that
+/// natural height (`nearest_shape_height`), and the panels grow or shrink to fill it.
 ///
 /// # Errors
 ///
