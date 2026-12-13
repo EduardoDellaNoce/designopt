@@ -61,11 +61,7 @@ For each paragraph, ask: would a user read this, and does it change what they do
 - If code and documentation disagree, examine the intended contract.
   If that contract is not clear, ask the user before you change the behavior.
 - A test docstring follows the rules of other function docstrings. It adds one line that states the regression that the test protects against.
-- Keep one CHANGELOG per implementation. Write one short entry per user-visible change: behavior, feature, or option.
-- Put README images in a `media/` folder of each implementation. Generate each image with a checked-in script.
-  Keep each image under 2 MB. Git keeps every version of a binary file, so large images grow the repository permanently.
-  Link images with relative paths, except in READMEs that PyPI shows. PyPI cannot resolve relative paths,
-  so those READMEs use `https://raw.githubusercontent.com/EduardoDellaNoce/designopt/main/<path>`.
+- Write one short CHANGELOG entry per user-visible change: behavior, feature, or option.
 
 # Tests
 
@@ -74,7 +70,6 @@ Keep tests to a minimum. Their goal is to increase confidence in changing code s
   If a code change keeps the same behavior of the code under test, the test must not fail because of that change.
 - Put each test in the test folder of the component that owns the code under test.
   Name test files and tests after the behavior they protect.
-- Do not give test functions names that can shadow production functions.
 - Restore each global state that a test changes. Use fixtures, `try`/`finally`, or scope guards.
   This includes the current folder, the path, random streams, warnings, environment variables, figures, and writes into the repository tree.
 - Use small fixtures whenever possible. Create simple-to-understand tests that cover each one desired behavior.
@@ -102,7 +97,7 @@ Unless the user explicitly says otherwise, do not read files in `.agent-docs` yo
 - Ordinary source checks must work without Git metadata.
 - Calculate current source inventories and dependency relationships automatically. 
   Do not require unrelated manual inventory updates for changes.
-  Do not add or restore coverage thresholds, exhaustive Python/Rust parity inventories,
+  Do not add or restore exhaustive Python/Rust parity inventories,
   tracked verification totals, or asset-hash ratchets.
   
 # Communicating with the user
@@ -144,11 +139,8 @@ Unless the user explicitly says otherwise, do not read files in `.agent-docs` yo
 
 - `designoptpy` holds DesignOptPy, the Python implementation.
   `designoptrs` holds DesignOptRs, the Rust implementation and its Python, Julia, and C++ interfaces.
-  Each implementation has its own README, CHANGELOG, LICENSE-MIT, LICENSE-APACHE, NOTICE, and quality checks.
+  Each implementation has its own quality checks.
 - Name packages after the convention of each ecosystem.
-  PyPI distributions carry the implementation marker: `designoptpy`, `designoptpy-core`, and `designoptrs` (the Rust binding).
-  The only exception is `designopt` in the `designopt` folder: a metadata-only meta-package that installs both implementations.
-  Rust crates do not use an `-rs` suffix (Rust API Guidelines, C-CASE): `designopt-core`, `designopt-sso`, and so on.
 
 # Python-specific Instructions
 
