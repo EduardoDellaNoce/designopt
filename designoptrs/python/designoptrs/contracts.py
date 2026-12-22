@@ -7081,7 +7081,7 @@ PopulationStageName: TypeAlias = Literal['differential_evolution', 'genetic_algo
 RingRoleName: TypeAlias = Literal['target', 'member', 'donor', 'trial', 'child', 'candidate', 'now', 'next']
 
 class DifferentialEvolutionStageRecord(TypedDict):
-    """Hold one differential-evolution generation: start population, three donor rows per target, donor and trial vectors, and acceptances."""
+    """Hold a differential evolution generation with three source indices per target or five for SaDE."""
     stage: Literal['differential_evolution']
     iteration: int
     starting_population: ArrayLike
@@ -7089,6 +7089,11 @@ class DifferentialEvolutionStageRecord(TypedDict):
     donor_vectors: ArrayLike
     trial_vectors: ArrayLike
     accepted: Sequence[bool] | ArrayLike
+    strategy_indices: NotRequired[Sequence[int] | ArrayLike | None]
+    starting_best_index: NotRequired[int | None]
+    donor_coordinates: NotRequired[ArrayLike | None]
+    forced_coordinates: NotRequired[Sequence[int | None] | None]
+    adaptation: NotRequired[DifferentialEvolutionAdaptation | None]
 
 class GeneticAlgorithmStageRecord(TypedDict):
     """Hold one genetic-algorithm generation: start population, parent rows per couple, offspring, mutated designs, and the three masks."""

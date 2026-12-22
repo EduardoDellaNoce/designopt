@@ -152,11 +152,11 @@ pub use point_results::{
     pareto_archive_svg, point_optimization_results_svg, scalarized_objectives_svg,
 };
 pub use population_stages::{
-    HighlightRing, MAX_CONNECTED_GROUPS, MAX_STAGE_PAIR_ROWS, MAX_SWARM_PANELS, ObjectiveGrid,
-    PopulationStage, PopulationStageData, PopulationStageHistory, PopulationStageOptions,
-    PopulationStageRecord, RingRole, STACK_TOLERANCE, StackNote, StageArrows, StageConnectors,
-    StageHighlight, StageLayer, StageLegendEntry, StagePanel, population_stage_data,
-    population_stage_svg,
+    DifferentialStageAdaptation, HighlightRing, MAX_CONNECTED_GROUPS, MAX_STAGE_PAIR_ROWS,
+    MAX_SWARM_PANELS, ObjectiveGrid, PopulationStage, PopulationStageData, PopulationStageHistory,
+    PopulationStageOptions, PopulationStageRecord, RingRole, STACK_TOLERANCE, StackNote,
+    StageArrows, StageConnectors, StageHighlight, StageLayer, StageLegendEntry, StagePanel,
+    population_stage_data, population_stage_svg,
 };
 pub use progress::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, ConstraintSlice,

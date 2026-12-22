@@ -4,6 +4,7 @@
 //! Stage views of population optimizers: differential evolution, genetic algorithm, and
 //! particle swarm.
 
+mod differential;
 mod render;
 
 pub(crate) use render::edge_glyphs_svg;
@@ -29,7 +30,7 @@ pub const MAX_CONNECTED_GROUPS: usize = 12;
 /// smaller.
 pub const STACK_TOLERANCE: f64 = 0.005;
 
-/// Largest number of named ring groups of the highlighted decision in one panel.
+/// Largest number of named ring groups in one panel outside SaDE.
 const HIGHLIGHT_NAMES: usize = 4;
 /// Largest central spread of the designs, as a fraction of the display range of a variable, that
 /// zooms the variable in a static view: one third, so a population that fills a third of a
@@ -139,6 +140,26 @@ impl PopulationStage {
     }
 }
 
+/// Trial controls from a retained differential evolution adaptation record.
+///
+/// The two member arrays distinguish jDE from fixed controls. SaDE records strategies
+/// separately, so a replay without controls still shows the mutation rule.
+#[derive(Debug, Clone, Copy)]
+pub struct DifferentialStageAdaptation<'a> {
+    /// Mutation factor F of each trial.
+    pub mutation_factors: &'a [f64],
+    /// Crossover probability CR of each trial. NaN marks skipped crossover.
+    pub crossover_probabilities: &'a [f64],
+    /// jDE mutation factors after selection.
+    pub member_mutation_factors: Option<&'a [f64]>,
+    /// jDE crossover probabilities after selection.
+    pub member_crossover_probabilities: Option<&'a [f64]>,
+    /// SaDE probabilities in strategy order before sampling.
+    pub strategy_probabilities: Option<&'a [f64; 4]>,
+    /// Attraction coefficient K per SaDE trial. NaN marks other strategies.
+    pub attraction_factors: Option<&'a [f64]>,
+}
+
 /// Saved evidence of one completed generation, borrowed from the result of a run.
 ///
 /// Every array has one design per row and one column per design variable. Indices are zero-based
@@ -151,8 +172,19 @@ pub enum PopulationStageRecord<'a> {
         iteration: usize,
         /// Population before the generation, `n` rows.
         starting_population: ArrayView2<'a, f64>,
-        /// The three donor members of each target, one row per target.
-        donor_indices: &'a [[usize; 3]],
+        /// Random source rows per target, three columns for fixed control or jDE and five for SaDE.
+        donor_indices: ArrayView2<'a, usize>,
+        /// SaDE strategy per target, numbered from zero in this order: rand/1/bin,
+        /// rand-to-best/2/bin, rand/2/bin, current-to-rand/1. Otherwise `None`.
+        strategy_indices: Option<&'a [usize]>,
+        /// Best member of the starting population. Required for rand-to-best/2/bin.
+        starting_best_index: Option<usize>,
+        /// True where the trial took the donor coordinate. Omit when unavailable.
+        donor_coordinates: Option<ArrayView2<'a, bool>>,
+        /// Forced coordinate per target. An entry is `None` for whole-vector or skipped crossover.
+        forced_coordinates: Option<&'a [Option<usize>]>,
+        /// Retained trial controls, or `None` when unavailable.
+        adaptation: Option<DifferentialStageAdaptation<'a>>,
         /// Donor vector of each target, `n` rows.
         donor_vectors: ArrayView2<'a, f64>,
         /// Trial vector of each target after crossover, `n` rows.
@@ -413,7 +445,7 @@ impl RingRole {
     /// Return the role of a ring from its name: the first word.
     fn of_name(name: &str) -> Self {
         let word = name.split(' ').next().unwrap_or_default();
-        // The donor members of differential evolution are named r1, r2, and r3.
+        // Differential evolution names its active random sources r1 through r5.
         if let Some(digits) = word.strip_prefix('r')
             && !digits.is_empty()
             && digits.chars().all(|c| c.is_ascii_digit())
@@ -421,7 +453,7 @@ impl RingRole {
             return Self::Member;
         }
         match word {
-            "member" | "parent" => Self::Member,
+            "member" | "parent" | "best" => Self::Member,
             "donor" => Self::Donor,
             "trial" => Self::Trial,
             "child" => Self::Child,
@@ -483,10 +515,10 @@ pub struct StageHighlight {
     /// Dark polylines in data units.
     pub links: Vec<Vec<[f64; 2]>>,
     /// True when the links are dashed: the pulls of a particle to its best positions, or the
-    /// difference from `x_r3` to `x_r2` of a differential-evolution donor.
+    /// differences in the highlighted differential evolution mutation rule.
     pub dashed_links: bool,
     /// The step arrow `[start, end]`: the move of the traced particle (particle swarm), or the
-    /// step from the base member `x_r1` to the donor of the target (differential evolution).
+    /// step from the base member to the projected donor (differential evolution).
     pub step: Option<[[f64; 2]; 2]>,
     /// Rings in decision order.
     pub rings: Vec<HighlightRing>,
@@ -591,6 +623,11 @@ pub struct PopulationStageData {
 /// velocity arrows. Dark rings and links trace one decision through every panel: the first target
 /// whose trial was accepted, the first couple that crossed over, or the particle with the largest
 /// velocity.
+///
+/// Adaptive differential evolution uses the recorded strategy to select active sources,
+/// the step base and the difference pairs. The title numbers members from one. The trial
+/// panel keeps the donor ring and omits the target-to-trial link for current-to-rand.
+/// Without retained controls a three-source record cannot distinguish jDE from fixed control.
 ///
 /// Each panel is a projection onto two design coordinates, so it hides the other coordinates. Two
 /// designs that coincide in a panel can differ elsewhere. A binomial trial lies at its target, at
@@ -735,6 +772,8 @@ pub(crate) struct StageView {
     pub(crate) base_radius: f64,
     /// True for an animation frame, false for the static view.
     pub(crate) animated: bool,
+    /// Adaptive differential evolution distinguishes nearby sources and trial roles.
+    pub(crate) adaptive: bool,
 }
 
 /// A polyline of design rows in all design coordinates.
@@ -900,7 +939,7 @@ fn traced_particle(velocities: ArrayView2<'_, f64>) -> usize {
 pub(crate) fn record_notes(record: &PopulationStageRecord<'_>) -> Vec<String> {
     let (count, name, what) = match record {
         PopulationStageRecord::DifferentialEvolution { donor_indices, .. } => {
-            (donor_indices.len(), "targets", "lines")
+            (donor_indices.nrows(), "targets", "lines")
         }
         PopulationStageRecord::GeneticAlgorithm { parent_indices, .. } => {
             (parent_indices.len(), "couples", "lines")
@@ -914,8 +953,7 @@ pub(crate) fn record_notes(record: &PopulationStageRecord<'_>) -> Vec<String> {
         .into_iter()
         .collect();
     if record.stage() == PopulationStage::DifferentialEvolution {
-        lines.push(DONOR_NOTE.to_string());
-        lines.push(RECOMBINATION_NOTE.to_string());
+        lines.extend(differential::notes(record));
     }
     lines
 }
@@ -924,23 +962,7 @@ pub(crate) fn record_notes(record: &PopulationStageRecord<'_>) -> Vec<String> {
 fn title_tail(record: &PopulationStageRecord<'_>) -> Vec<String> {
     let mut lines = Vec::new();
     match record {
-        PopulationStageRecord::DifferentialEvolution {
-            donor_indices,
-            accepted,
-            ..
-        } => {
-            let target = traced_target(accepted);
-            let [r1, r2, r3] = donor_indices[target].map(|i| i + 1);
-            lines.push(format!(
-                "highlighted: target {}; donor members r1, r2, r3 = {r1}, {r2}, {r3}; trial {}",
-                target + 1,
-                if accepted[target] {
-                    "accepted"
-                } else {
-                    "rejected"
-                }
-            ));
-        }
+        PopulationStageRecord::DifferentialEvolution { .. } => return differential::title(record),
         PopulationStageRecord::GeneticAlgorithm {
             starting_population,
             parent_indices,
@@ -1164,198 +1186,6 @@ mod styles {
             true,
         )
     }
-}
-
-/// Build the four differential-evolution panels of one generation in all design coordinates.
-fn differential_evolution_panels<'a>(
-    current: ArrayView2<'a, f64>,
-    donor_indices: &[[usize; 3]],
-    donors: ArrayView2<'a, f64>,
-    trials: ArrayView2<'a, f64>,
-    accepted: &[bool],
-) -> Vec<PanelContent<'a>> {
-    use crate::frame::Shape;
-    let n = current.nrows();
-    let mut is_donor = vec![false; n];
-    for indices in donor_indices {
-        for &i in indices {
-            is_donor[i] = true;
-        }
-    }
-    let selected = masked(current, &is_donor, true);
-    let sample = connector_sample(donor_indices.len());
-    // Connectors: a closed polygon through the three donor members of each sampled target; a
-    // line from the base member x_r1 of each sampled target to its donor vector; a line from
-    // each sampled target to its trial vector.
-    let selection: Vec<Vec<_>> = sample
-        .iter()
-        .map(|&t| {
-            let [a, b, c] = donor_indices[t];
-            vec![
-                row(current, a),
-                row(current, b),
-                row(current, c),
-                row(current, a),
-            ]
-        })
-        .collect();
-    let donor_lines: Vec<Vec<_>> = sample
-        .iter()
-        .map(|&t| vec![row(current, donor_indices[t][0]), row(donors, t)])
-        .collect();
-    let recombination: Vec<Vec<_>> = sample
-        .iter()
-        .map(|&t| vec![row(current, t), row(trials, t)])
-        .collect();
-    let target = traced_target(accepted);
-    let members: Vec<_> = donor_indices[target]
-        .iter()
-        .map(|&m| row(current, m))
-        .collect();
-    let target_row = row(current, target);
-    let trial_row = row(trials, target);
-    let donor_row = row(donors, target);
-
-    let mut selection_panel = PanelContent::new();
-    selection_panel.layer("population member", all_rows(current), styles::member());
-    selection_panel.layer(
-        "selected donor member",
-        selected.clone(),
-        styles::selected(1.3),
-    );
-    selection_panel
-        .connectors
-        .push(("donor members, joined", false, selection));
-    selection_panel.links = vec![
-        members
-            .iter()
-            .copied()
-            .chain(std::iter::once(members[0]))
-            .collect(),
-    ];
-    // The donor members are named by their role in the donor rule; the title gives their
-    // member numbers.
-    let donor_names = ["r1", "r2", "r3"];
-    selection_panel.rings = std::iter::once((target_row, format!("target {}", target + 1)))
-        .chain(
-            members
-                .iter()
-                .zip(donor_names)
-                .map(|(&m, name)| (m, name.to_string())),
-        )
-        .collect();
-    selection_panel.stacks = vec![("members", all_rows(current))];
-    selection_panel.extras = vec![
-        ("highlighted target", LegendSymbol::Ring(RingRole::Target)),
-        (
-            "donor members of the target",
-            LegendSymbol::Ring(RingRole::Member),
-        ),
-        ("highlighted links", LegendSymbol::Links { dashed: false }),
-    ];
-
-    let mut donor_panel = PanelContent::new();
-    donor_panel.layer("population member", all_rows(current), styles::member());
-    donor_panel.layer("selected donor member", selected, styles::selected(1.3));
-    donor_panel.layer("donor vector", all_rows(donors), styles::star(2.0, 1.0));
-    donor_panel.connectors.push((
-        "base member $x_{r1}$ to its donor vector",
-        false,
-        donor_lines,
-    ));
-    // The donor rule of the target: a step arrow from the base member x_r1 to the recorded
-    // (projected) donor, and a dashed link from x_r3 to x_r2, the difference that F scales. Inside
-    // the bounds, the step is parallel to the difference in every projection.
-    donor_panel.step = Some((members[0], donor_row));
-    donor_panel.links = vec![vec![members[2], members[1]]];
-    donor_panel.dashed_links = true;
-    donor_panel.rings = members
-        .iter()
-        .zip(donor_names)
-        .map(|(&m, name)| (m, name.to_string()))
-        .chain(std::iter::once((donor_row, "donor".into())))
-        .collect();
-    donor_panel.extras = vec![
-        (
-            "donor vector of the target",
-            LegendSymbol::Ring(RingRole::Donor),
-        ),
-        (
-            "step of the target: $x_{r1}$ to its donor vector",
-            LegendSymbol::Step,
-        ),
-        (
-            "difference $x_{r3}$ to $x_{r2}$",
-            LegendSymbol::Links { dashed: true },
-        ),
-    ];
-
-    let trace = |panel: &mut PanelContent<'a>| {
-        panel.links = vec![vec![target_row, trial_row]];
-        panel.rings = vec![(target_row, "target".into()), (trial_row, "trial".into())];
-        panel.extras = vec![
-            ("highlighted target", LegendSymbol::Ring(RingRole::Target)),
-            (
-                "trial vector of the target",
-                LegendSymbol::Ring(RingRole::Trial),
-            ),
-        ];
-    };
-    let mut recombination_panel = PanelContent::new();
-    recombination_panel.layer("target vector", all_rows(current), styles::member());
-    recombination_panel.layer("donor vector", all_rows(donors), styles::star(2.0, 0.45));
-    recombination_panel.layer("trial vector", all_rows(trials), styles::candidate());
-    recombination_panel
-        .connectors
-        .push(("target to its trial vector", false, recombination));
-    trace(&mut recombination_panel);
-
-    let won = accepted.iter().filter(|&&a| a).count();
-    let mut survivor_panel = PanelContent::new();
-    survivor_panel.layer(
-        "target kept",
-        masked(current, accepted, false),
-        styles::fate(Shape::Circle, 1.0, true),
-    );
-    survivor_panel.layer(
-        "trial rejected",
-        masked(trials, accepted, false),
-        styles::fate(Shape::Triangle, 1.2, false),
-    );
-    survivor_panel.layer(
-        "target replaced",
-        masked(current, accepted, true),
-        styles::fate(Shape::Circle, 1.0, false),
-    );
-    survivor_panel.layer(
-        "trial accepted",
-        masked(trials, accepted, true),
-        styles::fate(Shape::Triangle, 1.2, true),
-    );
-    survivor_panel.counts = Some([n - won, n - won, won, won]);
-    survivor_panel.stacks = vec![
-        (
-            "kept",
-            masked(current, accepted, false)
-                .into_iter()
-                .chain(masked(trials, accepted, true))
-                .collect(),
-        ),
-        (
-            "discarded",
-            masked(current, accepted, true)
-                .into_iter()
-                .chain(masked(trials, accepted, false))
-                .collect(),
-        ),
-    ];
-    trace(&mut survivor_panel);
-    vec![
-        selection_panel,
-        donor_panel,
-        recombination_panel,
-        survivor_panel,
-    ]
 }
 
 /// Build the four genetic-algorithm panels of one generation in all design coordinates.
@@ -1627,22 +1457,15 @@ fn particle_swarm_panel<'a>(
 }
 
 /// Build the stage panels of one record in all design coordinates.
-fn record_panels<'a>(record: &PopulationStageRecord<'a>) -> Vec<PanelContent<'a>> {
+fn record_panels<'a>(
+    record: &PopulationStageRecord<'a>,
+    adaptive: bool,
+    has_sade: bool,
+) -> Vec<PanelContent<'a>> {
     match record {
-        PopulationStageRecord::DifferentialEvolution {
-            starting_population,
-            donor_indices,
-            donor_vectors,
-            trial_vectors,
-            accepted,
-            ..
-        } => differential_evolution_panels(
-            *starting_population,
-            donor_indices,
-            *donor_vectors,
-            *trial_vectors,
-            accepted,
-        ),
+        PopulationStageRecord::DifferentialEvolution { .. } => {
+            differential::panels(record, adaptive, has_sade)
+        }
         PopulationStageRecord::GeneticAlgorithm {
             starting_population,
             parent_indices,
@@ -1762,28 +1585,7 @@ fn check_record(record: &PopulationStageRecord<'_>, d: usize) -> Result<()> {
     }
     let shaped = |matrix: &ArrayView2<'_, f64>| matrix.dim() == (n, d);
     match record {
-        PopulationStageRecord::DifferentialEvolution {
-            donor_indices,
-            donor_vectors,
-            trial_vectors,
-            accepted,
-            ..
-        } => {
-            if donor_indices.len() != n
-                || !shaped(donor_vectors)
-                || !shaped(trial_vectors)
-                || accepted.len() != n
-            {
-                return Err(invalid(
-                    "differential-evolution records need one donor index row, donor vector, trial vector, and acceptance flag per member",
-                ));
-            }
-            if donor_indices.iter().flatten().any(|&i| i >= n) {
-                return Err(invalid(
-                    "donor indices must refer to members of the starting population",
-                ));
-            }
-        }
+        PopulationStageRecord::DifferentialEvolution { .. } => differential::check(record)?,
         PopulationStageRecord::GeneticAlgorithm {
             parent_indices,
             offspring,
@@ -2058,9 +1860,9 @@ fn stack_note(groups: &[(&str, Vec<[f64; 2]>)], ranges: [f64; 2]) -> Option<Stac
 /// Name the rings of one panel from their decision names, with axis `spans` of the panel.
 ///
 /// Rings that coincide (within 1 % of each span of the first ring of a group) form one group;
-/// the first [`HIGHLIGHT_NAMES`] groups get a name on their first ring: `"<name> (×<count>)"`
+/// the first `limit` groups get a name on their first ring: `"<name> (×<count>)"`
 /// for equal names, the names joined by `", "` otherwise.
-fn name_rings(rings: &mut [HighlightRing], names: &[String], spans: [f64; 2]) {
+fn name_rings(rings: &mut [HighlightRing], names: &[String], spans: [f64; 2], limit: usize) {
     let mut groups: Vec<Vec<usize>> = Vec::new();
     for index in 0..names.len().min(rings.len()) {
         let point = rings[index].point;
@@ -2077,7 +1879,7 @@ fn name_rings(rings: &mut [HighlightRing], names: &[String], spans: [f64; 2]) {
     for ring in rings.iter_mut() {
         ring.name = None;
     }
-    for members in groups.iter().take(HIGHLIGHT_NAMES) {
+    for members in groups.iter().take(limit) {
         let mut unique: Vec<&str> = Vec::new();
         for &index in members {
             if !unique.contains(&names[index].as_str()) {
@@ -2580,7 +2382,34 @@ pub(crate) fn build(
         .map(|v| (history.lower[v], history.upper[v]))
         .collect();
     let ranges: Vec<f64> = bounds.iter().map(|(l, u)| u - l).collect();
-    let contents = record_panels(record);
+    // Keep headings and legend slots fixed across frames. The title still reports
+    // only the controls retained for this generation.
+    let records = if frame.is_some() {
+        history.records.as_slice()
+    } else {
+        std::slice::from_ref(record)
+    };
+    let adaptive = records.iter().any(differential::adaptive);
+    let has_sade = records.iter().any(|r| {
+        matches!(
+            r,
+            PopulationStageRecord::DifferentialEvolution {
+                strategy_indices: Some(_),
+                ..
+            }
+        )
+    });
+    let contents = record_panels(record, adaptive, has_sade);
+    let headings = if adaptive {
+        &[
+            "1. donor selection",
+            "2. donor vectors",
+            "3. trial vectors",
+            "4. survivor selection",
+        ][..]
+    } else {
+        stage.headings()
+    };
     let animated = frame.is_some();
     let mut panels = Vec::new();
     let mut layer_styles = Vec::new();
@@ -2656,6 +2485,10 @@ pub(crate) fn build(
                     for (text, symbol) in &content.extras {
                         let present = match symbol {
                             LegendSymbol::Links { .. } => drawn(&content.links),
+                            LegendSymbol::Ring(role) if adaptive => content
+                                .rings
+                                .iter()
+                                .any(|(_, name)| RingRole::of_name(name) == *role),
                             _ => true,
                         };
                         legend.push(StageLegendEntry {
@@ -2678,7 +2511,7 @@ pub(crate) fn build(
                 cell: pair_index * stage.panels_per_pair() + stage_index,
                 pair,
                 heading: (pair_index == 0)
-                    .then(|| stage.headings().get(stage_index).map(|h| (*h).to_string()))
+                    .then(|| headings.get(stage_index).map(|h| (*h).to_string()))
                     .flatten(),
                 layers,
                 connectors: content
@@ -2718,8 +2551,13 @@ pub(crate) fn build(
                     step: content.step.map(|(start, end)| {
                         let s = project(&start, pair);
                         let e = project(&end, pair);
-                        // The step is the displacement from now to next, drawn from now.
-                        [s, [s[0] + (e[0] - s[0]), s[1] + (e[1] - s[1])]]
+                        if stage == PopulationStage::DifferentialEvolution {
+                            // Keep the donor endpoint exact even when the base is much larger.
+                            [s, e]
+                        } else {
+                            // The swarm step is the displacement from now to next.
+                            [s, [s[0] + (e[0] - s[0]), s[1] + (e[1] - s[1])]]
+                        }
                     }),
                     rings: content
                         .rings
@@ -2801,7 +2639,14 @@ pub(crate) fn build(
             panel.x_limits.1 - panel.x_limits.0,
             panel.y_limits.1 - panel.y_limits.0,
         ];
-        name_rings(&mut panel.highlight.rings, names, spans);
+        if adaptive {
+            // A donor and a trial can differ in just one coordinate by a small amount.
+            for (ring, name) in panel.highlight.rings.iter_mut().zip(names) {
+                ring.name = Some(name.clone());
+            }
+        } else {
+            name_rings(&mut panel.highlight.rings, names, spans, HIGHLIGHT_NAMES);
+        }
     }
     Ok(StageView {
         data: PopulationStageData {
@@ -2824,6 +2669,7 @@ pub(crate) fn build(
         design_limits: design,
         base_radius,
         animated,
+        adaptive,
     })
 }
 

@@ -63,8 +63,9 @@
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_plotting::{
-    FigureOptions, ObjectiveGrid, PopulationStageHistory, PopulationStageOptions,
-    PopulationStageRecord, SvgPlot, population_stage_data, population_stage_svg,
+    DifferentialStageAdaptation, FigureOptions, ObjectiveGrid, PopulationStageHistory,
+    PopulationStageOptions, PopulationStageRecord, SvgPlot, population_stage_data,
+    population_stage_svg,
 };
 use designopt_point::Objective;
 use designopt_point::population::{PopulationDetails, PopulationResult};
@@ -103,6 +104,11 @@ pub fn population_stage_history<'a>(
             PopulationDetails::DifferentialEvolution {
                 starting_population,
                 donor_indices,
+                strategy_indices,
+                starting_best_index,
+                donor_coordinates,
+                forced_coordinates,
+                adaptation,
                 donors,
                 trials,
                 accepted,
@@ -110,16 +116,19 @@ pub fn population_stage_history<'a>(
             } => PopulationStageRecord::DifferentialEvolution {
                 iteration: record.iteration,
                 starting_population: starting_population.view(),
-                donor_indices: donor_indices
-                    .as_slice()
-                    .filter(|_| donor_indices.ncols() == 3)
-                    .ok_or_else(|| {
-                        DesignOptError::InvalidInput(
-                            "this stage view requires three donor indices per target".into(),
-                        )
-                    })?
-                    .as_chunks::<3>()
-                    .0,
+                donor_indices: donor_indices.view(),
+                strategy_indices: strategy_indices.as_deref(),
+                starting_best_index: *starting_best_index,
+                donor_coordinates: Some(donor_coordinates.view()),
+                forced_coordinates: Some(forced_coordinates),
+                adaptation: adaptation.as_ref().map(|controls| DifferentialStageAdaptation {
+                    mutation_factors: &controls.mutation_factors,
+                    crossover_probabilities: &controls.crossover_probabilities,
+                    member_mutation_factors: controls.member_mutation_factors.as_deref(),
+                    member_crossover_probabilities: controls.member_crossover_probabilities.as_deref(),
+                    strategy_probabilities: controls.strategy_probabilities.as_ref(),
+                    attraction_factors: controls.attraction_factors.as_deref(),
+                }),
                 donor_vectors: donors.view(),
                 trial_vectors: trials.view(),
                 accepted,

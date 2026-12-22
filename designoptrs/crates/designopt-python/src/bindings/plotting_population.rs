@@ -2,9 +2,10 @@
 
 use super::plotting::{PySvgPlot, check_keys, figure_options, required};
 use super::plotting_point_results::default_or_names;
-use super::scalars::checked_extract;
+use super::scalars::{CheckedFromPython, checked_extract};
 use super::{BooleanArray1, RealArray1, RealArray2, native_error};
 use designopt_plotting::*;
+use designopt_point::population::DifferentialEvolutionAdaptation;
 use ndarray::{Array1, Array2, Array3};
 use numpy::{IntoPyArray, PyArray2, PyArray3};
 use pyo3::exceptions::PyValueError;
@@ -17,7 +18,12 @@ enum StageRecordArrays {
     DifferentialEvolution {
         iteration: usize,
         starting_population: Array2<f64>,
-        donor_indices: Vec<[usize; 3]>,
+        donor_indices: Array2<usize>,
+        strategy_indices: Option<Vec<usize>>,
+        starting_best_index: Option<usize>,
+        donor_coordinates: Option<Array2<bool>>,
+        forced_coordinates: Option<Vec<Option<usize>>>,
+        adaptation: Option<Box<DifferentialEvolutionAdaptation>>,
         donor_vectors: Array2<f64>,
         trial_vectors: Array2<f64>,
         accepted: Vec<bool>,
@@ -52,13 +58,30 @@ impl StageRecordArrays {
                 iteration,
                 starting_population,
                 donor_indices,
+                strategy_indices,
+                starting_best_index,
+                donor_coordinates,
+                forced_coordinates,
+                adaptation,
                 donor_vectors,
                 trial_vectors,
                 accepted,
             } => PopulationStageRecord::DifferentialEvolution {
                 iteration: *iteration,
                 starting_population: starting_population.view(),
-                donor_indices,
+                donor_indices: donor_indices.view(),
+                strategy_indices: strategy_indices.as_deref(),
+                starting_best_index: *starting_best_index,
+                donor_coordinates: donor_coordinates.as_ref().map(|m| m.view()),
+                forced_coordinates: forced_coordinates.as_deref(),
+                adaptation: adaptation.as_ref().map(|a| DifferentialStageAdaptation {
+                    mutation_factors: &a.mutation_factors,
+                    crossover_probabilities: &a.crossover_probabilities,
+                    member_mutation_factors: a.member_mutation_factors.as_deref(),
+                    member_crossover_probabilities: a.member_crossover_probabilities.as_deref(),
+                    strategy_probabilities: a.strategy_probabilities.as_ref(),
+                    attraction_factors: a.attraction_factors.as_deref(),
+                }),
                 donor_vectors: donor_vectors.view(),
                 trial_vectors: trial_vectors.view(),
                 accepted,
@@ -146,6 +169,57 @@ fn mask(record: &Bound<'_, PyDict>, key: &str) -> PyResult<Vec<bool>> {
         .to_vec())
 }
 
+/// Require equal row lengths before flattening, even when errors would cancel in the total.
+fn rectangular<T: CheckedFromPython>(value: &Bound<'_, PyAny>, key: &str) -> PyResult<Array2<T>> {
+    let rows: Vec<Vec<T>> = checked_extract(value)?;
+    let columns = rows.first().map_or(0, Vec::len);
+    let invalid = || PyValueError::new_err(format!("{key} must be a rectangular matrix"));
+    if rows.iter().any(|row| row.len() != columns) {
+        return Err(invalid());
+    }
+    Array2::from_shape_vec((rows.len(), columns), rows.into_iter().flatten().collect())
+        .map_err(|_| invalid())
+}
+
+/// Read a retained field without filling in missing evidence.
+fn checked_optional<T: CheckedFromPython>(
+    record: &Bound<'_, PyDict>,
+    key: &str,
+) -> PyResult<Option<T>> {
+    optional(record, key)?
+        .as_ref()
+        .map(checked_extract)
+        .transpose()
+}
+
+/// Accept the solver's adaptation record directly. Only the displayed controls need copies.
+fn adaptation_record(value: &Bound<'_, PyAny>) -> PyResult<Box<DifferentialEvolutionAdaptation>> {
+    let record = value.cast::<PyDict>()?;
+    check_keys(
+        record,
+        &[
+            "mutation_factors",
+            "crossover_probabilities",
+            "member_mutation_factors",
+            "member_crossover_probabilities",
+            "strategy_probabilities",
+            "attraction_factors",
+            "crossover_means",
+            "strategy_attempts",
+            "strategy_successes",
+        ],
+    )?;
+    Ok(Box::new(DifferentialEvolutionAdaptation {
+        mutation_factors: checked_extract(&required(record, "mutation_factors")?)?,
+        crossover_probabilities: checked_extract(&required(record, "crossover_probabilities")?)?,
+        member_mutation_factors: checked_optional(record, "member_mutation_factors")?,
+        member_crossover_probabilities: checked_optional(record, "member_crossover_probabilities")?,
+        strategy_probabilities: checked_optional(record, "strategy_probabilities")?,
+        attraction_factors: checked_optional(record, "attraction_factors")?,
+        ..Default::default()
+    }))
+}
+
 /// Copy one stage record mapping with the keys that `population_stage_data` lists.
 ///
 /// Raises `ValueError` for an unknown stage, a missing field, or a key of another stage, and `TypeError`
@@ -167,6 +241,11 @@ fn stage_record(record: &Bound<'_, PyDict>) -> PyResult<StageRecordArrays> {
                     "iteration",
                     "starting_population",
                     "donor_indices",
+                    "strategy_indices",
+                    "starting_best_index",
+                    "donor_coordinates",
+                    "forced_coordinates",
+                    "adaptation",
                     "donor_vectors",
                     "trial_vectors",
                     "accepted",
@@ -175,7 +254,18 @@ fn stage_record(record: &Bound<'_, PyDict>) -> PyResult<StageRecordArrays> {
             StageRecordArrays::DifferentialEvolution {
                 iteration,
                 starting_population: matrix(record, "starting_population")?,
-                donor_indices: checked_extract(&required(record, "donor_indices")?)?,
+                donor_indices: rectangular(&required(record, "donor_indices")?, "donor_indices")?,
+                strategy_indices: checked_optional(record, "strategy_indices")?,
+                starting_best_index: checked_optional(record, "starting_best_index")?,
+                donor_coordinates: optional(record, "donor_coordinates")?
+                    .as_ref()
+                    .map(|value| rectangular(value, "donor_coordinates"))
+                    .transpose()?,
+                forced_coordinates: checked_optional(record, "forced_coordinates")?,
+                adaptation: optional(record, "adaptation")?
+                    .as_ref()
+                    .map(adaptation_record)
+                    .transpose()?,
                 donor_vectors: matrix(record, "donor_vectors")?,
                 trial_vectors: matrix(record, "trial_vectors")?,
                 accepted: mask(record, "accepted")?,
@@ -452,8 +542,12 @@ fn stage_data_to_python<'py>(
 ///   `records`, one mapping per retained generation. Each record has `stage` ("differential_evolution",
 ///   "genetic_algorithm", or "particle_swarm"), `iteration` (one-based), `starting_population`, and the
 ///   arrays of its stage:
-///   - differential evolution: `donor_indices` (three zero-based rows per target), `donor_vectors`,
-///     `trial_vectors`, and `accepted` (Booleans);
+///   - differential evolution: `donor_indices` (three zero-based rows per target, five for SaDE),
+///     `donor_vectors`, `trial_vectors`, and `accepted` (Booleans). For SaDE include `strategy_indices`
+///     and, for rand-to-best, `starting_best_index`. Pass `donor_coordinates`, `forced_coordinates`
+///     and `adaptation` from the solver details when available. The member controls identify jDE.
+///     The strategy, source rows and trial controls describe the first accepted trial, or the
+///     first target if all trials were rejected.
 ///   - genetic algorithm: `parent_indices` (two zero-based rows per couple; zero couples allowed),
 ///     `offspring`, `mutated`, `crossover_is_offspring`, `mutation_is_mutated`, and `survivor_is_new`;
 ///   - particle swarm: `population`, `velocities`, `starting_personal_best_positions`, and

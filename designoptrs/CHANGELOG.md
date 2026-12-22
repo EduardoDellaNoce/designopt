@@ -4,6 +4,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Differential evolution plots show the recorded mutation strategy, donor sources and adaptive controls for jDE and SaDE.
 - Added the `cma_covariance` lesson. Compare the sampling ellipses of full and diagonal covariance adaptation.
 - Added the `cma_restarts` lesson. Compare how increasing and bi-population restarts spend the evaluation budget.
 - Added the `mixed_integer_operators` lesson. Follow two children through Laplace crossover, power mutation and randomized truncation.
