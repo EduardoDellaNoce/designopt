@@ -4,6 +4,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `powell_hybrid` and `broyden` solve square systems. A stationary residual above tolerance gives `RESIDUAL_STATIONARY` and `success=False`.
+- `proximal_gradient` solves composite problems with optional acceleration and restarts.
+- `stochastic_gradient` trains on sample batches. Its final stationarity check uses all samples by default.
+- `solve` accepts named solvers for equation, composite and stochastic problems.
 - `powell_conjugate_directions` searches a finite box with `brent_search`. The search reports step acceptance and interval convergence separately.
 - `pattern_search` adds lower-triangular and orthogonal mesh-adaptive polls and an optional progressive barrier.
 - `subplex` applies Nelder–Mead to groups of variables chosen from recent motion.

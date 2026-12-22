@@ -128,6 +128,11 @@ from designoptpy.point.methods.bayesian_optimization import (
     fit_bayesian_model,
     probability_of_improvement,
 )
+from designoptpy.point.methods.broyden import (
+    BroydenIteration,
+    BroydenOptions,
+    broyden,
+)
 from designoptpy.point.methods.conjugate_gradient import (
     ConjugacyCoefficientFunction,
     conjugate_gradient,
@@ -260,6 +265,17 @@ from designoptpy.point.methods.powell_conjugate_directions import (
     PowellConjugateDirectionsOptions,
     powell_conjugate_directions,
 )
+from designoptpy.point.methods.powell_hybrid import (
+    PowellHybridIteration,
+    PowellHybridOptions,
+    powell_hybrid,
+)
+from designoptpy.point.methods.proximal_gradient import (
+    ProximalGradientIteration,
+    ProximalGradientOptions,
+    ProximalGradientResult,
+    proximal_gradient,
+)
 from designoptpy.point.methods.quasi_newton import quasi_newton
 from designoptpy.point.methods.sampling_optimization import (
     SamplingOptions,
@@ -286,6 +302,12 @@ from designoptpy.point.methods.spectral_projected_gradient import (
     spectral_projected_gradient,
 )
 from designoptpy.point.methods.steepest_descent import steepest_descent
+from designoptpy.point.methods.stochastic_gradient import (
+    StochasticGradientIteration,
+    StochasticGradientOptions,
+    StochasticGradientResult,
+    stochastic_gradient,
+)
 from designoptpy.point.methods.subplex import (
     SubplexIteration,
     SubplexOptions,
@@ -389,6 +411,8 @@ __all__ = [
     "Bounds",
     "BrentOptions",
     "BrentSearchResult",
+    "BroydenIteration",
+    "BroydenOptions",
     "BunchKaufmanFactorization",
     "CoefficientProbeOptions",
     "CompositeProblem",
@@ -489,6 +513,11 @@ __all__ = [
     "PopulationState",
     "PowellConjugateDirectionsIteration",
     "PowellConjugateDirectionsOptions",
+    "PowellHybridIteration",
+    "PowellHybridOptions",
+    "ProximalGradientIteration",
+    "ProximalGradientOptions",
+    "ProximalGradientResult",
     "QuadraticOptimalityCertificate",
     "QuadraticProgram",
     "QuadraticProgrammingResult",
@@ -510,6 +539,9 @@ __all__ = [
     "SqpResult",
     "StationarityEvidence",
     "StationarityOptions",
+    "StochasticGradientIteration",
+    "StochasticGradientOptions",
+    "StochasticGradientResult",
     "StochasticProblem",
     "StrongWolfeOptions",
     "SubplexIteration",
@@ -536,6 +568,7 @@ __all__ = [
     "boundary_mutation",
     "bounded_least_squares",
     "brent_search",
+    "broyden",
     "bunch_kaufman",
     "conjugate_gradient",
     "covariance_matrix_adaptation",
@@ -601,12 +634,14 @@ __all__ = [
     "polak_ribiere_plus_coefficient",
     "population_objective_range",
     "powell_conjugate_directions",
+    "powell_hybrid",
     "power_mutation",
     "probability_of_improvement",
     "prox_box",
     "prox_l1",
     "prox_l2_ball",
     "prox_nonnegative",
+    "proximal_gradient",
     "quasi_newton",
     "reference_directions",
     "relative_move_limits",
@@ -627,6 +662,7 @@ __all__ = [
     "squared_equality_penalty",
     "squared_inequality_penalty",
     "steepest_descent",
+    "stochastic_gradient",
     "strong_wolfe_search",
     "subplex",
     "truncated_newton",

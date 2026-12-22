@@ -7,8 +7,9 @@ Dispatch is the selection of a solver implementation for one call of :func:`solv
 solver has a name and a :class:`SolverSpec`. The spec holds import paths, so dispatch imports the
 implementation only when a call selects it (lazy loading). A custom spec can therefore name a
 module that nothing has imported yet, and no shared solver registry changes. Each spec declares a
-problem family: scalar, multiobjective (Pareto), or residual. A residual solver requires a
-``LeastSquaresProblem``, because scalar objective columns do not define residual equations.
+problem family. Scalar and Pareto solvers use an ``OptimizationProblem``. Other families
+need their own callbacks and account for their own work. A scalar objective, for example,
+cannot identify the residuals of a least-squares model.
 
 The module docstring of :mod:`designoptpy.point.problem` defines feasible.
 
@@ -91,11 +92,14 @@ import numpy as np
 
 from designoptpy.core.choices import check_choice_names, choice_key, parse_choice
 from designoptpy.point._accounting import account_evaluations
+from designoptpy.point.composite import CompositeProblem
+from designoptpy.point.equations import EquationProblem
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.least_squares import LeastSquaresProblem
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import OptimizationProblem, _as_real_scalar
 from designoptpy.point.results import MultiobjectiveOptimizationResult, OptimizationResult
+from designoptpy.point.stochastic import StochasticProblem
 
 # Each bundled solver validates its own options class. A custom solver can accept a
 # caller-defined options value, so this alias does not list the solver option types.
@@ -103,12 +107,26 @@ type SolverOptions = object
 type SolverResult = OptimizationResult | MultiobjectiveOptimizationResult
 # Every solver is called as solver(problem) or solver(problem, options=options).
 type SolverFunction = Callable[..., SolverResult]
-# The input families of the bundled solvers, in their canonical spelling.
-_PROBLEM_FAMILIES: tuple[Literal["scalar", "multiobjective", "residual"], ...] = (
+type _ProblemFamily = Literal[
+    "scalar", "multiobjective", "residual", "equation", "composite", "stochastic"
+]
+_PROBLEM_FAMILIES: tuple[_ProblemFamily, ...] = (
     "scalar",
     "multiobjective",
     "residual",
+    "equation",
+    "composite",
+    "stochastic",
 )
+_SPECIALIZED_PROBLEMS: dict[
+    _ProblemFamily,
+    type[LeastSquaresProblem | EquationProblem | CompositeProblem | StochasticProblem],
+] = {
+    "residual": LeastSquaresProblem,
+    "equation": EquationProblem,
+    "composite": CompositeProblem,
+    "stochastic": StochasticProblem,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,9 +148,10 @@ class SolverSpec:
         an ``options`` keyword, or passes a supplied options value unchanged.
     integers : bool, default=False
         Whether the solver accepts declared integer variables.
-    problem_family : {"scalar", "multiobjective", "residual"}, default="scalar"
-        Input and result family. A residual solver requires a ``LeastSquaresProblem``. The spec
-        stores the canonical spelling.
+    problem_family : str, default="scalar"
+        Input and result family. Use "scalar" or "multiobjective" for an optimization problem.
+        The "residual", "equation", "composite" and "stochastic" families each require a
+        matching problem type. The spec stores the canonical spelling.
 
     Raises
     ------
@@ -146,7 +165,7 @@ class SolverSpec:
     function: str
     options_type: str | None
     integers: bool = False
-    problem_family: Literal["scalar", "multiobjective", "residual"] = "scalar"
+    problem_family: _ProblemFamily = "scalar"
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""
@@ -366,25 +385,46 @@ _LEAST_SQUARES_SOLVERS = {
         problem_family="residual",
     ),
 }
-# Solver names follow the choice-name rule of designoptpy.core.choices. The lookup tables are
-# keyed by the choice key of each canonical name, so a lookup with choice_key(name) finds a
-# solver in any accepted spelling. The check rejects two solver names with one key.
-check_choice_names([*(entry.name for entry in _SOLVERS), *_LEAST_SQUARES_SOLVERS])
-_SOLVER_NAMES = {choice_key(entry.name): entry for entry in _SOLVERS}
-_LEAST_SQUARES_SOLVER_NAMES = {
-    choice_key(name): entry for name, entry in _LEAST_SQUARES_SOLVERS.items()
-}
+_SPECIALIZED_SOLVERS = (
+    *_LEAST_SQUARES_SOLVERS.values(),
+    SolverSpec(
+        "powell-hybrid",
+        "designoptpy.point.methods.powell_hybrid.powell_hybrid",
+        "designoptpy.point.methods.powell_hybrid.PowellHybridOptions",
+        problem_family="equation",
+    ),
+    SolverSpec(
+        "broyden",
+        "designoptpy.point.methods.broyden.broyden",
+        "designoptpy.point.methods.broyden.BroydenOptions",
+        problem_family="equation",
+    ),
+    SolverSpec(
+        "proximal-gradient",
+        "designoptpy.point.methods.proximal_gradient.proximal_gradient",
+        "designoptpy.point.methods.proximal_gradient.ProximalGradientOptions",
+        problem_family="composite",
+    ),
+    SolverSpec(
+        "stochastic-gradient",
+        "designoptpy.point.methods.stochastic_gradient.stochastic_gradient",
+        "designoptpy.point.methods.stochastic_gradient.StochasticGradientOptions",
+        problem_family="stochastic",
+    ),
+)
+# Check names across all families before building the lookup table.
+_ALL_SOLVERS = (*_SOLVERS, *_SPECIALIZED_SOLVERS)
+check_choice_names([entry.name for entry in _ALL_SOLVERS])
+_SOLVER_NAMES = {choice_key(entry.name): entry for entry in _ALL_SOLVERS}
 
 
-def list_solvers(
-    *, problem_family: Literal["scalar", "multiobjective", "residual"] | None = None
-) -> tuple[SolverSpec, ...]:
+def list_solvers(*, problem_family: _ProblemFamily | None = None) -> tuple[SolverSpec, ...]:
     """Return the bundled solver specifications without importing a solver.
 
     Parameters
     ----------
-    problem_family : {"scalar", "multiobjective", "residual"} | None
-        Return only this family. None returns every bundled solver.
+    problem_family : str | None
+        Select one family from :class:`SolverSpec`. None returns every bundled solver.
 
     Returns
     -------
@@ -399,10 +439,9 @@ def list_solvers(
     """
     if problem_family is not None:
         problem_family = parse_choice(problem_family, _PROBLEM_FAMILIES, name="problem_family")
-    entries = (*_SOLVERS, *_LEAST_SQUARES_SOLVERS.values())
     return tuple(
         entry
-        for entry in entries
+        for entry in _ALL_SOLVERS
         if problem_family is None or entry.problem_family == problem_family
     )
 
@@ -433,17 +472,19 @@ def describe_solver(name: str) -> SolverSpec:
     if not isinstance(name, str):
         raise TypeError("solver name must be text.")
     key = choice_key(name)
-    entry = _SOLVER_NAMES.get(key) or _LEAST_SQUARES_SOLVER_NAMES.get(key)
+    entry = _SOLVER_NAMES.get(key)
     if entry is None:
-        supported = ", ".join(
-            repr(item) for item in (*(spec.name for spec in _SOLVERS), *_LEAST_SQUARES_SOLVERS)
-        )
+        supported = ", ".join(repr(spec.name) for spec in _ALL_SOLVERS)
         raise ValueError(f"unknown solver {name!r}; supported names are {supported}.")
     return entry
 
 
 def solve(
-    problem: OptimizationProblem | LeastSquaresProblem,
+    problem: OptimizationProblem
+    | LeastSquaresProblem
+    | EquationProblem
+    | CompositeProblem
+    | StochasticProblem,
     solver: str | SolverFunction | SolverSpec = "scipy-minimize",
     *,
     options: SolverOptions | None = None,
@@ -466,10 +507,10 @@ def solve(
 
     Parameters
     ----------
-    problem : OptimizationProblem | LeastSquaresProblem
-        Scalar or Pareto problem, or a ``LeastSquaresProblem`` for a residual solver.
-        A residual solver never infers residuals from a scalar
-        objective. Linear constraints and integer variables belong to the problem.
+    problem : OptimizationProblem or specialized problem
+        Scalar and Pareto solvers use ``OptimizationProblem``. A ``LeastSquaresProblem``,
+        ``EquationProblem``, ``CompositeProblem`` or ``StochasticProblem`` requires a named solver
+        or specification of the matching family. These problems do not accept workflow policies.
     solver : str | SolverFunction | SolverSpec
         Bundled solver name, solver specification, or custom solver callable; default
         ``"scipy-minimize"``. A name matches under the choice-name rule of
@@ -561,15 +602,15 @@ def solve(
     ------
     ValueError
         The solver name is unknown, or a workflow option does not apply: it meets a custom
-        callable, a ``LeastSquaresProblem``, or a Pareto solver (all options except logging and
+        callable, a specialized problem, or a Pareto solver (all options except logging and
         recovery), or ``refinement`` names a solver that is not scalar. ``refinement_options`` is
         given without ``refinement``. ``return_constraint_tolerance``, ``constraint_backoff``, or
         ``backoff_tolerance`` is negative or not finite, or the tolerance exceeds the smallest
         source tolerance. ``backoff_tolerance`` is given without a positive back-off. A back-off
         meets a problem with integer variables, or a continuous-only solver meets one. A
-        ``LeastSquaresProblem`` meets a custom callable or a solver that is not residual.
+        specialized problem meets a custom callable or a solver of a different family.
     TypeError
-        The options or a workflow option has the wrong type, a residual solver meets an
+        The options or a workflow option has the wrong type, a specialized solver meets an
         ``OptimizationProblem``, or a custom solver returns another type.
     """
 
@@ -606,27 +647,20 @@ def solve(
         or return_constraint_tolerance is not None
         or constraint_backoff > 0.0
     )
-    if isinstance(problem, LeastSquaresProblem):
+    if isinstance(
+        problem, (LeastSquaresProblem, EquationProblem, CompositeProblem, StochasticProblem)
+    ):
+        problem_name = type(problem).__name__
         if callable(solver) or workflow_requested:
-            raise ValueError(
-                "LeastSquaresProblem dispatch requires a named residual solver without workflow "
-                "options; call custom residual solvers directly."
-            )
-        residual_entry = (
-            solver
-            if isinstance(solver, SolverSpec)
-            else _LEAST_SQUARES_SOLVER_NAMES.get(choice_key(solver))
+            raise ValueError(f"{problem_name} requires a named solver without workflow options.")
+        spec = solver if isinstance(solver, SolverSpec) else describe_solver(solver)
+        expected = _SPECIALIZED_PROBLEMS.get(spec.problem_family)
+        if expected is None or not isinstance(problem, expected):
+            raise ValueError(f"{spec.name} cannot solve a {problem_name}.")
+        function, options_type = spec.load()
+        return _with_options(function, _checked_options(options, options_type), options_type)(
+            problem
         )
-        if residual_entry is None or residual_entry.problem_family != "residual":
-            raise ValueError("LeastSquaresProblem requires a residual solver.")
-        function, options_type = residual_entry.load()
-        if (
-            options is not None
-            and options_type is not None
-            and not isinstance(options, options_type)
-        ):
-            raise TypeError(f"solver options must be {options_type.__name__}.")
-        return _with_options(function, options, options_type)(problem)
     if callable(solver):
         if workflow_requested:
             raise ValueError("workflow options apply only to named solvers.")
@@ -797,22 +831,23 @@ def _named_entry(solver: str | SolverSpec, problem: OptimizationProblem) -> Solv
     Raises
     ------
     TypeError
-        The solver needs a ``LeastSquaresProblem``.
+        The solver needs a specialized problem type.
     ValueError
         The name is unknown, or the problem has integer variables and the solver handles only
         continuous variables.
     """
     key = choice_key(solver.name if isinstance(solver, SolverSpec) else solver)
-    if key in _LEAST_SQUARES_SOLVER_NAMES:
-        raise TypeError(f"{_LEAST_SQUARES_SOLVER_NAMES[key].name} requires LeastSquaresProblem.")
-    entry = solver if isinstance(solver, SolverSpec) else _SOLVER_NAMES.get(key)
+    bundled = _SOLVER_NAMES.get(key)
+    entry = solver if isinstance(solver, SolverSpec) else bundled
     if entry is None:
         supported = ", ".join(repr(item.name) for item in _SOLVERS)
         raise ValueError(f"unknown solver {solver!r}; supported names are {supported}.")
+    for spec in (entry, bundled):
+        if spec is not None and spec.problem_family in _SPECIALIZED_PROBLEMS:
+            required = _SPECIALIZED_PROBLEMS[spec.problem_family]
+            raise TypeError(f"{spec.name} requires {required.__name__}.")
     if problem.has_integer_variables and not entry.integers:
         problem.require_continuous(entry.name)
-    if entry.problem_family == "residual":
-        raise TypeError(f"{entry.name} requires LeastSquaresProblem.")
     return entry
 
 

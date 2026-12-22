@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from time import perf_counter
 
@@ -377,6 +377,7 @@ class _EquationEvaluator:
         n_iterations: int,
         history: Sequence[IterationRecord],
         started: float,
+        subproblems: int = 0,
     ) -> EquationResult:
         """Qualify only the requested claim, preserving callback, budget, and failure stops."""
         norm = None if residuals is None else _residual_norm(residuals)
@@ -427,7 +428,7 @@ class _EquationEvaluator:
             success=status is OptimizationStatus.CONVERGED,
             message=message,
             n_iterations=n_iterations,
-            counts=self.counts(),
+            counts=replace(self.counts(), subproblems=subproblems),
             history=tuple(history),
             elapsed_seconds=perf_counter() - started,
             feasible=True if residuals is not None else None,
