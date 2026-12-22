@@ -6,6 +6,7 @@ mod bayesian;
 mod benchmarks;
 mod constrained;
 mod constrained_callbacks;
+mod factorization;
 mod gradient;
 #[path = "point.rs"]
 mod limited_memory_bfgs;
@@ -33,6 +34,7 @@ pub(crate) fn register(registry: &mut Registry) {
     pattern::register(registry);
     pattern_constraints::register(registry);
     line_search::register(registry);
+    factorization::register(registry);
     gradient::register(registry);
     local_methods::register(registry);
     programming::register(registry);

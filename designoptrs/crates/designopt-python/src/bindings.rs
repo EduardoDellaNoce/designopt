@@ -38,6 +38,7 @@ mod distance;
 mod dynamic_regions;
 mod estimator_adapter;
 mod evaluators;
+mod factorization;
 mod family;
 mod family_execution;
 mod filters;
@@ -588,6 +589,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     boundary_band::register(module)?;
     programming::register(module)?;
     programming_callbacks::register(module)?;
+    factorization::register(module)?;
     local_methods::register(module)?;
     optimization_utilities::register(module)?;
     gradient::register(module)?;

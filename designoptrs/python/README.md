@@ -68,6 +68,7 @@ The box comes from finite samples. It does not certify that every design inside 
 | --- | --- | --- |
 | Smooth bounded minimization | `limited_memory_bfgs`, `optimize_gradient` | Smooth objectives. L-BFGS stores no dense matrix, so it suits many variables. `optimize_gradient` selects one of four classic gradient methods by name. |
 | Extend a sample | `halton_sample`, `sobol_sample` | Add points to a finite box without moving previous points. |
+| Symmetric systems | `bunch_kaufman`, `trust_region_secular_equation` | Count eigenvalue signs or choose a shift for a trust-region step. |
 | Check a solver | `more_garbow_hillstrom`, `hock_schittkowski`, `maros_meszaros`, `pareto_reference_front` | Compare a solution with a known minimum or a trade-off front. |
 | Any point solver by name | `solve` | One call with best-feasible selection, refinement, and feasible-start recovery around the chosen solver. |
 | Derivative-free local search | `pattern_search`, `nelder_mead` | Nonsmooth or noisy objectives with few variables. |

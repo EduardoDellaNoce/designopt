@@ -20,7 +20,7 @@
 //! - Several objectives: [`scalarization`] and [`hypervolume`].
 //! - Solver selection and mapped problems: [`workflow`].
 //! - Support: [`accounting`] (one row budget for all callbacks), [`differentiation`], [`merit`],
-//!   [`coefficients`], [`benchmarks`], and [`trajectory`].
+//!   [`coefficients`], [`factorization`], [`benchmarks`], and [`trajectory`].
 //!
 //! The example `bounded_quadratic` shows a complete bounded solve with progress output. Run it
 //! from the `designoptrs` folder with `cargo run -p designopt-point --example bounded_quadratic`.
@@ -43,6 +43,8 @@ pub use differentiation::{
     finite_difference_gradient_and_hessian,
 };
 mod evaluation;
+pub mod factorization;
+pub use factorization::{BunchKaufmanFactorization, bunch_kaufman, trust_region_secular_equation};
 pub mod gradient_methods;
 pub mod hypervolume;
 mod limited_memory_bfgs;

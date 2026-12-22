@@ -3,8 +3,6 @@
 
 """Symmetric indefinite systems and the trust-region secular equation.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The inertia of a real symmetric matrix counts its positive, negative and zero eigenvalues.
 For example, a negative count greater than zero identifies a direction of negative curvature
 in a Hessian. Symmetric elimination preserves inertia by Sylvester's law of inertia.

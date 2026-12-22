@@ -46,6 +46,7 @@ cargo run --manifest-path designoptrs/Cargo.toml -p designopt-point --example bo
 ```
 
 Use `benchmarks` to check a solver against known minima, active constraints or Pareto fronts.
+For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero eigenvalues and supplies factors for linear solves.
 
 ## Choose a solver
 

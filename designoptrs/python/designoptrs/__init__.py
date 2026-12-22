@@ -39,6 +39,8 @@ from .contracts import BoundaryBandSelection
 __all__ += ['select_boundary_band', 'BoundaryBandSelection']
 from ._native import halton_sample, sobol_sample
 __all__ += ['halton_sample', 'sobol_sample']
+from ._native import BunchKaufmanFactorization, bunch_kaufman, trust_region_secular_equation
+__all__ += ['BunchKaufmanFactorization', 'bunch_kaufman', 'trust_region_secular_equation']
 from .contracts import ReferenceMinimum
 from ._native import ResidualBenchmark, ScalarBenchmark, more_garbow_hillstrom, hock_schittkowski, maros_meszaros, mixed_integer_linear, mixed_integer_nonlinear, minimum_enclosing_ball, lovasz_theta_cycle, zdt, dtlz, wfg, pareto_reference_front
 __all__ += ['ReferenceMinimum', 'ResidualBenchmark', 'ScalarBenchmark', 'more_garbow_hillstrom', 'hock_schittkowski', 'maros_meszaros', 'mixed_integer_linear', 'mixed_integer_nonlinear', 'minimum_enclosing_ball', 'lovasz_theta_cycle', 'zdt', 'dtlz', 'wfg', 'pareto_reference_front']

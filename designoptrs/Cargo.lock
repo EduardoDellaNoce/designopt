@@ -594,6 +594,8 @@ dependencies = [
  "libm",
  "nalgebra",
  "ndarray",
+ "num-rational",
+ "num-traits",
  "rand",
  "rand_chacha",
  "serde",

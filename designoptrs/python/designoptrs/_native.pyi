@@ -300,6 +300,42 @@ def pareto_reference_front(name: str, parameters: ArrayLike) -> FloatArray:
     ...
 
 @final
+class BunchKaufmanFactorization:
+    """Permuted symmetric factors returned by bunch_kaufman."""
+
+    @property
+    def permutation(self) -> NDArray[np.int64]:
+        """Original indices in elimination order."""
+        ...
+
+    @property
+    def lower(self) -> FloatArray:
+        """Unit lower triangular factor."""
+        ...
+
+    @property
+    def block_diagonal(self) -> FloatArray:
+        """Symmetric factor with scalar and two-by-two pivots."""
+        ...
+
+    @property
+    def inertia(self) -> tuple[int, int, int]:
+        """Positive, negative and zero eigenvalue counts of the computed pivots."""
+        ...
+
+    def solve(self, rhs: ArrayLike) -> FloatArray:
+        """Solve for one vector or for one right-hand side per column."""
+        ...
+
+def bunch_kaufman(matrix: ArrayLike) -> BunchKaufmanFactorization:
+    """Factor a finite symmetric matrix, which may be indefinite or singular."""
+    ...
+
+def trust_region_secular_equation(step: ArrayLike, lower_cholesky: ArrayLike, radius: float) -> tuple[float, float]:
+    """Return the secular residual and its derivative with respect to the shift."""
+    ...
+
+@final
 class PointBounds:
     """A closed box domain of point optimization whose endpoints can be infinite outward."""
 
