@@ -240,7 +240,16 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     )
                 rows[kind] += sample_count
                 batches[kind] += 1
-                output = callback(points)
+                try:
+                    output = callback(points)
+                except EvaluationBudgetExceededError as error:
+                    # An outer workflow can deny this reservation after earlier phases used
+                    # part of its budget. The nested solver sees only its own completed rows.
+                    rows[kind] -= sample_count
+                    batches[kind] -= 1
+                    raise EvaluationBudgetExceededError(
+                        kind, sample_count, rows, batches, incumbent
+                    ) from error
                 # Only a finite budget uses this evidence, and only a finite budget bounds it.
                 if limit is not None:
                     evidence = (validated.copy(), output)

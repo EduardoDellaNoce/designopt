@@ -129,6 +129,8 @@ from designoptpy.point.methods.constrained import (
 from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationIteration,
     CovarianceMatrixAdaptationOptions,
+    CovarianceMatrixAdaptationResult,
+    CovarianceMatrixAdaptationRun,
     covariance_matrix_adaptation,
 )
 from designoptpy.point.methods.differential_evolution import (
@@ -317,6 +319,8 @@ __all__ = [
     "ConvergenceState",
     "CovarianceMatrixAdaptationIteration",
     "CovarianceMatrixAdaptationOptions",
+    "CovarianceMatrixAdaptationResult",
+    "CovarianceMatrixAdaptationRun",
     "DerivativePolicy",
     "DifferentialEvolutionOptions",
     "EvaluationBudget",
