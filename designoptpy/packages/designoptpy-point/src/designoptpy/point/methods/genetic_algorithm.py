@@ -16,11 +16,25 @@ reuse) are in :mod:`designoptpy.point.methods.population`, and the result signal
 3. Crossover: each couple produces two children with probability ``crossover_rate``. Couple k
    writes its children into population rows 2k and 2k + 1. A row without a child keeps its
    member.
-4. Mutation: each row mutates with probability ``mutation_rate``. Crossover and mutation results
-   are projected to the domain: clipped to the box and rounded at integer coordinates.
+4. Mutation: each row mutates with probability ``mutation_rate``. The algorithm clips each stage
+   to the box. By default, it rounds integer coordinates to the nearest integer at each stage.
 5. Survivor selection: the row after crossover and mutation (the proposal) replaces the member
    of its row when it ranks strictly before that member, or when the member is older than
    ``maximum_population_age``.
+
+The mixed-integer Laplace crossover and power mutation algorithm (MI-LXPM) supplies two
+optional operators. See Deep et al. (2009, doi:10.1016/j.amc.2009.02.044, sections 2 and 4).
+Laplace crossover adds the same displacement to both parents.
+Its scale shrinks with their separation, so similar parents produce nearby children.
+Power mutation moves each coordinate a random fraction of its distance to a bound.
+Larger exponents favor shorter steps. The direction depends on the ratio of distances to the
+lower and upper bounds. The lower bound is selected when this ratio is below a uniform draw.
+Thus coordinates in the upper half move only toward the upper bound.
+
+MI-LXPM truncation rounds a fractional integer coordinate up or down with equal probability.
+Even a small step can then reach a neighboring integer. Together the two operators defer
+truncation until after mutation. Used alone, each truncates its own output.
+The genetic algorithm keeps its own selection and survivor rules.
 
 Age rule. Every member age grows by one in each generation. A replacement by a new proposal resets
 the age to one; a replacement by an unchanged row keeps the grown age. An expired member therefore
@@ -57,6 +71,14 @@ True
 >>> first_generation = result.history[0]
 >>> bool(np.all(problem.bounds.contains(first_generation.population)))
 True
+>>> mixed = OptimizationProblem.from_bounds(
+...     lambda rows: np.sum(rows**2, axis=1), [[0.2, 1]], [-1, -2], [1, 2],
+...     integer_variables=[1],
+... )
+>>> options = GeneticAlgorithmOptions(crossover="laplace", mutation="power", rng=7)
+>>> result = genetic_algorithm(mixed, options=options)
+>>> bool(np.all(mixed.domain_contains(result.final_population)))
+True
 """
 
 from __future__ import annotations
@@ -64,6 +86,7 @@ from __future__ import annotations
 import copy
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from numpy.random import Generator
@@ -75,7 +98,10 @@ from designoptpy.core.arrays import (
     ImmutableArrayRecord,
     IntArray,
     as_float_array,
+    as_integer_array,
+    as_samples,
 )
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import account_evaluations
 from designoptpy.point.evaluation import ObjectiveEvaluator
@@ -122,11 +148,19 @@ class GeneticAlgorithmOptions(PopulationOptions):
     maximum_population_age : int, default=10
         Largest number of generations that a member survives unchanged, at least 0.
         The module docstring states the age rule.
+    crossover : {"heuristic", "laplace"}, default="heuristic"
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Select :func:`heuristic_crossover` or :func:`laplace_crossover`.
+    mutation : {"uniform", "power"}, default="uniform"
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Select :func:`uniform_mutation` or :func:`power_mutation`.
     """
 
     crossover_rate: float = 1.0
     mutation_rate: float = 0.5
     maximum_population_age: int = 10
+    crossover: Literal["heuristic", "laplace"] = "heuristic"
+    mutation: Literal["uniform", "power"] = "uniform"
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""
@@ -137,6 +171,14 @@ class GeneticAlgorithmOptions(PopulationOptions):
         if not 0.0 <= self.mutation_rate <= 1.0:
             raise ValueError("mutation_rate must lie in [0, 1].")
         validate_integer(self.maximum_population_age, "maximum_population_age", minimum=0)
+        object.__setattr__(
+            self,
+            "crossover",
+            parse_choice(self.crossover, ("heuristic", "laplace"), name="crossover"),
+        )
+        object.__setattr__(
+            self, "mutation", parse_choice(self.mutation, ("uniform", "power"), name="mutation")
+        )
         ImmutableArrayRecord.__post_init__(self)
 
 
@@ -159,7 +201,9 @@ class GeneticIteration(PopulationIteration):
     crossover_is_offspring : BoolArray
         Rows produced by crossover, shape (n_population,).
     offspring : FloatArray
-        Projected designs after crossover and before mutation, shape (n_population, n_variables).
+        Designs after crossover and before mutation, shape (n_population, n_variables).
+        With Laplace crossover and power mutation together, these box-clipped designs can still
+        have fractional integer coordinates. Otherwise they are projected to the domain.
     mutation_factors : FloatArray
         Uniform draws compared with ``mutation_rate``, one per row.
     mutation_is_mutated : BoolArray
@@ -483,16 +527,19 @@ def genetic_algorithm(
         of the parent shape. The keywords are ``fitness_one`` and ``fitness_two``, the fitness of
         the parents, and ``crossover_options``. The function must accept the two fitness vectors,
         also when it ignores them. It is called only when at least one couple is selected.
+        A custom function requires the default ``options.crossover``.
     mutation_function : MutationFunction
         ``mutation_function(rows, lower, upper, rng, **mutation_options)`` returns the mutated rows.
         It is called only when at least one row is selected for mutation.
+        A custom function requires the default ``options.mutation``.
     fitness_options, selection_options : Mapping[str, object] | None
         Keyword arguments of ``fitness_function`` and ``selection_function``, with string keys. None
         passes none.
     crossover_options, mutation_options : Mapping[str, object] | None
         Keyword arguments of ``crossover_function`` and ``mutation_function``, with string keys.
         None passes none. The names ``fitness_one`` and ``fitness_two`` are reserved in
-        ``crossover_options``.
+        ``crossover_options``. For :func:`laplace_crossover` and :func:`power_mutation`, the solver
+        sets ``integer_variables`` from the problem and controls truncation.
     sampling_function : PopulationSampler | None
         ``sampling_function(problem, n_missing, rng, sampling_options)`` returns finite rows for the
         missing initial designs, shape (n_missing, n_variables). None draws uniform rows inside the
@@ -554,6 +601,26 @@ def genetic_algorithm(
     if {"fitness_one", "fitness_two"} & crossover_arguments.keys():
         raise ValueError("crossover_options cannot override fitness_one or fitness_two.")
     mutation_arguments = _callback_arguments(mutation_options, "mutation_options")
+    if options.crossover == "laplace":
+        if (
+            crossover_function is not heuristic_crossover
+            and crossover_function is not laplace_crossover
+        ):
+            raise ValueError("crossover='laplace' conflicts with a custom crossover_function.")
+        crossover_function = laplace_crossover
+    if options.mutation == "power":
+        if mutation_function is not uniform_mutation and mutation_function is not power_mutation:
+            raise ValueError("mutation='power' conflicts with a custom mutation_function.")
+        mutation_function = power_mutation
+    paired = crossover_function is laplace_crossover and mutation_function is power_mutation
+    if crossover_function is laplace_crossover:
+        if {"integer_variables", "truncate"} & crossover_arguments.keys():
+            raise ValueError("crossover_options cannot override integer_variables or truncate.")
+        crossover_arguments.update(integer_variables=problem.integer_variables, truncate=not paired)
+    if mutation_function is power_mutation:
+        if "integer_variables" in mutation_arguments:
+            raise ValueError("mutation_options cannot override integer_variables.")
+        mutation_arguments["integer_variables"] = problem.integer_variables
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     population = _initialize_population(
         problem,
@@ -672,7 +739,7 @@ def genetic_algorithm(
             offspring[child_rows] = combined[: child_rows.size]
             changed[child_rows] = True
         is_offspring = changed.copy()
-        offspring = problem.project(offspring)
+        offspring = problem.bounds.clip(offspring) if paired else problem.project(offspring)
         mutation_factors = generator.random((options.population_size,))
         mutate = mutation_factors < options.mutation_rate
         mutated = offspring.copy()
@@ -694,6 +761,9 @@ def genetic_algorithm(
                     "mutation_function must return a finite matrix matching selected rows."
                 )
             mutated[mutate] = mutation
+        if paired and problem.has_integer_variables:
+            # Power mutation already truncated its rows. Only unmutated children can be fractional.
+            _truncate_integers(mutated, np.asarray(problem.integer_variables), generator)
         mutated = problem.project(mutated)
         changed |= mutate
 
@@ -1008,6 +1078,177 @@ def boundary_mutation(
     select_upper = rng.random(children.shape[0]) < 0.5
     children[rows, indices] = np.where(select_upper, upper[indices], lower[indices])
     return children
+
+
+def laplace_crossover(
+    parent_one: FloatArray,
+    parent_two: FloatArray,
+    rng: Generator,
+    *,
+    fitness_one: FloatArray | None = None,
+    fitness_two: FloatArray | None = None,
+    location: float = 0.0,
+    scale: float = 0.15,
+    integer_scale: float = 0.35,
+    integer_variables: ArrayLike | None = None,
+    truncate: bool = True,
+) -> tuple[FloatArray, FloatArray]:
+    """Shift both parents by a Laplace draw times their absolute coordinate difference.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Parameters
+    ----------
+    parent_one, parent_two : FloatArray
+        Finite parent matrices of equal shape (n_pairs, n_variables).
+    rng : Generator
+        Random generator for independent draws per pair and coordinate.
+    fitness_one, fitness_two : FloatArray | None
+        Not used by this operator.
+    location : float, default=0.0
+        Finite center of the Laplace distribution.
+    scale, integer_scale : float, default=0.15, 0.35
+        Positive finite Laplace scales for continuous and integer variables, respectively.
+    integer_variables : array_like | None, default=None
+        Vector of unique zero-based integer column indices. None means all columns are continuous.
+    truncate : bool, default=True
+        False keeps fractional integer coordinates for a subsequent power mutation.
+
+    Returns
+    -------
+    tuple[FloatArray, FloatArray]
+        Children of the parent shape. They can leave the box. The solver clips them.
+
+    Raises
+    ------
+    TypeError, ValueError
+        An argument is outside its domain or a child exceeds the float64 range.
+    """
+    del fitness_one, fitness_two
+    first, second = _paired_parents(parent_one, parent_two)
+    location = _as_real_scalar(location, name="location")
+    if not np.isfinite(location):
+        raise ValueError("location must be finite.")
+    if not isinstance(truncate, bool):
+        raise TypeError("truncate must be a boolean.")
+    indices = _integer_columns(integer_variables, first.shape[1])
+    scales = np.full(first.shape[1], _positive_parameter(scale, "scale"))
+    scales[indices] = _positive_parameter(integer_scale, "integer_scale")
+    with np.errstate(over="ignore", invalid="ignore"):
+        shift = rng.laplace(location, scales, size=first.shape) * np.abs(first - second)
+        child_one, child_two = first + shift, second + shift
+    if not np.all(np.isfinite(child_one)) or not np.all(np.isfinite(child_two)):
+        raise ValueError("Laplace crossover exceeded the float64 range.")
+    if truncate:
+        _truncate_integers(child_one, indices, rng)
+        _truncate_integers(child_two, indices, rng)
+    return child_one, child_two
+
+
+def power_mutation(
+    parents: FloatArray,
+    lower: FloatArray,
+    upper: FloatArray,
+    rng: Generator,
+    *,
+    exponent: float = 10.0,
+    integer_exponent: float = 4.0,
+    integer_variables: ArrayLike | None = None,
+) -> FloatArray:
+    """Move each coordinate toward a bound by a uniform draw raised to a power.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Parameters
+    ----------
+    parents : FloatArray
+        Finite rows inside the box, shape (n_parents, n_variables). Integer columns can still
+        hold fractional values from crossover.
+    lower, upper : FloatArray
+        Finite bounds, shape (n_variables,). Each integer interval must contain an integer.
+    rng : Generator
+        Random generator for independent direction, step and truncation draws.
+    exponent, integer_exponent : float, default=10.0, 4.0
+        Positive finite powers for continuous and integer variables, respectively.
+    integer_variables : array_like | None, default=None
+        Vector of unique zero-based integer column indices. None means all columns are continuous.
+
+    Returns
+    -------
+    FloatArray
+        Children of the parent shape, inside the bounds after integer truncation.
+
+    Raises
+    ------
+    TypeError, ValueError
+        An argument is outside its domain or a distance to a bound exceeds the float64 range.
+    """
+    parents = as_samples(parents, name="parents")
+    lower = as_float_array(lower, name="lower")
+    upper = as_float_array(upper, name="upper")
+    if (
+        lower.shape != (parents.shape[1],)
+        or upper.shape != lower.shape
+        or not np.all(np.isfinite(lower))
+        or not np.all(np.isfinite(upper))
+        or np.any(lower > upper)
+    ):
+        raise ValueError("lower and upper must give finite ordered bounds for each column.")
+    indices = _integer_columns(integer_variables, parents.shape[1])
+    integer_lower, integer_upper = np.ceil(lower[indices]), np.floor(upper[indices])
+    if np.any(integer_lower > integer_upper):
+        raise ValueError("An integer variable has no integer inside its bounds.")
+    powers = np.full(parents.shape[1], _positive_parameter(exponent, "exponent"))
+    powers[indices] = _positive_parameter(integer_exponent, "integer_exponent")
+    with np.errstate(over="ignore"):
+        down, up = parents - lower, upper - parents
+    if (
+        np.any(down < 0)
+        or np.any(up < 0)
+        or not np.all(np.isfinite(down))
+        or not np.all(np.isfinite(up))
+    ):
+        raise ValueError("parents must lie inside the bounds at finite distances from them.")
+
+    fraction = rng.random(parents.shape) ** powers
+    # Compare down / up with a uniform draw without division, also at a fixed coordinate.
+    toward_lower = down < rng.random(parents.shape) * up
+    children: FloatArray = np.clip(
+        parents + fraction * np.where(toward_lower, -down, up), lower, upper
+    )
+    _truncate_integers(children, indices, rng)
+    children[:, indices] = np.clip(children[:, indices], integer_lower, integer_upper)
+    return children
+
+
+def _integer_columns(integer_variables: ArrayLike | None, dimension: int) -> IntArray:
+    """Return unique integer indices for the mixed-integer operators."""
+    if integer_variables is None:
+        return np.empty(0, dtype=np.int64)
+    indices = as_integer_array(
+        integer_variables, name="integer_variables", ndim=1, minimum=0, maximum=dimension - 1
+    )
+    if np.unique(indices).size != indices.size:
+        raise ValueError("integer_variables must not contain duplicates.")
+    return indices
+
+
+def _positive_parameter(value: float, name: str) -> float:
+    """Validate a Laplace scale or a mutation exponent."""
+    value = _as_real_scalar(value, name=name)
+    if not np.isfinite(value) or value <= 0.0:
+        raise ValueError(f"{name} must be finite and positive.")
+    return value
+
+
+def _truncate_integers(children: FloatArray, indices: IntArray, rng: Generator) -> None:
+    """Choose floor or ceiling in place, drawing only for fractional integer coordinates."""
+    if indices.size:
+        values = children[:, indices]
+        rows, columns = np.nonzero(values != np.floor(values))
+        children[rows, indices[columns]] = np.floor(values[rows, columns]) + rng.integers(
+            2, size=rows.size
+        )
 
 
 def _number_of_couples(value: int | float) -> int:

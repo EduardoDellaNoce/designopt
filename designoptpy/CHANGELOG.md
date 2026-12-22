@@ -11,6 +11,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - `ConjugateGradientOptions` adds four coefficient formulas and optional Powell restarts. Fletcher–Reeves remains the default. Coefficient callbacks now receive the previous direction as a third argument.
 - `MmaOptions.globalization` adds `"conservative"` with `max_inner_iterations` retries. The default `"none"` keeps existing results.
 - `CovarianceMatrixAdaptationOptions.restarts` adds `"ipop"` and `"bipop"` with per-run summaries. The default `"none"` keeps the original single run.
+- `DifferentialEvolutionOptions.control` adds `"jde"` and `"sade"` for adaptive search. The default `"fixed"` keeps existing results.
+- `GeneticAlgorithmOptions` adds Laplace crossover and power mutation for mixed-integer designs. Heuristic crossover and uniform mutation remain the defaults.
 - `plot_wolfe_conditions` shows which trials meet the decrease and slope tests and which step the search accepts.
 - The sampling lesson shows how cell counts change when Halton and Sobol samples double.
 - `strong_wolfe_search` and `approximate_wolfe_search` add optional line searches. Custom smooth searches now receive a trial gradient callback and bounds.
