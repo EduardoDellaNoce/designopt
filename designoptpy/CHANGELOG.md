@@ -6,6 +6,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 - `strong_wolfe_search` and `approximate_wolfe_search` add optional line searches. Custom smooth searches now receive a trial gradient callback and bounds.
 - `trust_region` accepts analytic Hessian-vector products or differences of gradients. The default still forms the Hessian.
+- `point.benchmarks` adds reference minima, active sets and Pareto fronts for solver tests.
 - `halton_sample` and `sobol_sample` generate repeatable sequences in a box. Scrambling is off by default.
 - `designoptpy-core` keeps font credits in `plotting/_fonts` and limits `NOTICE` to three lines.
 - Tests and local checks must omit the subprocess `timeout` keyword or pass `None` directly.

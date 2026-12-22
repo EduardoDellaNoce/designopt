@@ -15,7 +15,12 @@ The named collection :data:`BENCHMARK_REGISTRY` is a registry: it maps a key to 
 :class:`BenchmarkDefinition`, which :func:`get_benchmark` returns. The definition adds metadata
 to a benchmark: design bounds, requirement limits on the outputs, and the split of the
 variables into the A-space and the B-space of solution-compensation spaces. The functions do
-not read this metadata, so they evaluate any finite design, also outside the registered bounds.
+not read this metadata. Each function states its own input domain.
+
+The solver suites pair a problem with a reference minimum. Use :func:`more_garbow_hillstrom`
+for residuals, :func:`hock_schittkowski` for constrained problems and :func:`maros_meszaros`
+for quadratic programs. For multiple objectives, :func:`pareto_reference_front` supplies
+reference points for :func:`zdt`, :func:`dtlz` and :func:`wfg`.
 
 Examples
 --------
@@ -24,6 +29,11 @@ Examples
 [5.0, 0.0]
 >>> get_benchmark("Ackley-2").design_space_upper_bound.tolist()
 [5.0, 5.0]
+>>> from designoptpy.point.benchmarks import more_garbow_hillstrom
+>>> import numpy as np
+>>> case = more_garbow_hillstrom(1)
+>>> case.problem.residual(np.array(case.design)).tolist()
+[[0.0, 0.0]]
 """
 
 from __future__ import annotations
@@ -43,6 +53,40 @@ from designoptpy.core.arrays import (
     read_only_array,
 )
 from designoptpy.core.choices import parse_choice
+from designoptpy.point._benchmark_fronts import (
+    dtlz as dtlz,
+)
+from designoptpy.point._benchmark_fronts import (
+    pareto_reference_front as pareto_reference_front,
+)
+from designoptpy.point._benchmark_fronts import (
+    wfg as wfg,
+)
+from designoptpy.point._benchmark_fronts import (
+    zdt as zdt,
+)
+from designoptpy.point._benchmark_problems import (
+    ReferenceMinimum as ReferenceMinimum,
+)
+from designoptpy.point._benchmark_problems import (
+    hock_schittkowski as hock_schittkowski,
+)
+from designoptpy.point._benchmark_problems import (
+    lovasz_theta_cycle as lovasz_theta_cycle,
+)
+from designoptpy.point._benchmark_problems import (
+    maros_meszaros as maros_meszaros,
+)
+from designoptpy.point._benchmark_problems import (
+    minimum_enclosing_ball as minimum_enclosing_ball,
+)
+from designoptpy.point._benchmark_problems import (
+    mixed_integer_linear as mixed_integer_linear,
+)
+from designoptpy.point._benchmark_problems import (
+    mixed_integer_nonlinear as mixed_integer_nonlinear,
+)
+from designoptpy.point._benchmark_residuals import more_garbow_hillstrom as more_garbow_hillstrom
 
 
 def _samples(value: FloatArray, dimensions: int | None = None) -> FloatArray:
