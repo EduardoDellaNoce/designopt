@@ -38,6 +38,7 @@ import math
 import statistics
 from collections.abc import Callable
 from dataclasses import dataclass
+from fractions import Fraction
 from typing import Literal
 
 import numpy as np
@@ -213,21 +214,37 @@ class _StochasticEvaluator:
         rows = self._evaluate("gradient", point, sample_indices)
         return np.array([_mean(column) for column in rows.T], dtype=np.float64)
 
-    def _full_projected_norm(self, point: FloatArray) -> float:
-        """Project the full gradient once, after averaging all sample rows."""
-        projected, _ = _projected_gradient(self.gradient(point), point, self.bounds)
-        return float(np.linalg.norm(projected, ord=np.inf))
-
     def initial_stationarity_scale(self) -> float:
         """Set the relative scale from the full projected gradient at the initial design."""
-        return max(1.0, self._full_projected_norm(self.problem.initial_design))
+        point = self.problem.initial_design
+        projected, _ = _projected_gradient(self.gradient(point), point, self.bounds)
+        return max(1.0, float(np.linalg.norm(projected, ord=np.inf)))
 
     def qualify(
         self, point: FloatArray, scale: float, gradient_tolerance: float
     ) -> tuple[OptimizationStatus, float]:
         """Check a fresh full gradient. A denied pass raises EvaluationBudgetExceededError."""
-        norm = self._full_projected_norm(point)
+        rows = self._evaluate("gradient", point, None)
         threshold = gradient_tolerance * scale
+        gradient = np.empty_like(point)
+        for i, column in enumerate(rows.T):
+            mean = _mean(column)
+            # Summation and division can each round. Resolve close comparisons
+            # from the same rows, without spending a second gradient pass.
+            if mean == 0.0 or abs(abs(mean) - threshold) <= 4 * math.ulp(mean):
+                nonzero = column[column != 0.0]
+                if nonzero.size:
+                    total = sum((Fraction(float(x)) for x in nonzero), Fraction())
+                    exact = total / column.size
+                    mean = float(exact)
+                    if exact and mean == 0.0:
+                        return OptimizationStatus.NUMERICAL_ERROR, math.inf
+                    # Preserve the verdict when the nearest float is the cutoff.
+                    if abs(mean) == threshold and abs(exact) > threshold:
+                        mean = math.copysign(math.nextafter(threshold, math.inf), mean)
+            gradient[i] = mean
+        projected, _ = _projected_gradient(gradient, point, self.bounds)
+        norm = float(np.linalg.norm(projected, ord=np.inf))
         if not math.isfinite(norm) or not math.isfinite(threshold):
             return OptimizationStatus.NUMERICAL_ERROR, norm
         if norm <= threshold:

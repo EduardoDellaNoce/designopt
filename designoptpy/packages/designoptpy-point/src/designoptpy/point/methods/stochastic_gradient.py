@@ -228,6 +228,8 @@ class StochasticGradientResult(OptimizationResult):
         Original sample callbacks. The inherited scalar problem evaluates the full loss.
     projected_gradient_norm : float | None
         Infinity norm of the final projected full gradient, or None without a check.
+        A mean just above the cutoff rounds up if needed to preserve the comparison.
+        A nonzero mean that rounds to zero makes the norm unavailable (+inf).
     objective_value : float
         Full loss at the last update, including any partial epoch. NaN when unavailable,
         for example after a denied batch or callback stop without full objective tracking.

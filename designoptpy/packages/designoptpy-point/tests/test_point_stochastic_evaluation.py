@@ -3,6 +3,8 @@
 
 """Check sample means, work limits, and full-gradient evidence."""
 
+import math
+
 import numpy as np
 import pytest
 
@@ -92,6 +94,33 @@ def test_denied_stationarity_pass_spends_no_partial_batch(budget: int, cap: int)
     np.testing.assert_array_equal(evaluator.gradient(point, np.array([1])), [0.0])
     assert calls == [2, 1]
     assert evaluator.counts().gradient == 3
+
+
+@pytest.mark.parametrize(
+    ("slopes", "tolerance", "status", "norm"),
+    [
+        (
+            [1e-6, 1e-6, math.nextafter(1e-6, math.inf)],
+            1e-6,
+            OptimizationStatus.STALLED,
+            math.nextafter(1e-6, math.inf),
+        ),
+        ([math.ulp(0.0), 0.0], 0.0, OptimizationStatus.NUMERICAL_ERROR, math.inf),
+        ([math.ulp(0.0), -math.ulp(0.0)], 0.0, OptimizationStatus.CONVERGED, 0.0),
+    ],
+)
+def test_full_gradient_preserves_threshold_and_zero(
+    slopes: list[float], tolerance: float, status: OptimizationStatus, norm: float
+) -> None:
+    """Rounding a nonzero mean down to the threshold must not certify stationarity."""
+    point = np.zeros(1)
+    values = np.array(slopes)
+    problem = StochasticProblem(
+        lambda x, i: values[i] * x[:, 0], lambda x, i: values[i, None], len(slopes), point
+    )
+    evaluator = _StochasticEvaluator(problem)
+    assert evaluator.qualify(point, 1.0, tolerance) == (status, norm)
+    assert evaluator.counts().gradient == len(slopes)
 
 
 def test_sample_rows_are_checked_before_aggregation() -> None:
