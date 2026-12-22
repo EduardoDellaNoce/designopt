@@ -14,7 +14,7 @@ Robust losses reduce the influence of large residuals. For a scale C in residual
 - Cauchy, ``L(z) = log(1 + z)``
 - arctan, ``L(z) = arctan(z)``.
 
-Gauss-Newton and Levenberg-Marquardt use iteratively reweighted least squares.
+The residual solvers use iteratively reweighted least squares.
 At each linearization, they multiply residual i and row i of J by ``sqrt(w_i)``,
 where ``w_i = rho'(r_i²)``. The model has the exact cost gradient ``J.T @ (w * r)``.
 It omits the Triggs radial curvature correction ``2 rho''(r_i²) r_i² J_i.T @ J_i`` per row.
@@ -25,7 +25,9 @@ Cauchy and arctan can give several local minima even for affine residuals.
 Stationarity. A minimum can have nonzero residuals, so the solvers test the cost gradient.
 A design is stationary when no first-order decrease of F remains. With bounds, an
 active bound can block the descent of a gradient component. The projected gradient ``pg`` sets
-each blocked component to zero. A run converges when ``pg`` is small.
+each blocked component to zero. The reflective method instead scales each free component
+by the distance to the bound in its descent direction, or by one without such a bound.
+The scaled and projected gradients can differ greatly near a bound.
 A small step alone does not prove stationarity.
 
 Jacobian. An analytic Jacobian comes from a formula in a callback. Otherwise the solvers
@@ -289,7 +291,7 @@ class LeastSquaresProblem(ImmutableArrayRecord):
 
 @dataclass(frozen=True, slots=True, eq=False)
 class LeastSquaresOptions(ImmutableArrayRecord):
-    """Options of the residual solvers: Gauss-Newton and Levenberg-Marquardt.
+    """Shared options of the nonlinear least-squares solvers.
 
     The module docstring defines the projected gradient ``pg`` and stationarity. Here eps is the
     float64 machine epsilon, and ``||.||_inf`` is the largest absolute component.
@@ -308,8 +310,9 @@ class LeastSquaresOptions(ImmutableArrayRecord):
         tolerance requested the stationarity test.
     gradient_tolerance : float, default=1e-8
         Stationarity tolerance, finite and at least 0. A run converges when
-        ``||pg||_inf <= gradient_tolerance * max(1, ||pg0||_inf)``, where ``pg0`` is the projected
-        gradient at the initial design. This is the only success criterion, and the solvers test it
+        ``norm <= gradient_tolerance * max(1, initial_norm)``. Both norms use the largest absolute
+        component of the projected gradient, or the scaled gradient for the reflective method.
+        This is the only success criterion. The solvers test it
         before every attempted step. Below an initial gradient norm of one, the threshold is
         absolute. The relative threshold keeps the test reachable at large residual scales, where
         finite-difference noise exceeds an absolute ``1e-8``. Tradeoff: above an initial norm of
@@ -359,14 +362,13 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     retain_derivatives : bool, default=True
         True keeps the raw Jacobian, the cost gradient, and the step in each record. False
         stores empty arrays, so the history grows with the residual and design sizes instead of
-        ``n_residuals * n_variables`` per attempt, and a rejected Levenberg-Marquardt trial does
-        not copy the Jacobian. Results, counts, and statuses do not change.
+        ``n_residuals * n_variables`` per attempt. Results, counts, and statuses do not change.
     retain_derivative_records : bool, default=False
         True stores the :class:`~designoptpy.core.numdiff.DerivativeResult` of each
         finite-difference Jacobian in the ``jacobian_record`` of its iteration: the probe designs,
         their residuals, the stencil offsets, the steps, and the row count. The record is None for
-        an analytic Jacobian and for a rejected Levenberg-Marquardt trial, which reuses the
-        Jacobian of its unchanged design. Independent of ``retain_derivatives`` and of history
+        an analytic Jacobian and when a retry reuses the previous Jacobian at the unchanged
+        design. Independent of ``retain_derivatives`` and of history
         thinning. Tradeoff: memory, about ``2 n`` designs and ``2 n`` residual rows per Jacobian
         for n variables. Iterates, counts, and statuses do not change.
     history_stride : int, default=1
@@ -462,7 +464,8 @@ class LeastSquaresResult(OptimizationResult):
 
     ``problem`` is the scalar adapter of the residual problem. ``counts.objective`` counts residual
     rows, finite-difference probes included, and ``counts.gradient`` counts Jacobian evaluations,
-    analytic or numerical. :class:`~designoptpy.point.OptimizationStatus` defines each status.
+    analytic or numerical. Dogbox and the reflective method count trust-region solves in
+    ``counts.subproblems``. :class:`~designoptpy.point.OptimizationStatus` defines each status.
 
     Attributes
     ----------
@@ -470,13 +473,15 @@ class LeastSquaresResult(OptimizationResult):
         The original residual problem with its callbacks.
     final_residuals : FloatArray | None
         Raw residual vector at ``point``, shape (n_residuals,). None when the budget denied
-        the initial evaluation. Then ``point`` is the initial design and ``objective_value`` is NaN.
+        the initial evaluation or the reflective method found no interior start.
+        Then ``objective_value`` is NaN.
     inlier_count : int | None
         Number of final residuals with magnitude at most ``loss_scale``. None without residuals.
     outlier_count : int | None
         Number of final residuals with magnitude above ``loss_scale``. None without residuals.
     gradient_norm : float | None
-        ``||pg||_inf`` at ``point``: the quantity of the stationarity test. None when the solver
+        Stationarity norm at ``point`` as defined by ``LeastSquaresOptions.gradient_tolerance``.
+        None when the solver
         did not compute a finite gradient at exactly that design: after an accepted step without a
         new Jacobian (``MAX_ITERATIONS`` or ``STOPPED`` after an accepted step, or a budget denial
         of the new Jacobian), after a denied initial evaluation, with ``max_iterations=0``, and

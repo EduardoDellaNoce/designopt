@@ -316,6 +316,18 @@ _SOLVERS = (
     ),
 )
 _LEAST_SQUARES_SOLVERS = {
+    "dogbox": SolverSpec(
+        "dogbox",
+        "designoptpy.point.methods.dogbox.dogbox",
+        "designoptpy.point.methods.dogbox.DogboxOptions",
+        problem_family="residual",
+    ),
+    "trust-region-reflective": SolverSpec(
+        "trust-region-reflective",
+        "designoptpy.point.methods.trust_region_reflective.trust_region_reflective",
+        "designoptpy.point.methods.trust_region_reflective.TrustRegionReflectiveOptions",
+        problem_family="residual",
+    ),
     "gauss-newton": SolverSpec(
         "gauss-newton",
         "designoptpy.point.methods.gauss_newton.gauss_newton",
@@ -430,8 +442,8 @@ def solve(
     Parameters
     ----------
     problem : OptimizationProblem | LeastSquaresProblem
-        Scalar or Pareto problem, or a ``LeastSquaresProblem`` for ``"gauss-newton"`` and
-        ``"levenberg-marquardt"``. A residual solver never infers residuals from a scalar
+        Scalar or Pareto problem, or a ``LeastSquaresProblem`` for a residual solver.
+        A residual solver never infers residuals from a scalar
         objective. Linear constraints and integer variables belong to the problem.
     solver : str | SolverFunction | SolverSpec
         Bundled solver name, solver specification, or custom solver callable; default
@@ -581,7 +593,7 @@ def solve(
             else _LEAST_SQUARES_SOLVER_NAMES.get(choice_key(solver))
         )
         if residual_entry is None or residual_entry.problem_family != "residual":
-            raise ValueError("LeastSquaresProblem requires gauss-newton or levenberg-marquardt.")
+            raise ValueError("LeastSquaresProblem requires a residual solver.")
         function, options_type = residual_entry.load()
         if (
             options is not None

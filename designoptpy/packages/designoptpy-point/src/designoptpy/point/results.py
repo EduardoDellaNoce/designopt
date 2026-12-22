@@ -167,6 +167,7 @@ class OptimizationStatus(StrEnum):
     - CONVERGED: the convergence test of the method holds at the returned design. A stall-type
       test does not prove stationarity.
     - OPTIMAL: the optimality certificate of a linear or quadratic program holds.
+      Quadratic programs include linear least squares with bounds.
     - OBJECTIVE_THRESHOLD: a feasible design reached the requested objective threshold, or a
       Pareto archive reached its hypervolume target.
     - MAX_ITERATIONS, MAX_EVALUATIONS: an iteration limit or the evaluation budget ended the run.

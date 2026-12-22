@@ -24,6 +24,7 @@ from designoptpy.point import (
     AugmentedLagrangianOptions,
     BayesianOptions,
     CovarianceMatrixAdaptationOptions,
+    DogboxOptions,
     FeasibleStartOptions,
     GaussNewtonOptions,
     GeneticAlgorithmOptions,
@@ -48,6 +49,7 @@ from designoptpy.point import (
     SqpOptions,
     TruncatedNewtonOptions,
     TrustRegionOptions,
+    TrustRegionReflectiveOptions,
     backed_off_bounds,
     describe_solver,
     list_solvers,
@@ -235,11 +237,17 @@ def test_augmented_lagrangian_dispatch_keeps_original_objective() -> None:
     "solver,options",
     [
         ("gauss-newton", GaussNewtonOptions()),
+        ("dogbox", DogboxOptions()),
+        ("trust-region-reflective", TrustRegionReflectiveOptions()),
         ("levenberg_marquardt", LevenbergMarquardtOptions()),
     ],
 )
 def test_named_residual_methods_fit_inconsistent_data(
-    solver: str, options: GaussNewtonOptions | LevenbergMarquardtOptions
+    solver: str,
+    options: GaussNewtonOptions
+    | LevenbergMarquardtOptions
+    | DogboxOptions
+    | TrustRegionReflectiveOptions,
 ) -> None:
     """Residual methods succeed at a least-squares optimum with nonzero cost."""
     # Residuals x - 1 and x - 3 cannot vanish together; their mean squared cost is 1 at x = 2.

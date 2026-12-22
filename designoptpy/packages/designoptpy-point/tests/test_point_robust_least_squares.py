@@ -20,10 +20,20 @@ from designoptpy.point import (
     gauss_newton,
     levenberg_marquardt,
 )
+from designoptpy.point.methods.dogbox import DogboxOptions, dogbox
+from designoptpy.point.methods.trust_region_reflective import (
+    TrustRegionReflectiveOptions,
+    trust_region_reflective,
+)
 
 type ResidualSolver = Callable[..., LeastSquaresResult]
 
-_METHODS = [(gauss_newton, GaussNewtonOptions), (levenberg_marquardt, LevenbergMarquardtOptions)]
+_METHODS = [
+    (gauss_newton, GaussNewtonOptions),
+    (levenberg_marquardt, LevenbergMarquardtOptions),
+    (dogbox, DogboxOptions),
+    (trust_region_reflective, TrustRegionReflectiveOptions),
+]
 
 
 @pytest.mark.parametrize(("solver", "options"), _METHODS)
@@ -93,6 +103,12 @@ def test_budget_stop_reports_loss_and_gradient_at_retained_design(
 @pytest.mark.parametrize(
     ("solver", "options", "step"),
     [
+        (dogbox, DogboxOptions(loss="huber", loss_scale=2.0, max_iterations=1), -0.8),
+        (
+            trust_region_reflective,
+            TrustRegionReflectiveOptions(loss="huber", loss_scale=2.0, max_iterations=1),
+            -0.8,
+        ),
         (gauss_newton, GaussNewtonOptions(loss="huber", loss_scale=2.0, max_iterations=1), -0.8),
         *[
             (

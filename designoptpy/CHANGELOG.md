@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `trust_region_reflective` keeps free variables inside the bounds and solves the scaled model by singular value decomposition by default.
+- `dogbox` fits residuals using a rectangular trust region. Both new nonlinear least-squares methods default to ordinary squared loss.
+- `nonnegative_least_squares` and `bounded_least_squares` check the optimality conditions of a linear fit.
 - `truncated_newton` uses Hessian-vector products and an Armijo line search by default.
 - `spectral_projected_gradient` uses the first Barzilai–Borwein step and a ten-value reference window by default.
 - `TrustRegionOptions(subproblem="more-sorensen")` solves the dense ball model and checks its optimality. Steihaug remains the default.

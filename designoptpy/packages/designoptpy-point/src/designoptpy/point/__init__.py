@@ -149,6 +149,11 @@ from designoptpy.point.methods.differential_evolution import (
     DifferentialEvolutionOptions,
     differential_evolution,
 )
+from designoptpy.point.methods.dogbox import (
+    DogboxIteration,
+    DogboxOptions,
+    dogbox,
+)
 from designoptpy.point.methods.gauss_newton import (
     GaussNewtonIteration,
     GaussNewtonOptions,
@@ -178,6 +183,13 @@ from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSIteration,
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
+)
+from designoptpy.point.methods.linear_least_squares import (
+    LinearLeastSquaresIteration,
+    LinearLeastSquaresOptions,
+    LinearLeastSquaresResult,
+    bounded_least_squares,
+    nonnegative_least_squares,
 )
 from designoptpy.point.methods.linear_program import LPBackendOptions, solve_linear_program
 from designoptpy.point.methods.method_of_moving_asymptotes import (
@@ -260,6 +272,11 @@ from designoptpy.point.methods.trust_region import (
     TrustRegionResult,
     trust_region,
 )
+from designoptpy.point.methods.trust_region_reflective import (
+    TrustRegionReflectiveIteration,
+    TrustRegionReflectiveOptions,
+    trust_region_reflective,
+)
 from designoptpy.point.options import (
     ConjugateGradientOptions,
     FeasibleStartOptions,
@@ -278,6 +295,7 @@ from designoptpy.point.problem import (
     normalize_constraint_matrix,
 )
 from designoptpy.point.program_models import (
+    LinearLeastSquares,
     LinearProgram,
     QuadraticProgram,
     typed_program_to_problem,
@@ -356,6 +374,8 @@ __all__ = [
     "CovarianceMatrixAdaptationRun",
     "DerivativePolicy",
     "DifferentialEvolutionOptions",
+    "DogboxIteration",
+    "DogboxOptions",
     "EquationOptions",
     "EquationProblem",
     "EquationResult",
@@ -391,6 +411,10 @@ __all__ = [
     "LineSearch",
     "LineSearchResult",
     "LinearConstraints",
+    "LinearLeastSquares",
+    "LinearLeastSquaresIteration",
+    "LinearLeastSquaresOptions",
+    "LinearLeastSquaresResult",
     "LinearProgram",
     "LinearProgrammingResult",
     "LocalOptions",
@@ -451,6 +475,8 @@ __all__ = [
     "TruncatedNewtonOptions",
     "TrustRegionIteration",
     "TrustRegionOptions",
+    "TrustRegionReflectiveIteration",
+    "TrustRegionReflectiveOptions",
     "TrustRegionResult",
     "absolute_move_limits",
     "achievement_scalarizing_function",
@@ -464,6 +490,7 @@ __all__ = [
     "bfgs_inverse_update",
     "bfgs_inverse_update_with_record",
     "boundary_mutation",
+    "bounded_least_squares",
     "bunch_kaufman",
     "conjugate_gradient",
     "covariance_matrix_adaptation",
@@ -472,6 +499,7 @@ __all__ = [
     "describe_solver",
     "dfp_inverse_update",
     "differential_evolution",
+    "dogbox",
     "evaluate_optimization_constraint",
     "expected_improvement",
     "extract_program_coefficients_symbolic",
@@ -505,6 +533,7 @@ __all__ = [
     "nelder_mead",
     "nondominated_mask",
     "nonlinear_constraint_violation",
+    "nonnegative_least_squares",
     "normalize_by_intercepts",
     "normalize_constraint_matrix",
     "normalized_fitness",
@@ -552,6 +581,7 @@ __all__ = [
     "strong_wolfe_search",
     "truncated_newton",
     "trust_region",
+    "trust_region_reflective",
     "trust_region_secular_equation",
     "typed_program_to_problem",
     "uniform_mutation",

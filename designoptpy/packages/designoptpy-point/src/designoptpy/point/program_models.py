@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Validated linear and quadratic program models with explicit coefficients.
+"""Validated linear, quadratic, and least-squares models with explicit coefficients.
 
 :class:`LinearProgram` minimizes ``linear @ x + constant``. :class:`QuadraticProgram` minimizes
 ``x.T @ quadratic @ x + linear @ x + constant``. Both hold design bounds and affine constraint
@@ -22,8 +22,9 @@ signs. The test then compares the smallest eigenvalue of the balanced matrix wit
 allowance. It is a floating-point qualification, not an exact proof. The solvers still evaluate
 the stored matrix in the original design coordinates.
 
-:func:`typed_program_to_problem` exposes a model as an :class:`OptimizationProblem` with
-callbacks, for the generic solvers and plots.
+:func:`typed_program_to_problem` exposes either program as an :class:`OptimizationProblem`.
+:class:`LinearLeastSquares` keeps the residual matrix directly. This lets a solver fit the
+residuals without forming a quadratic matrix that squares the condition number.
 """
 
 from __future__ import annotations
@@ -72,6 +73,72 @@ def _symmetric_part(matrix: FloatArray) -> FloatArray:
     symmetric[safe_sum] = 0.5 * (matrix[safe_sum] + transpose[safe_sum])
     symmetric[~safe_sum] = 0.5 * matrix[~safe_sum] + 0.5 * transpose[~safe_sum]
     return symmetric
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class LinearLeastSquares(ImmutableArrayRecord):
+    """Minimize half the squared Euclidean norm of ``matrix @ x - rhs`` inside a box.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Attributes
+    ----------
+    matrix : FloatArray
+        Finite coefficient matrix, shape (m, n), with m and n positive.
+    rhs : FloatArray
+        Finite right-hand side, shape (m,).
+    bounds : Bounds
+        One interval per column. Equal bounds fix a variable. Outward infinities are allowed.
+
+    Raises
+    ------
+    TypeError
+        ``bounds`` is not a Bounds record.
+    ValueError
+        A coefficient is complex or nonfinite, or a shape is invalid.
+    """
+
+    matrix: FloatArray
+    rhs: FloatArray
+    bounds: Bounds
+
+    def __post_init__(self) -> None:
+        """Check the residual dimensions before freezing the coefficients."""
+        if not isinstance(self.bounds, Bounds):
+            raise TypeError("bounds must be a Bounds record.")
+        matrix = as_float_array(self.matrix, name="matrix", ndim=2)
+        rhs = as_float_array(self.rhs, name="rhs", ndim=1)
+        if matrix.shape[0] == 0 or matrix.shape[1] != self.bounds.dimension:
+            raise ValueError("matrix must have at least one row and one column per bound.")
+        if rhs.size != matrix.shape[0]:
+            raise ValueError("rhs must have one value per matrix row.")
+        if not np.all(np.isfinite(matrix)) or not np.all(np.isfinite(rhs)):
+            raise ValueError("matrix and rhs must be finite.")
+        object.__setattr__(self, "matrix", matrix)
+        object.__setattr__(self, "rhs", rhs)
+        ImmutableArrayRecord.__post_init__(self)
+
+    def objective(self, points: FloatArray) -> FloatArray:
+        """Evaluate the least-squares cost for each design row.
+
+        Parameters
+        ----------
+        points : FloatArray
+            Finite designs, shape (n_samples, n), or one design vector.
+
+        Returns
+        -------
+        FloatArray
+            Half the squared residual norms, shape (n_samples,). Arithmetic can overflow.
+
+        Raises
+        ------
+        ValueError
+            A design is nonfinite or has the wrong shape.
+        """
+        samples = as_points(points, dimension=self.bounds.dimension)
+        residuals = samples @ self.matrix.T - self.rhs
+        return np.sum((0.5 * residuals) * residuals, axis=1)
 
 
 @dataclass(frozen=True, slots=True, eq=False)

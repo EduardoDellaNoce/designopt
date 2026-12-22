@@ -100,6 +100,7 @@ Call `solve(problem, "<name>", options=...)`. Each name links to the module that
 | Expensive model, few evaluations | [`bayesian`](src/designoptpy/point/methods/bayesian_optimization.py) | A Gaussian-process surrogate chooses each new design. Each design is evaluated once by default. |
 | Two or more objectives | [`pareto-search`](src/designoptpy/point/methods/pareto_search.py) | Select a diverse front with reference directions or focus on aspiration points. The [multi-objective functions](src/designoptpy/point/methods/multiobjective.py) measure the volume each design contributes. |
 | A sweep of generated or supplied designs | [`sampling`](src/designoptpy/point/methods/sampling_optimization.py) | Keeps the best feasible sample. Use it as a baseline, or to evaluate a fixed list of designs. |
+| Fit residuals inside bounds | [`trust-region-reflective`](src/designoptpy/point/methods/trust_region_reflective.py), [`dogbox`](src/designoptpy/point/methods/dogbox.py) | Reflective steps approach a bound from the interior. Dogbox uses a rectangular region and can land on the bound. Both support robust losses. |
 | Fit residuals to data | [`gauss-newton`](src/designoptpy/point/methods/gauss_newton.py), [`levenberg-marquardt`](src/designoptpy/point/methods/levenberg_marquardt.py) | Supply the residual vector in a [`LeastSquaresProblem`](src/designoptpy/point/least_squares.py). A robust loss reduces the influence of outliers. Levenberg–Marquardt damps the step when Gauss–Newton overshoots. |
 
 The population methods, `nelder-mead`, `covariance-matrix-adaptation`, `pattern-search`, `pareto-search`, `bayesian`, `mma`, and `sampling` with generated designs need a finite box.
@@ -147,6 +148,7 @@ The cap includes derivatives, start repair, and the final feasibility check.
 | Task | Entry point | When and why |
 | --- | --- | --- |
 | Linear programs | `solve_linear_program`, `simplex` | HiGHS is fast for large programs. The Python two-phase `simplex` keeps every pivot tableau and certifies its result with relative tests. |
+| Linear least squares | [`nonnegative_least_squares` and `bounded_least_squares`](src/designoptpy/point/methods/linear_least_squares.py) | Fit a linear model with sign or interval restrictions. The solver checks the gradient signs at the bounds. |
 | Convex quadratic programs | `solve_quadratic_program` | An active-set solver with multipliers and an optimality certificate. |
 | Programs given as callbacks | `optimization_linear_programming`, `optimization_quadratic_programming`, [`designoptpy.point.coefficients`](src/designoptpy/point/coefficients.py) | Recover the coefficients by probing the callbacks, validate them, and solve. `extract_program_coefficients_symbolic` gives exact coefficients with SymPy. |
 | Mapped workflows | `optimize_quantities_of_interest`, `optimize_performance_score`, `optimize_quantities_of_interest_pareto` | Optimize quantities derived from a bottom-up requirement mapping. Objectives and constraints share one cached model response. |
