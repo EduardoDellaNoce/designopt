@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Finite-difference derivatives inside bounds, and BFGS updates of Hessian approximations.
+"""Finite-difference derivatives inside bounds and quasi-Newton updates of Hessian approximations.
 
 Finite differences. A finite difference estimates a derivative from callback values at
 probe designs near the point. A stencil is the set of probe offsets, in units of the step
@@ -70,7 +70,14 @@ Broyden-Fletcher-Goldfarb-Shanno (BFGS) update satisfies the secant condition
 to the observed gradient change. It keeps the matrix positive definite when the curvature
 ``s @ y`` is positive.
 
-- :func:`bfgs_inverse_update` skips a pair with too little curvature (a guarded update).
+- :func:`bfgs_inverse_update` and :func:`dfp_inverse_update` skip pairs with too little curvature.
+  The Davidon-Fletcher-Powell (DFP) update removes the old response to y before adding the
+  observed step s. With ``v = H @ y``, it gives
+  ``H_new = H - outer(v, v) / (y @ v) + outer(s, s) / (y @ s)``.
+  The first two terms together map y to zero. The last term maps y to s.
+  For symmetric positive definite H, the first two terms also equal ``P @ H @ P.T``, with
+  ``P = I - outer(v, y) / (y @ v)``. This product is positive semidefinite with null space
+  spanned by y. Positive curvature makes the sum positive definite.
 - :func:`damped_bfgs_hessian_update` instead applies Powell damping. The direct BFGS update
   is ``B - (B s)(B s).T / (s.T B s) + y y.T / (s.T y)``. Damping replaces y in it with
   ``r = theta * y + (1 - theta) * B s``, with ``theta = 1`` when
@@ -134,7 +141,7 @@ The inputs are copies of shape (n_variables,). Return a finite vector of that sh
 """
 
 InverseUpdateForm = Literal["product", "rank-two"]
-"""Arithmetic form of :func:`bfgs_inverse_update`: ``"product"`` or ``"rank-two"``."""
+"""Arithmetic form of the inverse-Hessian updates, ``"product"`` or ``"rank-two"``."""
 
 BfgsSkipReason = Literal["no-change", "curvature", "nonfinite"]
 """Reason why a BFGS inverse update was skipped; see ``BfgsInverseUpdateRecord.skip_reason``."""
@@ -1797,7 +1804,7 @@ def _finite_scalar(value: object) -> float:
 
 
 def _validated_curvature_tolerance(value: float) -> float:
-    """Return the BFGS curvature tolerance after checking that it is finite and nonnegative.
+    """Return the curvature tolerance after checking that it is finite and nonnegative.
 
     A negative tolerance would accept negative curvature, which makes the updated matrix
     indefinite.
@@ -2060,6 +2067,83 @@ def bfgs_inverse_update_with_record(
         third_term=third,
     )
     return (symmetric if applied else matrix.copy()), record
+
+
+def dfp_inverse_update(
+    inverse_hessian: ArrayLike,
+    step: ArrayLike,
+    gradient_change: ArrayLike,
+    *,
+    curvature_tolerance: float = 1e-12,
+    form: InverseUpdateForm = "product",
+) -> tuple[FloatArray, bool]:
+    """Apply a guarded Davidon-Fletcher-Powell update to an inverse-Hessian approximation.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    The module docstring derives the inverse secant condition. The update requires positive
+    finite model curvature ``y @ H @ y``, sufficient observed curvature and a finite result.
+
+    Parameters
+    ----------
+    inverse_hessian : ArrayLike
+        Symmetric positive definite approximation H of shape (n, n).
+    step : ArrayLike
+        Design change s, n real values.
+    gradient_change : ArrayLike
+        Gradient change y, n real values.
+    curvature_tolerance : float, default=1e-12
+        Finite threshold t >= 0. The update requires ``s @ y > t * norm(s) * norm(y)``.
+    form : {"product", "rank-two"}, default="product"
+        The product form uses ``P @ H @ P.T``. Tradeoff: the rank-two form reduces the work
+        from cubic to quadratic in n. Subtraction can lose positive definiteness through rounding.
+
+    Returns
+    -------
+    tuple[FloatArray, bool]
+        Symmetrized updated matrix and True, or an unchanged copy of H and False for a skip.
+
+    Raises
+    ------
+    TypeError, ValueError
+        An input is not real, the sizes disagree, or a control is outside its domain.
+
+    Examples
+    --------
+    >>> import numpy as np
+    >>> matrix, applied = dfp_inverse_update(np.eye(2), [1, 0], [2, 1])
+    >>> applied and np.allclose(matrix @ [2, 1], [1, 0])
+    True
+    """
+    curvature_tolerance = _validated_curvature_tolerance(curvature_tolerance)
+    form = parse_choice(form, ("product", "rank-two"), name="form")
+    matrix = as_float_array(inverse_hessian, name="inverse_hessian", ndim=2)
+    s = as_float_array(step, name="step").reshape(-1)
+    y = as_float_array(gradient_change, name="gradient_change").reshape(-1)
+    if matrix.shape != (s.size, s.size) or y.size != s.size:
+        raise ValueError("inverse_hessian, step and gradient_change must have the same dimension.")
+
+    with np.errstate(over="ignore", invalid="ignore"):
+        curvature = float(y @ s)
+        threshold = curvature_tolerance * (np.linalg.norm(y) * np.linalg.norm(s))
+        if not np.isfinite(curvature) or not curvature > threshold:
+            return matrix.copy(), False
+        v = matrix @ y
+        model_curvature = float(y @ v)
+        if not np.isfinite(model_curvature) or model_curvature <= 0.0:
+            return matrix.copy(), False
+
+        # Remove the old response to y, then impose H_new @ y = s.
+        if form == "product":
+            projection = np.eye(s.size) - np.outer(v / model_curvature, y)
+            reduced = projection @ matrix @ projection.T
+        else:
+            reduced = matrix - np.outer(v / model_curvature, v)
+        updated = reduced + np.outer(s / curvature, s)
+        symmetric = 0.5 * updated + 0.5 * updated.T
+    if not np.all(np.isfinite(symmetric)):
+        return matrix.copy(), False
+    return symmetric, True
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

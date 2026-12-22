@@ -18,6 +18,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point import (
+    ConjugateGradientOptions,
     LocalOptions,
     ModifiedNewtonOptions,
     OptimizationProblem,
@@ -26,8 +27,13 @@ from designoptpy.point import (
 )
 from designoptpy.point.line_search import GoldenSectionOptions, backtracking_search
 from designoptpy.point.methods.conjugate_gradient import (
+    ConjugacyCoefficientFunction,
     conjugate_gradient,
+    dai_yuan_coefficient,
     fletcher_reeves_coefficient,
+    hager_zhang_coefficient,
+    hestenes_stiefel_coefficient,
+    polak_ribiere_plus_coefficient,
 )
 from designoptpy.point.methods.modified_newton import modified_newton
 from designoptpy.point.methods.quasi_newton import quasi_newton
@@ -48,6 +54,8 @@ from designoptpy.point.results import (
 
 def _options_for(solver: Callable[..., OptimizationResult], **fields: object) -> LocalOptions:
     """Return the options record of ``solver`` with ``fields``."""
+    if solver is conjugate_gradient:
+        return ConjugateGradientOptions(**fields)  # type: ignore[arg-type]
     if solver is quasi_newton:
         return QuasiNewtonOptions(**fields)  # type: ignore[arg-type]
     if solver is modified_newton:
@@ -123,7 +131,7 @@ def test_local_methods_reach_the_bounded_quadratic_minimum() -> None:
 
     cases: tuple[tuple[Callable[..., OptimizationResult], LocalOptions], ...] = (
         (steepest_descent, LocalOptions(max_iterations=8, objective_tolerance=1e-8)),
-        (conjugate_gradient, LocalOptions(max_iterations=8, objective_tolerance=1e-8)),
+        (conjugate_gradient, ConjugateGradientOptions(max_iterations=8, objective_tolerance=1e-8)),
         (quasi_newton, QuasiNewtonOptions(max_iterations=8, objective_tolerance=1e-8)),
         (modified_newton, ModifiedNewtonOptions(max_iterations=8, objective_tolerance=1e-8)),
     )
@@ -220,13 +228,21 @@ def test_newton_step_uses_curvature_to_scale_the_direction() -> None:
 
 def test_conjugate_gradient_reports_a_non_descent_restart() -> None:
     """A non-descent conjugate direction restarts and records raw and effective coefficients."""
+    directions: list[FloatArray] = []
+
+    def coefficient(current: FloatArray, previous: FloatArray, direction: FloatArray) -> float:
+        """Record the previous direction and force a non-descent recurrence."""
+        directions.append(direction.copy())
+        return -100.0
+
     result = conjugate_gradient(
         _bowl(),
-        options=LocalOptions(max_iterations=2),
+        options=ConjugateGradientOptions(max_iterations=2),
         gradient_function=_bowl_gradient,
         line_search=_quarter_step,
-        conjugacy_coefficient_function=lambda current, previous: -100.0,
+        conjugacy_coefficient_function=coefficient,
     )
+    assert_allclose(directions, [[0.0, 0.0], [-2.0, -4.0]], atol=1e-12)
     # At (1.5, 0) the direction -(1.5, 0) - 100 * (-2, -4) ascends, so the fallback uses
     # -(1.5, 0). The first step also records the raw coefficient but always uses zero.
     assert result.history[0].conjugacy_coefficient == -100.0
@@ -251,7 +267,7 @@ def test_conjugate_gradient_restarts_when_the_blocked_set_changes() -> None:
     )
     result = conjugate_gradient(
         problem,
-        options=LocalOptions(max_iterations=2),
+        options=ConjugateGradientOptions(max_iterations=2),
         gradient_function=lambda objective, point: np.array([2.0 * (point[0] + 1.0), point[1]]),
         line_search=_quarter_step,
     )
@@ -265,23 +281,54 @@ def test_conjugate_gradient_restarts_when_the_blocked_set_changes() -> None:
     assert_allclose(record.search_direction, [0.0, -0.75], atol=1e-12)
 
 
-def test_conjugate_gradient_retains_a_descent_recurrence() -> None:
-    """A valid descent recurrence uses the Fletcher-Reeves beta 2.25/20 without a restart."""
+_QUARTER_STEP_COEFFICIENTS = (
+    (ConjugateGradientOptions(), 9 / 80),
+    (ConjugateGradientOptions(beta="polak-ribiere-plus"), 0.0),
+    (ConjugateGradientOptions(beta="hestenes-stiefel"), -3 / 68),
+    (ConjugateGradientOptions(beta="dai-yuan"), 9 / 68),
+    (ConjugateGradientOptions(beta="hager-zhang"), 339 / 1156),
+)
+
+
+@pytest.mark.parametrize(("options", "expected"), _QUARTER_STEP_COEFFICIENTS)
+def test_conjugate_gradient_uses_selected_coefficient(
+    options: ConjugateGradientOptions, expected: float
+) -> None:
+    """A quarter step gives distinct coefficients for every choice, including the default."""
     result = conjugate_gradient(
         _bowl(),
-        options=LocalOptions(max_iterations=2),
+        options=replace(options, max_iterations=2),
         gradient_function=_bowl_gradient,
         line_search=_quarter_step,
     )
     record = result.history[1]
-    assert not record.restarted
-    assert_allclose(record.conjugacy_coefficient, 0.1125, atol=1e-12)
-    assert_allclose(record.point, [1.06875, -0.1125], atol=1e-12)
+    # g = (1.5, 0), y = (-0.5, -4), d = (-2, -4), so g.y = -0.75 and d.y = 17.
+    assert record.restarted is (expected == 0.0)
+    assert record.conjugacy_coefficient == pytest.approx(expected)
+    assert_allclose(record.search_direction, [-1.5 - 2 * expected, -4 * expected], atol=1e-12)
+
+
+def test_powell_restart_discards_a_descent_direction_after_loss_of_orthogonality() -> None:
+    """Powell restart uses the current squared norm and keeps the raw coefficient."""
+    result = conjugate_gradient(
+        _bowl(),
+        options=ConjugateGradientOptions(max_iterations=2, restart="powell"),
+        gradient_function=_bowl_gradient,
+        line_search=_quarter_step,
+    )
+    # g.p = 3 is above 0.2 * 2.25 but below 0.2 * 20.
+    record = result.history[1]
+    assert record.restarted and not record.descent_fallback
+    assert record.conjugacy_coefficient == pytest.approx(9 / 80)
+    assert record.effective_coefficient == 0.0
+    assert_allclose(record.search_direction, [-1.5, 0.0], atol=1e-12)
 
 
 @pytest.mark.parametrize("normalize", [False, True])
+@pytest.mark.parametrize("options", [option for option, _ in _QUARTER_STEP_COEFFICIENTS])
 def test_conjugate_gradient_exact_line_search_reaches_a_quadratic_minimum_in_two_steps(
     normalize: bool,
+    options: ConjugateGradientOptions,
 ) -> None:
     """Normalized or not, two exact conjugate steps minimize (x**2 + 10*y**2)/2."""
     curvature = np.diag([1.0, 10.0])
@@ -307,16 +354,50 @@ def test_conjugate_gradient_exact_line_search_reaches_a_quadratic_minimum_in_two
         [-100.0, -100.0],
         [100.0, 100.0],
     )
-    # The Fletcher-Reeves recurrence uses the unscaled previous direction, so normalizing
-    # only the line-search copy keeps the exact-arithmetic iterates.
     result = conjugate_gradient(
         problem,
-        options=LocalOptions(max_iterations=2, normalize_direction=normalize),
+        options=replace(
+            options, max_iterations=3, normalize_direction=normalize, retain_line_search=False
+        ),
         gradient_function=lambda objective, point: curvature @ point,
         line_search=exact_step,
     )
     assert result.n_iterations == 2
+    assert result.status is OptimizationStatus.CONVERGED
+    assert result.history[1].line_search_name == "exact_step"
+    assert result.history[1].line_search is None
     assert_allclose(result.point, [0.0, 0.0], atol=1e-12)
+
+
+@pytest.mark.parametrize(
+    ("coefficient", "expected"),
+    [
+        (fletcher_reeves_coefficient, 1 / 2),
+        (polak_ribiere_plus_coefficient, 2 / 5),
+        (hestenes_stiefel_coefficient, 4 / 9),
+        (dai_yuan_coefficient, 5 / 9),
+        (hager_zhang_coefficient, 62 / 81),
+    ],
+)
+def test_conjugacy_coefficients_use_their_closed_form_and_guard_the_denominator(
+    coefficient: ConjugacyCoefficientFunction, expected: float
+) -> None:
+    """A nonorthogonal gradient pair distinguishes all formulas and zero data restart them."""
+    # y = (-2, 3), g.y = 4, d.y = 9, d.g = -1.
+    current = np.array([1.0, 2.0])
+    assert coefficient(current, np.array([3.0, -1.0]), np.array([-3.0, 1.0])) == pytest.approx(
+        expected
+    )
+    for bad in (0.0, np.inf, np.nan):
+        vector = np.full(2, bad)
+        assert coefficient(current, vector, vector) == 0.0
+
+
+@pytest.mark.parametrize("name", ["beta", "restart"])
+def test_conjugate_gradient_rejects_an_unknown_choice(name: str) -> None:
+    """An invalid recurrence option fails before the objective runs."""
+    with pytest.raises(ValueError, match=name):
+        ConjugateGradientOptions(**{name: "unknown"})
 
 
 @pytest.mark.parametrize(
@@ -333,7 +414,9 @@ def test_fletcher_reeves_coefficient_is_the_squared_gradient_norm_ratio(
     current: list[float], previous: list[float], expected: float
 ) -> None:
     """Fletcher-Reeves is (|g_k| / |g_(k-1)|)**2 without overflow, and 0 for g_(k-1) = 0."""
-    coefficient = fletcher_reeves_coefficient(np.array(current), np.array(previous))
+    coefficient = fletcher_reeves_coefficient(
+        np.array(current), np.array(previous), -np.array(previous)
+    )
     assert coefficient == pytest.approx(expected, abs=1e-12)
 
 
@@ -548,7 +631,7 @@ def test_normalized_direction_has_unit_length_at_extreme_scales(scale: float) ->
     ("solver", "options"),
     [
         (steepest_descent, LocalOptions(normalize_direction=True)),
-        (conjugate_gradient, LocalOptions(normalize_direction=True)),
+        (conjugate_gradient, ConjugateGradientOptions(normalize_direction=True)),
         (quasi_newton, QuasiNewtonOptions(normalize_direction=True)),
         (modified_newton, ModifiedNewtonOptions(normalize_direction=True)),
     ],
@@ -693,7 +776,7 @@ def test_stationary_and_bound_minima_stop_without_search(stationary: bool) -> No
     ("solver", "options"),
     [
         (steepest_descent, LocalOptions(normalize_direction=True)),
-        (conjugate_gradient, LocalOptions(normalize_direction=True)),
+        (conjugate_gradient, ConjugateGradientOptions(normalize_direction=True)),
         (modified_newton, ModifiedNewtonOptions(normalize_direction=True)),
     ],
 )

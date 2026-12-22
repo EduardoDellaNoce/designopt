@@ -19,10 +19,10 @@ initial state of a new generator), or None. The solver converts it with
 integer seed creates a new generator at each solve so that repeated solves give the same draws,
 and None draws fresh operating-system entropy.
 
-The four line-search gradient methods share :class:`LocalOptions`. Quasi-Newton and modified
-Newton take the subclasses :class:`QuasiNewtonOptions` and :class:`ModifiedNewtonOptions`, which
-add the fields that only that method reads. A field of one method is then a TypeError on the
-options of another, not a silently unused value.
+The four line-search gradient methods share :class:`LocalOptions`. Steepest descent takes
+this class directly. The other methods take :class:`ConjugateGradientOptions`,
+:class:`QuasiNewtonOptions`, or :class:`ModifiedNewtonOptions`. Each subclass adds only the
+fields that its method reads. Passing another method's options raises TypeError.
 
 In the step formulas of these records, eps is the float64 machine epsilon, the gap between 1 and
 the next larger float64 value.
@@ -464,18 +464,73 @@ class LocalOptions(ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True, eq=False)
+class ConjugateGradientOptions(LocalOptions):
+    """Control the nonlinear conjugate-gradient recurrence and the shared :class:`LocalOptions`.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Attributes
+    ----------
+    beta : str, default="fletcher-reeves"
+        Coefficient formula for the previous direction. Choose ``"fletcher-reeves"``,
+        ``"polak-ribiere-plus"``, ``"hestenes-stiefel"``, ``"dai-yuan"``, or ``"hager-zhang"``.
+        See :mod:`designoptpy.point.methods.conjugate_gradient` for line-search assumptions.
+    restart : {"none", "powell"}, default="none"
+        Optional restart in addition to the bound and descent safeguards. Powell's rule
+        restarts when successive projected gradients lose orthogonality,
+        ``|g_k @ g_(k-1)| >= 0.2 * (g_k @ g_k)``.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an unsupported type or a value outside its domain.
+    """
+
+    beta: Literal[
+        "fletcher-reeves", "polak-ribiere-plus", "hestenes-stiefel", "dai-yuan", "hager-zhang"
+    ] = "fletcher-reeves"
+    restart: Literal["none", "powell"] = "none"
+
+    def __post_init__(self) -> None:
+        """Validate the shared controls and normalize the two choices."""
+        self._validate_local_fields()
+        object.__setattr__(
+            self,
+            "beta",
+            parse_choice(
+                self.beta,
+                (
+                    "fletcher-reeves",
+                    "polak-ribiere-plus",
+                    "hestenes-stiefel",
+                    "dai-yuan",
+                    "hager-zhang",
+                ),
+                name="beta",
+            ),
+        )
+        object.__setattr__(
+            self, "restart", parse_choice(self.restart, ("none", "powell"), name="restart")
+        )
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, eq=False)
 class QuasiNewtonOptions(LocalOptions):
-    """Options of quasi-Newton: the :class:`LocalOptions` fields and the inverse BFGS update.
+    """Control the quasi-Newton inverse-Hessian update and the :class:`LocalOptions` fields.
 
     Attributes
     ----------
     curvature_tolerance : float, default=1e-12
-        Curvature threshold of the inverse BFGS update, finite and at least 0.
+        Relative curvature threshold of the inverse update, finite and at least 0.
+    update : {"bfgs", "dfp"}, default="bfgs"
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Select the Broyden-Fletcher-Goldfarb-Shanno (BFGS) or Davidon-Fletcher-Powell (DFP)
+        update. See :mod:`designoptpy.point.methods.quasi_newton` for the difference.
     inverse_update_form : {"product", "rank-two"}, default="product"
-        Arithmetic of the inverse BFGS update. ``"product"`` uses two dense matrix products:
+        Arithmetic of either update. ``"product"`` uses two dense matrix products:
         ``O(n**2)`` memory and ``O(n**3)`` work per iteration. ``"rank-two"`` evaluates the equal
-        expanded formula with one matrix-vector product, ``O(n**2)`` work (see
-        :func:`~designoptpy.point.differentiation.bfgs_inverse_update`). Tradeoff: the rounding
+        expanded formula with one matrix-vector product, ``O(n**2)`` work. Tradeoff: the rounding
         differs, so iterates can differ in the last bits, and at extreme magnitudes the update guard
         and ``update_applied`` can differ. The gain matters for some hundreds of variables with an
         analytic gradient.
@@ -489,12 +544,16 @@ class QuasiNewtonOptions(LocalOptions):
 
     curvature_tolerance: float = 1e-12
     inverse_update_form: InverseUpdateForm = "product"
+    update: Literal["bfgs", "dfp"] = "bfgs"
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstrings state their domains."""
         self._validate_local_fields()
         if self.curvature_tolerance < 0.0 or not np.isfinite(self.curvature_tolerance):
             raise ValueError("curvature_tolerance must be finite and nonnegative.")
+        object.__setattr__(
+            self, "update", parse_choice(self.update, ("bfgs", "dfp"), name="update")
+        )
         object.__setattr__(
             self,
             "inverse_update_form",

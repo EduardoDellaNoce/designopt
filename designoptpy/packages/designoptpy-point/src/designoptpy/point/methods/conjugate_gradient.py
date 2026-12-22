@@ -3,33 +3,24 @@
 
 """Bounded nonlinear conjugate gradients for a scalar objective.
 
-Conjugate gradient adds a multiple of the previous direction to the negative gradient. On a
-convex quadratic with exact line searches, the Fletcher--Reeves coefficient makes successive
-directions conjugate, so the method converges in at most n steps for n variables. On a general
-objective, it needs only first derivatives and little memory, and it is usually faster than
-steepest descent.
+At each design, the direction is ``d_k = -g_k + beta_k * d_(k-1)`` for projected gradient
+``g_k``. On a strictly convex quadratic without active bounds, exact line searches make all
+built-in formulas agree. The directions are conjugate, meaning ``d_i @ H @ d_j = 0`` for
+distinct directions and Hessian H. Each step therefore preserves the minima along earlier
+directions. In exact arithmetic the method needs at most one step per variable.
 
-At the design x_k, the direction is ``d_k = -pg_k + beta_k * d_(k-1)``, with the projected
-gradient ``pg_k`` and the Fletcher--Reeves coefficient ``beta_k = (||pg_k|| / ||pg_(k-1)||)**2``.
-A custom coefficient function can replace this formula.
+On other smooth objectives the formulas differ. Fletcher--Reeves, Polak--Ribière+ and
+Hestenes--Stiefel assume strong Wolfe steps. For Fletcher--Reeves the usual descent argument
+requires a curvature fraction below one half. Dai--Yuan assumes standard Wolfe steps.
+Hager--Zhang pairs its descent formula with an approximate Wolfe search. The solver allows
+other combinations. A bound can truncate a step before the curvature condition holds.
+The projected-gradient test gives first-order evidence only. See
+:mod:`designoptpy.point.methods` for the merit, stationarity test and stop rule.
 
-Bounds change the recurrence in three ways:
-
-- The coefficient uses projected gradients. A large blocked component in a full-gradient
-  coefficient keeps beta near one and repeats the previous direction, so the search stalls at
-  the bound.
-- The method restarts (``beta_k = 0``, so ``d_k = -pg_k``) when the blocked set changes, because
-  the previous direction is no longer conjugate in the new free subspace. The first step also
-  restarts. This is the standard projected conjugate-gradient rule.
-- A projected direction that is not a descent direction also restarts the recurrence, through
-  the descent fallback.
-
-The recurrence keeps ``d_(k-1)`` after the bound projection and before the optional
-normalization, because the coefficient assumes that scale. Normalization rescales only the copy
-that the line search receives.
-
-The bound handling, the stationarity test, the stop rule, and the descent fallback are shared
-with the other gradient methods; :mod:`designoptpy.point.methods` explains them.
+The recurrence uses the previous projected direction before normalization. Only the line
+search sees the normalized copy. A change of blocked coordinates changes the free subspace,
+so the solver restarts with the negative projected gradient. It also starts this way and
+falls back to this direction if the projected recurrence fails to give descent.
 
 Examples
 --------
@@ -39,8 +30,9 @@ Examples
 ...     objective=lambda points: (points[:, 0] - 1.0)**2,
 ...     initial_design=[0.0], lower=[-2.0], upper=[2.0],
 ... )
->>> from designoptpy.point import conjugate_gradient
->>> result = conjugate_gradient(problem)
+>>> from designoptpy.point import ConjugateGradientOptions, conjugate_gradient, strong_wolfe_search
+>>> options = ConjugateGradientOptions(beta="polak-ribiere-plus", restart="powell")
+>>> result = conjugate_gradient(problem, options=options, line_search=strong_wolfe_search)
 >>> np.allclose(result.point, [1.0], atol=1e-3)
 True
 >>> first = result.history[0]
@@ -54,6 +46,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -79,7 +72,7 @@ from designoptpy.point.methods._gradient import (
     _TrialRecorder,
     _validated_line_search,
 )
-from designoptpy.point.options import LocalOptions, _check_options_type
+from designoptpy.point.options import ConjugateGradientOptions, _check_options_type
 from designoptpy.point.problem import OptimizationProblem, _as_real_scalar
 from designoptpy.point.results import (
     ConvergenceFunction,
@@ -98,28 +91,37 @@ class ConjugateGradientIteration(GradientIteration):
     """Gradient iteration with the raw and the effective conjugacy coefficient.
 
     With ``normalize_direction=True`` the retained ``search_direction`` is the unit-length
-    line-search copy; the recurrence uses the unnormalized direction.
+    line-search copy. The recurrence uses the unnormalized direction.
 
     Attributes
     ----------
     conjugacy_coefficient : float
-        Raw value of ``conjugacy_coefficient_function``. The Fletcher--Reeves value of the first
-        step is zero, because its previous projected gradient is a zero vector.
+        Raw value from the selected formula or custom callback.
     effective_coefficient : float
-        Coefficient that multiplied the previous unnormalized direction: the raw value, or zero
-        on the first step and after a restart.
+        Weight of the previous unnormalized direction. It equals the raw value except on the
+        first step and after a restart, when it is zero.
     restarted : bool
-        True when a previous direction existed and the coefficient was set to zero, because the
-        blocked set changed or the descent fallback replaced the direction. False on the first
-        step.
+        True when the method discarded an existing direction. This occurs for a zero built-in
+        coefficient, a change in blocked coordinates, a Powell restart or a descent fallback.
+        False on the first step.
+    line_search_name : str
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Function or callable type name, also when the trial trace is disabled.
     """
 
     conjugacy_coefficient: float = 0.0
     effective_coefficient: float = 0.0
     restarted: bool = False
+    line_search_name: str
 
 
-ConjugacyCoefficientFunction = Callable[[FloatArray, FloatArray], float]
+ConjugacyCoefficientFunction = Callable[[FloatArray, FloatArray, FloatArray], float]
+"""Return a coefficient for the previous direction.
+
+Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+See :func:`conjugate_gradient` for the callback arguments.
+"""
 
 
 def _scaled_norm(vector: FloatArray) -> float:
@@ -134,19 +136,41 @@ def _scaled_norm(vector: FloatArray) -> float:
     return scale * float(np.linalg.norm(vector / scale))
 
 
-def fletcher_reeves_coefficient(current_gradient: ArrayLike, previous_gradient: ArrayLike) -> float:
+def _gradient_pair(
+    current_gradient: ArrayLike, previous_gradient: ArrayLike
+) -> tuple[FloatArray, FloatArray]:
+    """Require equal lengths so the gradient difference cannot broadcast a scalar."""
+    current = as_float_array(current_gradient, name="current_gradient").reshape(-1)
+    previous = as_float_array(previous_gradient, name="previous_gradient").reshape(-1)
+    if current.size != previous.size:
+        raise ValueError("current_gradient and previous_gradient must have the same length.")
+    return current, previous
+
+
+def _coefficient_ratio(numerator: float, denominator: float) -> float:
+    """Restart if the ratio cannot give a finite weight for the previous direction."""
+    if denominator == 0.0 or not np.isfinite(denominator):
+        return 0.0
+    value = numerator / denominator
+    return value if np.isfinite(value) else 0.0
+
+
+def fletcher_reeves_coefficient(
+    current_gradient: ArrayLike, previous_gradient: ArrayLike, previous_direction: ArrayLike
+) -> float:
     """Return the Fletcher--Reeves coefficient ``(||g_k|| / ||g_(k-1)||)**2``.
 
-    The coefficient is a dimensionless ratio, so it does not depend on the objective scale, and
-    no absolute threshold limits it at small gradient norms. The ratio of norms, unlike a ratio
-    of squared norms, does not overflow for components above about ``1e154``.
+    Taking the ratio before squaring avoids overflow for large gradients of similar size.
 
     Parameters
     ----------
     current_gradient : ArrayLike
-        Gradient vector at the current iterate; the solver passes the projected gradient.
+        Current projected gradient, a real vector.
     previous_gradient : ArrayLike
-        Gradient vector at the previous iterate, same length.
+        Previous projected gradient of the same length.
+    previous_direction : ArrayLike
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Not used by this policy.
 
     Returns
     -------
@@ -154,25 +178,188 @@ def fletcher_reeves_coefficient(current_gradient: ArrayLike, previous_gradient: 
         The coefficient, at least 0. It is ``0.0`` when the ratio is NaN or infinite, for
         example for a zero previous gradient, so the method restarts.
 
+    Raises
+    ------
+    ValueError
+        The gradients are complex or differ in length.
+
     Examples
     --------
-    >>> fletcher_reeves_coefficient([1.0, 0.0], [2.0, 0.0])
+    >>> fletcher_reeves_coefficient([1.0, 0.0], [2.0, 0.0], [-2.0, 0.0])
     0.25
     """
 
-    current = as_float_array(current_gradient, name="current_gradient").reshape(-1)
-    previous = as_float_array(previous_gradient, name="previous_gradient").reshape(-1)
+    current, previous = _gradient_pair(current_gradient, previous_gradient)
     with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
         value = float((np.float64(_scaled_norm(current)) / _scaled_norm(previous)) ** 2)
     return value if np.isfinite(value) else 0.0
+
+
+def polak_ribiere_plus_coefficient(
+    current_gradient: ArrayLike, previous_gradient: ArrayLike, previous_direction: ArrayLike
+) -> float:
+    """Return the Polak--Ribière+ coefficient for the previous direction.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Parameters
+    ----------
+    current_gradient : ArrayLike
+        Current projected gradient ``g``, a real vector.
+    previous_gradient : ArrayLike
+        Previous projected gradient ``p`` of the same length.
+    previous_direction : ArrayLike
+        Not used by this policy.
+
+    Returns
+    -------
+    float
+        ``max(0, (g @ y) / (p @ p))`` with ``y = g - p``.
+        A zero or nonfinite denominator or a nonfinite coefficient gives zero.
+
+    Raises
+    ------
+    ValueError
+        The gradients are complex or differ in length.
+    """
+    current, previous = _gradient_pair(current_gradient, previous_gradient)
+    with np.errstate(over="ignore", invalid="ignore", under="ignore"):
+        change = current - previous
+        value = _coefficient_ratio(float(current @ change), float(previous @ previous))
+    return max(0.0, value)
+
+
+def hestenes_stiefel_coefficient(
+    current_gradient: ArrayLike, previous_gradient: ArrayLike, previous_direction: ArrayLike
+) -> float:
+    """Return the Hestenes--Stiefel coefficient for the previous direction.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Parameters
+    ----------
+    current_gradient : ArrayLike
+        Current projected gradient ``g``, a real vector.
+    previous_gradient : ArrayLike
+        Previous projected gradient ``p`` of the same length.
+    previous_direction : ArrayLike
+        Previous unnormalized direction ``d`` of the same length.
+
+    Returns
+    -------
+    float
+        ``(g @ y) / (d @ y)`` with ``y = g - p``.
+        A zero or nonfinite denominator or a nonfinite coefficient gives zero.
+
+    Raises
+    ------
+    ValueError
+        The vectors are complex or differ in length.
+    """
+    current, previous = _gradient_pair(current_gradient, previous_gradient)
+    direction = as_float_array(previous_direction, name="previous_direction").reshape(-1)
+    with np.errstate(over="ignore", invalid="ignore", under="ignore"):
+        change = current - previous
+        return _coefficient_ratio(float(current @ change), float(direction @ change))
+
+
+def dai_yuan_coefficient(
+    current_gradient: ArrayLike, previous_gradient: ArrayLike, previous_direction: ArrayLike
+) -> float:
+    """Return the Dai--Yuan coefficient for the previous direction.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Parameters
+    ----------
+    current_gradient : ArrayLike
+        Current projected gradient ``g``, a real vector.
+    previous_gradient : ArrayLike
+        Previous projected gradient ``p`` of the same length.
+    previous_direction : ArrayLike
+        Previous unnormalized direction ``d`` of the same length.
+
+    Returns
+    -------
+    float
+        ``(g @ g) / (d @ y)`` with ``y = g - p``.
+        A zero or nonfinite denominator or a nonfinite coefficient gives zero.
+
+    Raises
+    ------
+    ValueError
+        The vectors are complex or differ in length.
+    """
+    current, previous = _gradient_pair(current_gradient, previous_gradient)
+    direction = as_float_array(previous_direction, name="previous_direction").reshape(-1)
+    with np.errstate(over="ignore", invalid="ignore", under="ignore"):
+        change = current - previous
+        return _coefficient_ratio(float(current @ current), float(direction @ change))
+
+
+def hager_zhang_coefficient(
+    current_gradient: ArrayLike, previous_gradient: ArrayLike, previous_direction: ArrayLike
+) -> float:
+    """Return the Hager--Zhang coefficient for the previous direction.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+    This uses equation (1.3) of Hager and Zhang (2005), without a lower bound.
+
+    Parameters
+    ----------
+    current_gradient : ArrayLike
+        Current projected gradient ``g``, a real vector.
+    previous_gradient : ArrayLike
+        Previous projected gradient ``p`` of the same length.
+    previous_direction : ArrayLike
+        Previous unnormalized direction ``d`` of the same length.
+
+    Returns
+    -------
+    float
+        ``(y - 2*d*(y @ y)/(d @ y)) @ g / (d @ y)`` with ``y = g - p``.
+        A zero or nonfinite denominator or a nonfinite coefficient gives zero.
+
+    Raises
+    ------
+    ValueError
+        The vectors are complex or differ in length.
+    """
+    current, previous = _gradient_pair(current_gradient, previous_gradient)
+    direction = as_float_array(previous_direction, name="previous_direction").reshape(-1)
+    with np.errstate(over="ignore", invalid="ignore", under="ignore"):
+        change = current - previous
+        denominator = float(direction @ change)
+        if denominator == 0.0 or not np.isfinite(denominator):
+            return 0.0
+        corrected = change - 2.0 * ((change @ change) / denominator) * direction
+        return _coefficient_ratio(float(corrected @ current), denominator)
+
+
+_COEFFICIENTS: dict[str, ConjugacyCoefficientFunction] = {
+    "fletcher-reeves": fletcher_reeves_coefficient,
+    "polak-ribiere-plus": polak_ribiere_plus_coefficient,
+    "hestenes-stiefel": hestenes_stiefel_coefficient,
+    "dai-yuan": dai_yuan_coefficient,
+    "hager-zhang": hager_zhang_coefficient,
+}
+
+
+def _powell_restart(current: FloatArray, previous: FloatArray) -> bool:
+    """Scale both sides of Powell's test to avoid overflow in the dot products."""
+    # The stationarity test guarantees a nonzero current projected gradient.
+    current_scale = float(np.max(np.abs(current)))
+    scale = max(current_scale, float(np.max(np.abs(previous))))
+    g = current / current_scale
+    return bool(abs(g @ (previous / scale)) >= 0.2 * (g @ (current / scale)))
 
 
 @account_evaluations
 def conjugate_gradient(
     problem: OptimizationProblem,
     *,
-    options: LocalOptions | None = None,
-    conjugacy_coefficient_function: ConjugacyCoefficientFunction = fletcher_reeves_coefficient,
+    options: ConjugateGradientOptions | None = None,
+    conjugacy_coefficient_function: ConjugacyCoefficientFunction | None = None,
     line_search: LineSearch | None = None,
     gradient_function: GradientFunction | None = None,
     convergence_function: ConvergenceFunction | None = None,
@@ -186,12 +373,15 @@ def conjugate_gradient(
     ----------
     problem : OptimizationProblem
         Continuous problem with one initial design. Bounds can be finite or outward infinite.
-    options : LocalOptions | None
-        Solver controls; None uses the :class:`LocalOptions` defaults.
-    conjugacy_coefficient_function : ConjugacyCoefficientFunction
-        ``(current, previous) -> float`` coefficient of the current and the previous projected
-        gradient. The first step restarts whatever it returns; its previous projected gradient
-        is a zero vector.
+    options : ConjugateGradientOptions | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        None uses the :class:`ConjugateGradientOptions` defaults.
+    conjugacy_coefficient_function : ConjugacyCoefficientFunction | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        None selects ``options.beta``. A callback replaces the default formula. It receives
+        both projected gradients (current first) and the previous unnormalized direction.
+        The previous vectors are zero on the first step. Leave the input vectors unchanged.
+        Return one finite scalar.
     line_search : LineSearch | None
         Optional search callback (:class:`LineSearch`). None uses golden-section search with
         ``options.line_search``.
@@ -215,12 +405,25 @@ def conjugate_gradient(
     Raises
     ------
     TypeError
-        ``options`` is not exactly a :class:`LocalOptions`, for example a
-        :class:`~designoptpy.point.ModifiedNewtonOptions`.
+        The options type is incorrect or the supplied coefficient is not callable.
+    ValueError
+        A custom coefficient conflicts with a nondefault ``beta``.
     """
 
-    options = LocalOptions() if options is None else options
-    _check_options_type(options, LocalOptions)
+    options = ConjugateGradientOptions() if options is None else options
+    _check_options_type(options, ConjugateGradientOptions)
+    if conjugacy_coefficient_function is None:
+        coefficient = _COEFFICIENTS[options.beta]
+    else:
+        if not callable(conjugacy_coefficient_function):
+            raise TypeError("conjugacy_coefficient_function must be callable.")
+        if options.beta != "fletcher-reeves":
+            raise ValueError("A custom conjugacy_coefficient_function conflicts with beta.")
+        coefficient = conjugacy_coefficient_function
+    search_function = golden_section_search if line_search is None else line_search
+    if isinstance(search_function, partial):
+        search_function = search_function.func
+    search_name = getattr(search_function, "__name__", type(search_function).__name__)
     evaluator = ObjectiveEvaluator(problem, options.evaluation)
     current = _single_initial_point(problem)
     initial_point = current.copy()
@@ -231,7 +434,7 @@ def conjugate_gradient(
     # iteration a restart along the negative projected gradient.
     previous_projected_gradient: FloatArray = np.zeros_like(current)
     previous_blocked: BoolArray | None = None
-    previous_direction: FloatArray | None = None
+    previous_direction: FloatArray = np.zeros_like(current)
     history: list[ConjugateGradientIteration] = []
     completed_iterations = 0
     gradients = _LineGradients(evaluator, problem.bounds, options, gradient_function)
@@ -274,21 +477,24 @@ def conjugate_gradient(
                 )
                 break
             iteration = completed_iterations + 1
-            # Weight the previous direction by the coefficient of the projected gradients.
-            # A changed blocked set restarts the method on the new free subspace; the unknown
-            # blocked set of the first iteration also restarts it.
+            # Keep the raw coefficient even when a restart overrides it.
             conjugacy_coefficient = _as_real_scalar(
-                conjugacy_coefficient_function(projected_gradient, previous_projected_gradient),
+                coefficient(projected_gradient, previous_projected_gradient, previous_direction),
                 name="conjugacy_coefficient_function",
             )
-            active_set_changed = previous_blocked is not None and not np.array_equal(
-                blocked, previous_blocked
+            restarted = previous_blocked is not None and (
+                not np.array_equal(blocked, previous_blocked)
+                or (conjugacy_coefficient_function is None and conjugacy_coefficient == 0.0)
+                or (
+                    options.restart == "powell"
+                    and _powell_restart(projected_gradient, previous_projected_gradient)
+                )
             )
             effective_coefficient = (
-                0.0 if previous_blocked is None or active_set_changed else conjugacy_coefficient
+                0.0 if previous_blocked is None or restarted else conjugacy_coefficient
             )
             direction = -projected_gradient
-            if effective_coefficient != 0.0 and previous_direction is not None:
+            if effective_coefficient != 0.0:
                 direction = direction + effective_coefficient * previous_direction
             # Keep the search ray inside the box. A non-descent result falls back to the
             # negative projected gradient, which also restarts the recurrence.
@@ -297,7 +503,7 @@ def conjugate_gradient(
             )
             if descent_fallback:
                 effective_coefficient = 0.0
-            restarted = previous_direction is not None and (active_set_changed or descent_fallback)
+                restarted = previous_blocked is not None
             # The recurrence needs the direction at its own scale. Normalize only the line-search
             # copy; the line-search multiplier absorbs the scale.
             recurrence_direction = direction
@@ -367,6 +573,7 @@ def conjugate_gradient(
                     search_direction=direction if options.retain_derivatives else np.empty(0),
                     step_size=step_size,
                     line_search=search if options.retain_line_search else None,
+                    line_search_name=search_name,
                     descent_fallback=descent_fallback,
                     gradient_record=gradient_record,
                     conjugacy_coefficient=float(conjugacy_coefficient),

@@ -225,7 +225,7 @@ _SOLVERS = (
     SolverSpec(
         "conjugate-gradient",
         "designoptpy.point.methods.conjugate_gradient.conjugate_gradient",
-        "designoptpy.point.options.LocalOptions",
+        "designoptpy.point.options.ConjugateGradientOptions",
     ),
     SolverSpec(
         "quasi-newton",

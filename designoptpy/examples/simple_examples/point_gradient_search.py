@@ -82,6 +82,7 @@ import numpy as np
 from designoptpy.core.io import RunArchive, write_run_results
 from designoptpy.core.validation import validate_integer
 from designoptpy.point import (
+    ConjugateGradientOptions,
     LocalOptions,
     ModifiedNewtonOptions,
     OptimizationProblem,
@@ -145,8 +146,8 @@ def run(
     feasibility_tolerance : float, default=1e-6
         Finite, nonnegative tolerance of the independent check.
     conjugacy_coefficient_function : callable, default=fletcher_reeves_coefficient
-        A ``ConjugacyCoefficientFunction``, ``beta(current_gradient, previous_gradient)``, of
-        the conjugate gradient method.
+        A function of the current projected gradient, previous projected gradient and
+        previous unnormalized search direction. It returns the conjugacy coefficient.
     results_folder : str, pathlib.Path, or None, default="RESULTS"
         Parent of a new ``<results_folder>/point_gradient_search/<timestamp>`` run folder. A
         relative path starts at the current folder. The module docstring lists the files of
@@ -195,8 +196,8 @@ def run(
         raise ValueError("feasibility_tolerance must be finite and nonnegative.")
     if not callable(conjugacy_coefficient_function):
         raise TypeError("conjugacy_coefficient_function must be callable.")
-    # Quasi-Newton and modified Newton take subclasses of LocalOptions with their own fields.
     options = LocalOptions(max_iterations=max_iterations)
+    conjugate_gradient_options = ConjugateGradientOptions(max_iterations=max_iterations)
     quasi_newton_options = QuasiNewtonOptions(max_iterations=max_iterations)
     modified_newton_options = ModifiedNewtonOptions(max_iterations=max_iterations)
     lesson = PointLesson(
@@ -235,7 +236,7 @@ def run(
                 "Conjugate gradient",
                 conjugate_gradient(
                     problem,
-                    options=options,
+                    options=conjugate_gradient_options,
                     conjugacy_coefficient_function=conjugacy_coefficient_function,
                 ),
             ),
