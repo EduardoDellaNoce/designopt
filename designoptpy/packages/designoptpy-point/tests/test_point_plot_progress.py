@@ -40,17 +40,20 @@ from point_plot_fixtures import (
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.plotting.style import LEGEND_SPACING
 from designoptpy.point import (
+    ApproximateWolfeOptions,
     DifferentialEvolutionOptions,
     EvaluationOptions,
     GeneticAlgorithmOptions,
     LocalOptions,
     ParetoSearchOptions,
     SlpOptions,
+    approximate_wolfe_search,
     differential_evolution,
     genetic_algorithm,
     pareto_search,
     sequential_linear_programming,
     steepest_descent,
+    strong_wolfe_search,
 )
 from designoptpy.point.plotting import (
     AnimationController,
@@ -69,6 +72,7 @@ from designoptpy.point.plotting import (
     plot_point_optimization_contour_2d,
     plot_point_optimization_results,
     plot_population_progress,
+    plot_wolfe_conditions,
 )
 from designoptpy.point.problem import (
     Bounds,
@@ -1156,6 +1160,59 @@ def test_animated_line_search_reveals_populated_markers() -> None:
     assert_xy_data(
         controller.figure.axes, "accepted-trial", [[accepted.step_size, accepted.objective]]
     )
+
+
+def test_wolfe_plot_checks_only_the_displayed_limit() -> None:
+    """A large unused Armijo limit must not hide a valid approximate Wolfe decision."""
+    search = approximate_wolfe_search(
+        lambda x: float(1 - 1e5 * (1 - np.exp(-x[0]))),
+        [0.0],
+        [1.0],
+        1e307,
+        trial_gradient=lambda x: -1e5 * np.exp(-x),
+        options=ApproximateWolfeOptions(initial_step=1e307),
+    )
+    assert search.acceptance_condition == "approximate-wolfe"
+    plot = plot_wolfe_conditions(search)
+    try:
+        plot.figure.canvas.draw()
+    finally:
+        plt.close(plot.figure)
+
+
+def test_wolfe_plot_rejects_an_unsafe_tick_range_before_rendering() -> None:
+    """Finite trial slopes can overflow the span of the rounded tick positions."""
+    search = strong_wolfe_search(
+        lambda x: float(3e307 * (x[0] - 1) ** 2),
+        [0.0],
+        [1.0],
+        1.0,
+        trial_gradient=lambda x: 6e307 * (x - 1),
+    )
+    with pytest.raises(ValueError, match="1e307"):
+        plot_wolfe_conditions(search)
+
+
+def test_wolfe_plot_distinguishes_bound_acceptance_from_a_slope_pass() -> None:
+    """The first bound can stop the search even when the slope stays negative and steep."""
+    search = strong_wolfe_search(
+        lambda x: float(-x[0]),
+        [0.0],
+        [1.0],
+        np.inf,
+        trial_gradient=lambda x: -np.ones_like(x),
+        bounds=Bounds(np.array([0.0]), np.array([1.0])),
+    )
+    plot = plot_wolfe_conditions(search)
+    try:
+        for axis, verdict in zip(plot.axes, ("Pass", "Fail"), strict=True):
+            markers = {line.get_label(): np.asarray(line.get_xydata()) for line in axis.lines}
+            assert_allclose(markers[verdict], [[1.0, -1.0]])
+            assert_allclose(markers["Accepted"], markers[verdict])
+    finally:
+        plt.close(plot.figure)
+    with pytest.raises(ValueError, match="retained"):
+        plot_wolfe_conditions(replace(search, iterations=()))
 
 
 def test_line_search_converts_unavailable_objectives_and_exposes_trace_options() -> None:

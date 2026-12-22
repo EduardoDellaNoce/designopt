@@ -157,6 +157,7 @@ The cap includes derivatives, start repair, and the final feasibility check.
 
 ## Learn more
 
+- [`plot_wolfe_conditions(search)`](src/designoptpy/point/plotting/gradient.py) compares each retained trial with the objective and slope limits.
 - The [point-optimization lessons](../../examples/simple_examples/README.md#point-optimization-lessons) compare gradient, constrained, and population methods on problems with known minima.
 - [`inspect_optimization_decisions.py`](../../examples/simple_examples/inspect_optimization_decisions.py) prints the decisions of nine methods.
 - [`point_progress_views.py`](../../examples/simple_examples/point_progress_views.py) and [`population_progress_views.py`](../../examples/simple_examples/population_progress_views.py) replay searches in every progress view.

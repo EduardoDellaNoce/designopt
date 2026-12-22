@@ -68,7 +68,8 @@ from designoptpy.core.plotting.style import (
     item_color,
     text_size,
 )
-from designoptpy.point.results import GradientIteration, OptimizationResult
+from designoptpy.point.line_search import ApproximateWolfeOptions
+from designoptpy.point.results import GradientIteration, LineSearchResult, OptimizationResult
 
 from .animation import AnimationController, AnimationOptions, plot_create_gif_video_slider
 from .base import (
@@ -123,6 +124,204 @@ A narrower window would hide under the markers at its center."""
 def _gradient_iterations(result: OptimizationResult) -> tuple[GradientIteration, ...]:
     """Return the ``GradientIteration`` records of the retained history, in history order."""
     return tuple(item for item in result.history if isinstance(item, GradientIteration))
+
+
+@_close_new_figures_on_error
+def plot_wolfe_conditions(
+    search: LineSearchResult, *, plot_options: PlotOptions | None = None
+) -> PlotResult:
+    """Compare measured objective changes and slopes with the Wolfe acceptance limits.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Each panel marks trials that pass its test. Rings mark the accepted trial.
+    An approximate search shows the relaxed tests unless ordinary Wolfe or
+    sufficient decrease at a bound decided the step. No callback runs again.
+
+    Parameters
+    ----------
+    search : LineSearchResult
+        A built-in Wolfe search with its start and at least one retained trial.
+    plot_options : PlotOptions | None
+        Styling and file export. None returns the figure without saving it.
+
+    Returns
+    -------
+    PlotResult
+        Objective change and directional derivative against the step size.
+
+    Raises
+    ------
+    ValueError
+        The trace lacks starting evidence, options or trials, or a displayed
+        step, objective change, slope or limit exceeds 1e307 in magnitude.
+    """
+    options = search.wolfe_options
+    trace = search.iterations
+    if options is None or len(trace) < 2 or trace[0].step_size != 0:
+        raise ValueError("A Wolfe search needs a retained start and at least one trial.")
+    initial = trace[0].objective
+    slope = trace[0].directional_derivative
+    if initial is None or slope is None or not np.isfinite([initial, slope]).all() or slope >= 0:
+        raise ValueError("A Wolfe search needs a finite starting value and negative slope.")
+    steps = np.array([t.step_size for t in trace], dtype=float)
+    values = np.array([t.objective for t in trace], dtype=float)
+    slopes = np.array([t.directional_derivative for t in trace], dtype=float)
+    finite = np.isfinite(values) & np.isfinite(slopes)
+    positive = steps[steps > 0]
+    if not positive.size or not np.isfinite(steps).all():
+        raise ValueError("A Wolfe trace needs finite steps and a positive trial.")
+    wide = positive.max() > WIDE_STEP_RATIO * float(positive.min())
+    # A straight line in step size becomes curved on the logarithmic part of the axis.
+    grid = (
+        np.r_[0.0, np.geomspace(positive.min(), positive.max(), 256)]
+        if wide
+        else np.array([0.0, positive.max()])
+    )
+    armijo_slope = options.sufficient_decrease_fraction * slope
+    with np.errstate(over="ignore", invalid="ignore"):
+        change = values - initial
+    lower = options.curvature_fraction * slope
+    approximate = isinstance(options, ApproximateWolfeOptions)
+    ordinary = approximate and search.acceptance_condition in ("wolfe", "bound-endpoint")
+    upper = (2 * options.sufficient_decrease_fraction - 1) * slope if approximate else -lower
+    # Leave room for axis margins and tick positions beyond the observations.
+    limit = (
+        options.relative_value_tolerance * abs(initial)
+        if isinstance(options, ApproximateWolfeOptions) and not ordinary
+        else float(positive.max()) * armijo_slope
+    )
+    if (
+        max(
+            positive.max(),
+            np.max(np.abs(change[finite])),
+            np.max(np.abs(slopes[finite])),
+            abs(limit),
+        )
+        > 1e307
+    ):
+        raise ValueError("Wolfe plot values must not exceed 1e307 in magnitude.")
+    labels = {
+        "strong-wolfe": "Strong Wolfe",
+        "wolfe": "Ordinary Wolfe",
+        "approximate-wolfe": "Approximate Wolfe",
+        "bound-endpoint": "First bound accepted",
+        None: "No step accepted",
+    }
+    decision = labels[search.acceptance_condition]
+
+    def step_label(step: float) -> str:
+        relation = "=" if float(f"{step:.3g}") == step else r"\approx"
+        value = _number(step, trailing_zeros=False).strip("$")
+        return rf"$\alpha {relation} {value}$"
+
+    if search.converged:
+        decision += f" at {step_label(search.step_size)}"
+    with _figure_context(True):
+        figure, panels = plt.subplots(2, 1, sharex=True, figsize=figure_size("iso_landscape"))
+        top, bottom = panels
+        figure.suptitle(decision)
+        color = item_color(0)
+        limit_color = item_color(3)
+        meets_slope = slopes >= lower
+        bottom.axhline(lower, ls="--", color=limit_color)
+        if not ordinary:
+            meets_slope &= slopes <= upper
+            bottom.axhline(upper, ls="--", color=limit_color)
+            bottom.axhspan(lower, upper, color=color, alpha=0.1)
+        if approximate and not ordinary:
+            meets_value = change <= limit
+            top.axhline(limit, color=limit_color, ls="--")
+            # Label the line directly only when the space above it has no measurements.
+            if np.all(change[finite] <= limit):
+                top.annotate(
+                    "Relaxed limit",
+                    xy=(0.5, limit),
+                    xycoords=("axes fraction", "data"),
+                    xytext=(0, 3),
+                    textcoords="offset points",
+                    ha="center",
+                    va="bottom",
+                    color=limit_color,
+                    bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.5},
+                )
+            if search.acceptance_condition == "approximate-wolfe":
+                gap = float(change[-1]) - search.step_size * armijo_slope
+                title = "Accepted change meets the relaxed limit but misses Armijo"
+                if np.isfinite(gap):
+                    title += f" by {_number(gap, trailing_zeros=False)}"
+                top.set_title(title, pad=11)
+            else:
+                top.set_title("Objective change must be at or below the relaxed limit")
+            bottom.set_title("Approximate Wolfe requires a slope in the shaded band")
+            missed = np.flatnonzero(finite & (steps > 0) & ~meets_slope)
+            if missed.size:
+                gaps = np.maximum(lower - slopes[missed], slopes[missed] - upper)
+                index = missed[gaps.argmin()]
+                side = "above" if slopes[index] > upper else "below"
+                distance = _number(gaps.min(), trailing_zeros=False)
+                bottom.set_title(
+                    f"Slope at {step_label(steps[index])} is {distance} {side} the required band"
+                )
+        else:
+            meets_value = (values < initial) & (change <= steps * armijo_slope)
+            top.plot(grid, grid * armijo_slope, "--", color=limit_color)
+            top.set_title("Objective change must be at or below the Armijo limit")
+            bottom.set_title(
+                "Ordinary Wolfe requires a slope at or above the dashed line"
+                if ordinary
+                else "Strong Wolfe requires a slope in the shaded band"
+            )
+        if search.acceptance_condition == "bound-endpoint":
+            bottom.set_title(
+                "Armijo suffices at the first bound despite the low slope"
+                if ordinary
+                else "The slope misses the band but Armijo suffices at the bound"
+            )
+        top.set_ylabel(r"$f(\alpha)-f(0)$")
+        bottom.set_ylabel(r"$f'(\alpha)$")
+        bottom.set_xlabel(r"Step size $\alpha$")
+        trials = finite & (steps > 0)
+        for axis, data, passed in ((top, change, meets_value), (bottom, slopes, meets_slope)):
+            axis.plot(0, data[0], "s", color=NEUTRAL_COLOR, label="Start")
+            hit, miss = trials & passed, trials & ~passed
+            if hit.any():
+                axis.plot(steps[hit], data[hit], "o", ms=5, color=color, label="Pass")
+            if miss.any():
+                axis.plot(
+                    steps[miss],
+                    data[miss],
+                    "x",
+                    ms=6,
+                    mew=1.6,
+                    color=darker_color(BAD_COLOR),
+                    path_effects=[withStroke(linewidth=3, foreground="white")],
+                    label="Fail",
+                )
+            if search.converged:
+                axis.plot(
+                    search.step_size,
+                    data[-1],
+                    "o",
+                    ms=10,
+                    markerfacecolor="none",
+                    markeredgewidth=1.6,
+                    color=GOOD_COLOR,
+                    label="Accepted",
+                )
+            axis.margins(x=0.06, y=0.16)
+            axis.yaxis.set_major_locator(tick_locator(4))
+        if wide:
+            bottom.set_xscale("symlog", linthresh=float(positive.min()), linscale=0.6)
+            bottom.set_xlabel(r"Step size $\alpha$ (symmetric log scale)")
+        markers = {line.get_label(): line for axis in panels for line in axis.lines}
+        names = [name for name in ("Start", "Pass", "Fail", "Accepted") if name in markers]
+        figure.legend(
+            [markers[name] for name in names], names, loc="outside lower center", ncols=len(names)
+        )
+        set_omission_note(figure, [ItemCount.of("trials", ~finite)])
+    _finish_owned_figure(figure)
+    return _finalize_plot(PlotResult(figure, (top, bottom)), plot_options, "wolfe_conditions.png")
 
 
 @_close_new_figures_on_error

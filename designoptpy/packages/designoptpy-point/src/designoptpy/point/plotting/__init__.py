@@ -41,6 +41,7 @@ from .gradient import (
     plot_line_search,
     plot_point_gradient_progress,
     plot_point_line_search_progress,
+    plot_wolfe_conditions,
 )
 from .population import animate_population, plot_population, plot_population_progress
 from .progress import plot_constraint_optimization_progress, plot_objective_value_progress_nd
@@ -84,4 +85,5 @@ __all__ = [
     "plot_population",
     "plot_population_progress",
     "plot_results",
+    "plot_wolfe_conditions",
 ]
