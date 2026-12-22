@@ -4,6 +4,7 @@
 """Line searches: choose a step length along a given search direction.
 
 A line search reduces the objective along ``x + t * d`` for steps ``0 <= t <= maximum_step``.
+Brent's search can also include negative steps.
 The design solvers call it after they choose a direction d. An infinite ``maximum_step``
 describes a ray without a restricting bound.
 
@@ -12,6 +13,11 @@ unimodality: along the line, the values decrease toward one minimum and increase
 Each comparison of two interior values can then discard one section of the interval. Noisy or
 multimodal values can violate this assumption and discard a better region. A final quadratic
 interpolation through three values proposes the step.
+
+Brent (1973, chapter 5) uses the same unimodality assumption on a finite interval.
+He fits a parabola through three samples during refinement. A vertex inside the
+interval can accelerate the search near a smooth minimum. A large step or a poor
+fit triggers a golden-section step on the longer side of the best sample.
 
 Armijo backtracking shortens a trial step until it gives sufficient decrease: the actual
 decrease must be at least a fraction of the decrease that the directional derivative
@@ -68,14 +74,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from fractions import Fraction
-from math import inf, nextafter
+from math import copysign, inf, nextafter
 from sys import float_info
 from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import FloatArray, as_float_array
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.differentiation import finite_difference_gradient
 from designoptpy.point.evaluation import ObjectiveEvaluator
@@ -673,6 +679,244 @@ def golden_section_search(
         # The selected step was evaluated last, so the kept record belongs to it.
         accepted_evaluation=search_objective.evaluation_at(final_point) if accepted else None,
         n_evaluations=search_objective.calls,
+    )
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class BrentOptions(ImmutableArrayRecord):
+    """Options for :func:`brent_search`.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Attributes
+    ----------
+    max_iterations : int, default=100
+        Maximum interval reductions, at least one. Endpoint and selection calls are extra.
+    step_tolerance : float, default=1e-10
+        Positive finite absolute step tolerance. Brent adds the square root of machine
+        precision times the magnitude of the current best step. Refinement ends when
+        each endpoint lies within twice this combined tolerance of the best step.
+        Tradeoff: a larger tolerance saves calls but can miss a small decrease.
+    retain_history : bool, default=True
+        Keep the trial sequence. False saves memory without changing the search.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has an invalid type or lies outside its domain.
+    """
+
+    max_iterations: int = 100
+    step_tolerance: float = 1e-10
+    retain_history: bool = True
+
+    def __post_init__(self) -> None:
+        """Validate the controls before evaluating the line."""
+        _normalize_real_fields(self)
+        validate_integer(self.max_iterations, "max_iterations", minimum=1)
+        if not np.isfinite(self.step_tolerance) or self.step_tolerance <= 0.0:
+            raise ValueError("step_tolerance must be finite and positive.")
+        if not isinstance(self.retain_history, bool):
+            raise TypeError("retain_history must be a bool.")
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, eq=False, kw_only=True)
+class BrentSearchResult(LineSearchResult):
+    """A bounded line search with separate step and interval tests.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Attributes
+    ----------
+    interval_converged : bool
+        True when the interval meets the step tolerance, including a zero-length line.
+        The inherited ``converged`` flag reports strict decrease independently.
+    final_interval : tuple[float, float]
+        Last lower and upper step limits after refinement.
+    """
+
+    interval_converged: bool
+    final_interval: tuple[float, float]
+
+
+def brent_search(
+    objective: Callable[[FloatArray], float] | ObjectiveEvaluator,
+    starting_point: ArrayLike,
+    direction: ArrayLike,
+    maximum_step: float,
+    *,
+    minimum_step: float = 0.0,
+    options: BrentOptions | None = None,
+    starting_value: float | None = None,
+    directional_derivative: float | None = None,
+    trial_gradient: Callable[[FloatArray], FloatArray] | None = None,
+    bounds: Bounds | None = None,
+) -> BrentSearchResult:
+    """Minimize a scalar objective on a bounded line with Brent's method.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    The search samples both endpoints and the start. If refinement selects an earlier
+    improving sample, a final evaluation confirms the decrease and supplies its witness.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], float] | ObjectiveEvaluator
+        Maps a design vector of shape (n_variables,) to a finite scalar or positive infinity.
+        A problem evaluator supplies the merit and the accepted evaluation record.
+    starting_point, direction : ArrayLike
+        Finite vectors of equal size defining ``starting_point + step * direction``.
+    maximum_step, minimum_step : float
+        Nonnegative upper limit and nonpositive lower limit. Infinite limits require bounds
+        that reduce the interval to a finite width. The default lower limit is zero.
+    options : BrentOptions | None
+        None uses ``BrentOptions()``.
+    starting_value : float | None
+        Known objective at step zero. None evaluates the start.
+    directional_derivative : float | None
+        Starting slope from the line-search callback protocol. Not used by Brent's method.
+    trial_gradient : Callable[[FloatArray], FloatArray] | None
+        Gradient of one trial design from the same protocol. Not used by Brent's method.
+    bounds : Bounds | None
+        Optional box containing the start. It restricts both limits and clips roundoff.
+
+    Returns
+    -------
+    BrentSearchResult
+        Step, acceptance evidence and final interval. A rejection keeps the start.
+
+    Raises
+    ------
+    TypeError, ValueError
+        Invalid controls, line, box, objective value or nonfinite trial design.
+
+    Examples
+    --------
+    >>> result = brent_search(lambda x: float((x[0] + 1)**2), [0], [1], 2, minimum_step=-2)
+    >>> round(result.step_size, 6), result.interval_converged
+    (-1.0, True)
+    """
+    options = BrentOptions() if options is None else options
+    if not isinstance(options, BrentOptions):
+        raise TypeError("options must be BrentOptions.")
+    start = as_float_array(starting_point, name="starting_point").reshape(-1).copy()
+    vector = as_float_array(direction, name="direction").reshape(-1)
+    if start.size != vector.size or not np.isfinite(start).all() or not np.isfinite(vector).all():
+        raise ValueError("starting_point and direction must be finite and have the same size.")
+    if isinstance(minimum_step, (bool, np.bool_)) or isinstance(maximum_step, (bool, np.bool_)):
+        raise TypeError("minimum_step and maximum_step must be real scalars.")
+    left = _as_real_scalar(minimum_step, name="minimum_step")
+    right = _as_real_scalar(maximum_step, name="maximum_step")
+    if not left <= 0.0 <= right:
+        raise ValueError("minimum_step <= 0 <= maximum_step is required.")
+    if bounds is not None:
+        if bounds.dimension != start.size or not bounds.contains(start)[0]:
+            raise ValueError("bounds must match and contain starting_point.")
+        with np.errstate(over="ignore"):
+            left = max(left, -float(bounds.maximum_step(start, -vector)[0]))
+            right = min(right, float(bounds.maximum_step(start, vector)[0]))
+    if not vector.any():
+        left = right = 0.0
+    if not np.isfinite(right - left):
+        raise ValueError("minimum_step and maximum_step must give a finite interval width.")
+
+    search = _SearchObjective(objective)
+    records: list[LineSearchIteration] = []
+
+    def sample(step: float, phase: str) -> tuple[LineSearchIteration, float]:
+        """Keep the exact trial design and count only new observations."""
+        with np.errstate(over="ignore"):
+            point = start + step * vector
+        if bounds is not None:
+            point = bounds.clip(point)[0]
+        if not np.isfinite(point).all():
+            raise ValueError("A trial design is not finite.")
+        if step == 0.0 and starting_value is not None:
+            value = _as_real_scalar(starting_value, name="starting_value")
+        else:
+            value = _as_real_scalar(search(point.copy()), name="objective")
+        if np.isnan(value) or value == -inf:
+            raise ValueError("The objective must be finite or positive infinity.")
+        record = _line_search_record(search.calls, phase, step, point, value, left, right)
+        if options.retain_history:
+            records.append(record)
+        return record, value
+
+    last, initial = sample(0.0, "zero_length" if left == right else "start")
+    # x is the best step. w and v supply two more points for the interpolating parabola.
+    x = w = v = 0.0
+    fx = fw = fv = initial
+    for endpoint in (left, right):
+        if endpoint == 0.0:
+            continue
+        last, value = sample(endpoint, "endpoint")
+        if value < fx:
+            v, fv, w, fw, x, fx = w, fw, x, fx, endpoint, value
+        elif w == x or value < fw:
+            v, fv, w, fw = w, fw, endpoint, value
+        else:
+            v, fv = endpoint, value
+
+    movement = previous = 0.0
+    for iteration in range(options.max_iterations + 1):
+        tolerance = options.step_tolerance + float_info.epsilon**0.5 * abs(x)
+        finished = 0.5 * max(x - left, right - x) <= tolerance
+        if finished or iteration == options.max_iterations:
+            break
+
+        midpoint = left + 0.5 * (right - left)
+        side = right - x if x < midpoint else left - x
+        phase = "golden_section"
+        # Scale the fit so large finite values and step units do not overflow its products.
+        scale = max(abs(fx), abs(fw), abs(fv))
+        if abs(previous) > tolerance and 0.0 < scale < inf and x != w and x != v and w != v:
+            width = max(abs(x - w), abs(x - v))
+            a, b = (x - w) / width, (x - v) / width
+            q = b * (fx / scale - fw / scale)
+            r = a * (fx / scale - fv / scale)
+            if q != r:
+                offset = 0.5 * (a * r - b * q) / (q - r) * width
+                if abs(offset) < abs(previous) / 2.0 and left < x + offset < right:
+                    phase = "quadratic_interpolation"
+                    previous, movement = movement, offset
+                    if min(x + offset - left, right - (x + offset)) < 2.0 * tolerance:
+                        movement = copysign(tolerance, side)
+        if phase == "golden_section":
+            previous = side
+            movement = (3.0 - 5.0**0.5) / 2.0 * side
+        # A tiny move would sample the same point again and leave the interval unchanged.
+        step = x + copysign(max(abs(movement), tolerance), movement)
+        last, value = sample(step, phase)
+        if value < fx:
+            if step < x:
+                right = x
+            else:
+                left = x
+            v, fv, w, fw, x, fx = w, fw, x, fx, step, value
+        else:
+            if step < x:
+                left = step
+            else:
+                right = step
+            if value <= fw or w == x:
+                v, fv, w, fw = w, fw, step, value
+            elif value <= fv or v in (x, w):
+                v, fv = step, value
+
+    if fx < initial and last.step_size != x:
+        last, fx = sample(x, "selection")
+    accept = fx < initial
+    return BrentSearchResult(
+        step_size=x if accept else 0.0,
+        converged=accept,
+        interval_converged=finished,
+        final_interval=(left, right),
+        iterations=tuple(records),
+        accepted_trial=last if accept else None,
+        accepted_evaluation=search.evaluation_at(last.point) if accept else None,
+        last_rejected_trial=None if accept else last,
+        n_evaluations=search.calls,
     )
 
 

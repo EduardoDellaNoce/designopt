@@ -223,6 +223,21 @@ _SOLVERS = (
         "designoptpy.point.methods.gradient_projection.GradientProjectionOptions",
     ),
     SolverSpec(
+        "powell-conjugate-directions",
+        "designoptpy.point.methods.powell_conjugate_directions.powell_conjugate_directions",
+        "designoptpy.point.methods.powell_conjugate_directions.PowellConjugateDirectionsOptions",
+    ),
+    SolverSpec(
+        "implicit-filtering",
+        "designoptpy.point.methods.implicit_filtering.implicit_filtering",
+        "designoptpy.point.methods.implicit_filtering.ImplicitFilteringOptions",
+    ),
+    SolverSpec(
+        "subplex",
+        "designoptpy.point.methods.subplex.subplex",
+        "designoptpy.point.methods.subplex.SubplexOptions",
+    ),
+    SolverSpec(
         "augmented-lagrangian",
         "designoptpy.point.methods.augmented_lagrangian.augmented_lagrangian",
         "designoptpy.point.methods.augmented_lagrangian.AugmentedLagrangianOptions",

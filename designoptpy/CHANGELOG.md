@@ -4,6 +4,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `powell_conjugate_directions` searches a finite box with `brent_search`. The search reports step acceptance and interval convergence separately.
+- `pattern_search` adds lower-triangular and orthogonal mesh-adaptive polls and an optional progressive barrier.
+- `subplex` applies Nelder–Mead to groups of variables chosen from recent motion.
+- `implicit_filtering` uses successively finer stencils to search a noisy objective.
 - `feasible_directions` starts from a feasible design and uses Topkis–Veinott by default.
 - `gradient_projection` projects onto active constraints and checks multipliers and feasible descent.
 - Conservative MMA can use `approximation="quadratic"`. The reciprocal model remains the default.

@@ -510,11 +510,10 @@ class LineSearchIteration(ImmutableArrayRecord):
 class LineSearchResult(ImmutableArrayRecord):
     """Step of a line search, its acceptance evidence, and its trace.
 
-    Golden-section search accepts a step when it measured a strictly lower value there than at
-    the start. Backtracking accepts a step that meets the Armijo condition. A rejected search
-    returns ``step_size=0.0``, so the design does not move; this does not mean that a trial met
-    the criterion. The built-in searches fill ``accepted_trial``, ``last_rejected_trial``, and
-    ``n_evaluations`` also without a retained trace.
+    Golden-section and Brent searches accept a strict decrease. Brent can accept a step
+    before its interval converges. Backtracking requires the Armijo condition. A rejection
+    gives ``step_size=0.0`` and leaves the design unchanged. The built-in searches report
+    the accepted or last rejected trial and evaluation count even without a retained trace.
 
     Attributes
     ----------
@@ -534,9 +533,9 @@ class LineSearchResult(ImmutableArrayRecord):
         Last trial of a rejected search: the ``"quadratic_interpolation"`` record of
         golden-section search; the start record of a zero-length golden-section line (one
         ``"zero_length"`` record at step zero, the only admissible point); or the last
-        backtracking or Wolfe trial. None after an acceptance, or when no trial ran (for example
+        Brent, backtracking or Wolfe trial. None after acceptance or without a trial (for example
         backtracking along a non-descent direction). A rejected trial at ``step_size == 0``
-        shows that no evaluated step lowered the objective; a positive one shows only that this
+        shows that no evaluated step lowered the objective. A nonzero one only shows that this
         search failed. When a rejected search leaves it None with a nonempty trace, construction
         fills it from ``iterations`` with this rule.
     accepted_evaluation : ObjectiveEvaluation | None

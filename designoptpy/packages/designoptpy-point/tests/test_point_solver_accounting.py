@@ -35,6 +35,7 @@ from designoptpy.point.methods.differential_evolution import (
 from designoptpy.point.methods.feasible_directions import feasible_directions
 from designoptpy.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
 from designoptpy.point.methods.gradient_projection import gradient_projection
+from designoptpy.point.methods.implicit_filtering import implicit_filtering
 from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
@@ -45,6 +46,7 @@ from designoptpy.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
 from designoptpy.point.methods.pareto_search import ParetoSearchOptions, pareto_search
 from designoptpy.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
 from designoptpy.point.methods.penalty_barrier import penalty_barrier
+from designoptpy.point.methods.powell_conjugate_directions import powell_conjugate_directions
 from designoptpy.point.methods.quasi_newton import quasi_newton
 from designoptpy.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
 from designoptpy.point.methods.sequential_linear_programming import (
@@ -56,6 +58,7 @@ from designoptpy.point.methods.sequential_quadratic_programming import (
 )
 from designoptpy.point.methods.spectral_projected_gradient import spectral_projected_gradient
 from designoptpy.point.methods.steepest_descent import steepest_descent
+from designoptpy.point.methods.subplex import subplex
 from designoptpy.point.methods.truncated_newton import truncated_newton
 from designoptpy.point.methods.trust_region import TrustRegionOptions, trust_region
 from designoptpy.point.options import (
@@ -335,6 +338,9 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         modified_newton,
         limited_memory_bfgs,
         trust_region,
+        powell_conjugate_directions,
+        implicit_filtering,
+        subplex,
         feasible_directions,
         gradient_projection,
         truncated_newton,
@@ -352,6 +358,9 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         "modified_newton",
         "limited_memory_bfgs",
         "trust_region",
+        "powell_conjugate_directions",
+        "implicit_filtering",
+        "subplex",
         "feasible_directions",
         "gradient_projection",
         "truncated_newton",

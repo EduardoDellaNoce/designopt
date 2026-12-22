@@ -45,6 +45,7 @@ False
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 
 import numpy as np
@@ -287,6 +288,77 @@ def nelder_mead(
     result = _bounded_nelder_mead(capped, options=options)
     # Return the caller's problem, as the accounting boundary does for its own copy.
     return replace(result, problem=problem) if result.problem is capped else result
+
+
+def _nelder_mead_step(
+    simplex: FloatArray,
+    values: FloatArray,
+    witnesses: list[ConstraintValues],
+    vertex_records: list[ObjectiveEvaluation | None],
+    evaluate_trial: Callable[
+        [FloatArray], tuple[FloatArray, float, ConstraintValues, ObjectiveEvaluation | None]
+    ],
+    remaining_designs: Callable[[], int],
+    options: NelderMeadOptions,
+) -> str:
+    """Update an ordered simplex in place and return the operation name.
+
+    The caller supplies vertices in increasing merit order and room for one trial.
+    Each accepted vertex keeps its observation, even if a later trial exceeds the budget.
+    """
+    dimension = simplex.shape[1]
+    centroid = np.mean(simplex[:-1], axis=0)
+    reflected, reflected_value, reflected_witness, reflected_record = evaluate_trial(
+        centroid + options.reflection * (centroid - simplex[-1])
+    )
+    operation = "reflection"
+    remaining = remaining_designs()
+    if reflected_value < values[0] and remaining:
+        # Keep the reflection before the expansion trial. It beats the best
+        # vertex, so a problem budget that denies the expansion still returns it.
+        simplex[-1], values[-1] = reflected, reflected_value
+        witnesses[-1], vertex_records[-1] = reflected_witness, reflected_record
+        expanded, expanded_value, expanded_witness, expanded_record = evaluate_trial(
+            centroid + options.expansion * (reflected - centroid)
+        )
+        if expanded_value < reflected_value:
+            simplex[-1], values[-1] = expanded, expanded_value
+            witnesses[-1], vertex_records[-1] = expanded_witness, expanded_record
+            operation = "expansion"
+    elif reflected_value < values[-2] or remaining == 0:
+        if reflected_value < values[-1]:
+            simplex[-1], values[-1] = reflected, reflected_value
+            witnesses[-1], vertex_records[-1] = reflected_witness, reflected_record
+    else:
+        outside = reflected_value < values[-1]
+        anchor = reflected if outside else simplex[-1]
+        contracted, contracted_value, contracted_witness, contracted_record = evaluate_trial(
+            centroid + options.contraction * (anchor - centroid)
+        )
+        threshold = reflected_value if outside else values[-1]
+        contraction_accepted = (
+            contracted_value <= threshold if outside else contracted_value < threshold
+        )
+        if contraction_accepted:
+            simplex[-1], values[-1] = contracted, contracted_value
+            witnesses[-1], vertex_records[-1] = (
+                contracted_witness,
+                contracted_record,
+            )
+            operation = "outside_contraction" if outside else "inside_contraction"
+        else:
+            operation = "shrink"
+            for vertex in range(1, dimension + 1):
+                if remaining_designs() < 1:
+                    operation = "partial_shrink"
+                    break
+                (
+                    simplex[vertex],
+                    values[vertex],
+                    witnesses[vertex],
+                    vertex_records[vertex],
+                ) = evaluate_trial(simplex[0] + options.shrink * (simplex[vertex] - simplex[0]))
+    return operation
 
 
 @account_evaluations
@@ -542,61 +614,15 @@ def _bounded_nelder_mead(
                         ) = evaluate_trial(candidate)
                     operation = "rebuild"
                 else:
-                    centroid = np.mean(simplex[:-1], axis=0)
-                    reflected, reflected_value, reflected_witness, reflected_record = (
-                        evaluate_trial(centroid + options.reflection * (centroid - simplex[-1]))
+                    operation = _nelder_mead_step(
+                        simplex,
+                        values,
+                        witnesses,
+                        vertex_records,
+                        evaluate_trial,
+                        remaining_designs,
+                        options,
                     )
-                    operation = "reflection"
-                    remaining = remaining_designs()
-                    if reflected_value < values[0] and remaining:
-                        # Keep the reflection before the expansion trial. It beats the best
-                        # vertex, so a problem budget that denies the expansion still returns it.
-                        simplex[-1], values[-1] = reflected, reflected_value
-                        witnesses[-1], vertex_records[-1] = reflected_witness, reflected_record
-                        expanded, expanded_value, expanded_witness, expanded_record = (
-                            evaluate_trial(centroid + options.expansion * (reflected - centroid))
-                        )
-                        if expanded_value < reflected_value:
-                            simplex[-1], values[-1] = expanded, expanded_value
-                            witnesses[-1], vertex_records[-1] = expanded_witness, expanded_record
-                            operation = "expansion"
-                    elif reflected_value < values[-2] or remaining == 0:
-                        if reflected_value < values[-1]:
-                            simplex[-1], values[-1] = reflected, reflected_value
-                            witnesses[-1], vertex_records[-1] = reflected_witness, reflected_record
-                    else:
-                        outside = reflected_value < values[-1]
-                        anchor = reflected if outside else simplex[-1]
-                        contracted, contracted_value, contracted_witness, contracted_record = (
-                            evaluate_trial(centroid + options.contraction * (anchor - centroid))
-                        )
-                        threshold = reflected_value if outside else values[-1]
-                        contraction_accepted = (
-                            contracted_value <= threshold
-                            if outside
-                            else contracted_value < threshold
-                        )
-                        if contraction_accepted:
-                            simplex[-1], values[-1] = contracted, contracted_value
-                            witnesses[-1], vertex_records[-1] = (
-                                contracted_witness,
-                                contracted_record,
-                            )
-                            operation = "outside_contraction" if outside else "inside_contraction"
-                        else:
-                            operation = "shrink"
-                            for vertex in range(1, dimension + 1):
-                                if remaining_designs() < 1:
-                                    operation = "partial_shrink"
-                                    break
-                                (
-                                    simplex[vertex],
-                                    values[vertex],
-                                    witnesses[vertex],
-                                    vertex_records[vertex],
-                                ) = evaluate_trial(
-                                    simplex[0] + options.shrink * (simplex[vertex] - simplex[0])
-                                )
                 previous_operation = operation
                 best = int(np.argmin(values))
                 physical = np.tile(initial_point, (dimension + 1, 1))

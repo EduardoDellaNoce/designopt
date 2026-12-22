@@ -31,6 +31,7 @@ from designoptpy.point import (
     GeneticAlgorithmOptions,
     GradientProjectionOptions,
     GradientProjectionResult,
+    ImplicitFilteringOptions,
     LeastSquaresProblem,
     LevenbergMarquardtOptions,
     LimitedMemoryBFGSOptions,
@@ -44,12 +45,14 @@ from designoptpy.point import (
     ParetoSearchOptions,
     ParticleSwarmOptions,
     PatternSearchOptions,
+    PowellConjugateDirectionsOptions,
     QuasiNewtonOptions,
     SamplingOptions,
     SequentialOptimizationResult,
     SlpOptions,
     SpectralProjectedGradientOptions,
     SqpOptions,
+    SubplexOptions,
     TruncatedNewtonOptions,
     TrustRegionOptions,
     TrustRegionReflectiveOptions,
@@ -194,6 +197,9 @@ def _quasi_newton_pair(
         ("spectral-projected-gradient", SpectralProjectedGradientOptions()),
         ("feasible-directions", FeasibleDirectionsOptions()),
         ("gradient-projection", GradientProjectionOptions()),
+        ("powell-conjugate-directions", PowellConjugateDirectionsOptions()),
+        ("implicit-filtering", ImplicitFilteringOptions()),
+        ("subplex", SubplexOptions()),
         ("nelder-mead", NelderMeadOptions()),
         (
             "covariance-matrix-adaptation",
@@ -209,6 +215,9 @@ def test_named_box_methods_find_known_minimum(
     | SpectralProjectedGradientOptions
     | FeasibleDirectionsOptions
     | GradientProjectionOptions
+    | PowellConjugateDirectionsOptions
+    | ImplicitFilteringOptions
+    | SubplexOptions
     | NelderMeadOptions
     | CovarianceMatrixAdaptationOptions,
 ) -> None:

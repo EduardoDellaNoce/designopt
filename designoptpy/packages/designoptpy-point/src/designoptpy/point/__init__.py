@@ -83,10 +83,13 @@ from designoptpy.point.least_squares import (
 from designoptpy.point.line_search import (
     ApproximateWolfeOptions,
     BacktrackingOptions,
+    BrentOptions,
+    BrentSearchResult,
     GoldenSectionOptions,
     StrongWolfeOptions,
     approximate_wolfe_search,
     backtracking_search,
+    brent_search,
     golden_section_search,
     strong_wolfe_search,
 )
@@ -185,6 +188,11 @@ from designoptpy.point.methods.gradient_projection import (
     GradientProjectionResult,
     gradient_projection,
 )
+from designoptpy.point.methods.implicit_filtering import (
+    ImplicitFilteringIteration,
+    ImplicitFilteringOptions,
+    implicit_filtering,
+)
 from designoptpy.point.methods.levenberg_marquardt import (
     LevenbergMarquardtIteration,
     LevenbergMarquardtOptions,
@@ -247,6 +255,11 @@ from designoptpy.point.methods.population import (
     best_objective_change,
     population_objective_range,
 )
+from designoptpy.point.methods.powell_conjugate_directions import (
+    PowellConjugateDirectionsIteration,
+    PowellConjugateDirectionsOptions,
+    powell_conjugate_directions,
+)
 from designoptpy.point.methods.quasi_newton import quasi_newton
 from designoptpy.point.methods.sampling_optimization import (
     SamplingOptions,
@@ -273,6 +286,11 @@ from designoptpy.point.methods.spectral_projected_gradient import (
     spectral_projected_gradient,
 )
 from designoptpy.point.methods.steepest_descent import steepest_descent
+from designoptpy.point.methods.subplex import (
+    SubplexIteration,
+    SubplexOptions,
+    subplex,
+)
 from designoptpy.point.methods.truncated_newton import (
     TruncatedNewtonIteration,
     TruncatedNewtonOptions,
@@ -369,6 +387,8 @@ __all__ = [
     "BfgsInverseUpdateRecord",
     "BfgsUpdateRecord",
     "Bounds",
+    "BrentOptions",
+    "BrentSearchResult",
     "BunchKaufmanFactorization",
     "CoefficientProbeOptions",
     "CompositeProblem",
@@ -415,6 +435,8 @@ __all__ = [
     "HessianFunction",
     "HessianVectorFunction",
     "HypervolumeOptions",
+    "ImplicitFilteringIteration",
+    "ImplicitFilteringOptions",
     "InfeasibilityCandidate",
     "InfeasibilityCertificate",
     "LPBackendOptions",
@@ -465,6 +487,8 @@ __all__ = [
     "PopulationOptimizationResult",
     "PopulationOptions",
     "PopulationState",
+    "PowellConjugateDirectionsIteration",
+    "PowellConjugateDirectionsOptions",
     "QuadraticOptimalityCertificate",
     "QuadraticProgram",
     "QuadraticProgrammingResult",
@@ -488,6 +512,8 @@ __all__ = [
     "StationarityOptions",
     "StochasticProblem",
     "StrongWolfeOptions",
+    "SubplexIteration",
+    "SubplexOptions",
     "SurrogateModel",
     "TruncatedNewtonIteration",
     "TruncatedNewtonOptions",
@@ -509,6 +535,7 @@ __all__ = [
     "bfgs_inverse_update_with_record",
     "boundary_mutation",
     "bounded_least_squares",
+    "brent_search",
     "bunch_kaufman",
     "conjugate_gradient",
     "covariance_matrix_adaptation",
@@ -538,6 +565,7 @@ __all__ = [
     "heuristic_crossover",
     "hypervolume_contributions",
     "ideal_point",
+    "implicit_filtering",
     "inverse_barrier",
     "inverse_fitness",
     "is_negligible_step",
@@ -572,6 +600,7 @@ __all__ = [
     "penalty_factor_update",
     "polak_ribiere_plus_coefficient",
     "population_objective_range",
+    "powell_conjugate_directions",
     "power_mutation",
     "probability_of_improvement",
     "prox_box",
@@ -599,6 +628,7 @@ __all__ = [
     "squared_inequality_penalty",
     "steepest_descent",
     "strong_wolfe_search",
+    "subplex",
     "truncated_newton",
     "trust_region",
     "trust_region_reflective",
