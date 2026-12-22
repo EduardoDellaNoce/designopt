@@ -1,11 +1,12 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Bounded Gauss-Newton minimization of a residual sum of squares.
+"""Bounded Gauss-Newton minimization of a residual cost.
 
-The cost is ``F(x) = 0.5 * ||r(x)||**2`` with the residual vector r and its Jacobian J, the
-matrix of first derivatives. Gauss-Newton linearizes the residuals, ``r(x + p) ≈ r + J p``, and
-takes the step p that minimizes ``||J p + r||``. This model approximates the Hessian of F by
+Gauss-Newton linearizes the residual vector r using its Jacobian J, the matrix of first
+derivatives. For a robust cost F, r and J below include the row weights from
+:mod:`designoptpy.point.least_squares`. The weights stay fixed within the model.
+The step p minimizes ``||J p + r||``. This model approximates the Hessian of F by
 ``J.T @ J``, so it needs only first derivatives of r. Near a solution with small residuals the
 convergence is fast. The model can fail when the residuals are large and strongly curved, or
 when the start is far from a solution.
@@ -24,7 +25,7 @@ projection of r on the range of ``J_F``, which is negative at a nonstationary de
 truncation or rounding can still give ``g @ p >= 0``; the descent fallback then uses the
 projected negative gradient.
 
-Armijo backtracking along the bounded direction selects the step, starting at the full step.
+Armijo backtracking tests F along the bounded direction, starting at the full step.
 The stationarity test is that of the other gradient methods, applied to ``g = J.T @ r``;
 :class:`~designoptpy.point.least_squares.LeastSquaresOptions` states it and the step-size stop
 rule. The solver has its own residual evaluator, which counts the work and enforces
@@ -60,7 +61,6 @@ from designoptpy.point.least_squares import (
     LeastSquaresProblem,
     LeastSquaresResult,
     _LeastSquaresEvaluator,
-    _residual_cost,
 )
 from designoptpy.point.line_search import BacktrackingOptions, backtracking_search
 from designoptpy.point.methods._gradient import (
@@ -129,14 +129,14 @@ class GaussNewtonIteration(GradientIteration):
     free-set Gauss-Newton direction after the bound projection, or the projected negative
     gradient when ``descent_fallback`` is True. ``step_size`` is zero after a rejected search.
     ``line_search`` holds the start record (step zero) and every Armijo trial. The inherited
-    ``gradient_record`` stays None, because the gradient is ``J.T @ r``.
+    ``gradient_record`` stays None. The cost gradient includes the loss weights.
 
     Attributes
     ----------
     residuals : FloatArray
-        Residual vector at ``starting_point``, shape (n_residuals,).
+        Raw residual vector at ``starting_point``, shape (n_residuals,).
     jacobian : FloatArray
-        Jacobian at ``starting_point``, shape (n_residuals, n_variables). Shape (0, 0) when
+        Raw Jacobian at ``starting_point``, shape (n_residuals, n_variables). Shape (0, 0) when
         ``retain_derivatives`` is False.
     trial_point, trial_objective : FloatArray, float
         Last evaluated trial and its cost, a rejected trial included. They equal the start
@@ -144,7 +144,7 @@ class GaussNewtonIteration(GradientIteration):
     step_accepted : bool
         True when the search accepted its step.
     jacobian_rank : int
-        Rank of the free Jacobian columns in the minimum-norm solve.
+        Rank of the free weighted Jacobian columns in the minimum-norm solve.
     jacobian_record : DerivativeResult | None
         Finite-difference record of ``jacobian`` with ``retain_derivative_records=True``; its
         ``values[0]`` equals ``jacobian``. None otherwise and for an analytic Jacobian.
@@ -180,11 +180,11 @@ class _ResidualTrials:
         self._last: tuple[FloatArray, FloatArray] | None = None
 
     def __call__(self, point: FloatArray) -> float:
-        """Evaluate one trial design, keep a copy and its residuals, and return ``0.5 * r @ r``."""
+        """Return the trial cost and keep the design and its raw residuals."""
         design = np.array(point, dtype=np.float64, copy=True).reshape(-1)
         residuals = self._evaluator.residual(design)
         self._last = (design, residuals)
-        return _residual_cost(residuals)
+        return self._evaluator.cost(residuals)
 
     def residuals_at(self, point: FloatArray) -> FloatArray:
         """Return the kept trial residuals at exactly ``point``, or evaluate ``point``.
@@ -207,7 +207,7 @@ class _ResidualTrials:
 def gauss_newton(
     problem: LeastSquaresProblem, *, options: GaussNewtonOptions | None = None
 ) -> LeastSquaresResult:
-    """Minimize half the squared residual norm with bounded Gauss-Newton steps.
+    """Minimize the selected residual cost with bounded Gauss-Newton steps.
 
     The module docstring explains the method and its limits. Status meanings are on
     :class:`~designoptpy.point.OptimizationStatus`. Without a stop, the run ends with
@@ -236,7 +236,8 @@ def gauss_newton(
     TypeError
         ``problem`` is not a LeastSquaresProblem, or ``options`` is not GaussNewtonOptions.
     ValueError
-        A residual or Jacobian output violates its contract, or the cost overflows.
+        A residual or Jacobian output violates its contract, the cost overflows, or
+        a robust row multiplier underflows to zero.
     """
     if not isinstance(problem, LeastSquaresProblem):
         raise TypeError("gauss_newton requires LeastSquaresProblem.")
@@ -266,7 +267,7 @@ def gauss_newton(
     stagnant = False
     try:
         residuals = evaluator.residual(current)
-        current_value = initial_value = _residual_cost(residuals)
+        current_value = initial_value = evaluator.cost(residuals)
         iteration = 1
         # After a small accepted step, one more pass tests stationarity at the new design.
         while iteration <= options.max_iterations or stagnant:
@@ -274,8 +275,9 @@ def gauss_newton(
             jacobian, jacobian_record = evaluator.jacobian(
                 current, residuals, retain_record=options.retain_derivative_records
             )
+            model_residuals, model_jacobian = evaluator.weighted_model(residuals, jacobian)
             with np.errstate(over="ignore", invalid="ignore"):
-                gradient = jacobian.T @ residuals
+                gradient = model_jacobian.T @ model_residuals
             if not np.all(np.isfinite(gradient)):
                 status = OptimizationStatus.NUMERICAL_ERROR
                 message = "The residual gradient overflowed; rescale the residual model."
@@ -298,7 +300,9 @@ def gauss_newton(
             # Blocked and fixed coordinates keep p_i = 0. Dependent columns are allowed.
             free = ~blocked & movable
             direction = np.zeros_like(current)
-            free_direction, _, rank, _ = np.linalg.lstsq(jacobian[:, free], -residuals, rcond=None)
+            free_direction, _, rank, _ = np.linalg.lstsq(
+                model_jacobian[:, free], -model_residuals, rcond=None
+            )
             direction[free] = free_direction
             if not np.all(np.isfinite(direction)):
                 status = OptimizationStatus.NUMERICAL_ERROR
@@ -333,7 +337,7 @@ def gauss_newton(
             # residuals of the last trial when it is exactly the endpoint, or evaluate them.
             if accepted and not unchanged:
                 endpoint_residuals = trials.residuals_at(endpoint)
-                endpoint_value = _residual_cost(endpoint_residuals)
+                endpoint_value = evaluator.cost(endpoint_residuals)
             else:
                 endpoint, endpoint_residuals, endpoint_value = current, residuals, current_value
             last_trial = search.iterations[-1]
@@ -385,11 +389,14 @@ def gauss_newton(
         # A budget stop is a normal termination at the last accepted design.
         status = OptimizationStatus.MAX_EVALUATIONS
         message = _budget_message(error)
+    inliers, outliers = evaluator.residual_counts(residuals)
     return LeastSquaresResult(
-        problem=problem.to_optimization_problem(),
+        problem=problem.to_optimization_problem(loss=options.loss, loss_scale=options.loss_scale),
         least_squares_problem=problem,
         point=current,
         final_residuals=residuals,
+        inlier_count=inliers,
+        outlier_count=outliers,
         objective_value=current_value,
         initial_point=problem.initial_design,
         initial_objective_value=initial_value,

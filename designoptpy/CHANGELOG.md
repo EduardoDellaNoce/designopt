@@ -16,6 +16,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - `CovarianceMatrixAdaptationOptions.restarts` adds `"ipop"` and `"bipop"` with per-run summaries. The default `"none"` keeps the original single run.
 - `DifferentialEvolutionOptions.control` adds `"jde"` and `"sade"` for adaptive search. The default `"fixed"` keeps existing results.
 - `GeneticAlgorithmOptions` adds Laplace crossover and power mutation for mixed-integer designs. Heuristic crossover and uniform mutation remain the defaults.
+- `gauss_newton` and `levenberg_marquardt` add robust losses and report inlier and outlier counts. The default `"linear"` keeps the half sum of squared residuals.
 - `plot_wolfe_conditions` shows which trials meet the decrease and slope tests and which step the search accepts.
 - The sampling lesson shows how cell counts change when Halton and Sobol samples double.
 - `strong_wolfe_search` and `approximate_wolfe_search` add optional line searches. Custom smooth searches now receive a trial gradient callback and bounds.
