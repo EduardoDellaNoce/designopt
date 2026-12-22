@@ -4,6 +4,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added the `trust_region_dogleg` lesson. Follow the path from the Cauchy point toward the Newton point until it meets the trust boundary.
+- Added the `trust_region_sr1` lesson. See how a rejected step changes a symmetric rank-one model.
+- Added the `robust_fit` lesson. Compare how a shifted observation affects least squares and a Huber fit.
+- Added the `quasi_newton_updates` lesson. Compare the contours and steps predicted by two inverse Hessian updates.
+- Added the `conjugate_gradient_restarts` lesson. See why Powell’s test discards the previous direction.
+- Added the `conservative_mma` lesson. Follow the retry when a moving-asymptote model underestimates a trial value.
 - `multiobjective` generates reference directions, normalizes objectives and measures individual hypervolume contributions.
 - Quasi-Newton search supports the Davidon–Fletcher–Powell (DFP) inverse update. The existing BFGS update remains the default.
 - Trust-region search can learn a symmetric rank-one or BFGS model from trial gradients, including rejected trials.

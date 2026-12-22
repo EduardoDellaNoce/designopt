@@ -102,6 +102,12 @@ After the tutorials, continue with the topic that you need.
 | --- | --- |
 | [starting_recipes](src/bin/starting_recipes.rs) | Solve a bounded constrained problem with SQP and check feasibility independently. |
 | [point_gradient_search](src/bin/point_gradient_search.rs) | Compare four gradient searches in the Rosenbrock valley. |
+| [trust_region_dogleg](src/bin/trust_region_dogleg.rs) | Follow the path from the Cauchy point toward the Newton point until it meets the trust boundary. |
+| [trust_region_sr1](src/bin/trust_region_sr1.rs) | See how a rejected step changes a symmetric rank-one model. |
+| [robust_fit](src/bin/robust_fit.rs) | Compare how a shifted observation affects least squares and a Huber fit. |
+| [quasi_newton_updates](src/bin/quasi_newton_updates.rs) | Compare the contours and steps predicted by two inverse Hessian updates. |
+| [conjugate_gradient_restarts](src/bin/conjugate_gradient_restarts.rs) | See why Powell’s test discards the previous direction. |
+| [conservative_mma](src/bin/conservative_mma.rs) | Follow the retry when a moving-asymptote model underestimates a trial value. |
 | [point_constrained_search](src/bin/point_constrained_search.rs) | Compare SLP, SQP, penalty, augmented Lagrangian, and barrier searches. |
 | [point_population_search](src/bin/point_population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. |
 | [programming_solver_demos](src/bin/programming_solver_demos.rs) | Solve LP, QP, SLP, SQP, and MMA programs with hand-derived solutions. |
