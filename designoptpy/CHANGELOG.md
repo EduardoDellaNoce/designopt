@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The CMA-ES restart lesson compares how increasing and bi-population restarts spend an evaluation budget.
+- The covariance lesson compares full and diagonal CMA-ES sampling ellipses.
+- The conservative MMA lesson compares a rejected trial with the accepted retry.
 - The quasi-Newton lesson compares the contours and step predictions of DFP and BFGS.
 - The conjugate-gradient lesson shows when Powell’s test drops the previous direction.
 - The dogleg lesson shows the accepted step on the contours of a quadratic model.
