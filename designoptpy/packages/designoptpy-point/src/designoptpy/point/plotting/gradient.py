@@ -132,8 +132,6 @@ def plot_wolfe_conditions(
 ) -> PlotResult:
     """Compare measured objective changes and slopes with the Wolfe acceptance limits.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Each panel marks trials that pass its test. Rings mark the accepted trial.
     An approximate search shows the relaxed tests unless ordinary Wolfe or
     sufficient decrease at a bound decided the step. No callback runs again.

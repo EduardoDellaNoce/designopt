@@ -68,7 +68,7 @@ The box comes from finite samples. It does not certify that every design inside 
 | --- | --- | --- |
 | Smooth bounded minimization | `limited_memory_bfgs`, `optimize_gradient` | Smooth objectives. L-BFGS stores no dense matrix, so it suits many variables. `optimize_gradient` selects one of four classic gradient methods by name. |
 | Extend a sample | `halton_sample`, `sobol_sample` | Add points to a finite box without moving previous points. |
-| Step selection | `strong_wolfe_search`, `approximate_wolfe_search` | Check decrease and directional derivatives. |
+| Step selection | `strong_wolfe_search`, `approximate_wolfe_search`, `wolfe_conditions_svg` | Check decrease and directional derivatives. Plot both tests from the retained trials. |
 | Matrix-free curvature | `hessian_vector_product`, `trust_region` | Apply the Hessian to a direction when a dense matrix costs too much memory. |
 | Symmetric systems | `bunch_kaufman`, `trust_region_secular_equation` | Count eigenvalue signs or choose a shift for a trust-region step. |
 | Check a solver | `more_garbow_hillstrom`, `hock_schittkowski`, `maros_meszaros`, `pareto_reference_front` | Compare a solution with a known minimum or a trade-off front. |

@@ -163,9 +163,9 @@ pub use progress::{
     GradientProgressData, GradientProgressOptions, GradientStep, LineSearchSelection,
     LineSearchTrace, LineSearchTrial, ObjectiveProgressData, ObjectiveProgressOptions,
     POPULATION_MATRIX_VARIABLES, PopulationFrame, PopulationProgressData,
-    PopulationProgressOptions, constraint_progress_svg, design_limits, gradient_progress_svg,
-    line_search_progress_svg, objective_progress_pairs, objective_progress_svg,
-    population_matrix_pairs, population_progress_svg,
+    PopulationProgressOptions, WolfeTrace, WolfeTrial, constraint_progress_svg, design_limits,
+    gradient_progress_svg, line_search_progress_svg, objective_progress_pairs,
+    objective_progress_svg, population_matrix_pairs, population_progress_svg, wolfe_conditions_svg,
 };
 pub use projection::{
     LegendOptions, LineOptions, MarkerOptions, ProjectionData, ProjectionStyle, TextOptions,

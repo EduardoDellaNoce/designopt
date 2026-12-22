@@ -18,7 +18,7 @@ const TRIAL_RADIUS: f64 = 4.0;
 
 /// Ratio of the largest to the smallest positive trial step above which the step axis is
 /// symmetric logarithmic: about six halvings or doublings of the step.
-const WIDE_STEP_RATIO: f64 = 50.0;
+pub(super) const WIDE_STEP_RATIO: f64 = 50.0;
 
 /// One trial of a line search.
 #[derive(Clone, Debug)]
@@ -677,9 +677,9 @@ pub fn line_search_progress_svg(
 }
 
 /// Radius in pixels of the ring around the selected trial.
-const SELECTED_RING: f64 = 8.2;
+pub(super) const SELECTED_RING: f64 = 8.2;
 /// Stroke width in pixels of the ring of an accepted step.
-const ACCEPTED_WIDTH: f64 = 2.0;
+pub(super) const ACCEPTED_WIDTH: f64 = 2.0;
 /// Stroke width in pixels of the dashed ring of a step whose criterion is unmet.
 const UNMET_WIDTH: f64 = 1.6;
 /// Dash array of the ring of a step whose criterion is unmet.

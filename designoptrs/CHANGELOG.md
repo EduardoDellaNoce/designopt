@@ -8,6 +8,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - `halton_sample` and `sobol_sample` generate repeatable blocks. Scrambling is off by default. Existing samplers are unchanged.
 - `bunch_kaufman` factors symmetric matrices for inertia counts and solves. `trust_region_secular_equation` gives the residual and derivative.
 - `hessian_vector_product` applies a Hessian without forming it. Trust region still uses a dense matrix by default. Counts now include `hessian_vector_products`.
+- `wolfe_conditions_svg` shows which retained trials pass the decrease and curvature tests.
 - `strong_wolfe_search` and `approximate_wolfe_search` record acceptance and gradient use. Existing solver defaults are unchanged.
 - `benchmarks` adds reference minima, active sets and Pareto fronts for testing optimization methods.
 

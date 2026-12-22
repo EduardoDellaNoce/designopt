@@ -6,6 +6,8 @@ use super::plotting_point_results::renderer_name;
 use super::scalars::checked_extract;
 use super::{RealArray1, RealArray2, native_error};
 use designopt_plotting::*;
+use designopt_point::line_search::{LineSearchOptions, WolfeAcceptance, WolfeOptions};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 
@@ -219,6 +221,128 @@ fn py_gradient_progress(
     Ok(PySvgPlot {
         inner: gradient_progress_svg(&data, frame, &view_options, &figure_options(figure)?)
             .map_err(native_error)?,
+    })
+}
+
+/// Read a complete options record. A missing control must not select a new default.
+fn retained_wolfe_options(search: &Bound<'_, PyDict>) -> PyResult<WolfeOptions> {
+    let settings = required(search, "wolfe_options")?;
+    if settings.is_none() {
+        return Err(PyValueError::new_err(
+            "the search has no retained Wolfe options",
+        ));
+    }
+    let settings = settings.cast::<PyDict>()?;
+    for key in [
+        "sufficient_decrease_fraction",
+        "curvature_fraction",
+        "max_iterations",
+        "initial_step",
+        "retain_history",
+    ] {
+        required(settings, key)?;
+    }
+    let kind = if settings.contains("relative_value_tolerance")? {
+        "approximate-wolfe-search"
+    } else {
+        "strong-wolfe-search"
+    };
+    match super::line_search::standalone_options(search.py(), Some(settings), kind)? {
+        LineSearchOptions::StrongWolfe(o) => Ok(WolfeOptions::Strong(o)),
+        LineSearchOptions::ApproximateWolfe(o) => Ok(WolfeOptions::Approximate(o)),
+        _ => unreachable!("selected Wolfe policy"),
+    }
+}
+
+/// Compare objective changes and directional derivatives with the recorded Wolfe limits.
+///
+/// Pass the result of strong_wolfe_search or approximate_wolfe_search, or the line_search
+/// record of a smooth solver iteration. Keep the start and at least one trial. The plot
+/// uses only recorded values. It calls neither the objective nor its gradient.
+/// The optional figure dictionary sets the SVG dimensions, labels and work limit.
+/// Returns an SvgPlot. Invalid or inconsistent search evidence raises ValueError.
+#[pyfunction(name = "wolfe_conditions_svg", signature = (search, *, figure=None))]
+fn py_wolfe_conditions(
+    search: &Bound<'_, PyDict>,
+    figure: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PySvgPlot> {
+    let options = retained_wolfe_options(search)?;
+    let condition: Option<String> = required(search, "acceptance_condition")?.extract()?;
+    let acceptance = condition
+        .as_deref()
+        .map(|name| {
+            WolfeAcceptance::ALL
+                .into_iter()
+                .find(|reason| reason.as_str() == name)
+                .ok_or_else(|| PyValueError::new_err("unknown Wolfe acceptance_condition"))
+        })
+        .transpose()?;
+    let records = match (search.get_item("history")?, search.get_item("iterations")?) {
+        (Some(rows), None) | (None, Some(rows)) => rows.extract::<Vec<Bound<'_, PyDict>>>()?,
+        _ => {
+            return Err(PyValueError::new_err(
+                "supply one Wolfe history or iterations record",
+            ));
+        }
+    };
+    let (retained, maximum) = match options {
+        WolfeOptions::Strong(o) => (o.retain_history, o.max_iterations),
+        WolfeOptions::Approximate(o) => (o.retain_history, o.max_iterations),
+    };
+    if !retained || records.len() < 2 || records.len() - 1 > maximum {
+        return Err(PyValueError::new_err(
+            "a retained Wolfe start and at least one trial within max_iterations are required",
+        ));
+    }
+    let start = &records[0];
+    let initial: f64 = checked_extract(&required(start, "objective_value")?)?;
+    let slope: f64 = checked_extract(&required(start, "directional_derivative")?)?;
+    let limits = options
+        .limits(initial, slope, acceptance)
+        .map_err(native_error)?;
+    let mut trials = Vec::with_capacity(records.len());
+    for (index, record) in records.iter().enumerate() {
+        let step_size: f64 = checked_extract(&required(record, "step_size")?)?;
+        let objective_value: Option<f64> = checked_extract(&required(record, "objective_value")?)?;
+        let directional_derivative: Option<f64> =
+            checked_extract(&required(record, "directional_derivative")?)?;
+        if (index == 0) != (step_size == 0.0)
+            || directional_derivative.is_some_and(|s| !s.is_finite())
+            || objective_value.is_some_and(f64::is_finite) != directional_derivative.is_some()
+        {
+            return Err(PyValueError::new_err(
+                "invalid Wolfe trial step, value or directional derivative",
+            ));
+        }
+        trials.push(WolfeTrial {
+            step_size,
+            objective_value,
+            directional_derivative,
+            armijo_change: options
+                .armijo_change(slope, step_size)
+                .map_err(native_error)?,
+        });
+    }
+    let selected: f64 = checked_extract(&required(search, "step_size")?)?;
+    let converged: bool = checked_extract(&required(search, "converged")?)?;
+    let last = trials.last().expect("at least one trial");
+    if converged != acceptance.is_some()
+        || (converged && (selected != last.step_size || last.directional_derivative.is_none()))
+        || (!converged && selected != 0.0)
+    {
+        return Err(PyValueError::new_err(
+            "the selected step and acceptance_condition disagree with the Wolfe trace",
+        ));
+    }
+    let trace = WolfeTrace {
+        trials: &trials,
+        slope_lower: limits.slope_lower,
+        slope_upper: limits.slope_upper,
+        relaxed_change: limits.relaxed_change,
+        acceptance_condition: condition.as_deref(),
+    };
+    Ok(PySvgPlot {
+        inner: wolfe_conditions_svg(&trace, &figure_options(figure)?).map_err(native_error)?,
     })
 }
 
@@ -507,6 +631,7 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_population_matrix_pairs, module)?)?;
     module.add_function(wrap_pyfunction!(py_objective_progress, module)?)?;
     module.add_function(wrap_pyfunction!(py_gradient_progress, module)?)?;
+    module.add_function(wrap_pyfunction!(py_wolfe_conditions, module)?)?;
     module.add_function(wrap_pyfunction!(py_line_search_progress, module)?)?;
     module.add_function(wrap_pyfunction!(py_line_search_curve_step_sizes, module)?)?;
     module.add_function(wrap_pyfunction!(py_constraint_progress, module)?)?;

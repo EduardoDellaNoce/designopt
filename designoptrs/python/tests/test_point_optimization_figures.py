@@ -9,12 +9,12 @@ from xml.etree import ElementTree
 import numpy as np
 
 from designoptrs import (
-    POPULATION_MATRIX_VARIABLES, LandscapeGrid, SvgPlot, check_landscape_budget,
+    POPULATION_MATRIX_VARIABLES, DesignBox, LandscapeGrid, SvgPlot, check_landscape_budget,
     constraint_progress_svg, design_limits, design_variable_summaries_svg, gradient_progress_svg,
-    line_search_curve_step_sizes, line_search_progress_svg, objective_landscape,
+    limited_memory_bfgs, line_search_curve_step_sizes, line_search_progress_svg, objective_landscape,
     objective_progress_pairs, objective_progress_svg, pareto_archive_svg,
     point_optimization_results_svg, population_matrix_pairs, population_progress_svg,
-    scalarized_objectives_svg, write_frame_sequence, write_gif,
+    scalarized_objectives_svg, strong_wolfe_search, wolfe_conditions_svg, write_frame_sequence, write_gif,
 )
 from designoptrs.contracts import FloatArray
 
@@ -36,6 +36,36 @@ def assert_svg(case: unittest.TestCase, plot: SvgPlot) -> None:
 
 class PointOptimizationFigureBehavior(unittest.TestCase):
     """Keep run evidence, unavailable values, and frame counts explicit across the new figures."""
+
+    def test_wolfe_figure_reads_scalar_and_solver_trials_without_new_probes(self) -> None:
+        """A missing trace or mismatched acceptance test cannot support a Wolfe figure."""
+        calls = 0
+
+        def objective(point: FloatArray) -> float:
+            nonlocal calls
+            calls += 1
+            return float(point[0] ** 2)
+
+        def gradient(point: FloatArray) -> FloatArray:
+            nonlocal calls
+            calls += 1
+            return np.array([2.0 * point[0]])
+
+        search = strong_wolfe_search(objective, [1.0], [-1.0], 2.0, trial_gradient=gradient)
+        run = limited_memory_bfgs(objective, [1.0], DesignBox([-2.0], [2.0]), gradient=gradient,
+            options={"line_search": {"kind": "approximate-wolfe-search"}})
+        before = calls
+        assert_svg(self, wolfe_conditions_svg(search, figure={"width": 840, "height": 620}))
+        assert_svg(self, wolfe_conditions_svg(run["history"][0]["line_search"]))
+        self.assertEqual(calls, before)
+
+        inconsistent = search.copy()
+        inconsistent["acceptance_condition"] = "wolfe"
+        with self.assertRaisesRegex(ValueError, "acceptance_condition"):
+            wolfe_conditions_svg(inconsistent)
+        search["history"] = []
+        with self.assertRaisesRegex(ValueError, "retained"):
+            wolfe_conditions_svg(search)
 
     def test_result_dashboard_reports_its_panels_and_missing_values(self) -> None:
         """`point_optimization_results_svg` reports its panels, counts missing values, and rejects invalid names."""

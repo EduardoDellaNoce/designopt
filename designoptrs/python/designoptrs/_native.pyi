@@ -2685,7 +2685,7 @@ def golden_section_search(objective: Callable[[FloatArray], float], starting_poi
     """Minimize `objective` along a line by golden-section search."""
     ...
 
-from .contracts import StrongWolfeOptions, ApproximateWolfeOptions
+from .contracts import StrongWolfeOptions, ApproximateWolfeOptions, LineSearchResult
 
 def strong_wolfe_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, *, trial_gradient: Callable[[FloatArray], ArrayLike], directional_derivative: float | None=None, options: StrongWolfeOptions | None=None, starting_value: float | None=None, bounds: PointBounds | DesignBox | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, evaluation: EvaluationOptions | None=None) -> ScalarLineSearchResult:
     """Test sufficient decrease and the absolute directional derivative."""
@@ -3696,6 +3696,10 @@ def gradient_progress_svg(initial_point: ArrayLike, steps: Sequence[GradientStep
     """Draw the gradient and search-direction progress of a two- or three-variable gradient run."""
     ...
 
+def wolfe_conditions_svg(search: ScalarLineSearchResult | LineSearchResult, *, figure: FigureOptions | None=None) -> SvgPlot:
+    """Compare objective changes and slopes with the retained Wolfe limits."""
+    ...
+
 def line_search_progress_svg(trials: Sequence[LineSearchTrial], *, iteration: int, search_step_size: float, design_step_size: float, converged: bool, selected_objective_value: float, curve: ArrayLike | None=None, frame: int | None=None, figure: FigureOptions | None=None) -> SvgPlot:
     """Draw the trials of one line search and the step that the solver record retained."""
     ...
@@ -3728,7 +3732,7 @@ def write_gif(path: str | PathLike[str], plots: Sequence[SvgPlot], *, frames_per
     """Write a list of SVG frames as one GIF file."""
     ...
 
-__all__ += ['POPULATION_MATRIX_VARIABLES', 'FRAME_MANIFEST_FILE', 'FRAME_SEQUENCE_SCHEMA', 'LandscapeGrid', 'ObjectiveBackground', 'point_optimization_results_svg', 'pareto_archive_svg', 'scalarized_objectives_svg', 'design_variable_summaries_svg', 'design_limits', 'objective_progress_pairs', 'population_matrix_pairs', 'objective_progress_svg', 'gradient_progress_svg', 'line_search_progress_svg', 'line_search_curve_step_sizes', 'constraint_progress_svg', 'population_progress_svg', 'check_landscape_budget', 'objective_landscape', 'write_frame_sequence', 'write_gif']
+__all__ += ['POPULATION_MATRIX_VARIABLES', 'FRAME_MANIFEST_FILE', 'FRAME_SEQUENCE_SCHEMA', 'LandscapeGrid', 'ObjectiveBackground', 'point_optimization_results_svg', 'pareto_archive_svg', 'scalarized_objectives_svg', 'design_variable_summaries_svg', 'design_limits', 'objective_progress_pairs', 'population_matrix_pairs', 'objective_progress_svg', 'gradient_progress_svg', 'line_search_progress_svg', 'wolfe_conditions_svg', 'line_search_curve_step_sizes', 'constraint_progress_svg', 'population_progress_svg', 'check_landscape_budget', 'objective_landscape', 'write_frame_sequence', 'write_gif']
 
 # Convex hull figures, palettes, azimuth turns, truss structure figures, and component figures.
 from .contracts import AzimuthRotationFrame, AzimuthRotationOptions, ComponentPlotOptions, PaletteRequest, RotationGifOptions, TolPaletteName, TrussStructureOptions

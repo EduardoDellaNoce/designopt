@@ -8,9 +8,9 @@ use designopt_plotting::{
     FieldLimits, FigureOptions, GradientProgressData, GradientProgressOptions, GradientStep,
     HistoryRenderer, LandscapeGrid, LineSearchTrace, LineSearchTrial, ObjectiveProgressData,
     ObjectiveProgressOptions, POPULATION_MATRIX_VARIABLES, PopulationFrame, PopulationProgressData,
-    PopulationProgressOptions, SvgPlot, constraint_progress_svg, design_limits,
-    gradient_progress_svg, line_search_progress_svg, objective_progress_pairs,
-    objective_progress_svg, population_matrix_pairs, population_progress_svg,
+    PopulationProgressOptions, SvgPlot, WolfeTrace, WolfeTrial, constraint_progress_svg,
+    design_limits, gradient_progress_svg, line_search_progress_svg, objective_progress_pairs,
+    objective_progress_svg, population_matrix_pairs, population_progress_svg, wolfe_conditions_svg,
 };
 use ndarray::{Array1, Array2, array};
 use quick_xml::events::{BytesStart, Event};
@@ -505,6 +505,65 @@ fn line_search_selection_matches_reference_vectors() {
         }
         assert_eq!(root.marks("selected-step"), 1, "{name}");
     }
+}
+
+/// The same accepted trial passes both tests. Decades of step size remain equally spaced.
+#[test]
+fn wolfe_scales_wide_steps_once_in_both_panels() {
+    let trials = [0.0, 0.01, 0.1, 1.0].map(|step: f64| WolfeTrial {
+        step_size: step,
+        objective_value: Some((step - 1.0).powi(2)),
+        directional_derivative: Some(2.0 * (step - 1.0)),
+        armijo_change: -0.2 * step,
+    });
+    let trace = WolfeTrace {
+        trials: &trials,
+        slope_lower: -0.6,
+        slope_upper: Some(0.6),
+        relaxed_change: None,
+        acceptance_condition: Some("strong-wolfe"),
+    };
+    let root = parse(&wolfe_conditions_svg(&trace, &FigureOptions::default()).unwrap());
+    let panels = root.panels();
+    let positions = |panel: &Node| {
+        class_marks(panel, "pass")
+            .iter()
+            .map(|m| m.attribute("cx").unwrap().parse::<f64>().unwrap())
+            .collect::<Vec<_>>()
+    };
+    let changes = positions(panels[0]);
+    assert_eq!(changes.len(), 3);
+    assert!(changes[0] < changes[1] && equally_spaced(&changes, 0.02));
+    assert_eq!(positions(panels[1]), changes[2..]);
+    assert_eq!(panels[1].group_count("fail"), 2);
+    assert_eq!(root.group_count("selected-step"), 2);
+}
+
+/// A failed slope test can accompany acceptance only at the first bound.
+#[test]
+fn wolfe_keeps_the_failed_curvature_mark_at_the_bound() {
+    let trials = [0., 0.25].map(|step| WolfeTrial {
+        step_size: step,
+        objective_value: Some(-step),
+        directional_derivative: Some(-1.),
+        armijo_change: -0.1 * step,
+    });
+    let mut trace = WolfeTrace {
+        trials: &trials,
+        slope_lower: -0.9,
+        slope_upper: Some(0.9),
+        relaxed_change: None,
+        acceptance_condition: Some("bound-endpoint"),
+    };
+    let figure = FigureOptions::default();
+    let root = parse(&wolfe_conditions_svg(&trace, &figure).unwrap());
+    assert_eq!(root.panels()[1].group_count("fail"), 1);
+    assert_eq!(root.group_count("selected-step"), 2);
+    trace.acceptance_condition = Some("strong-wolfe");
+    assert!(wolfe_conditions_svg(&trace, &figure).is_err());
+    trace.acceptance_condition = None;
+    let rejected = parse(&wolfe_conditions_svg(&trace, &figure).unwrap());
+    assert_eq!(rejected.group_count("selected-step"), 0);
 }
 
 /// The objective axis follows the `AutoLocator` rule: on a 640 by 453 figure, an objective

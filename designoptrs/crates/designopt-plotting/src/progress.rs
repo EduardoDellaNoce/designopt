@@ -10,6 +10,8 @@ mod gradient;
 mod line_search;
 mod objective;
 mod population;
+mod wolfe;
+pub use wolfe::{WolfeTrace, WolfeTrial, wolfe_conditions_svg};
 
 pub use constraint::{
     ConstraintProgressData, ConstraintProgressOptions, ConstraintRecord, ConstraintSlice,
