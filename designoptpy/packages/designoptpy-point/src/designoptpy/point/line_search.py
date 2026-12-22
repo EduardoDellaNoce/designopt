@@ -67,6 +67,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from fractions import Fraction
+from math import inf, nextafter
+from sys import float_info
 from typing import Literal
 
 import numpy as np
@@ -1030,6 +1033,25 @@ class _Sample:
     slope: float
 
 
+def _wolfe_limit(factor: float, value: float, step: float = 1.0, *, lower: bool = False) -> float:
+    """Multiply a Wolfe limit without losing a tiny slope before a large step."""
+    product = factor * value
+    limit = step * product
+    if abs(product) > float_info.min and abs(limit) > float_info.min:
+        return limit
+    if factor == 0 or value == 0 or step == 0:
+        return limit
+    # A subnormal product can round up to the smallest normal float. Recover the
+    # exact threshold from the inputs and round inward so a missed test cannot pass.
+    exact = Fraction(factor) * Fraction(value) * Fraction(step)
+    limit = float(exact)
+    if lower and limit < exact:
+        return nextafter(limit, inf)
+    if not lower and limit > exact:
+        return nextafter(limit, -inf)
+    return limit
+
+
 class _WolfeSearch:
     """Evaluate the line and keep the evidence for one Wolfe search."""
 
@@ -1096,7 +1118,7 @@ class _WolfeSearch:
         self.armijo_slope = options.sufficient_decrease_fraction * slope
         self.allowance = 0.0
         if isinstance(options, ApproximateWolfeOptions):
-            self.allowance = options.relative_value_tolerance * abs(initial)
+            self.allowance = _wolfe_limit(options.relative_value_tolerance, abs(initial))
             if not np.isfinite(self.allowance):
                 raise ValueError("relative_value_tolerance gives a nonfinite value allowance.")
         self.condition: (
@@ -1129,16 +1151,20 @@ class _WolfeSearch:
             raise ValueError("The directional derivative must be finite.")
         return slope
 
+    def armijo_change(self, step: float) -> float:
+        """Return the largest allowed objective change at this step."""
+        return _wolfe_limit(self.options.sufficient_decrease_fraction, self.start.slope, step)
+
     def sufficient_decrease(self, step: float, value: float) -> bool:
         """Check Armijo without rounding the required decrease into the starting value."""
         if value >= self.start.value:
             return False
         change = value - self.start.value
         if np.isfinite(change):
-            return change <= step * self.armijo_slope
+            return change <= self.armijo_change(step)
         # Two finite values of opposite sign can overflow when subtracted.
         # Halving both sides keeps the change finite, so two infinities cannot tie.
-        return value / 2 - self.start.value / 2 <= (step / 2) * self.armijo_slope
+        return value / 2 - self.start.value / 2 <= self.armijo_change(step / 2)
 
     def probe(self, step: float, left: float, right: float, phase: str) -> _Sample | None:
         """Return a rejected sample for refinement. Stop on acceptance or exhausted trials."""
@@ -1173,16 +1199,15 @@ class _WolfeSearch:
             return _Sample(step, float("inf"), float("nan"))
 
         decrease = self.sufficient_decrease(step, value)
-        lower = self.options.curvature_fraction * self.start.slope
+        lower = _wolfe_limit(self.options.curvature_fraction, self.start.slope, lower=True)
         if isinstance(self.options, StrongWolfeOptions):
             if decrease and abs(slope) <= -lower:
                 self.condition = "strong-wolfe"
         elif slope >= lower:
             if decrease:
                 self.condition = "wolfe"
-            elif (
-                value - self.start.value <= self.allowance
-                and slope <= (2 * self.options.sufficient_decrease_fraction - 1) * self.start.slope
+            elif value - self.start.value <= self.allowance and slope <= _wolfe_limit(
+                2 * self.options.sufficient_decrease_fraction - 1, self.start.slope
             ):
                 self.condition = "approximate-wolfe"
         if self.condition is None and step == self.bound_step and decrease:
@@ -1244,6 +1269,17 @@ def _cubic_minimum(a: _Sample, b: _Sample) -> float:
 
 def _more_thuente(search: _WolfeSearch) -> None:
     """Bracket and refine with the four interpolation cases of Moré and Thuente."""
+
+    def residual(sample: _Sample) -> _Sample:
+        """Subtract the Armijo line while bracketing the auxiliary minimum."""
+        if not auxiliary:
+            return sample
+        return _Sample(
+            sample.step,
+            sample.value - search.armijo_change(sample.step),
+            sample.slope - search.armijo_slope,
+        )
+
     best = search.start
     other: _Sample | None = None
     step = min(search.options.initial_step, search.maximum)
@@ -1262,9 +1298,8 @@ def _more_thuente(search: _WolfeSearch) -> None:
         # Switch from the auxiliary line to the original line only once.
         if trial.slope >= 0 and search.sufficient_decrease(step, trial.value):
             auxiliary = False
-        offset = search.armijo_slope if auxiliary else 0.0
-        a = _Sample(best.step, best.value - best.step * offset, best.slope - offset)
-        t = _Sample(step, trial.value - step * offset, trial.slope - offset)
+        a = residual(best)
+        t = residual(trial)
         width = step - a.step
         cubic = _cubic_minimum(a, t)
         secant = _secant(a, t)
@@ -1294,8 +1329,7 @@ def _more_thuente(search: _WolfeSearch) -> None:
                     limit = step + 0.66 * (other.step - step)
                     proposal = min(proposal, limit) if width > 0 else max(proposal, limit)
             elif other is not None:
-                b = _Sample(other.step, other.value - other.step * offset, other.slope - offset)
-                proposal = _cubic_minimum(t, b)
+                proposal = _cubic_minimum(t, residual(other))
             else:
                 proposal = step + 4 * width
             best = trial

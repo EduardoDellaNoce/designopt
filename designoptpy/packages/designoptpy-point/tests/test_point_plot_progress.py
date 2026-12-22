@@ -47,6 +47,7 @@ from designoptpy.point import (
     LocalOptions,
     ParetoSearchOptions,
     SlpOptions,
+    StrongWolfeOptions,
     approximate_wolfe_search,
     differential_evolution,
     genetic_algorithm,
@@ -1160,6 +1161,28 @@ def test_animated_line_search_reveals_populated_markers() -> None:
     assert_xy_data(
         controller.figure.axes, "accepted-trial", [[accepted.step_size, accepted.objective]]
     )
+
+
+def test_wolfe_plot_scales_the_armijo_limit_before_classifying_a_trial() -> None:
+    """A large step can miss Armijo when the limit per unit step rounds to zero."""
+    search = strong_wolfe_search(
+        lambda x: float(1e-18 * np.expm1(-1e-302 * x[0])),
+        [0.0],
+        [1.0],
+        1e307,
+        trial_gradient=lambda x: -1e-320 * np.exp(-1e-302 * x),
+        options=StrongWolfeOptions(initial_step=1e307, max_iterations=1),
+    )
+    plot = plot_wolfe_conditions(search)
+    try:
+        top, _ = plot.axes
+        assert any(line.get_label() == "Fail" for line in top.lines)
+        limit = next(line for line in top.lines if line.get_linestyle() == "--")
+        assert_allclose(
+            np.asarray(limit.get_ydata(), dtype=float)[-1], -1e-320 * 1e307 * 1e-4, atol=0
+        )
+    finally:
+        plt.close(plot.figure)
 
 
 def test_wolfe_plot_checks_only_the_displayed_limit() -> None:

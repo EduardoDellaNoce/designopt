@@ -68,7 +68,7 @@ from designoptpy.core.plotting.style import (
     item_color,
     text_size,
 )
-from designoptpy.point.line_search import ApproximateWolfeOptions
+from designoptpy.point.line_search import ApproximateWolfeOptions, _wolfe_limit
 from designoptpy.point.results import GradientIteration, LineSearchResult, OptimizationResult
 
 from .animation import AnimationController, AnimationOptions, plot_create_gif_video_slider
@@ -178,18 +178,18 @@ def plot_wolfe_conditions(
         if wide
         else np.array([0.0, positive.max()])
     )
-    armijo_slope = options.sufficient_decrease_fraction * slope
+    fraction = options.sufficient_decrease_fraction
     with np.errstate(over="ignore", invalid="ignore"):
         change = values - initial
-    lower = options.curvature_fraction * slope
+    lower = _wolfe_limit(options.curvature_fraction, slope, lower=True)
     approximate = isinstance(options, ApproximateWolfeOptions)
     ordinary = approximate and search.acceptance_condition in ("wolfe", "bound-endpoint")
-    upper = (2 * options.sufficient_decrease_fraction - 1) * slope if approximate else -lower
+    upper = _wolfe_limit(2 * fraction - 1, slope) if approximate else -lower
     # Leave room for axis margins and tick positions beyond the observations.
     limit = (
-        options.relative_value_tolerance * abs(initial)
+        _wolfe_limit(options.relative_value_tolerance, abs(initial))
         if isinstance(options, ApproximateWolfeOptions) and not ordinary
-        else float(positive.max()) * armijo_slope
+        else _wolfe_limit(fraction, slope, float(positive.max()))
     )
     if (
         max(
@@ -246,7 +246,7 @@ def plot_wolfe_conditions(
                     bbox={"facecolor": "white", "edgecolor": "none", "pad": 0.5},
                 )
             if search.acceptance_condition == "approximate-wolfe":
-                gap = float(change[-1]) - search.step_size * armijo_slope
+                gap = float(change[-1]) - _wolfe_limit(fraction, slope, search.step_size)
                 title = "Accepted change meets the relaxed limit but misses Armijo"
                 if np.isfinite(gap):
                     title += f" by {_number(gap, trailing_zeros=False)}"
@@ -264,8 +264,10 @@ def plot_wolfe_conditions(
                     f"Slope at {step_label(steps[index])} is {distance} {side} the required band"
                 )
         else:
-            meets_value = (values < initial) & (change <= steps * armijo_slope)
-            top.plot(grid, grid * armijo_slope, "--", color=limit_color)
+            limits = [_wolfe_limit(fraction, slope, float(t)) for t in steps]
+            meets_value = (values < initial) & (change <= limits)
+            curve = [_wolfe_limit(fraction, slope, float(t)) for t in grid]
+            top.plot(grid, curve, "--", color=limit_color)
             top.set_title("Objective change must be at or below the Armijo limit")
             bottom.set_title(
                 "Ordinary Wolfe requires a slope at or above the dashed line"

@@ -4,7 +4,8 @@
 """Check Wolfe evidence, box limits, trial counts and budget stops."""
 
 from collections.abc import Callable
-from math import acos, cos, pi, sin
+from math import acos, cos, exp, expm1, nextafter, pi, sin
+from sys import float_info
 
 import numpy as np
 import pytest
@@ -25,6 +26,65 @@ from designoptpy.point import (
     strong_wolfe_search,
 )
 from designoptpy.point.results import GradientIteration
+
+
+def test_large_step_recovers_the_armijo_limit_of_a_tiny_slope() -> None:
+    """The actual decrease is one tenth of the prediction required by ordinary Wolfe."""
+    step = 1e308
+
+    def value(x: FloatArray) -> float:
+        return 1e-17 * expm1(-1e-303 * x[0])
+
+    def gradient(x: FloatArray) -> FloatArray:
+        return np.array([-1e-320 * exp(-1e-303 * x[0])])
+
+    strong = strong_wolfe_search(
+        value,
+        [0.0],
+        [1.0],
+        step,
+        trial_gradient=gradient,
+        options=StrongWolfeOptions(initial_step=step, max_iterations=1),
+    )
+    assert not strong.converged and strong.acceptance_condition is None
+    approximate = approximate_wolfe_search(
+        value,
+        [0.0],
+        [1.0],
+        step,
+        trial_gradient=gradient,
+        options=ApproximateWolfeOptions(initial_step=step, max_iterations=1),
+    )
+    assert approximate.acceptance_condition == "approximate-wolfe"
+
+
+@pytest.mark.parametrize("slope,c2", [(-5e-324, 0.9), (-float_info.min, nextafter(1.0, 0.0))])
+def test_tiny_slope_still_needs_curvature(slope: float, c2: float) -> None:
+    """A rounded curvature threshold must reject an unchanged negative slope."""
+
+    def value(x: FloatArray) -> float:
+        return float(slope * x[0])
+
+    def gradient(x: FloatArray) -> FloatArray:
+        return np.array([slope])
+
+    strong = strong_wolfe_search(
+        value,
+        [0.0],
+        [1.0],
+        1.0,
+        trial_gradient=gradient,
+        options=StrongWolfeOptions(curvature_fraction=c2, max_iterations=1),
+    )
+    approximate = approximate_wolfe_search(
+        value,
+        [0.0],
+        [1.0],
+        1.0,
+        trial_gradient=gradient,
+        options=ApproximateWolfeOptions(curvature_fraction=c2, max_iterations=1),
+    )
+    assert not strong.converged and not approximate.converged
 
 
 @pytest.mark.parametrize("approximate", [False, True])
