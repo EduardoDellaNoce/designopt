@@ -1132,8 +1132,8 @@ def normalize_constraint_matrix(
 class EvaluationBudget:
     """Hard cap on the callback rows of one solver call.
 
-    The cap counts the design rows sent to the objective callback and to the nonlinear constraint
-    callbacks together, not time or history size. The accounting boundary of every point solver
+    The cap counts objective and nonlinear constraint rows together. For a stochastic problem,
+    it counts sample rows across both objective and gradient calls. Each solver
     reserves a whole batch before the call, so a batch that does not fit raises
     ``EvaluationBudgetExceededError`` and is not evaluated. Initialization, finite-difference
     probes, nested solvers, and final checks count. Work inside a callback and later plot

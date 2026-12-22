@@ -578,7 +578,13 @@ class _LeastSquaresEvaluator:
         return values
 
     def jacobian(
-        self, point: FloatArray, residuals: FloatArray, *, retain_record: bool = False
+        self,
+        point: FloatArray,
+        residuals: FloatArray,
+        *,
+        retain_record: bool = False,
+        force_numerical: bool = False,
+        probe_bounds: Bounds | None = None,
     ) -> tuple[FloatArray, DerivativeResult | None]:
         """Evaluate the analytic Jacobian, or estimate it by finite differences inside the bounds.
 
@@ -596,6 +602,11 @@ class _LeastSquaresEvaluator:
             Residual vector already evaluated at ``point``, shape (n_residuals,).
         retain_record : bool
             True also returns the finite-difference record of a numerical Jacobian.
+        force_numerical : bool
+            True requests a finite-difference restart even with an analytic callback.
+        probe_bounds : Bounds | None
+            Restrict numerical probes to a smaller box for strictly interior iterations.
+            None uses the problem bounds.
 
         Returns
         -------
@@ -616,7 +627,8 @@ class _LeastSquaresEvaluator:
         self.jacobian_evaluations += 1
         options = self.options
         record: DerivativeResult | None = None
-        if self.problem.jacobian is not None:
+        bounds = self.problem.bounds if probe_bounds is None else probe_bounds
+        if self.problem.jacobian is not None and not force_numerical:
             value = as_float_array(self.problem.jacobian(point.copy()), name="jacobian")
         elif options.jacobian_relative_points is not None:
             result = _general_stencil_derivative(
@@ -627,7 +639,7 @@ class _LeastSquaresEvaluator:
                 base_step=options.jacobian_step,
                 typical_x=options.typical_x,
                 use_relative_step_size=options.use_relative_step_size,
-                bounds=self.problem.bounds,
+                bounds=bounds,
                 value_at_point=residuals,
                 output_width=residuals.size,
                 evaluation_batch_size=options.evaluation_batch_size,
@@ -644,7 +656,7 @@ class _LeastSquaresEvaluator:
                 point,
                 base_step=options.jacobian_step,
                 typical_x=options.typical_x,
-                bounds=self.problem.bounds,
+                bounds=bounds,
                 value_at_point=residuals,
                 batched=batched,
                 stencil=options.first_derivative_stencil,

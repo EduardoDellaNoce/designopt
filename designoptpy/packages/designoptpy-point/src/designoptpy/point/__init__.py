@@ -27,6 +27,13 @@ from designoptpy.point.coefficients import (
     CoefficientProbeOptions,
     extract_program_coefficients_symbolic,
 )
+from designoptpy.point.composite import (
+    CompositeProblem,
+    prox_box,
+    prox_l1,
+    prox_l2_ball,
+    prox_nonnegative,
+)
 from designoptpy.point.differentiation import (
     BfgsInverseUpdateRecord,
     BfgsUpdateRecord,
@@ -42,6 +49,11 @@ from designoptpy.point.differentiation import (
     finite_difference_jacobian,
     hessian_vector_product,
     is_negligible_step,
+)
+from designoptpy.point.equations import (
+    EquationOptions,
+    EquationProblem,
+    EquationResult,
 )
 from designoptpy.point.evaluation import (
     EvaluationOptions,
@@ -287,6 +299,9 @@ from designoptpy.point.results import (
     SimplexDualCertificate,
     StationarityEvidence,
 )
+from designoptpy.point.stochastic import (
+    StochasticProblem,
+)
 from designoptpy.point.workflow_dispatch import SolverSpec, describe_solver, list_solvers, solve
 from designoptpy.point.workflow_logging import ConstraintLogger, ObjectiveLogger
 from designoptpy.point.workflow_mapping import (
@@ -316,6 +331,7 @@ __all__ = [
     "Bounds",
     "BunchKaufmanFactorization",
     "CoefficientProbeOptions",
+    "CompositeProblem",
     "ConjugacyCoefficientFunction",
     "ConjugateGradientOptions",
     "ConstrainedOptimizationResult",
@@ -330,6 +346,9 @@ __all__ = [
     "CovarianceMatrixAdaptationRun",
     "DerivativePolicy",
     "DifferentialEvolutionOptions",
+    "EquationOptions",
+    "EquationProblem",
+    "EquationResult",
     "EvaluationBudget",
     "EvaluationBudgetExceededError",
     "EvaluationOptions",
@@ -413,6 +432,7 @@ __all__ = [
     "SqpResult",
     "StationarityEvidence",
     "StationarityOptions",
+    "StochasticProblem",
     "StrongWolfeOptions",
     "SurrogateModel",
     "TrustRegionIteration",
@@ -491,6 +511,10 @@ __all__ = [
     "population_objective_range",
     "power_mutation",
     "probability_of_improvement",
+    "prox_box",
+    "prox_l1",
+    "prox_l2_ball",
+    "prox_nonnegative",
     "quasi_newton",
     "reference_directions",
     "relative_move_limits",

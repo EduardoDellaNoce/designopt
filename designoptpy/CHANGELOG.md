@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `EquationProblem` distinguishes a root from a stationary nonzero residual. Only a root succeeds.
+- `CompositeProblem` combines a smooth term with a proximal operator. Built-in operators cover the L1 norm, boxes, nonnegative coordinates and Euclidean balls.
+- `StochasticProblem` averages batches and charges each objective and gradient sample to the same budget.
 - Differential evolution plots show the selected SaDE strategy and how each trial uses its donor. Retained controls also show the strategy probability or the jDE control decision.
 - The symmetric rank-one lesson shows how a rejected step changes a trust-region model.
 - The robust fit lesson compares ordinary least squares and Huber loss on the same observations.
