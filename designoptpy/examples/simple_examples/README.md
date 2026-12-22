@@ -40,6 +40,14 @@ Read [steepest_descent.py](steepest_descent.py) first.
 | [feasible_directions.py](feasible_directions.py) | Why an inactive inequality changes the Topkis–Veinott direction and shortens the Zoutendijk step. |
 | [gradient_projection.py](gradient_projection.py) | How the first constraint sets the direction and the second limits the step. |
 | [quadratic_approximation.py](quadratic_approximation.py) | Why reciprocal and quadratic models with the same initial slope lead to different steps. |
+| [powell_conjugate_directions.py](powell_conjugate_directions.py) | How a coordinate sweep gives Powell a direction along a tilted valley. |
+| [mesh_adaptive_search.py](mesh_adaptive_search.py) | Why refining the mesh lets the orthogonal poll change direction. |
+| [subplex.py](subplex.py) | How movement during one cycle selects the variable groups for the next. |
+| [implicit_filtering.py](implicit_filtering.py) | How a narrower stencil finds an improving sample on a rippled objective. |
+| [proximal_gradient.py](proximal_gradient.py) | How a restart changes the next step after an overshoot. |
+| [stochastic_gradient.py](stochastic_gradient.py) | Why mean batch loss can rise as full loss falls. |
+| [powell_hybrid.py](powell_hybrid.py) | How Powell’s hybrid method distinguishes a root from a stationary residual. |
+| [broyden.py](broyden.py) | Why two updates that fit the same step predict different zeros. |
 | [point_constrained_search.py](point_constrained_search.py) | SLP, SQP, penalty, augmented-Lagrangian, and barrier searches toward a constrained minimum, with its multiplier. |
 | [point_population_search.py](point_population_search.py) | The genetic algorithm, differential evolution, and particle swarm on the four minima of the Himmelblau function. |
 | [mixed_integer_operators.py](mixed_integer_operators.py) | How Laplace crossover and power mutation keep fractional coordinates until the last integer choice. |

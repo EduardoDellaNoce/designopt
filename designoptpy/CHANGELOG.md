@@ -4,6 +4,14 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The Powell lesson distinguishes the direction test from the accepted line minimum.
+- The mesh adaptive search lesson compares two consecutive orthogonal polls.
+- The Subplex lesson shows how changes in the variables determine the next partition.
+- The implicit filtering lesson shows which samples change the stencil size and the center.
+- The proximal gradient lesson shows when a restart removes momentum.
+- The stochastic gradient lesson compares batch losses with the full loss at each epoch endpoint.
+- The Powell hybrid lesson compares the stopping evidence for a root and a stationary non-root.
+- The Broyden lesson compares direct and inverse updates after the same first step.
 - The truncated Newton lesson shows where negative curvature stops the inner iterations.
 - The spectral projected gradient lesson compares two reference windows in the same line search.
 - The Lanczos lesson compares the subspace solution with a full trust-region solution.
