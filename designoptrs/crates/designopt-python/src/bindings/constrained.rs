@@ -9,8 +9,8 @@ use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerResult, ConstrainedInnerSolver,
     ConstrainedIteration, ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals,
     DifferenceScheme, FeasibleStartOptions, FeasibleStartResult, InnerDifferentialEvolution,
-    MovingAsymptotesOptions, NonlinearConstraints, PenaltyFunction, PenaltyMode, PenaltyOptions,
-    SlpOptions, SqpCurvaturePolicy, SqpHessian, SqpOptions, StationarityOptions,
+    MmaGlobalization, MovingAsymptotesOptions, NonlinearConstraints, PenaltyFunction, PenaltyMode,
+    PenaltyOptions, SlpOptions, SqpCurvaturePolicy, SqpHessian, SqpOptions, StationarityOptions,
 };
 use designopt_point::gradient_methods::GradientMethodOptions;
 use designopt_point::merit::EvaluationOptions;
@@ -92,6 +92,15 @@ fn differential_evolution_inner(
                 value.cast::<PyDict>()?,
                 &mut settings.options.population,
             )?,
+            "control" => {
+                settings.options.control = super::population::differential_control(&value)?
+            }
+            "learning_period" => {
+                settings.options.learning_period = super::scalars::checked_extract(&value)?
+            }
+            "retain_adaptation" => {
+                settings.options.retain_adaptation = super::scalars::checked_extract(&value)?
+            }
             "mutation_factor" => {
                 settings.options.mutation_factor = super::scalars::checked_extract(&value)?
             }
@@ -568,6 +577,19 @@ pub(super) fn moving_options(
                 options.asymptote_distance_bounds = super::scalars::checked_extract(value)?
             }
             "raa0" => options.raa0 = super::scalars::checked_extract(value)?,
+            "globalization" => {
+                let name: String = value.extract()?;
+                options.globalization = MmaGlobalization::from_name(&name).ok_or_else(|| {
+                    PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                        "globalization",
+                        &name,
+                        &MmaGlobalization::ALL.map(MmaGlobalization::as_str),
+                    ))
+                })?;
+            }
+            "max_inner_iterations" => {
+                options.max_inner_iterations = super::scalars::checked_extract(value)?
+            }
             "artificial_linear_cost" => {
                 options.artificial_linear_cost = super::scalars::checked_extract(value)?
             }
@@ -1020,6 +1042,17 @@ fn iteration_to_python<'py>(
         .map(|record| -> PyResult<_> {
             let data = PyDict::new(py);
             data.set_item("free_coordinates", &record.free_coordinates)?;
+            data.set_item("objective_change", record.objective_change)?;
+            data.set_item("feasible", record.feasible)?;
+            data.set_item("inner_iterations", record.inner_iterations)?;
+            data.set_item("monotonicity_verified", record.monotonicity_verified)?;
+            data.set_item(
+                "rho",
+                record
+                    .rho
+                    .as_ref()
+                    .map(|matrix| matrix.to_owned().into_pyarray(py)),
+            )?;
             data.set_item(
                 "matching_point",
                 record.matching_point.to_owned().into_pyarray(py),
@@ -1206,7 +1239,10 @@ const CONSTRAINED_METHOD_NAMES: &[&str] = &[
 ///   rejects the design.
 /// - `options`: a `common` dictionary of the controls that every method reads, plus the keys of the method.
 ///   An omitted key keeps the default of the method. A key that the method does not read raises
-///   `ValueError`.
+///   `ValueError`. For MMA, `globalization="conservative"` retries underestimated rows up to
+///   `max_inner_iterations` times (default 30). The default `"none"` solves one subproblem.
+///   The iteration's `moving_asymptotes` record contains the original objective change, feasibility,
+///   retry count, curvature parameters (`rho`) and cumulative monotonicity evidence.
 /// - `progress(record)` receives each outer iteration; True stops the run.
 /// - `callbacks`: optional `gradient`, `jacobian`, `hessian`, `hessian_model` ("lagrangian" or "objective"),
 ///   `linear_solver`, `quadratic_solver`, `line_search`, `move_limits`, `convergence`,

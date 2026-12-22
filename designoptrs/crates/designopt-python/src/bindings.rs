@@ -55,6 +55,7 @@ mod mapping_facades;
 mod mapping_learning;
 mod measure_helpers;
 mod model_selection;
+mod multiobjective;
 mod numerics;
 mod optimization_utilities;
 mod pattern;
@@ -605,6 +606,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     classifier_learning::register(module)?;
     population::register(module)?;
     population_extra::register(module)?;
+    multiobjective::register(module)?;
     population_domain::register(module)?;
     workflow::register(module)?;
     bayesian::register(module)?;

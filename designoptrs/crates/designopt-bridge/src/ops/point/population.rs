@@ -12,8 +12,10 @@ use rand_chacha::ChaCha8Rng;
 named_enum!(InvalidObjectivePolicy { "error" => Error, "positive-infinity" => PositiveInfinity, "reject" => Reject });
 named_enum!(PopulationSampling { "uniform" => Uniform, "latin-hypercube" => LatinHypercube });
 named_enum!(DifferentialCrossover { "whole-vector" => WholeVector, "binomial" => Binomial });
+named_enum!(DifferentialEvolutionControl { "fixed" => Fixed, "jde" => Jde, "sade" => Sade });
 named_enum!(SwarmCoefficients { "fixed" => Fixed, "signed-uniform" => SignedUniform, "positive-uniform" => PositiveUniform });
-named_enum!(GeneticCrossover { "heuristic" => Heuristic, "arithmetic" => Arithmetic, "variable-exchange" => VariableExchange });
+option_record!(LaplaceCrossoverOptions, "crossover_options" { location, scale, integer_scale });
+option_record!(PowerMutationOptions, "mutation_options" { exponent, integer_exponent });
 option_record!(PopulationHistoryOptions, "population history" { retain, stride, limit, populations, algorithm_details });
 
 impl FromValue for EvaluationLedger {
@@ -116,6 +118,11 @@ pub(super) fn scalar_options(
     let mut swarm = ParticleSwarmOptions::default();
     let mut genetic = GeneticAlgorithmOptions::default();
     if let Some(value) = value {
+        if value.field("mutation")?.is_some() && value.field("gaussian_mutation_scale")?.is_some() {
+            return Err(BridgeError::invalid(
+                "mutation and gaussian_mutation_scale select different mutation policies",
+            ));
+        }
         if value
             .field("rank_fitness")?
             .map(Value::as_bool)
@@ -148,6 +155,15 @@ pub(super) fn scalar_options(
                 }
                 ("differential-evolution", "crossover") => {
                     differential.crossover = DifferentialCrossover::read(value)?
+                }
+                ("differential-evolution", "control") => {
+                    differential.control = DifferentialEvolutionControl::read(value)?
+                }
+                ("differential-evolution", "learning_period") => {
+                    differential.learning_period = usize::read(value)?
+                }
+                ("differential-evolution", "retain_adaptation") => {
+                    differential.retain_adaptation = bool::read(value)?
                 }
                 ("particle-swarm", "inertia") => swarm.inertia = f64::read(value)?,
                 ("particle-swarm", "cognitive") => swarm.cognitive = f64::read(value)?,
@@ -184,8 +200,39 @@ pub(super) fn scalar_options(
                     }
                 }
                 ("genetic-algorithm", "crossover") => {
-                    genetic.crossover = GeneticCrossover::read(value)?
+                    genetic.crossover = match designopt_core::choice!(
+                        value.as_text()?,
+                        ["heuristic", "arithmetic", "variable-exchange", "laplace"]
+                    ) {
+                        Some("heuristic") => GeneticCrossover::Heuristic,
+                        Some("arithmetic") => GeneticCrossover::Arithmetic,
+                        Some("variable-exchange") => GeneticCrossover::VariableExchange,
+                        Some("laplace") => {
+                            GeneticCrossover::Laplace(LaplaceCrossoverOptions::default())
+                        }
+                        _ => {
+                            return Err(BridgeError::invalid(
+                                "genetic crossover must be heuristic, arithmetic, variable-exchange or laplace",
+                            ));
+                        }
+                    };
                 }
+                ("genetic-algorithm", "mutation") => {
+                    genetic.mutation =
+                        match designopt_core::choice!(value.as_text()?, ["uniform", "power"]) {
+                            Some("uniform") => GeneticMutation::UniformCoordinate,
+                            Some("power") => {
+                                GeneticMutation::Power(PowerMutationOptions::default())
+                            }
+                            _ => {
+                                return Err(BridgeError::invalid(
+                                    "mutation must be uniform or power",
+                                ));
+                            }
+                        };
+                }
+                // Read operator parameters after the choices, independent of record order.
+                ("genetic-algorithm", "crossover_options" | "mutation_options") => {}
                 ("genetic-algorithm", "gaussian_mutation_scale") => {
                     genetic.mutation = GeneticMutation::Gaussian {
                         relative_scale: f64::read(value)?,
@@ -197,6 +244,22 @@ pub(super) fn scalar_options(
                     )));
                 }
             }
+        }
+        if let Some(parameters) = value.field("crossover_options")? {
+            let GeneticCrossover::Laplace(options) = &mut genetic.crossover else {
+                return Err(BridgeError::invalid(
+                    "crossover_options requires laplace crossover",
+                ));
+            };
+            *options = LaplaceCrossoverOptions::read(parameters)?;
+        }
+        if let Some(parameters) = value.field("mutation_options")? {
+            let GeneticMutation::Power(options) = &mut genetic.mutation else {
+                return Err(BridgeError::invalid(
+                    "mutation_options requires power mutation",
+                ));
+            };
+            *options = PowerMutationOptions::read(parameters)?;
         }
     }
     Ok((differential, swarm, genetic))
@@ -350,7 +413,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native differential-evolution, particle-swarm, or genetic-algorithm with preserved method defaults. Return actual counts, seed provenance, optional populations and variation diagnostics. Velocity sampling receives lower, upper, count, child_seed, payload. With vectorized=True the objective receives one matrix of design rows per generation and returns one value per row. Population options accept objective_threshold (None disables it; the run stops when its best acceptable member reaches the target). Differential-evolution details report base_vectors, difference_vectors, recombination_factors, and trial_evaluations; genetic details report crossover_factors and mutation_factors. Results report initial_rng_state {seed, stream, word_pos}, the generator before the first draw.",
+        "Run native differential-evolution, particle-swarm, or genetic-algorithm with preserved method defaults. Return actual counts, seed provenance, optional populations and variation diagnostics. Velocity sampling receives lower, upper, count, child_seed, payload. With vectorized=True the objective receives one matrix of design rows per generation and returns one value per row. Population options accept objective_threshold (None disables it; the run stops when its best acceptable member reaches the target). Differential evolution accepts control ('fixed', 'jde', or 'sade'). Adaptive controls require binomial crossover. SaDE requires at least six members and default mutation and crossover parameters. It accepts a positive learning_period (default 50). Set retain_adaptation to keep trial controls and learning diagnostics with algorithm details. Differential-evolution details report base_vectors, difference_vectors, recombination_factors, and trial_evaluations. Genetic details report crossover_factors and mutation_factors. Results report initial_rng_state {seed, stream, word_pos}, the generator before the first draw.",
         solve,
     );
 }

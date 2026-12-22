@@ -199,6 +199,9 @@ pub(super) fn details_to_python<'py>(
         PopulationDetails::DifferentialEvolution {
             starting_population,
             donor_indices,
+            strategy_indices,
+            starting_best_index,
+            adaptation,
             base_vectors,
             difference_vectors,
             donors,
@@ -214,7 +217,23 @@ pub(super) fn details_to_python<'py>(
                 "starting_population",
                 starting_population.to_owned().into_pyarray(py),
             )?;
-            item.set_item("donor_indices", donor_indices)?;
+            item.set_item(
+                "donor_indices",
+                donor_indices
+                    .rows()
+                    .into_iter()
+                    .map(|row| row.to_vec())
+                    .collect::<Vec<_>>(),
+            )?;
+            item.set_item("strategy_indices", strategy_indices)?;
+            item.set_item("starting_best_index", starting_best_index)?;
+            item.set_item(
+                "adaptation",
+                adaptation
+                    .as_deref()
+                    .map(|record| super::point_records::record(py, record, &[]))
+                    .transpose()?,
+            )?;
             item.set_item("forced_coordinates", forced_coordinates)?;
             item.set_item("base_vectors", base_vectors.to_owned().into_pyarray(py))?;
             item.set_item(
@@ -371,6 +390,26 @@ pub(super) fn iteration_to_python<'py>(
     Ok(item)
 }
 
+/// Copy the CMA-ES summaries for both scalar and domain searches.
+pub(super) fn restart_summaries<'py>(
+    py: Python<'py>,
+    runs: &[CovarianceMatrixAdaptationRun],
+) -> PyResult<Bound<'py, PyList>> {
+    let rows = PyList::empty(py);
+    for run in runs {
+        let item = PyDict::new(py);
+        item.set_item("regime", run.regime.as_str())?;
+        item.set_item("population_size", run.population_size)?;
+        item.set_item("initial_step_size", run.initial_step_size)?;
+        item.set_item("status", run.status.as_str())?;
+        item.set_item("best_value", run.best_value)?;
+        item.set_item("evaluations", run.evaluations)?;
+        item.set_item("n_iterations", run.n_iterations)?;
+        rows.append(item)?;
+    }
+    Ok(rows)
+}
+
 /// Copy the native result, with the exact call counts, the optional histories, and the seed.
 pub(super) fn result_to_python<'py>(
     py: Python<'py>,
@@ -379,6 +418,10 @@ pub(super) fn result_to_python<'py>(
     seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
+    item.set_item(
+        "restart_summaries",
+        restart_summaries(py, &result.restart_summaries)?,
+    )?;
     item.set_item("method", method)?;
     item.set_item("seed", seed)?;
     item.set_item("random_algorithm", "ChaCha8Rng (rand_chacha 0.9)")?;
@@ -438,6 +481,20 @@ pub(super) fn result_to_python<'py>(
     Ok(item)
 }
 
+/// Read the differential evolution control shared by scalar and constrained solvers.
+pub(super) fn differential_control(
+    value: &Bound<'_, PyAny>,
+) -> PyResult<DifferentialEvolutionControl> {
+    let name = value.extract::<String>()?;
+    DifferentialEvolutionControl::from_name(&name).ok_or_else(|| {
+        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+            "control",
+            &name,
+            &DifferentialEvolutionControl::ALL.map(DifferentialEvolutionControl::as_str),
+        ))
+    })
+}
+
 /// Read the `options` mapping of `optimize_population`; omitted keys keep the defaults of the
 /// method.
 pub(super) fn scalar_options(
@@ -452,6 +509,11 @@ pub(super) fn scalar_options(
     let mut swarm = ParticleSwarmOptions::default();
     let mut genetic = GeneticAlgorithmOptions::default();
     if let Some(options) = options {
+        if options.contains("mutation")? && options.contains("gaussian_mutation_scale")? {
+            return Err(PyValueError::new_err(
+                "mutation and gaussian_mutation_scale select different mutation policies",
+            ));
+        }
         if options
             .get_item("rank_fitness")?
             .map(|value| super::scalars::checked_extract::<bool>(&value))
@@ -479,6 +541,15 @@ pub(super) fn scalar_options(
                 )?,
                 ("differential-evolution", "mutation_factor") => {
                     differential.mutation_factor = super::scalars::checked_extract(&value)?
+                }
+                ("differential-evolution", "control") => {
+                    differential.control = differential_control(&value)?
+                }
+                ("differential-evolution", "learning_period") => {
+                    differential.learning_period = super::scalars::checked_extract(&value)?
+                }
+                ("differential-evolution", "retain_adaptation") => {
+                    differential.retain_adaptation = super::scalars::checked_extract(&value)?
                 }
                 ("differential-evolution", "crossover_probability") => {
                     differential.crossover_probability = super::scalars::checked_extract(&value)?
@@ -597,18 +668,35 @@ pub(super) fn scalar_options(
                 ("genetic-algorithm", "crossover") => {
                     genetic.crossover = match designopt_core::choice!(
                         value.extract::<String>()?.as_str(),
-                        ["heuristic", "arithmetic", "variable-exchange"]
+                        ["heuristic", "arithmetic", "variable-exchange", "laplace"]
                     ) {
                         Some("heuristic") => GeneticCrossover::Heuristic,
                         Some("arithmetic") => GeneticCrossover::Arithmetic,
                         Some("variable-exchange") => GeneticCrossover::VariableExchange,
+                        Some("laplace") => {
+                            GeneticCrossover::Laplace(LaplaceCrossoverOptions::default())
+                        }
                         _ => {
                             return Err(PyValueError::new_err(
-                                "genetic crossover must be heuristic, arithmetic, or variable_exchange",
+                                "genetic crossover must be heuristic, arithmetic, variable-exchange or laplace",
                             ));
                         }
                     }
                 }
+                ("genetic-algorithm", "mutation") => {
+                    genetic.mutation = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["uniform", "power"]
+                    ) {
+                        Some("uniform") => GeneticMutation::UniformCoordinate,
+                        Some("power") => GeneticMutation::Power(PowerMutationOptions::default()),
+                        _ => {
+                            return Err(PyValueError::new_err("mutation must be uniform or power"));
+                        }
+                    };
+                }
+                // Read operator parameters after the choices, independent of dictionary order.
+                ("genetic-algorithm", "crossover_options" | "mutation_options") => {}
                 ("genetic-algorithm", "gaussian_mutation_scale") => {
                     genetic.mutation = GeneticMutation::Gaussian {
                         relative_scale: super::scalars::checked_extract(&value)?,
@@ -618,6 +706,49 @@ pub(super) fn scalar_options(
                     return Err(PyValueError::new_err(format!(
                         "unknown {method} option: {name}"
                     )));
+                }
+            }
+        }
+        if let Some(parameters) = options.get_item("crossover_options")? {
+            let GeneticCrossover::Laplace(settings) = &mut genetic.crossover else {
+                return Err(PyValueError::new_err(
+                    "crossover_options requires laplace crossover",
+                ));
+            };
+            for (key, value) in parameters.cast::<PyDict>()? {
+                let name: String = key.extract()?;
+                match name.as_str() {
+                    "location" => settings.location = super::scalars::checked_extract(&value)?,
+                    "scale" => settings.scale = super::scalars::checked_extract(&value)?,
+                    "integer_scale" => {
+                        settings.integer_scale = super::scalars::checked_extract(&value)?
+                    }
+                    _ => {
+                        return Err(PyValueError::new_err(format!(
+                            "unknown crossover_options key: {name}"
+                        )));
+                    }
+                }
+            }
+        }
+        if let Some(parameters) = options.get_item("mutation_options")? {
+            let GeneticMutation::Power(settings) = &mut genetic.mutation else {
+                return Err(PyValueError::new_err(
+                    "mutation_options requires power mutation",
+                ));
+            };
+            for (key, value) in parameters.cast::<PyDict>()? {
+                let name: String = key.extract()?;
+                match name.as_str() {
+                    "exponent" => settings.exponent = super::scalars::checked_extract(&value)?,
+                    "integer_exponent" => {
+                        settings.integer_exponent = super::scalars::checked_extract(&value)?
+                    }
+                    _ => {
+                        return Err(PyValueError::new_err(format!(
+                            "unknown mutation_options key: {name}"
+                        )));
+                    }
                 }
             }
         }
@@ -644,14 +775,20 @@ pub(super) fn scalar_options(
 ///   option types (designopt-point), which document their meanings and defaults. An omitted key
 ///   keeps the default of the method.
 ///   - "differential-evolution": `mutation_factor`, `crossover_probability`, and `crossover`
-///     ("whole-vector" or "binomial").
+///     ("whole-vector" or "binomial"). `control` selects fixed parameters ("fixed", default)
+///     or adaptive binomial trials ("jde" or "sade"). Only SaDE permits a custom
+///     `learning_period` (positive, default 50). It requires six or more members and default
+///     mutation and crossover parameters. Set `retain_adaptation` to keep trial controls
+///     and learning diagnostics with algorithm details.
 ///   - "particle-swarm": `inertia`, `cognitive`, `social`, `coefficients` ("fixed",
 ///     "signed-uniform", or "positive-uniform"), and `velocity_bounds` (a scalar magnitude, one
 ///     value per coordinate, or `{"lower": ..., "upper": ...}`).
 ///   - "genetic-algorithm": `crossover_rate`, `mutation_rate`, `maximum_population_age`,
 ///     `reuse_equal_designs`, `fitness_exponent` or `rank_fitness=True` (not both),
-///     `tournament_size`, `crossover` ("heuristic", "arithmetic", or "variable-exchange"), and
-///     `gaussian_mutation_scale`.
+///     `tournament_size`, `crossover` ("heuristic", "arithmetic", "variable-exchange" or "laplace"),
+///     `mutation` ("uniform" or "power") or `gaussian_mutation_scale`.
+///     Laplace `crossover_options` accepts location, scale and integer_scale.
+///     Power `mutation_options` accepts exponent and integer_exponent.
 ///   - `population` (every method): a mapping with `population_size`, `max_iterations`,
 ///     `max_evaluations`, `objective_threshold` (stop when a feasible ranked value is finite and at
 ///     or below it; None disables it), `evaluation_budget` (`{"total": int or None}`, a shared row

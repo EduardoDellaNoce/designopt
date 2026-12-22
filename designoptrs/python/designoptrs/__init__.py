@@ -49,3 +49,13 @@ __all__ += ['strong_wolfe_search', 'approximate_wolfe_search', 'StrongWolfeOptio
 from .contracts import ReferenceMinimum
 from ._native import ResidualBenchmark, ScalarBenchmark, more_garbow_hillstrom, hock_schittkowski, maros_meszaros, mixed_integer_linear, mixed_integer_nonlinear, minimum_enclosing_ball, lovasz_theta_cycle, zdt, dtlz, wfg, pareto_reference_front
 __all__ += ['ReferenceMinimum', 'ResidualBenchmark', 'ScalarBenchmark', 'more_garbow_hillstrom', 'hock_schittkowski', 'maros_meszaros', 'mixed_integer_linear', 'mixed_integer_nonlinear', 'minimum_enclosing_ball', 'lovasz_theta_cycle', 'zdt', 'dtlz', 'wfg', 'pareto_reference_front']
+from ._native import achievement_scalarizing_function, hypervolume_contributions, ideal_point, nadir_estimate, normalize_by_intercepts, reference_directions
+__all__ += ['achievement_scalarizing_function', 'hypervolume_contributions', 'ideal_point', 'nadir_estimate', 'normalize_by_intercepts', 'reference_directions']
+from ._native import polak_ribiere_plus_coefficient, hestenes_stiefel_coefficient, dai_yuan_coefficient, hager_zhang_coefficient
+from .contracts import ConjugateGradientOptions, CovarianceMatrixAdaptationRun
+__all__ += ['polak_ribiere_plus_coefficient', 'hestenes_stiefel_coefficient', 'dai_yuan_coefficient', 'hager_zhang_coefficient', 'ConjugateGradientOptions', 'CovarianceMatrixAdaptationRun']
+from ._native import dfp_inverse_update
+__all__ += ['dfp_inverse_update']
+from ._native import laplace_crossover, power_mutation
+from .contracts import DifferentialEvolutionAdaptation, LaplaceCrossoverOptions, PowerMutationOptions
+__all__ += ['laplace_crossover', 'power_mutation', 'DifferentialEvolutionAdaptation', 'LaplaceCrossoverOptions', 'PowerMutationOptions']

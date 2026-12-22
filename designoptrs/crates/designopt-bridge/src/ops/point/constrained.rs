@@ -430,6 +430,8 @@ impl FromValue for MovingAsymptotesOptions {
                     "move_limit_fraction",
                     "asymptote_distance_bounds",
                     "raa0",
+                    "globalization",
+                    "max_inner_iterations",
                     "artificial_linear_cost",
                     "artificial_quadratic_cost",
                     "subproblem_tolerance",
@@ -452,6 +454,8 @@ impl FromValue for MovingAsymptotesOptions {
                     options.asymptote_distance_bounds = FromValue::read(value)?
                 }
                 "raa0" => options.raa0 = FromValue::read(value)?,
+                "globalization" => options.globalization = MmaGlobalization::read(value)?,
+                "max_inner_iterations" => options.max_inner_iterations = FromValue::read(value)?,
                 "artificial_linear_cost" => {
                     options.artificial_linear_cost = FromValue::read(value)?
                 }
@@ -622,6 +626,19 @@ impl FromValue for ConstraintResiduals {
         }
     }
 }
+impl FromValue for MmaGlobalization {
+    /// Read the shared trial acceptance rule.
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "globalization",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
 impl FromValue for DifferenceScheme {
     /// Read the `difference_scheme` name under the choice-name rule of `designopt_core::choice_names`.
     /// An unknown name fails with the canonical names.
@@ -738,6 +755,9 @@ fn differential_evolution_inner(
             "population",
             "mutation_factor",
             "crossover_probability",
+            "control",
+            "learning_period",
+            "retain_adaptation",
             "crossover",
         ],
     )? {
@@ -747,6 +767,9 @@ fn differential_evolution_inner(
                 super::population::population_options(value, &mut settings.options.population)?
             }
             "mutation_factor" => settings.options.mutation_factor = f64::read(value)?,
+            "control" => settings.options.control = FromValue::read(value)?,
+            "learning_period" => settings.options.learning_period = usize::read(value)?,
+            "retain_adaptation" => settings.options.retain_adaptation = bool::read(value)?,
             "crossover_probability" => settings.options.crossover_probability = f64::read(value)?,
             "crossover" => {
                 settings.options.crossover =
@@ -784,6 +807,8 @@ fn quasi_newton_inner(
             "evaluation_batch_size",
             "retain_derivative_records",
             "curvature_tolerance",
+            "update",
+            "inverse_update_form",
             "normalize_direction",
             "line_search",
             "retain_history",
@@ -816,6 +841,8 @@ fn quasi_newton_inner(
                 settings.local.retain_derivative_records = FromValue::read(value)?
             }
             "curvature_tolerance" => settings.curvature_tolerance = FromValue::read(value)?,
+            "update" => settings.update = FromValue::read(value)?,
+            "inverse_update_form" => settings.inverse_update_form = Some(FromValue::read(value)?),
             "normalize_direction" => settings.local.normalize_direction = FromValue::read(value)?,
             "line_search" => settings.local.line_search = FromValue::read(value)?,
             "retain_history" => settings.local.retain_history = FromValue::read(value)?,
@@ -1296,7 +1323,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row); None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula (squared penalty, natural-log barrier, squared equality penalty). The quasi-newton inner_options accept the quasi-newton keys of the optimize_gradient options (not evaluation) over the inner defaults. common.difference_scheme selects the iteration stencil: central (default) or one-sided, which halves the probe rows with O(h) error and keeps the steps, so iterates and statuses can change (see the native DifferenceScheme). Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
+        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row); None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula (squared penalty, natural-log barrier, squared equality penalty). The quasi-newton inner_options accept the quasi-newton keys of the optimize_gradient options (not evaluation) over the inner defaults. common.difference_scheme selects the iteration stencil: central (default) or one-sided, which halves the probe rows with O(h) error and keeps the steps, so iterates and statuses can change (see the native DifferenceScheme). For MMA, globalization='conservative' retries underestimated rows up to max_inner_iterations times (default 30). The default 'none' solves one subproblem. The moving_asymptotes record reports objective_change, feasible, inner_iterations, rho, and monotonicity_verified. Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
         solve,
     );
     add(

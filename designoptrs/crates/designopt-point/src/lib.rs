@@ -17,7 +17,7 @@
 //! - Constraints: [`constrained`] for nonlinear constraints, and [`programming`] for linear and
 //!   convex quadratic programs.
 //! - Expensive objectives: [`bayesian`].
-//! - Several objectives: [`scalarization`] and [`hypervolume`].
+//! - Several objectives: [`scalarization`], [`multiobjective`] and [`hypervolume`].
 //! - Solver selection and mapped problems: [`workflow`].
 //! - Support: [`accounting`] (one row budget for all callbacks), [`differentiation`], [`merit`],
 //!   [`coefficients`], [`factorization`], [`benchmarks`], and [`trajectory`].
@@ -51,6 +51,7 @@ pub mod hypervolume;
 mod limited_memory_bfgs;
 pub mod line_search;
 pub mod merit;
+pub mod multiobjective;
 pub mod nelder_mead;
 mod pattern_search;
 mod results;

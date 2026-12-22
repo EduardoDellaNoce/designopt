@@ -151,15 +151,12 @@ class DifferentialEvolutionOptions(PopulationOptions):
         than the forced coordinate comes from the donor. CR=0 takes only the forced coordinate from
         the donor, and CR=1 copies the whole donor.
     control : {"fixed", "jde", "sade"}, default="fixed"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         ``"fixed"`` uses the supplied F and CR throughout. ``"jde"`` uses them to initialize
         each member, then adapts them by selection. ``"sade"`` learns strategy probabilities
         and crossover rates. It requires the F and CR options to stay at their defaults.
     learning_period : int, default=50
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Positive number of generations in the SaDE memory. Only ``"sade"`` permits a change.
     retain_adaptation : bool, default=False
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Keep the trial controls and learning diagnostics in each generation record.
 
     Raises
@@ -208,8 +205,6 @@ class DifferentialEvolutionOptions(PopulationOptions):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class DifferentialEvolutionAdaptation(ImmutableArrayRecord):
     """Control parameters and learning history for one generation of differential evolution.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Each row corresponds to one target. Strategy columns follow the order in
     :class:`DifferentialEvolutionIteration`. Fields specific to another control mode are None.
@@ -295,15 +290,12 @@ class DifferentialEvolutionIteration(PopulationIteration):
         exact-design store takes the stored record. A None entry marks an objective that
         ``skip_infeasible_objectives`` skipped. None when not retained.
     strategy_indices : IntArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         SaDE strategy per target. The indices 0 through 3 identify DE/rand/1/bin,
         DE/rand-to-best/2/bin, DE/rand/2/bin and DE/current-to-rand/1, respectively.
         None means every target uses DE/rand/1/bin.
     starting_best_index : int | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Index of the best member before SaDE mutation, used by rand-to-best. Otherwise None.
     adaptation : DifferentialEvolutionAdaptation | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Parameters and learning history when ``retain_adaptation=True``, otherwise None.
     """
 

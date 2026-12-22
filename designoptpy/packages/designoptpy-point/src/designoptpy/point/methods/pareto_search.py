@@ -222,24 +222,20 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         about ten small calls per child. Tradeoff: the random stream changes, so a seeded run and an
         ``initial_rng_state`` replay give another run than with the default.
     survival : {"crowding", "reference-directions", "reference-points"}, default="crowding"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Choose survivors by crowding distance (NSGA-II), reference lines (NSGA-III)
         or aspiration points (R-NSGA-II). Both reference methods use extra random draws.
         Only aspiration points also change the tournament rule.
     reference_directions : FloatArray | None, default=None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Only for ``survival="reference-directions"``. Supply one or more distinct nonzero
         directions with finite nonnegative coordinates, one column per objective.
         Lengths do not matter. The first direction wins a distance tie. None uses the
         largest single Das-Dennis lattice from :func:`~designoptpy.point.reference_directions`
         that fits the population. If even the axes exceed that size, it uses all axes.
     aspiration_points : FloatArray | None, default=None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Required only for ``survival="reference-points"``. Supply one or more rows
         of finite desired objective values in raw units, one column per objective.
         Points can lie outside the attainable range. They set no stopping target.
     epsilon : float | None, default=None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Only for ``survival="reference-points"``. Finite nonnegative clearing radius
         in normalized Manhattan distance. None uses 0.001. Zero clears only duplicates.
         A larger radius usually spreads survivors over a wider region.

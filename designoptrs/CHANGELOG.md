@@ -4,11 +4,18 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- `multiobjective` generates reference directions, normalizes objectives and measures individual hypervolume contributions.
 - Quasi-Newton search supports the Davidon–Fletcher–Powell (DFP) inverse update. The existing BFGS update remains the default.
 - Trust-region search can learn a symmetric rank-one or BFGS model from trial gradients, including rejected trials.
 - Conjugate-gradient search adds four coefficient formulas and optional Powell restarts. Coefficient callbacks now take the previous direction as a third argument.
 - Trust-region search can follow a dogleg path. A failed Cholesky factorization selects the Cauchy step.
 - The method of moving asymptotes can retry a step until its model bounds the measured values.
+- Covariance matrix adaptation adds increasing and bi-population restarts with a summary for each run.
+- Diagonal covariance adaptation stores one variance per variable for separable problems.
+- Differential evolution adds individual control parameters (jDE) and learned strategy probabilities (SaDE).
+- Pareto search can preserve diversity along reference directions for many objectives.
+- Pareto search can favor solutions near specified aspiration points.
+- The genetic algorithm adds Laplace crossover and power mutation for mixed-integer designs.
 - Gauss–Newton and Levenberg–Marquardt support robust losses and report inlier and outlier counts.
 - The sampling lesson shows how cell counts change when Halton and Sobol samples double.
 - `halton_sample` and `sobol_sample` generate repeatable blocks. Scrambling is off by default. Existing samplers are unchanged.

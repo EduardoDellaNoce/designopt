@@ -13,6 +13,7 @@ mod limited_memory_bfgs;
 mod line_search;
 mod local_methods;
 mod merit;
+mod multiobjective;
 mod pattern;
 mod pattern_constraints;
 mod point_bounds;
@@ -46,6 +47,7 @@ pub(crate) fn register(registry: &mut Registry) {
     population::register(registry);
     population_domain::register(registry);
     population_extra::register(registry);
+    multiobjective::register(registry);
     population_operators::register(registry);
     workflow::register(registry);
 }

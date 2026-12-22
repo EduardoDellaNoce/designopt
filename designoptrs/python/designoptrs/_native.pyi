@@ -194,7 +194,7 @@ def compute_xray_projections(domain: XRayDomain, evaluator: None=None, *, seed: 
     """Compute the two-variable projections of an X-Ray domain on the calling thread."""
     ...
 
-from .contracts import ReferenceMinimum
+from .contracts import ConjugateGradientOptions, ReferenceMinimum
 
 @final
 class ResidualBenchmark:
@@ -2796,6 +2796,30 @@ def pareto_search(objective: Callable[[FloatArray], ArrayLike], bounds: DesignBo
     """Approximate the Pareto front in a box with dominance ranks and crowding selection."""
     ...
 
+def achievement_scalarizing_function(objectives: ArrayLike, reference: ArrayLike, weights: ArrayLike, *, augmentation: float=0.0) -> FloatArray:
+    """Score each objective row against the reference point."""
+    ...
+
+def hypervolume_contributions(front: ArrayLike, reference: ArrayLike, *, monte_carlo_samples: int | None=None, rng: int | None=None) -> FloatArray | None:
+    """Return each row's exclusive volume, or None when the calculation is unavailable."""
+    ...
+
+def ideal_point(objectives: ArrayLike) -> FloatArray:
+    """Return the sample minimum of each objective."""
+    ...
+
+def nadir_estimate(objectives: ArrayLike) -> FloatArray:
+    """Return the sample maximum of each objective on the nondominated front."""
+    ...
+
+def normalize_by_intercepts(objectives: ArrayLike) -> FloatArray:
+    """Translate by the ideal point and scale by the estimated intercepts."""
+    ...
+
+def reference_directions(n_objectives: int, partitions: int, *, inner_partitions: int | None=None) -> FloatArray:
+    """Generate one or two layers of reference directions on the unit simplex."""
+    ...
+
 def nondominated_mask(objectives: ArrayLike, tolerance: float=0.0) -> BoolArray:
     """Return a mask of the rows that no other row dominates by more than `tolerance`; every column is minimized."""
     ...
@@ -2841,7 +2865,7 @@ def solve_quadratic_program_callbacks(objective: CoefficientFunction, initial_po
     ...
 
 def optimize_least_squares(method: Literal['gauss-newton', 'levenberg-marquardt'], residuals: Callable[[FloatArray], ArrayLike], initial_point: ArrayLike, *, bounds: PointBounds | DesignBox | None=None, options: GaussNewtonOptions | LevenbergMarquardtOptions | None=None, jacobian: Callable[[FloatArray], ArrayLike] | None=None, progress: Callable[[LeastSquaresIteration], bool] | None=None) -> LeastSquaresResult:
-    """Minimize half the squared norm of a residual vector with "gauss-newton" or "levenberg-marquardt"."""
+    """Fit residuals with Gauss-Newton or Levenberg-Marquardt and a linear or robust loss."""
     ...
 
 def hessian_vector_product(point: ArrayLike, vector: ArrayLike, *, hessian_vector_function: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, gradient: Callable[[FloatArray], ArrayLike] | None=None, gradient_at_point: ArrayLike | None=None, bounds: PointBounds | DesignBox | None=None, difference: Literal['one-sided', 'central']='one-sided') -> FloatArray:
@@ -2860,7 +2884,7 @@ def limited_memory_bfgs(objective: Objective | VectorizedObjective, initial_poin
     """Minimize a finite scalar objective inside bounds with projected limited-memory BFGS (L-BFGS)."""
     ...
 
-def optimize_gradient(method: GradientMethod, objective: Objective | VectorizedObjective, initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: LocalOptions | QuasiNewtonOptions | ModifiedNewtonOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, convergence: ConvergenceCallback | None=None, progress: GradientProgress | None=None, conjugacy_coefficient: ConjugacyCallback | None=None, line_search: CustomLineSearch | None=None, vectorized: bool=False, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None) -> GradientOptimizationResult:
+def optimize_gradient(method: GradientMethod, objective: Objective | VectorizedObjective, initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: LocalOptions | ConjugateGradientOptions | QuasiNewtonOptions | ModifiedNewtonOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, convergence: ConvergenceCallback | None=None, progress: GradientProgress | None=None, conjugacy_coefficient: ConjugacyCallback | None=None, line_search: CustomLineSearch | None=None, vectorized: bool=False, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None) -> GradientOptimizationResult:
     """Minimize `objective` from `initial_point` inside `bounds` with a local gradient method."""
     ...
 
@@ -2892,6 +2916,10 @@ def projected_gradient_norm(point: ArrayLike, gradient: ArrayLike, bounds: Point
     """Return the infinity norm of the projected gradient at a point inside `bounds` (a PointBounds or DesignBox)."""
     ...
 
+def dfp_inverse_update(inverse_hessian: ArrayLike, step: ArrayLike, gradient_change: ArrayLike, *, curvature_tolerance: float=1e-12, form: Literal['product', 'rank-two']='product') -> tuple[FloatArray, bool]:
+    """Return the Davidon-Fletcher-Powell inverse Hessian and whether the update applied."""
+    ...
+
 def bfgs_inverse_update(inverse_hessian: ArrayLike, step: ArrayLike, gradient_change: ArrayLike, *, curvature_tolerance: float=1e-12) -> tuple[FloatArray, bool]:
     """Return `(matrix, applied)`: the Broyden-Fletcher-Goldfarb-Shanno (BFGS) update of a symmetric inverse Hessian."""
     ...
@@ -2912,8 +2940,24 @@ def is_negligible_step(step: ArrayLike, reference: ArrayLike) -> tuple[bool, flo
     """Return `(negligible, norm, tolerance)`: whether a finite step is negligible in every coordinate."""
     ...
 
-def fletcher_reeves_coefficient(current: ArrayLike, previous: ArrayLike) -> float:
-    """Return the Fletcher-Reeves coefficient `|current|^2 / |previous|^2` of two finite, nonempty gradients."""
+def fletcher_reeves_coefficient(current_gradient: ArrayLike, previous_gradient: ArrayLike, previous_direction: ArrayLike) -> float:
+    """Return the Fletcher–Reeves coefficient or zero for a restart."""
+    ...
+
+def polak_ribiere_plus_coefficient(current_gradient: ArrayLike, previous_gradient: ArrayLike, previous_direction: ArrayLike) -> float:
+    """Return the Polak–Ribière+ coefficient or zero for a restart."""
+    ...
+
+def hestenes_stiefel_coefficient(current_gradient: ArrayLike, previous_gradient: ArrayLike, previous_direction: ArrayLike) -> float:
+    """Return the Hestenes–Stiefel coefficient or zero for a restart."""
+    ...
+
+def dai_yuan_coefficient(current_gradient: ArrayLike, previous_gradient: ArrayLike, previous_direction: ArrayLike) -> float:
+    """Return the Dai–Yuan coefficient or zero for a restart."""
+    ...
+
+def hager_zhang_coefficient(current_gradient: ArrayLike, previous_gradient: ArrayLike, previous_direction: ArrayLike) -> float:
+    """Return the Hager–Zhang coefficient or zero for a restart."""
     ...
 
 def normalized_fitness(objectives: ArrayLike, *, exponent: float=1.0) -> FloatArray:
@@ -2938,6 +2982,14 @@ def variable_exchange_crossover(one: ArrayLike, two: ArrayLike, *, seed: int=0) 
 
 def heuristic_crossover(one: ArrayLike, two: ArrayLike, fitness_one: ArrayLike, fitness_two: ArrayLike, *, seed: int=0) -> tuple[FloatArray, FloatArray]:
     """Copy the fitter parent and extrapolate a second child away from the worse parent."""
+    ...
+
+def laplace_crossover(one: ArrayLike, two: ArrayLike, *, seed: int=0, location: float=0.0, scale: float=0.15, integer_scale: float=0.35, integer_variables: Sequence[int] | None=None, truncate: bool=True) -> tuple[FloatArray, FloatArray]:
+    """Apply a shared Laplace displacement to each parent pair."""
+    ...
+
+def power_mutation(parents: ArrayLike, bounds: DesignBox, *, seed: int=0, exponent: float=10.0, integer_exponent: float=4.0, integer_variables: Sequence[int] | None=None) -> FloatArray:
+    """Move coordinates toward a bound with a power-distributed step."""
     ...
 
 def uniform_mutation(parents: ArrayLike, bounds: DesignBox, *, seed: int=0) -> FloatArray:

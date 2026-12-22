@@ -190,15 +190,12 @@ class CovarianceMatrixAdaptationOptions(ImmutableArrayRecord):
         Tradeoff: the penalty and barrier policies run for every evaluated row, also with
         ``penalty_constant=0``, and memory grows with the evaluated rows.
     restarts : {"none", "ipop", "bipop"}, default="none"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Restart policy after local convergence. The module explains the two strategies.
         Tradeoff: restarts can find a better basin and can use more evaluations.
     max_restarts : int, default=9
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Maximum number of additional runs, at least 0. Both BIPOP regimes count.
         Zero or ``restarts="none"`` gives a single run.
     covariance : {"full", "diagonal"}, default="full"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Full covariance or one variance per free coordinate. The diagonal mode scales both
         covariance learning rates by ``(d + 2) / 3`` for d free coordinates. Their sum is
         capped at one. This mode requires ``reuse_eigendecomposition=False``.
@@ -325,8 +322,6 @@ class CovarianceMatrixAdaptationIteration(PopulationIteration):
 class CovarianceMatrixAdaptationRun(ImmutableArrayRecord):
     """Local observations from one run of covariance matrix adaptation.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     regime : {"initial", "large", "small"}
@@ -359,8 +354,6 @@ class CovarianceMatrixAdaptationRun(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class CovarianceMatrixAdaptationResult(PopulationOptimizationResult):
     """Incumbent and diagnostics across all runs of covariance matrix adaptation.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------

@@ -1,0 +1,423 @@
+{
+  "description": "DesignOptPy ParetoSearchOptions and pareto_search with survival=reference-points. Use the first four objective rows for the initial population and all other rows as offspring in one generation. Compare survivor objective rows, order, ranks, clearing flags and objective counts exactly. No result depends on the random choice of a representative. Error cases must reject the named field.",
+  "cases": [
+    {
+      "objectives": [
+        [
+          0.0,
+          0.125,
+          1.0
+        ],
+        [
+          16.0,
+          0.109375,
+          1.0
+        ],
+        [
+          32.0,
+          0.09375,
+          1.0
+        ],
+        [
+          64.0,
+          0.0625,
+          1.0
+        ],
+        [
+          80.0,
+          0.046875,
+          1.0
+        ],
+        [
+          112.0,
+          0.015625,
+          1.0
+        ],
+        [
+          128.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "aspiration_points": [
+        [
+          0.0,
+          0.0625,
+          0.0
+        ],
+        [
+          256.0,
+          -0.125,
+          1.0
+        ]
+      ],
+      "epsilon": 0.001,
+      "population_objectives": [
+        [
+          32.0,
+          0.09375,
+          1.0
+        ],
+        [
+          128.0,
+          0.0,
+          1.0
+        ],
+        [
+          16.0,
+          0.109375,
+          1.0
+        ],
+        [
+          112.0,
+          0.015625,
+          1.0
+        ]
+      ],
+      "preference_ranks": [
+        1,
+        1,
+        2,
+        2
+      ],
+      "cleared": [
+        false,
+        false,
+        false,
+        false
+      ],
+      "counts": {
+        "objective": 7
+      }
+    },
+    {
+      "objectives": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          0.125,
+          0.875
+        ],
+        [
+          0.25,
+          0.75
+        ],
+        [
+          0.5,
+          0.5
+        ],
+        [
+          0.625,
+          0.375
+        ],
+        [
+          0.875,
+          0.125
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "aspiration_points": [
+        [
+          1e+16,
+          0.0
+        ]
+      ],
+      "epsilon": 0.0,
+      "population_objectives": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.875,
+          0.125
+        ],
+        [
+          0.625,
+          0.375
+        ],
+        [
+          0.5,
+          0.5
+        ]
+      ],
+      "preference_ranks": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "cleared": [
+        false,
+        false,
+        false,
+        false
+      ],
+      "counts": {
+        "objective": 7
+      }
+    },
+    {
+      "objectives": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          0.125,
+          0.875
+        ],
+        [
+          0.25,
+          0.75
+        ],
+        [
+          0.5,
+          0.5
+        ],
+        [
+          0.625,
+          0.375
+        ],
+        [
+          0.875,
+          0.125
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "aspiration_points": [
+        [
+          0.5,
+          0.5
+        ]
+      ],
+      "epsilon": 0.0,
+      "population_objectives": [
+        [
+          0.5,
+          0.5
+        ],
+        [
+          0.625,
+          0.375
+        ],
+        [
+          0.25,
+          0.75
+        ],
+        [
+          0.125,
+          0.875
+        ]
+      ],
+      "preference_ranks": [
+        1,
+        2,
+        3,
+        4
+      ],
+      "cleared": [
+        false,
+        false,
+        false,
+        false
+      ],
+      "counts": {
+        "objective": 7
+      }
+    },
+    {
+      "objectives": [
+        [
+          1.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "aspiration_points": [
+        [
+          0.5,
+          0.5
+        ]
+      ],
+      "epsilon": 0.0,
+      "population_objectives": [
+        [
+          1.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "preference_ranks": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "cleared": [
+        false,
+        true,
+        true,
+        true
+      ],
+      "counts": {
+        "objective": 5
+      }
+    },
+    {
+      "objectives": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          0.125,
+          0.875
+        ],
+        [
+          0.25,
+          0.75
+        ],
+        [
+          0.5,
+          0.5
+        ],
+        [
+          0.625,
+          0.375
+        ],
+        [
+          0.875,
+          0.125
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "aspiration_points": [
+        [
+          0,
+          0,
+          1
+        ]
+      ],
+      "epsilon": 0.0,
+      "error": "aspiration_points must hold one column per objective."
+    },
+    {
+      "objectives": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          0.125,
+          0.875
+        ],
+        [
+          0.25,
+          0.75
+        ],
+        [
+          0.5,
+          0.5
+        ],
+        [
+          0.625,
+          0.375
+        ],
+        [
+          0.875,
+          0.125
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "aspiration_points": [
+        [
+          0,
+          0
+        ]
+      ],
+      "epsilon": -1,
+      "error": "epsilon must be finite and nonnegative."
+    },
+    {
+      "objectives": [
+        [
+          0.0,
+          0.25
+        ],
+        [
+          0.03125,
+          0.21875
+        ],
+        [
+          0.0625,
+          0.1875
+        ],
+        [
+          0.125,
+          0.125
+        ],
+        [
+          0.15625,
+          0.09375
+        ],
+        [
+          0.21875,
+          0.03125
+        ],
+        [
+          0.25,
+          0.0
+        ]
+      ],
+      "aspiration_points": [
+        [
+          1e+308,
+          0.0
+        ]
+      ],
+      "epsilon": 0.0,
+      "error": "Normalized distances to aspiration_points exceed the float64 range."
+    }
+  ]
+}

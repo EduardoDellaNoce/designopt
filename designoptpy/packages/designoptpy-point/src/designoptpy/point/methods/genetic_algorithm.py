@@ -149,10 +149,8 @@ class GeneticAlgorithmOptions(PopulationOptions):
         Largest number of generations that a member survives unchanged, at least 0.
         The module docstring states the age rule.
     crossover : {"heuristic", "laplace"}, default="heuristic"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Select :func:`heuristic_crossover` or :func:`laplace_crossover`.
     mutation : {"uniform", "power"}, default="uniform"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Select :func:`uniform_mutation` or :func:`power_mutation`.
     """
 
@@ -1095,8 +1093,6 @@ def laplace_crossover(
 ) -> tuple[FloatArray, FloatArray]:
     """Shift both parents by a Laplace draw times their absolute coordinate difference.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Parameters
     ----------
     parent_one, parent_two : FloatArray
@@ -1156,8 +1152,6 @@ def power_mutation(
     integer_variables: ArrayLike | None = None,
 ) -> FloatArray:
     """Move each coordinate toward a bound by a uniform draw raised to a power.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

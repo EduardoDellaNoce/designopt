@@ -1,0 +1,137 @@
+{
+  "description": "designoptpy.point.OptimizationProblem.from_bounds, CovarianceMatrixAdaptationOptions and covariance_matrix_adaptation. Constant objective 1 on [-1, 1], initial_design [0]. A loose scale tolerance makes each complete generation converge. Compare all fields exactly. The first two small restarts use the original size for every draw. Random step sizes are excluded.",
+  "cases": [
+    {
+      "options": {
+        "restarts": "none",
+        "max_restarts": 9,
+        "max_evaluations": 100,
+        "point_tolerance": 1e+20
+      },
+      "status": "converged",
+      "success": true,
+      "counts": {
+        "objective": 5
+      },
+      "restart_summaries": [
+        {
+          "regime": "initial",
+          "population_size": 4,
+          "evaluations": 5,
+          "n_iterations": 1,
+          "best_value": 1.0,
+          "status": "converged"
+        }
+      ]
+    },
+    {
+      "options": {
+        "restarts": "ipop",
+        "max_restarts": 0,
+        "max_evaluations": 100,
+        "point_tolerance": 1e+20
+      },
+      "status": "converged",
+      "success": true,
+      "counts": {
+        "objective": 5
+      },
+      "restart_summaries": [
+        {
+          "regime": "initial",
+          "population_size": 4,
+          "evaluations": 5,
+          "n_iterations": 1,
+          "best_value": 1.0,
+          "status": "converged"
+        }
+      ]
+    },
+    {
+      "options": {
+        "restarts": "ipop",
+        "max_restarts": 2,
+        "max_evaluations": 28,
+        "point_tolerance": 1e+20
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "counts": {
+        "objective": 13
+      },
+      "restart_summaries": [
+        {
+          "regime": "initial",
+          "population_size": 4,
+          "evaluations": 5,
+          "n_iterations": 1,
+          "best_value": 1.0,
+          "status": "converged"
+        },
+        {
+          "regime": "large",
+          "population_size": 8,
+          "evaluations": 8,
+          "n_iterations": 1,
+          "best_value": 1.0,
+          "status": "converged"
+        }
+      ]
+    },
+    {
+      "options": {
+        "restarts": "bipop",
+        "max_restarts": 4,
+        "max_evaluations": 100,
+        "point_tolerance": 1e+20
+      },
+      "status": "max_iterations",
+      "success": false,
+      "counts": {
+        "objective": 37
+      },
+      "restart_summaries": [
+        {
+          "regime": "initial",
+          "population_size": 4,
+          "evaluations": 5,
+          "n_iterations": 1,
+          "best_value": 1.0,
+          "status": "converged"
+        },
+        {
+          "regime": "large",
+          "population_size": 8,
+          "evaluations": 8,
+          "n_iterations": 1,
+          "best_value": 1.0,
+          "status": "converged"
+        },
+        {
+          "regime": "small",
+          "population_size": 4,
+          "evaluations": 4,
+          "n_iterations": 1,
+          "best_value": 1.0,
+          "status": "converged"
+        },
+        {
+          "regime": "small",
+          "population_size": 4,
+          "evaluations": 4,
+          "n_iterations": 1,
+          "best_value": 1.0,
+          "status": "converged"
+        },
+        {
+          "regime": "large",
+          "population_size": 16,
+          "evaluations": 16,
+          "n_iterations": 1,
+          "best_value": 1.0,
+          "status": "converged"
+        }
+      ]
+    }
+  ]
+}

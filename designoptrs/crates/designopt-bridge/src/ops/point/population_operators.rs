@@ -60,6 +60,39 @@ fn heuristic(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     )?
     .value())
 }
+/// Apply a shared Laplace displacement to each pair of parent coordinates.
+fn laplace(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let one = Array2::read(args.required("one")?)?;
+    let two = Array2::read(args.required("two")?)?;
+    let mut rng = ChaCha8Rng::seed_from_u64(optional(args, "seed")?.unwrap_or(0));
+    let indices = optional::<Vec<usize>>(args, "integer_variables")?.unwrap_or_default();
+    let options = population::LaplaceCrossoverOptions {
+        location: optional(args, "location")?.unwrap_or(0.0),
+        scale: optional(args, "scale")?.unwrap_or(0.15),
+        integer_scale: optional(args, "integer_scale")?.unwrap_or(0.35),
+    };
+    Ok(population::laplace_crossover(
+        one.view(),
+        two.view(),
+        &indices,
+        optional(args, "truncate")?.unwrap_or(true),
+        &options,
+        &mut rng,
+    )?
+    .value())
+}
+/// Apply a bounded power step and truncate fractional integer coordinates.
+fn power(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
+    let parents = Array2::read(args.required("parents")?)?;
+    let bounds = design_box(args.required("bounds")?)?;
+    let mut rng = ChaCha8Rng::seed_from_u64(optional(args, "seed")?.unwrap_or(0));
+    let indices = optional::<Vec<usize>>(args, "integer_variables")?.unwrap_or_default();
+    let options = population::PowerMutationOptions {
+        exponent: optional(args, "exponent")?.unwrap_or(10.0),
+        integer_exponent: optional(args, "integer_exponent")?.unwrap_or(4.0),
+    };
+    Ok(population::power_mutation(parents.view(), &bounds, &indices, &options, &mut rng)?.value())
+}
 /// Replace one native coordinate per parent row with a uniform bounded value.
 fn uniform(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     let parents = Array2::read(args.required("parents")?)?;
@@ -144,6 +177,40 @@ pub(super) fn register(registry: &mut Registry) {
         },
         "Return the fitter parent and a native extrapolated child. Extrapolation can leave parental bounds.",
         heuristic,
+    );
+    add(
+        registry,
+        "laplace_crossover",
+        const {
+            &[
+                p("one", K::RealArray),
+                p("two", K::RealArray),
+                k("seed", K::UInt, "0"),
+                k("location", K::Real, "0.0"),
+                k("scale", K::Real, "0.15"),
+                k("integer_scale", K::Real, "0.35"),
+                k("integer_variables", K::Any, "None"),
+                k("truncate", K::Bool, "True"),
+            ]
+        },
+        "Shift paired parent rows by a shared Laplace displacement per coordinate. Scales must be finite and positive. Set truncate=False to keep fractional values at the zero-based integer indices for power mutation.",
+        laplace,
+    );
+    add(
+        registry,
+        "power_mutation",
+        const {
+            &[
+                p("parents", K::RealArray),
+                p("bounds", K::Object),
+                k("seed", K::UInt, "0"),
+                k("exponent", K::Real, "10.0"),
+                k("integer_exponent", K::Real, "4.0"),
+                k("integer_variables", K::Any, "None"),
+            ]
+        },
+        "Move each coordinate toward a bound by a uniform fraction raised to a positive finite exponent. Choose floor or ceiling with equal probability at fractional zero-based integer coordinates and enforce the bounds.",
+        power,
     );
     add(
         registry,

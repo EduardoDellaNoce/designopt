@@ -93,7 +93,9 @@ fn differential_evolution_records_explain_crossover_and_mutation() {
                 else {
                     panic!("differential-evolution details expected");
                 };
-                for (row, &[a, b, c]) in donor_indices.iter().enumerate() {
+                assert_eq!(donor_indices.ncols(), 3);
+                for (row, indices) in donor_indices.rows().into_iter().enumerate() {
+                    let (a, b, c) = (indices[0], indices[1], indices[2]);
                     for column in 0..3 {
                         let draw = recombination_factors[(row, column)];
                         let decision = donor_coordinates[(row, column)];

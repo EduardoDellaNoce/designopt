@@ -341,6 +341,10 @@ pub(super) fn result_to_python<'py>(
     seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
+    item.set_item(
+        "restart_summaries",
+        super::population::restart_summaries(py, &result.restart_summaries)?,
+    )?;
     item.set_item("method", method)?;
     item.set_item("seed", seed)?;
     item.set_item("random_algorithm", "ChaCha8Rng (rand_chacha 0.9)")?;
@@ -500,6 +504,8 @@ const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
 /// - `options` (dict or None): the method options: as for `optimize_population` (differential
 ///   evolution, particle swarm, genetic algorithm), `covariance_matrix_adaptation`, or
 ///   `brute_force_sampling` (direct sampling).
+///   With Laplace crossover and power mutation together, `offspring` can still hold fractional
+///   integer coordinates. The solver draws the floor or ceiling before evaluating `candidates`.
 /// - `feasibility` (dict or None): the fields of the native `PopulationFeasibilityOptions`
 ///   (designopt-point), which documents their meanings and defaults: `max_constraint_evaluations`,
 ///   `integer_projection` ("ties-to-even" or "ties-away-from-zero"), `infeasible_spread`
@@ -517,7 +523,8 @@ const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
 /// - `velocity_sampling`, `velocity_sampling_options`: particle swarm only; as for
 ///   `optimize_population`.
 /// - `operators` (dict or None): genetic algorithm only. Optional callables that replace the
-///   built-in operators; each `seed` is an int drawn from the run stream:
+///   built-in operators. A custom crossover conflicts with Laplace crossover. A custom
+///   mutation conflicts with power mutation. Each `seed` is an int drawn from the run stream:
 ///   - `fitness(values) -> list of float`, where `values` holds a float or None per row;
 ///   - `selection(fitness, count, seed) -> list of (int, int)` parent index pairs;
 ///   - `crossover(one, two, fitness_one, fitness_two, seed) -> (child_one, child_two)`;

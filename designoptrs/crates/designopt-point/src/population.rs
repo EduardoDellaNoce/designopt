@@ -6,17 +6,65 @@
 //! run. The `_with_domain` and `_with_callbacks` entry points add physical feasibility
 //! constraints and integer coordinates to every method.
 //!
-//! - Differential evolution forms each donor `a + F (b - c)` from three other members, crosses it
-//!   with the target, and keeps the trial only on strict improvement.
+//! - Differential evolution projects each donor before crossing it with the target.
+//!   Only strict improvement replaces the target. See the adaptive rules below.
 //! - Particle swarm moves each particle by inertia plus random pulls toward its personal best and
 //!   the global best observation.
 //! - The genetic algorithm selects parents by fitness, recombines and mutates them, and replaces a
 //!   member on improvement or excessive age.
 //! - Covariance matrix adaptation (CMA-ES) samples a Gaussian distribution, recombines the best
-//!   half, and adapts the step size and the full covariance from evolution paths.
-//! - Pareto search ranks members by nondominance fronts and crowding distance, and keeps a separate
-//!   archive of nondominated observations.
+//!   half, and adapts the step size and covariance from evolution paths.
+//!   Separable CMA-ES (Ros and Hansen, 2008) learns only coordinate variances. It scales
+//!   independent normal draws by the coordinate standard deviations and divides by them
+//!   to whiten the mean step. Squared path and step components give the diagonal of each
+//!   outer product. Fewer covariance parameters permit faster learning, but the sampling
+//!   distribution cannot rotate to follow a tilted valley.
+//! - Pareto search ranks members by nondominance fronts and keeps a separate archive
+//!   of nondominated observations. [`ParetoSurvival`] selects members of a front that
+//!   cannot fit in full.
 //! - Direct sampling evaluates uniform, Latin-hypercube, or explicit rows in batches.
+//!
+//! The mixed-integer Laplace crossover and power mutation algorithm (MI-LXPM) supplies two
+//! optional genetic operators (Deep et al., 2009, doi:10.1016/j.amc.2009.02.044).
+//! Laplace crossover shifts both parents equally. Nearby parents produce smaller shifts.
+//! Power mutation moves each coordinate a random fraction of the distance to one bound.
+//! It selects the lower bound when the ratio of lower to upper distances is below a
+//! uniform draw. Thus coordinates in the upper half can only move toward the upper bound.
+//! Larger exponents favor shorter steps.
+//!
+//! MI-LXPM truncation chooses floor or ceiling with equal probability for fractional integer
+//! coordinates. Even a small step can reach a neighboring integer. Each operator truncates its
+//! output when used alone. Together they defer truncation until after mutation. The genetic
+//! algorithm keeps its own selection and survivor rules.
+//!
+//! The non-dominated sorting genetic algorithm II (NSGA-II) favors wide gaps between
+//! neighbors in each objective. With many objectives, most designs can lie on the first
+//! front and many can have infinite boundary distances. NSGA-III survival (Deb and Jain,
+//! 2014) spreads the population over reference lines instead. It leaves tournaments,
+//! variation, constraint ranking and archive truncation unchanged.
+//!
+//! For NSGA-III, normalize the complete fronts and the split front together with
+//! [`crate::multiobjective::normalize_by_intercepts`]. This translates the ideal point
+//! to the origin and uses the estimated nadir when the extreme points give a degenerate
+//! hyperplane. Each row joins the niche of its nearest line through the origin.
+//! Count the members from complete fronts in each niche. Pick a least occupied niche
+//! with remaining candidates at random. Take its closest candidate if the niche is
+//! empty. Otherwise draw one at random. Update the count and repeat until full.
+//!
+//! Reference-point NSGA-II (R-NSGA-II, Deb, Sundar, Udaya Bhaskara Rao and Chaudhuri,
+//! 2006) focuses the population near desired objective vectors called aspiration points.
+//! Divide differences by the objective spans across all feasible finite members,
+//! including offspring during survival. Omit constant objectives. Within each feasible
+//! front, rank members by increasing Euclidean distance to each point. Ties share
+//! their first position. Each member takes its best rank over all points. Thus even a
+//! point far from the front receives equal priority.
+//!
+//! Epsilon clearing spreads the search around these points. Choose a remaining member
+//! at random. Clear all remaining neighbors whose sum of absolute normalized differences
+//! is at most `epsilon`. Repeat with unprocessed members. Uncleared rows precede cleared
+//! rows within the front. Smaller preference ranks win within each group. Survivors
+//! carry these preferences into the next parent tournaments. The archive still uses
+//! crowding when capped. Objective spans and normalized distances must fit in `f64`.
 //!
 //! These methods compare values only, so they need no derivatives and can leave a local
 //! basin. The default constrained comparison is feasible first: a feasible design beats an
@@ -28,6 +76,48 @@
 //! do not enumerate it. Population spread, a contracted CMA-ES distribution, and an archive stall
 //! show agreement or stagnation. They do not show stationarity, global optimality, or a complete
 //! Pareto front.
+//!
+//! # CMA-ES restarts
+//!
+//! A restart explores a new region after local convergence. It draws a uniform mean in
+//! the normalized box and resets the covariance and both evolution paths. The increasing
+//! population strategy (IPOP, Auger and Hansen, 2005) doubles the population each time.
+//! The bi-population strategy (BIPOP, Hansen, 2009, section 2.1) also tries smaller runs.
+//! It selects a small run when small runs have used fewer callback rows than large runs.
+//! The initial run counts toward the global limits only. Each small run can spend up to
+//! half the cumulative large-run rows. With original size `L` and latest large size `B`,
+//! it samples `floor(L * (B / (2 * L))^(U^2))` offspring per generation and scales the
+//! initial step size by `10^(-2 * V)`. The draws U and V are independent uniforms on [0, 1).
+//! All runs share the incumbent, row limits and generation limit.
+//!
+//! # Differential evolution
+//!
+//! The random members `a, b, c, d, e` are distinct and exclude the target `x`.
+//! The basic donor `a + F (b - c)` shrinks with population spread. Binomial crossover
+//! takes a forced donor coordinate and each other donor coordinate with probability CR.
+//! Self-adaptation (jDE, Brest et al., 2006) lets each member carry its own mutation
+//! factor F and CR. Before mutation each independently changes with probability 0.1.
+//! The new F is uniform on [0.1, 1) and the new CR on [0, 1). Only accepted trials
+//! pass on their controls. This favors settings that produced improvements.
+//!
+//! Strategy adaptation (SaDE, Qin, Huang and Suganthan, 2009, section IV) uses four
+//! strategies. Their donors before projection, with `y` the starting best member, are
+//!
+//! - DE/rand/1/bin uses the basic donor.
+//! - DE/rand-to-best/2/bin uses `x + F ((y - x) + (a - b) + (c - d))`.
+//! - DE/rand/2/bin uses `a + F ((b - c) + (d - e))`.
+//! - DE/current-to-rand/1 uses `x + K (a - x) + F (b - c)`, with K uniform on [0, 1).
+//!   The projected donor becomes the whole trial without crossover.
+//!
+//! Stochastic universal sampling places evenly spaced points with a random offset
+//! on the cumulative strategy probabilities. A shuffle assigns the choices to targets.
+//! Strategies start equally likely. After the learning period each probability is
+//! proportional to the strategy's acceptance fraction in the previous period plus 0.01.
+//! A strategy without attempts has fraction zero. The offset keeps every strategy available.
+//! Each F is normal with mean 0.5 and standard deviation 0.3. Each binomial strategy
+//! draws CR with standard deviation 0.1, redrawing values outside [0, 1]. Its mean starts
+//! at 0.5 and becomes the median of its accepted CR values over the previous period.
+//! An empty sample keeps the previous mean.
 //!
 //! ```rust
 //! use designopt_core::{DesignBox, Result};
@@ -312,14 +402,19 @@ pub enum PopulationDetails {
     DifferentialEvolution {
         /// Source population before target replacement.
         starting_population: Array2<f64>,
-        /// Three distinct source indices per target, all different from that target.
-        donor_indices: Vec<[usize; 3]>,
-        /// Base vectors `x_r1`: row `i` is the starting row `donor_indices[i][0]`.
+        /// Distinct source indices per target, excluding that target. SaDE draws five
+        /// and uses the first three, four, five or three in strategy order. Others draw three.
+        donor_indices: Array2<usize>,
+        /// SaDE strategies in module order, numbered 0 through 3. Otherwise `None`.
+        strategy_indices: Option<Vec<usize>>,
+        /// Index of the best population member before SaDE mutation. Otherwise `None`.
+        starting_best_index: Option<usize>,
+        /// Trial controls and learning diagnostics when `retain_adaptation` is true.
+        adaptation: Option<Box<DifferentialEvolutionAdaptation>>,
+        /// First random members `a`, the bases for DE/rand/1/bin and DE/rand/2/bin.
         base_vectors: Array2<f64>,
-        /// Difference vectors `x_r2 - x_r3` of each target, before the scaling by
-        /// `mutation_factor` and before clipping. Each donor is the clipped (and, in the domain
-        /// entry points, projected) `base_vectors + mutation_factor * difference_vectors`, so
-        /// `donors` equals that expression wherever it lies inside the box.
+        /// Random differences `b - c`. DE/rand/2/bin adds a second pair. DE/rand-to-best/2/bin
+        /// uses different pairs. The module lists their formulas in terms of `donor_indices`.
         difference_vectors: Array2<f64>,
         /// Coordinate-projected donors before crossover, including declared integer projection.
         donors: Array2<f64>,
@@ -333,10 +428,11 @@ pub enum PopulationDetails {
         trial_evaluations: Option<Vec<Option<ObjectiveEvaluation>>>,
         /// Per-coordinate crossover decisions, including choices equal to target coordinates.
         donor_coordinates: Array2<bool>,
-        /// Uniform draws in `[0, 1)` that crossover compared with `crossover_probability`, one row
-        /// per target and one column per coordinate.
+        /// Uniform draws in `[0, 1)` compared with each trial's crossover probability.
+        /// Adaptive binomial trials include a draw at the forced coordinate.
+        /// DE/current-to-rand/1 has only NaN draws and an all-true mask.
         ///
-        /// Binomial crossover draws one value per coordinate, and `donor_coordinates` is
+        /// With fixed controls, binomial crossover draws one value per coordinate, and `donor_coordinates` is
         /// `draw < crossover_probability`, except at the forced coordinate. There it is true
         /// without a draw (the comparison short-circuits), so the entry is NaN. Whole-vector
         /// crossover draws one value per target; every coordinate of the row holds it, and the row
@@ -344,7 +440,7 @@ pub enum PopulationDetails {
         /// value under binomial crossover, which decides nothing there and is not recorded.
         /// Recording adds no draw, so seeded runs do not change.
         recombination_factors: Array2<f64>,
-        /// Forced donor coordinate per target. None applies to explicit whole-vector crossover.
+        /// Forced donor coordinate per target. None for whole-vector or skipped crossover.
         forced_coordinates: Vec<Option<usize>>,
         /// Accepted target replacements. The plain route requires a strict finite improvement.
         /// The domain entry points use the comparison of
@@ -374,7 +470,8 @@ pub enum PopulationDetails {
         fitness: Vec<f64>,
         /// Distinct parents within each pair.
         parent_indices: Vec<[usize; 2]>,
-        /// Designs after crossover and before mutation.
+        /// Box-clipped designs after crossover and before mutation. With Laplace crossover
+        /// and power mutation together, integer coordinates can still be fractional.
         offspring: Array2<f64>,
         /// Designs after mutation and before survivor selection.
         candidates: Array2<f64>,
@@ -406,10 +503,11 @@ pub enum PopulationDetails {
         starting_mean: Array1<f64>,
         /// Updated physical mean. The mean need not have been evaluated.
         mean: Array1<f64>,
-        /// Normalized covariance used to generate offspring.
-        starting_covariance: Array2<f64>,
-        /// Updated normalized covariance.
-        covariance: Array2<f64>,
+        /// Normalized covariance used to generate offspring. Full mode records a square
+        /// matrix. Diagonal mode records variances in the order of `free_indices`.
+        starting_covariance: ndarray::ArrayD<f64>,
+        /// Updated normalized covariance with the same shape as `starting_covariance`.
+        covariance: ndarray::ArrayD<f64>,
         /// Normalized standard-deviation multiplier used for sampling.
         starting_step_size: f64,
         /// Updated normalized standard-deviation multiplier.
@@ -458,6 +556,9 @@ pub type PopulationProgressCallback<'a> = dyn FnMut(&PopulationIteration) -> boo
 /// Result of a scalar population method without physical feasibility constraints.
 #[derive(Debug, Clone)]
 pub struct PopulationResult {
+    /// CMA-ES runs in order, independent of history retention. Empty for other methods,
+    /// a fixed domain or a denied initial design.
+    pub restart_summaries: Vec<CovarianceMatrixAdaptationRun>,
     /// Reason the method itself stopped, before a budget denial in a shared ledger changes
     /// `status`.
     pub solver_status: PopulationStop,
@@ -512,10 +613,71 @@ pub enum DifferentialCrossover {
     Binomial,
 }
 
+/// How differential evolution chooses trial parameters and mutation strategies.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DifferentialEvolutionControl {
+    /// Keep the supplied mutation factor and crossover probability.
+    #[default]
+    Fixed,
+    /// Inherit successful trial parameters separately for each member.
+    Jde,
+    /// Learn strategy probabilities and crossover rates over a moving window.
+    Sade,
+}
+
+impl DifferentialEvolutionControl {
+    /// All controls in declaration order.
+    pub const ALL: [Self; 3] = [Self::Fixed, Self::Jde, Self::Sade];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fixed => "fixed",
+            Self::Jde => "jde",
+            Self::Sade => "sade",
+        }
+    }
+
+    /// Parse a shared control name. Return `None` for another name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        match designopt_core::choice!(name, ["fixed", "jde", "sade"]) {
+            Some("fixed") => Some(Self::Fixed),
+            Some("jde") => Some(Self::Jde),
+            Some("sade") => Some(Self::Sade),
+            _ => None,
+        }
+    }
+}
+designopt_core::assert_choice_names!(DifferentialEvolutionControl);
+
+/// A generation's trial controls and learning diagnostics, in target row order.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct DifferentialEvolutionAdaptation {
+    /// Trial mutation factors F. SaDE permits negative values.
+    pub mutation_factors: Vec<f64>,
+    /// Trial crossover probabilities CR in [0, 1]. NaN marks a trial without crossover.
+    pub crossover_probabilities: Vec<f64>,
+    /// Mutation factors of the jDE population after selection.
+    pub member_mutation_factors: Option<Vec<f64>>,
+    /// Crossover probabilities of the jDE population after selection.
+    pub member_crossover_probabilities: Option<Vec<f64>>,
+    /// SaDE strategy probabilities used for these trials, in module order.
+    pub strategy_probabilities: Option<[f64; 4]>,
+    /// SaDE means for the three binomial strategies before drawing the trial probabilities.
+    pub crossover_means: Option<[f64; 3]>,
+    /// SaDE coefficients K for current-to-rand. NaN marks other strategies.
+    pub attraction_factors: Option<Vec<f64>>,
+    /// SaDE attempts by generation and strategy, oldest first, including this generation.
+    pub strategy_attempts: Option<Vec<[usize; 4]>>,
+    /// Accepted trials in the same window as `strategy_attempts`.
+    pub strategy_successes: Option<Vec<[usize; 4]>>,
+}
+
 /// Options of [`differential_evolution`].
 #[derive(Debug, Clone)]
 pub struct DifferentialEvolutionOptions {
-    /// Shared population options. At least four members are required. Default: the
+    /// Shared population options. At least four members, or six for SaDE. Default: the
     /// [`PopulationOptions`] defaults.
     pub population: PopulationOptions,
     /// Scale `F` of the difference vector, in `(0, 2]`. Default: `0.8`.
@@ -524,6 +686,13 @@ pub struct DifferentialEvolutionOptions {
     pub crossover_probability: f64,
     /// Crossover strategy. Default: [`DifferentialCrossover::Binomial`].
     pub crossover: DifferentialCrossover,
+    /// Default `Fixed`. Adaptive controls require binomial crossover. jDE starts from
+    /// the supplied F and CR. SaDE requires both options to stay at their defaults.
+    pub control: DifferentialEvolutionControl,
+    /// Positive number of SaDE memory generations. Only SaDE permits a change. Default 50.
+    pub learning_period: usize,
+    /// Keep [`DifferentialEvolutionAdaptation`] in algorithm details. Default false.
+    pub retain_adaptation: bool,
 }
 
 impl Default for DifferentialEvolutionOptions {
@@ -533,6 +702,9 @@ impl Default for DifferentialEvolutionOptions {
             mutation_factor: 0.8,
             crossover_probability: 0.5,
             crossover: DifferentialCrossover::Binomial,
+            control: DifferentialEvolutionControl::Fixed,
+            learning_period: 50,
+            retain_adaptation: false,
         }
     }
 }
@@ -544,7 +716,8 @@ impl DifferentialEvolutionOptions {
     ///
     /// Returns `InvalidInput` for fewer than four members, a zero history stride or limit, a
     /// negative or non-finite tolerance, a NaN `objective_threshold`, a `mutation_factor` outside
-    /// `(0, 2]`, or a `crossover_probability` outside `[0, 1]`.
+    /// `(0, 2]`, a `crossover_probability` outside `[0, 1]`, or a control combination
+    /// outside the documented domains.
     pub fn validate(&self) -> Result<()> {
         if self.population.population_size < 4 {
             return input_error("population_size must be at least 4");
@@ -564,15 +737,347 @@ impl DifferentialEvolutionOptions {
         if self.mutation_factor > 2.0 {
             return input_error("mutation_factor must lie in (0, 2]");
         }
-        probability(self.crossover_probability, "crossover_probability")
+        probability(self.crossover_probability, "crossover_probability")?;
+        if self.control != DifferentialEvolutionControl::Fixed
+            && self.crossover != DifferentialCrossover::Binomial
+        {
+            return input_error("adaptive control requires binomial crossover");
+        }
+        if self.learning_period == 0 {
+            return input_error("learning_period must be positive");
+        }
+        if self.control == DifferentialEvolutionControl::Sade {
+            if self.population.population_size < 6 {
+                return input_error("control='sade' requires population_size of at least 6");
+            }
+            if self.mutation_factor != 0.8 || self.crossover_probability != 0.5 {
+                return input_error(
+                    "control='sade' requires default mutation_factor and crossover_probability",
+                );
+            }
+        } else if self.learning_period != 50 {
+            return input_error("changing learning_period requires control='sade'");
+        }
+        Ok(())
     }
+}
+
+/// One completed generation in the SaDE learning window.
+struct StrategyOutcomes {
+    attempts: [usize; 4],
+    successes: [usize; 4],
+    successful_crossovers: [Vec<f64>; 3],
+}
+
+/// Learning state independent of history thinning and optional diagnostic snapshots.
+struct DifferentialMemory {
+    members: Vec<(f64, f64)>,
+    outcomes: VecDeque<StrategyOutcomes>,
+    means: [f64; 3],
+}
+
+impl DifferentialMemory {
+    fn new(options: &DifferentialEvolutionOptions) -> Self {
+        let members = if options.control == DifferentialEvolutionControl::Jde {
+            vec![
+                (options.mutation_factor, options.crossover_probability);
+                options.population.population_size
+            ]
+        } else {
+            Vec::new()
+        };
+        Self {
+            members,
+            outcomes: VecDeque::new(),
+            means: [0.5; 3],
+        }
+    }
+
+    /// Learn from the last complete period. An empty sample leaves that CR mean unchanged.
+    fn sade_probabilities(&mut self, period: usize) -> [f64; 4] {
+        if self.outcomes.len() < period {
+            return [0.25; 4];
+        }
+        let mut rates = [0.0; 4];
+        for (k, rate) in rates.iter_mut().enumerate() {
+            let attempts: usize = self.outcomes.iter().map(|g| g.attempts[k]).sum();
+            let successes: usize = self.outcomes.iter().map(|g| g.successes[k]).sum();
+            *rate = successes as f64 / attempts.max(1) as f64 + 0.01;
+        }
+        for (k, mean) in self.means.iter_mut().enumerate() {
+            let mut draws: Vec<f64> = self
+                .outcomes
+                .iter()
+                .flat_map(|g| g.successful_crossovers[k].iter().copied())
+                .collect();
+            if !draws.is_empty() {
+                draws.sort_unstable_by(f64::total_cmp);
+                let n = draws.len();
+                *mean = (draws[(n - 1) / 2] + draws[n / 2]) / 2.0;
+            }
+        }
+        let total: f64 = rates.iter().sum();
+        rates.map(|rate| rate / total)
+    }
+
+    /// Update controls only after the trial batch has been evaluated and ranked.
+    fn select(
+        &mut self,
+        options: &DifferentialEvolutionOptions,
+        trials: &mut DifferentialTrials,
+        accepted: &[bool],
+    ) {
+        let keep = options.retain_adaptation && options.population.history.algorithm_details;
+        let controls = &mut trials.controls;
+        if let Some(strategies) = &trials.strategy_indices {
+            let mut outcomes = StrategyOutcomes {
+                attempts: [0; 4],
+                successes: [0; 4],
+                successful_crossovers: Default::default(),
+            };
+            for (i, &k) in strategies.iter().enumerate() {
+                outcomes.attempts[k] += 1;
+                if accepted[i] {
+                    outcomes.successes[k] += 1;
+                    if k != 3 {
+                        outcomes.successful_crossovers[k].push(controls.crossover_probabilities[i]);
+                    }
+                }
+            }
+            if self.outcomes.len() == options.learning_period {
+                self.outcomes.pop_front();
+            }
+            self.outcomes.push_back(outcomes);
+            if keep {
+                controls.strategy_attempts =
+                    Some(self.outcomes.iter().map(|g| g.attempts).collect());
+                controls.strategy_successes =
+                    Some(self.outcomes.iter().map(|g| g.successes).collect());
+            }
+        } else if options.control == DifferentialEvolutionControl::Jde {
+            for (i, member) in self.members.iter_mut().enumerate() {
+                if accepted[i] {
+                    *member = (
+                        controls.mutation_factors[i],
+                        controls.crossover_probabilities[i],
+                    );
+                }
+            }
+            if keep {
+                controls.member_mutation_factors = Some(self.members.iter().map(|m| m.0).collect());
+                controls.member_crossover_probabilities =
+                    Some(self.members.iter().map(|m| m.1).collect());
+            }
+        }
+    }
+}
+
+/// Trial designs and decisions shared by the plain and domain-aware evaluation paths.
+struct DifferentialTrials {
+    donor_indices: Array2<usize>,
+    strategy_indices: Option<Vec<usize>>,
+    starting_best_index: Option<usize>,
+    controls: DifferentialEvolutionAdaptation,
+    donors: Array2<f64>,
+    trials: Array2<f64>,
+    donor_coordinates: Array2<bool>,
+    recombination_factors: Array2<f64>,
+    forced_coordinates: Vec<Option<usize>>,
+    changed: Vec<usize>,
+}
+
+impl DifferentialTrials {
+    fn details(
+        self,
+        starting: Array2<f64>,
+        accepted: Vec<bool>,
+        trial_evaluations: Option<Vec<Option<ObjectiveEvaluation>>>,
+        retain_adaptation: bool,
+    ) -> PopulationDetails {
+        let (base_vectors, difference_vectors) = mutation_vectors(&starting, &self.donor_indices);
+        PopulationDetails::DifferentialEvolution {
+            starting_population: starting,
+            donor_indices: self.donor_indices,
+            strategy_indices: self.strategy_indices,
+            starting_best_index: self.starting_best_index,
+            adaptation: retain_adaptation.then(|| Box::new(self.controls)),
+            base_vectors,
+            difference_vectors,
+            donors: self.donors,
+            trials: self.trials,
+            trial_evaluations,
+            donor_coordinates: self.donor_coordinates,
+            recombination_factors: self.recombination_factors,
+            forced_coordinates: self.forced_coordinates,
+            accepted,
+        }
+    }
+}
+
+/// Draw the generation from one frozen population, before any target replacement.
+fn differential_trials(
+    starting: &Array2<f64>,
+    starting_best_index: Option<usize>,
+    bounds: &DesignBox,
+    domain: Option<&IntegerDomain>,
+    options: &DifferentialEvolutionOptions,
+    memory: &mut DifferentialMemory,
+    rng: &mut impl Rng,
+) -> Result<DifferentialTrials> {
+    use rand::seq::SliceRandom;
+
+    let (n, d) = starting.dim();
+    let mut controls = DifferentialEvolutionAdaptation {
+        mutation_factors: vec![options.mutation_factor; n],
+        crossover_probabilities: vec![options.crossover_probability; n],
+        ..Default::default()
+    };
+    let mut strategy_indices = None;
+    if options.control == DifferentialEvolutionControl::Jde {
+        for (i, &(factor, crossover)) in memory.members.iter().enumerate() {
+            controls.mutation_factors[i] = if rng.random::<f64>() < 0.1 {
+                rng.random_range(0.1..1.0)
+            } else {
+                factor
+            };
+            controls.crossover_probabilities[i] = if rng.random::<f64>() < 0.1 {
+                rng.random::<f64>()
+            } else {
+                crossover
+            };
+        }
+    } else if options.control == DifferentialEvolutionControl::Sade {
+        let probabilities = memory.sade_probabilities(options.learning_period);
+        controls.strategy_probabilities = Some(probabilities);
+        controls.crossover_means = Some(memory.means);
+        // Stochastic universal sampling uses one common offset and a random assignment.
+        let offset = rng.random::<f64>();
+        let mut strategies = Vec::with_capacity(n);
+        let mut k = 0;
+        let mut boundary = probabilities[0];
+        for i in 0..n {
+            let point = (i as f64 + offset) / n as f64;
+            while k < 3 && point >= boundary {
+                k += 1;
+                boundary += probabilities[k];
+            }
+            strategies.push(k);
+        }
+        strategies.shuffle(rng);
+        let mut attraction = vec![f64::NAN; n];
+        for (i, &k) in strategies.iter().enumerate() {
+            controls.mutation_factors[i] = 0.5 + 0.3 * standard_normal(rng);
+            if k == 3 {
+                attraction[i] = rng.random::<f64>();
+                controls.crossover_probabilities[i] = f64::NAN;
+            } else {
+                controls.crossover_probabilities[i] = loop {
+                    let draw = memory.means[k] + 0.1 * standard_normal(rng);
+                    if (0.0..=1.0).contains(&draw) {
+                        break draw;
+                    }
+                };
+            }
+        }
+        controls.attraction_factors = Some(attraction);
+        strategy_indices = Some(strategies);
+    }
+
+    let fixed = options.control == DifferentialEvolutionControl::Fixed;
+    let mut donor_indices = Array2::zeros((n, if strategy_indices.is_some() { 5 } else { 3 }));
+    let mut donors = starting.clone();
+    let mut trials = starting.clone();
+    let mut donor_coordinates = Array2::from_elem((n, d), false);
+    let mut recombination_factors = Array2::from_elem((n, d), f64::NAN);
+    let mut forced_coordinates = Vec::with_capacity(n);
+    let mut changed = Vec::new();
+    for row in 0..n {
+        let strategy = strategy_indices.as_ref().map_or(0, |indices| indices[row]);
+        // Draw a rank among the remaining rows. Skip the target and each previous
+        // source in increasing order. This takes one index draw per source.
+        let mut excluded = [row; 6];
+        for j in 0..donor_indices.ncols() {
+            let mut index = rng.random_range(0..n - j - 1);
+            excluded[..=j].sort_unstable();
+            for &skip in &excluded[..=j] {
+                if index >= skip {
+                    index += 1;
+                }
+            }
+            donor_indices[(row, j)] = index;
+            excluded[j + 1] = index;
+        }
+        let factor = controls.mutation_factors[row];
+        for column in 0..d {
+            let x = starting[(row, column)];
+            let source = |j| starting[(donor_indices[(row, j)], column)];
+            let (first, second, third) = (source(0), source(1), source(2));
+            let donor = match strategy {
+                0 => first + factor * (second - third),
+                1 => {
+                    let best = starting[(starting_best_index.expect("SaDE best row"), column)];
+                    x + factor * ((best - x) + (first - second) + (third - source(3)))
+                }
+                2 => first + factor * ((second - third) + (source(3) - source(4))),
+                _ => {
+                    let k = controls.attraction_factors.as_ref().expect("SaDE factors")[row];
+                    x + k * (first - x) + factor * (second - third)
+                }
+            };
+            donors[(row, column)] = donor.clamp(bounds.lower()[column], bounds.upper()[column]);
+        }
+        // Preserve the fixed mode's row draw, even for its binomial crossover.
+        let row_draw = if fixed { rng.random::<f64>() } else { f64::NAN };
+        let forced = (strategy != 3 && options.crossover == DifferentialCrossover::Binomial)
+            .then(|| rng.random_range(0..d));
+        if let Some(domain) = domain {
+            let projected = domain.project(donors.row(row), bounds)?;
+            donors.row_mut(row).assign(&projected);
+        }
+        forced_coordinates.push(forced);
+        for column in 0..d {
+            let use_donor = if strategy == 3 || (fixed && forced == Some(column)) {
+                true
+            } else {
+                let draw = match options.crossover {
+                    DifferentialCrossover::WholeVector => row_draw,
+                    DifferentialCrossover::Binomial => rng.random::<f64>(),
+                };
+                recombination_factors[(row, column)] = draw;
+                forced == Some(column) || draw < controls.crossover_probabilities[row]
+            };
+            donor_coordinates[(row, column)] = use_donor;
+            if use_donor {
+                trials[(row, column)] = donors[(row, column)];
+            }
+        }
+        if let Some(domain) = domain {
+            let projected = domain.project(trials.row(row), bounds)?;
+            trials.row_mut(row).assign(&projected);
+        }
+        if trials.row(row) != starting.row(row) {
+            changed.push(row);
+        }
+    }
+    Ok(DifferentialTrials {
+        donor_indices,
+        strategy_indices,
+        starting_best_index,
+        controls,
+        donors,
+        trials,
+        donor_coordinates,
+        recombination_factors,
+        forced_coordinates,
+        changed,
+    })
 }
 
 /// Minimize a scalar objective over a box with differential evolution.
 ///
 /// `initial` supplies up to `population_size` design rows inside the box; the sampler fills the
-/// missing rows. Each donor is `a + F (b - c)` from three distinct rows other than its target,
-/// clipped to the box. Only a trial that differs from its target is evaluated, and a strict
+/// missing rows. The module explains the mutation and adaptation rules.
+/// Only a trial that differs from its target is evaluated, and a strict
 /// improvement replaces the target. The whole trial batch of a generation must fit the remaining
 /// budget.
 ///
@@ -597,68 +1102,31 @@ pub fn differential_evolution(
     let mut state = initialize(bounds, initial, rng, &mut run)?;
     let initial_state = state.clone();
     let n = options.population.population_size;
-    let d = bounds.dimension();
     let mut status = initial_stop(bounds, &state, &run, n);
     if status.is_none() {
+        let mut memory = DifferentialMemory::new(options);
         status = Some(PopulationStop::MaxIterations);
         for iteration in 1..=options.population.max_iterations {
             let starting = state.points.clone();
-            let mut donors = starting.clone();
-            let mut trials = starting.clone();
-            let mut sources = Vec::with_capacity(n);
-            let mut mask = Array2::from_elem((n, d), false);
-            // The crossover draws; NaN marks a coordinate without a draw.
-            let mut factors = Array2::from_elem((n, d), f64::NAN);
-            let mut evaluate = vec![false; n];
-            let mut forced_coordinates = Vec::with_capacity(n);
-            for row in 0..n {
-                let indices = distinct_three_excluding(n, row, rng);
-                let [a, b, c] = indices;
-                sources.push(indices);
-                let factor = options.mutation_factor;
-                for column in 0..d {
-                    let difference = starting[(b, column)] - starting[(c, column)];
-                    donors[(row, column)] = (starting[(a, column)] + factor * difference)
-                        .clamp(bounds.lower()[column], bounds.upper()[column]);
-                }
-                // Both strategies draw the row value; only whole-vector crossover reads it.
-                let row_draw = rng.random::<f64>();
-                let whole = row_draw < options.crossover_probability;
-                let forced = if options.crossover == DifferentialCrossover::Binomial {
-                    Some(rng.random_range(0..d))
-                } else {
-                    None
-                };
-                forced_coordinates.push(forced);
-                for column in 0..d {
-                    let use_donor = match options.crossover {
-                        DifferentialCrossover::WholeVector => {
-                            factors[(row, column)] = row_draw;
-                            whole
-                        }
-                        // The forced coordinate takes the donor without a draw.
-                        DifferentialCrossover::Binomial => {
-                            forced == Some(column) || {
-                                let draw = rng.random::<f64>();
-                                factors[(row, column)] = draw;
-                                draw < options.crossover_probability
-                            }
-                        }
-                    };
-                    mask[(row, column)] = use_donor;
-                    if use_donor {
-                        trials[(row, column)] = donors[(row, column)];
+            let best = (options.control == DifferentialEvolutionControl::Sade).then(|| {
+                (1..n).fold(0, |best, i| {
+                    if better(state.objectives[i], state.objectives[best]) {
+                        i
+                    } else {
+                        best
                     }
-                }
-                evaluate[row] = trials.row(row) != starting.row(row);
-            }
-            let changed: Vec<usize> = (0..n).filter(|&row| evaluate[row]).collect();
+                })
+            });
+            let mut generation =
+                differential_trials(&starting, best, bounds, None, options, &mut memory, rng)?;
+            let trials = &generation.trials;
+            let changed = &generation.changed;
             if !run.fits(changed.len()) {
                 status = Some(PopulationStop::MaxEvaluations);
                 break;
             }
             // The changed trials are independent, so they form one objective batch.
-            let values = run.evaluate_rows(trials.select(Axis(0), &changed).view())?;
+            let values = run.evaluate_rows(trials.select(Axis(0), changed).view())?;
             let mut accepted = vec![false; n];
             for (&row, value) in changed.iter().zip(values) {
                 if better(value, state.objectives[row]) {
@@ -667,22 +1135,11 @@ pub fn differential_evolution(
                     accepted[row] = true;
                 }
             }
-            let details = options.population.history.algorithm_details.then(|| {
-                let (base_vectors, difference_vectors) = mutation_vectors(&starting, &sources);
-                PopulationDetails::DifferentialEvolution {
-                    starting_population: starting,
-                    donor_indices: sources,
-                    base_vectors,
-                    difference_vectors,
-                    donors,
-                    trials,
-                    trial_evaluations: None,
-                    donor_coordinates: mask,
-                    recombination_factors: factors,
-                    forced_coordinates,
-                    accepted,
-                }
-            });
+            memory.select(options, &mut generation, &accepted);
+            let details =
+                options.population.history.algorithm_details.then(|| {
+                    generation.details(starting, accepted, None, options.retain_adaptation)
+                });
             if run.record(iteration, &state, details, &mut progress) {
                 status = Some(PopulationStop::Stopped);
                 break;
@@ -1340,6 +1797,225 @@ fn coordinate_mutation(
     Ok(children)
 }
 
+/// Distribution parameters of [`laplace_crossover`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LaplaceCrossoverOptions {
+    /// Finite center of each Laplace draw. Default: `0.0`.
+    pub location: f64,
+    /// Positive finite scale for continuous variables. Default: `0.15`.
+    pub scale: f64,
+    /// Positive finite scale for integer variables. Default: `0.35`.
+    pub integer_scale: f64,
+}
+
+impl Default for LaplaceCrossoverOptions {
+    fn default() -> Self {
+        Self {
+            location: 0.0,
+            scale: 0.15,
+            integer_scale: 0.35,
+        }
+    }
+}
+
+impl LaplaceCrossoverOptions {
+    /// Check the Laplace distribution parameters.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput` for a nonfinite field or a nonpositive scale.
+    pub fn validate(&self) -> Result<()> {
+        if !self.location.is_finite() {
+            return input_error("location must be finite");
+        }
+        positive(self.scale, "scale")?;
+        positive(self.integer_scale, "integer_scale")
+    }
+
+    /// A signed exponential displacement about the location gives a Laplace draw.
+    fn children(
+        self,
+        one: f64,
+        two: f64,
+        integer: bool,
+        rng: &mut (impl Rng + ?Sized),
+    ) -> Result<(f64, f64)> {
+        let scale = if integer {
+            self.integer_scale
+        } else {
+            self.scale
+        };
+        let magnitude = -scale * (-rng.random::<f64>()).ln_1p();
+        let factor = self.location
+            + if rng.random::<bool>() {
+                magnitude
+            } else {
+                -magnitude
+            };
+        let shift = factor * (one - two).abs();
+        let (first, second) = (one + shift, two + shift);
+        if !first.is_finite() || !second.is_finite() {
+            return input_error("Laplace crossover exceeded the f64 range");
+        }
+        Ok((first, second))
+    }
+}
+
+/// Exponents of [`power_mutation`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PowerMutationOptions {
+    /// Positive finite power for continuous variables. Default: `10.0`.
+    pub exponent: f64,
+    /// Positive finite power for integer variables. Default: `4.0`.
+    pub integer_exponent: f64,
+}
+
+impl Default for PowerMutationOptions {
+    fn default() -> Self {
+        Self {
+            exponent: 10.0,
+            integer_exponent: 4.0,
+        }
+    }
+}
+
+impl PowerMutationOptions {
+    /// Check the mutation exponents.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput` for a nonfinite or nonpositive exponent.
+    pub fn validate(&self) -> Result<()> {
+        positive(self.exponent, "exponent")?;
+        positive(self.integer_exponent, "integer_exponent")
+    }
+
+    /// Compare the distance ratio by multiplication to allow a fixed coordinate.
+    fn step(
+        self,
+        x: f64,
+        lower: f64,
+        upper: f64,
+        integer: bool,
+        rng: &mut (impl Rng + ?Sized),
+    ) -> Result<f64> {
+        let (down, up) = (x - lower, upper - x);
+        if !down.is_finite() || !up.is_finite() || down < 0.0 || up < 0.0 {
+            return input_error("parents must lie inside the bounds at finite distances from them");
+        }
+        let exponent = if integer {
+            self.integer_exponent
+        } else {
+            self.exponent
+        };
+        let fraction = rng.random::<f64>().powf(exponent);
+        let toward_lower = down < rng.random::<f64>() * up;
+        Ok((x + fraction * if toward_lower { -down } else { up }).clamp(lower, upper))
+    }
+}
+
+/// Draw only for fractional values. Floor and ceiling also bracket negative values.
+fn truncate_integer(x: f64, rng: &mut (impl Rng + ?Sized)) -> f64 {
+    if x.fract() == 0.0 {
+        x
+    } else if rng.random::<bool>() {
+        x.ceil()
+    } else {
+        x.floor()
+    }
+}
+
+/// Check the zero-based indices before using a per-coordinate scale or exponent.
+fn integer_columns(dimension: usize, indices: &[usize]) -> Result<Vec<bool>> {
+    let mut integer = vec![false; dimension];
+    for &j in indices {
+        if j >= dimension || integer[j] {
+            return input_error(
+                "integer_variables must contain distinct in-range zero-based indices",
+            );
+        }
+        integer[j] = true;
+    }
+    Ok(integer)
+}
+
+/// Shift each parent by a shared Laplace draw times their absolute coordinate difference.
+///
+/// The two finite parent matrices have shape (pairs, variables). The children have the same
+/// shape and may leave the box. Each pair and coordinate receives an independent draw.
+/// `integer_variables` lists unique zero-based column indices. Set `truncate` to false to
+/// keep fractional values for a subsequent [`power_mutation`].
+///
+/// # Errors
+///
+/// Returns `InvalidInput` for invalid parents, indices or options, or overflow.
+pub fn laplace_crossover(
+    one: ArrayView2<'_, f64>,
+    two: ArrayView2<'_, f64>,
+    integer_variables: &[usize],
+    truncate: bool,
+    options: &LaplaceCrossoverOptions,
+    rng: &mut (impl Rng + ?Sized),
+) -> Result<(Array2<f64>, Array2<f64>)> {
+    options.validate()?;
+    validate_paired_parents(one, two)?;
+    let integer = integer_columns(one.ncols(), integer_variables)?;
+    let (mut first, mut second) = (one.to_owned(), two.to_owned());
+    for ((i, j), x) in first.indexed_iter_mut() {
+        (*x, second[(i, j)]) = options.children(*x, two[(i, j)], integer[j], rng)?;
+    }
+    if truncate {
+        for children in [&mut first, &mut second] {
+            for mut row in children.rows_mut() {
+                for &j in integer_variables {
+                    row[j] = truncate_integer(row[j], rng);
+                }
+            }
+        }
+    }
+    Ok((first, second))
+}
+
+/// Move each coordinate toward a bound by a uniform draw raised to a power.
+///
+/// Each parent row lies inside `bounds`. Its integer coordinates may still hold fractional
+/// crossover values. `integer_variables` lists unique zero-based column indices. The returned
+/// matrix has the parent shape and satisfies both the bounds and the integer restrictions.
+///
+/// # Errors
+///
+/// Returns `InvalidInput` for invalid parents, indices or exponents, a nonfinite bound
+/// distance, or an integer interval without an integer.
+pub fn power_mutation(
+    parents: ArrayView2<'_, f64>,
+    bounds: &DesignBox,
+    integer_variables: &[usize],
+    options: &PowerMutationOptions,
+    rng: &mut (impl Rng + ?Sized),
+) -> Result<Array2<f64>> {
+    options.validate()?;
+    if parents.ncols() != bounds.dimension() {
+        return input_error("parents must match the box dimension");
+    }
+    let integer = integer_columns(bounds.dimension(), integer_variables)?;
+    for &j in integer_variables {
+        if bounds.lower()[j].ceil() > bounds.upper()[j].floor() {
+            return input_error("an integer coordinate has no integer inside its bounds");
+        }
+    }
+    let mut children = parents.to_owned();
+    for ((_, j), x) in children.indexed_iter_mut() {
+        *x = options.step(*x, bounds.lower()[j], bounds.upper()[j], integer[j], rng)?;
+    }
+    for mut row in children.rows_mut() {
+        for &j in integer_variables {
+            row[j] = truncate_integer(row[j], rng)
+                .clamp(bounds.lower()[j].ceil(), bounds.upper()[j].floor());
+        }
+    }
+    Ok(children)
+}
+
 /// Conversion of objective values (minimized) to parent-selection weights.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GeneticFitness {
@@ -1359,7 +2035,7 @@ pub enum GeneticSelection {
 }
 
 /// Crossover that forms two children from a parent pair.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GeneticCrossover {
     /// [`heuristic_crossover`].
     Heuristic,
@@ -1367,6 +2043,8 @@ pub enum GeneticCrossover {
     Arithmetic,
     /// [`variable_exchange_crossover`].
     VariableExchange,
+    /// [`laplace_crossover`]. Pair with [`GeneticMutation::Power`] to defer integer truncation.
+    Laplace(LaplaceCrossoverOptions),
 }
 
 /// Mutation of a member that the mutation rate selects.
@@ -1377,6 +2055,8 @@ pub enum GeneticMutation {
     /// Add a normal draw to every free coordinate, with standard deviation `relative_scale` (finite,
     /// nonnegative) times the coordinate width, then clip to the bounds.
     Gaussian { relative_scale: f64 },
+    /// [`power_mutation`] on every coordinate of each selected row.
+    Power(PowerMutationOptions),
 }
 
 /// Options of [`genetic_algorithm`].
@@ -1441,9 +2121,14 @@ impl GeneticAlgorithmOptions {
     /// Returns `InvalidInput` for zero members, a zero history stride or limit, a negative or
     /// non-finite tolerance, a NaN `objective_threshold`, a rate outside `[0, 1]`, a negative or
     /// non-finite fitness exponent, a zero tournament size, or a negative or non-finite Gaussian
-    /// scale.
+    /// scale. Laplace and power parameters must pass their respective validation checks.
     pub fn validate(&self) -> Result<()> {
         validate_population_controls(&self.population, 1)?;
+        self.validate_operators()
+    }
+
+    /// Check the genetic operators before sampling or evaluating any design.
+    fn validate_operators(&self) -> Result<()> {
         probability(self.crossover_rate, "crossover_rate")?;
         probability(self.mutation_rate, "mutation_rate")?;
         if let GeneticFitness::Normalized { exponent } = self.fitness {
@@ -1454,6 +2139,12 @@ impl GeneticAlgorithmOptions {
         }
         if let GeneticMutation::Gaussian { relative_scale } = self.mutation {
             nonnegative(relative_scale, "mutation relative_scale")?;
+        }
+        if let GeneticCrossover::Laplace(parameters) = self.crossover {
+            parameters.validate()?;
+        }
+        if let GeneticMutation::Power(parameters) = self.mutation {
+            parameters.validate()?;
         }
         Ok(())
     }
@@ -1482,17 +2173,7 @@ pub fn genetic_algorithm(
     mut progress: Option<&mut PopulationProgressCallback<'_>>,
 ) -> Result<PopulationResult> {
     validate_population(bounds, initial, &options.population, 1)?;
-    probability(options.crossover_rate, "crossover_rate")?;
-    probability(options.mutation_rate, "mutation_rate")?;
-    if let GeneticFitness::Normalized { exponent } = options.fitness {
-        nonnegative(exponent, "fitness exponent")?;
-    }
-    if options.selection == (GeneticSelection::Tournament { size: 0 }) {
-        return input_error("tournament size must be positive");
-    }
-    if let GeneticMutation::Gaussian { relative_scale } = options.mutation {
-        nonnegative(relative_scale, "mutation relative_scale")?;
-    }
+    options.validate_operators()?;
     let mut run = ScalarRun::new(objective, &options.population);
     run.initial_rng_state = copy_rng_state(&*rng);
     let mut state = initialize(bounds, initial, rng, &mut run)?;
@@ -1554,6 +2235,12 @@ pub fn genetic_algorithm(
                                 factor * starting[(b, column)]
                                     + (1.0 - factor) * starting[(a, column)],
                             ),
+                            GeneticCrossover::Laplace(parameters) => parameters.children(
+                                starting[(a, column)],
+                                starting[(b, column)],
+                                false,
+                                rng,
+                            )?,
                             GeneticCrossover::VariableExchange => {
                                 if rng.random::<bool>() {
                                     (starting[(a, column)], starting[(b, column)])
@@ -1582,6 +2269,17 @@ pub fn genetic_algorithm(
                     mutated[row] = true;
                     changed[row] = true;
                     match options.mutation {
+                        GeneticMutation::Power(parameters) => {
+                            for column in 0..d {
+                                candidates[(row, column)] = parameters.step(
+                                    candidates[(row, column)],
+                                    bounds.lower()[column],
+                                    bounds.upper()[column],
+                                    false,
+                                    rng,
+                                )?;
+                            }
+                        }
                         GeneticMutation::UniformCoordinate => {
                             let column = rng.random_range(0..d);
                             let fraction = rng.random::<f64>();
@@ -1852,9 +2550,128 @@ pub enum CovarianceBoundaryRepair {
     Clipped,
 }
 
+/// Covariance model for the Gaussian search distribution.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CovarianceMode {
+    /// Learn variances and correlations between free coordinates.
+    Full,
+    /// Learn one variance per free coordinate.
+    Diagonal,
+}
+
+impl CovarianceMode {
+    /// All modes in declaration order.
+    pub const ALL: [Self; 2] = [Self::Full, Self::Diagonal];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Diagonal => "diagonal",
+        }
+    }
+
+    /// Return the rank-one and rank-mu rates for the current population.
+    fn rates(self, dimension: f64, effective: f64) -> (f64, f64) {
+        let c1 = 2.0 / ((dimension + 1.3).powi(2) + effective);
+        let cmu = (1.0 - c1).min(
+            2.0 * (effective - 2.0 + 1.0 / effective) / ((dimension + 2.0).powi(2) + effective),
+        );
+        if self == Self::Full {
+            return (c1, cmu);
+        }
+        // A large population can saturate the total rate. Preserve the ratio of
+        // the updates and a nonnegative weight on the previous variances.
+        let scale = ((dimension + 2.0) / 3.0).min(1.0 / (c1 + cmu));
+        (c1 * scale, (1.0 - c1 * scale).min(cmu * scale))
+    }
+}
+designopt_core::assert_choice_names!(CovarianceMode);
+
+/// Restart policy for covariance matrix adaptation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CmaRestarts {
+    /// Run one search.
+    None,
+    /// Double the population after each local convergence.
+    Ipop,
+    /// Balance increasing populations against smaller searches.
+    Bipop,
+}
+
+impl CmaRestarts {
+    /// All restart policies in declaration order.
+    pub const ALL: [Self; 3] = [Self::None, Self::Ipop, Self::Bipop];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Ipop => "ipop",
+            Self::Bipop => "bipop",
+        }
+    }
+}
+designopt_core::assert_choice_names!(CmaRestarts);
+
+/// Population schedule of a single CMA-ES run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CmaRegime {
+    /// The original population.
+    Initial,
+    /// A doubled population.
+    Large,
+    /// A BIPOP population with a random initial step size.
+    Small,
+}
+
+impl CmaRegime {
+    /// All regimes in declaration order.
+    pub const ALL: [Self; 3] = [Self::Initial, Self::Large, Self::Small];
+
+    /// Return the shared result name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::Large => "large",
+            Self::Small => "small",
+        }
+    }
+}
+designopt_core::assert_choice_names!(CmaRegime);
+
+/// Local observations of one CMA-ES run, independent of the overall incumbent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CovarianceMatrixAdaptationRun {
+    /// Which population schedule selected this run.
+    pub regime: CmaRegime,
+    /// Planned offspring per generation.
+    pub population_size: usize,
+    /// Initial standard deviation multiplier in normalized coordinates.
+    pub initial_step_size: f64,
+    /// Local stop before qualification. A small run can reach its own row limit.
+    pub status: OptimizationStatus,
+    /// Ranked value of the best design in this run. The first run includes the
+    /// initial design. None means unavailable.
+    pub best_value: Option<f64>,
+    /// Objective and constraint callback rows spent in this run.
+    pub evaluations: usize,
+    /// Completed generations of this run.
+    pub n_iterations: usize,
+}
+
 /// Options of [`covariance_matrix_adaptation`].
 #[derive(Debug, Clone)]
 pub struct CovarianceMatrixAdaptationOptions {
+    /// Restart policy after local convergence. Default: [`CmaRestarts::None`].
+    /// Tradeoff: restarts can find a better basin and can use more evaluations.
+    pub restarts: CmaRestarts,
+    /// Maximum additional runs, counting both BIPOP regimes. Default: 9.
+    /// Zero disables restarts.
+    pub max_restarts: usize,
     /// Evaluation ledger shared with other runs through clones. Default: `None`, which starts an
     /// unlimited ledger for this run.
     pub evaluation_ledger: Option<EvaluationLedger>,
@@ -1877,6 +2694,11 @@ pub struct CovarianceMatrixAdaptationOptions {
     pub objective_tolerance: f64,
     /// Repair of offspring outside the box. Default: [`CovarianceBoundaryRepair::Mirrored`].
     pub boundary_repair: CovarianceBoundaryRepair,
+    /// Covariance model. Default: [`CovarianceMode::Full`]. Diagonal mode scales both
+    /// learning rates by `(d + 2) / 3` for `d` free coordinates, capping their sum at one.
+    /// Tradeoff: diagonal sampling and adaptation cost O(d) per offspring. Ignoring
+    /// correlations can give a worse result within the evaluation budget.
+    pub covariance: CovarianceMode,
     /// Handling of a non-finite objective observation. Default: [`InvalidObjectivePolicy::Error`].
     pub invalid_objective: InvalidObjectivePolicy,
     /// Keep the evaluated initial mean and the final offspring rows. Default: `true`.
@@ -1889,6 +2711,8 @@ impl Default for CovarianceMatrixAdaptationOptions {
     /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
+            restarts: CmaRestarts::None,
+            max_restarts: 9,
             evaluation_ledger: None,
             max_iterations: 300,
             max_evaluations: 100_000,
@@ -1897,6 +2721,7 @@ impl Default for CovarianceMatrixAdaptationOptions {
             point_tolerance: 1e-7,
             objective_tolerance: 1e-10,
             boundary_repair: CovarianceBoundaryRepair::Mirrored,
+            covariance: CovarianceMode::Full,
             invalid_objective: InvalidObjectivePolicy::Error,
             retain_populations: true,
             history: PopulationHistoryOptions::default(),
@@ -1929,16 +2754,18 @@ impl CovarianceMatrixAdaptationOptions {
 /// The method normalizes the free coordinates to `[0, 1]` and leaves fixed coordinates out. Each
 /// generation samples Gaussian offspring around the mean, repairs them at the bounds, and
 /// recombines the best half with positive logarithmic weights. A whitened path of the mean steps
-/// adapts the step size; a second path and the selected steps update the full covariance. The
-/// eigenvalues are floored relative to the largest one, and the floored eigenpairs give the
-/// sampling root and the whitening of the next generation, so each generation decomposes one
-/// matrix. The first generation uses the identity.
+/// adapts the step size. A second path and the selected steps update the covariance.
+/// Full mode decomposes one matrix per generation and reuses its eigenpairs for sampling
+/// and whitening. In diagonal mode the variances themselves are the eigenvalues.
+/// Both modes start from the identity and floor eigenvalues relative to the largest.
 ///
 /// Convergence needs both a small sampling scale and a small objective range (see the
 /// tolerances). Mirroring changes the Gaussian invariance near the bounds. This variant has no
-/// negative weights, restarts, or elitist selection. Each complete generation must fit the
+/// negative weights or elitist selection. Each complete generation must fit the
 /// budget. Under [`InvalidObjectivePolicy::Reject`], invalid offspring rank last, and fewer
 /// finite offspring than parents stops the run without an update.
+/// With restarts enabled, local convergence stays in [`PopulationResult::restart_summaries`].
+/// Reaching the restart limit gives [`PopulationStop::MaxIterations`].
 ///
 /// # Errors
 ///
@@ -1972,7 +2799,9 @@ pub fn covariance_matrix_adaptation(
         .population_size
         .unwrap_or_else(|| 4 + (3.0 * (d.max(1) as f64).ln()).floor() as usize);
     validate_matrix_size(n, bounds.dimension())?;
-    validate_matrix_size(d, d)?;
+    if options.covariance == CovarianceMode::Full {
+        validate_matrix_size(d, d)?;
+    }
     let shared = PopulationOptions {
         population_size: n,
         max_iterations: options.max_iterations,
@@ -1986,6 +2815,7 @@ pub fn covariance_matrix_adaptation(
         ..PopulationOptions::default()
     };
     let mut run = ScalarRun::new(objective, &shared);
+    let mut start_rows = run.ledger.counts().total();
     run.initial_rng_state = copy_rng_state(&*rng);
     let mut state = ScalarPopulation {
         points: Array2::zeros((0, bounds.dimension())),
@@ -2010,183 +2840,382 @@ pub fn covariance_matrix_adaptation(
         return Ok(run.finish(initial_state, state, status, bounds));
     }
     let dimension = d as f64;
-    let mu = n / 2;
-    let mut weights: Vec<f64> = (1..=mu)
-        .map(|i| (mu as f64 + 0.5).ln() - (i as f64).ln())
-        .collect();
-    let total: f64 = weights.iter().sum();
-    for weight in &mut weights {
-        *weight /= total;
-    }
-    let effective = 1.0 / weights.iter().map(|x| x * x).sum::<f64>();
-    let cc = (4.0 + effective / dimension) / (dimension + 4.0 + 2.0 * effective / dimension);
-    let cs = (effective + 2.0) / (dimension + effective + 5.0);
-    let c1 = 2.0 / ((dimension + 1.3).powi(2) + effective);
-    let cmu = (1.0 - c1)
-        .min(2.0 * (effective - 2.0 + 1.0 / effective) / ((dimension + 2.0).powi(2) + effective));
-    let damping = 1.0 + cs + 2.0 * (((effective - 1.0) / (dimension + 1.0)).sqrt() - 1.0).max(0.0);
-    let expected_norm =
-        dimension.sqrt() * (1.0 - 1.0 / (4.0 * dimension) + 1.0 / (21.0 * dimension.powi(2)));
-    let mut mean = DVector::from_iterator(
-        d,
-        free.iter()
-            .map(|&i| (initial_mean[i] - bounds.lower()[i]) / widths[i]),
-    );
-    let mut covariance = DMatrix::<f64>::identity(d, d);
-    // Eigenpairs of the covariance, C = V diag(lambda) V^T. The update step produces them, so
-    // the next generation samples from them without a second decomposition.
-    let mut eigenvalues = DVector::<f64>::from_element(d, 1.0);
-    let mut eigenvectors = DMatrix::<f64>::identity(d, d);
-    let mut pc = DVector::<f64>::zeros(d);
-    let mut ps = DVector::<f64>::zeros(d);
-    let mut sigma = options.initial_step_size;
-    let mut status = PopulationStop::MaxIterations;
-    for iteration in 1..=options.max_iterations {
-        if !run.fits(n) {
+    let mut schedule = CmaSchedule::default();
+    let mut status;
+    let mut restart = 0;
+    loop {
+        let (regime, n, initial_step_size) = schedule.next(n, 1, options, rng);
+        if restart > 0 && n > options.max_evaluations.saturating_sub(start_rows) {
             status = PopulationStop::MaxEvaluations;
             break;
         }
-        // Sampling root C^(1/2) = V diag(sqrt(lambda)) V^T.
-        let root =
-            scaled_columns(&eigenvectors, &eigenvalues.map(f64::sqrt)) * eigenvectors.transpose();
-        let starting_mean = physical_mean(&mean, &free, initial_mean, bounds);
-        let starting_covariance = covariance.clone();
-        let starting_sigma = sigma;
-        let mut normalized = Vec::with_capacity(n);
-        let mut points = Array2::zeros((n, bounds.dimension()));
-        let mut sampling_finite = true;
-        for row in 0..n {
-            let z = DVector::from_fn(d, |_, _| standard_normal(rng));
-            let mut sampled = &mean + sigma * (&root * z);
-            if sampled.iter().any(|x| !x.is_finite()) {
-                sampling_finite = false;
+        validate_matrix_size(n, bounds.dimension())?;
+        let start_iteration = run.completed;
+        let mut local_best = (restart == 0).then_some(state.objectives[0]).flatten();
+        let mut small_limit_reached = false;
+
+        let mu = n / 2;
+        let mut weights: Vec<f64> = (1..=mu)
+            .map(|i| (mu as f64 + 0.5).ln() - (i as f64).ln())
+            .collect();
+        let total: f64 = weights.iter().sum();
+        for weight in &mut weights {
+            *weight /= total;
+        }
+        let effective = 1.0 / weights.iter().map(|x| x * x).sum::<f64>();
+        let cc = (4.0 + effective / dimension) / (dimension + 4.0 + 2.0 * effective / dimension);
+        let cs = (effective + 2.0) / (dimension + effective + 5.0);
+        let (c1, cmu) = options.covariance.rates(dimension, effective);
+        let damping =
+            1.0 + cs + 2.0 * (((effective - 1.0) / (dimension + 1.0)).sqrt() - 1.0).max(0.0);
+        let expected_norm =
+            dimension.sqrt() * (1.0 - 1.0 / (4.0 * dimension) + 1.0 / (21.0 * dimension.powi(2)));
+        let mut mean = if restart == 0 {
+            DVector::from_iterator(
+                d,
+                free.iter()
+                    .map(|&i| (initial_mean[i] - bounds.lower()[i]) / widths[i]),
+            )
+        } else {
+            DVector::from_fn(d, |_, _| rng.random::<f64>())
+        };
+        let mut covariance = CmaCovariance::identity(options.covariance, d);
+        let mut pc = DVector::<f64>::zeros(d);
+        let mut ps = DVector::<f64>::zeros(d);
+        let mut sigma = initial_step_size;
+        status = PopulationStop::MaxIterations;
+        for iteration in start_iteration + 1..=options.max_iterations {
+            if regime == CmaRegime::Small {
+                let used = run.ledger.counts().total();
+                if n > options.max_evaluations.saturating_sub(used) {
+                    status = PopulationStop::MaxEvaluations;
+                    break;
+                }
+                if n > (schedule.large_rows / 2).saturating_sub(used - start_rows) {
+                    status = PopulationStop::MaxEvaluations;
+                    small_limit_reached = true;
+                    break;
+                }
+            }
+            if sigma == 0.0 {
+                status = PopulationStop::NumericalError;
                 break;
             }
-            for value in sampled.iter_mut() {
-                *value = match options.boundary_repair {
-                    CovarianceBoundaryRepair::Mirrored => 1.0 - (value.rem_euclid(2.0) - 1.0).abs(),
-                    CovarianceBoundaryRepair::Clipped => value.clamp(0.0, 1.0),
+            if !run.fits(n) {
+                status = PopulationStop::MaxEvaluations;
+                break;
+            }
+            let deviations = covariance.eigenvalues.map(f64::sqrt);
+            let root = covariance.full.as_ref().map(|full| {
+                scaled_columns(&full.eigenvectors, &deviations) * full.eigenvectors.transpose()
+            });
+            let starting_mean = physical_mean(&mean, &free, initial_mean, bounds);
+            let starting_covariance = shared
+                .history
+                .algorithm_details
+                .then(|| covariance.snapshot());
+            let starting_sigma = sigma;
+            let mut normalized = Vec::with_capacity(n);
+            let mut points = Array2::zeros((n, bounds.dimension()));
+            let mut sampling_finite = true;
+            for row in 0..n {
+                let z = DVector::from_fn(d, |_, _| standard_normal(rng));
+                let step = match &root {
+                    Some(matrix) => matrix * z,
+                    None => deviations.component_mul(&z),
                 };
+                let mut sampled = &mean + sigma * step;
+                if sampled.iter().any(|x| !x.is_finite()) {
+                    sampling_finite = false;
+                    break;
+                }
+                for value in sampled.iter_mut() {
+                    *value = match options.boundary_repair {
+                        CovarianceBoundaryRepair::Mirrored => {
+                            1.0 - (value.rem_euclid(2.0) - 1.0).abs()
+                        }
+                        CovarianceBoundaryRepair::Clipped => value.clamp(0.0, 1.0),
+                    };
+                }
+                let physical = physical_mean(&sampled, &free, initial_mean, bounds);
+                points.row_mut(row).assign(&physical);
+                normalized.push(sampled);
             }
-            let physical = physical_mean(&sampled, &free, initial_mean, bounds);
-            points.row_mut(row).assign(&physical);
-            normalized.push(sampled);
-        }
-        if !sampling_finite {
-            status = PopulationStop::NumericalError;
-            break;
-        }
-        // The sampled offspring are independent, so they form one objective batch.
-        let values = run.evaluate_rows(points.view())?;
-        state = ScalarPopulation {
-            points,
-            objectives: values,
-        };
-        let mut order: Vec<usize> = (0..n)
-            .filter(|&i| state.objectives[i].is_some_and(f64::is_finite))
-            .collect();
-        order.sort_by(|&a, &b| {
-            state.objectives[a]
-                .unwrap()
-                .total_cmp(&state.objectives[b].unwrap())
-        });
-        if order.len() < mu {
-            run.record(iteration, &state, None, &mut progress);
-            status = PopulationStop::InsufficientValidOffspring;
-            break;
-        }
-        let selected = order[..mu].to_vec();
-        let steps: Vec<DVector<f64>> = selected
-            .iter()
-            .map(|&i| (&normalized[i] - &mean) / sigma)
-            .collect();
-        let mut mean_step = DVector::zeros(d);
-        let mut next_mean = DVector::zeros(d);
-        for (parent, &index) in selected.iter().enumerate() {
-            mean_step += weights[parent] * &steps[parent];
-            next_mean += weights[parent] * &normalized[index];
-        }
-        let whitened = inverse_root_product(&eigenvalues, &eigenvectors, &mean_step);
-        ps = (1.0 - cs) * ps + (cs * (2.0 - cs) * effective).sqrt() * whitened;
-        let step_path_norm = ps.iter().fold(0.0f64, |norm, x| norm.hypot(*x));
-        if !step_path_norm.is_finite() {
-            run.record(iteration, &state, None, &mut progress);
-            status = PopulationStop::NumericalError;
-            break;
-        }
-        let correction = (1.0 - (1.0 - cs).powf(2.0 * iteration as f64)).sqrt();
-        let use_path = step_path_norm / correction / expected_norm < 1.4 + 2.0 / (dimension + 1.0);
-        pc *= 1.0 - cc;
-        if use_path {
-            pc += (cc * (2.0 - cc) * effective).sqrt() * &mean_step;
-        }
-        let mut rank_mu = DMatrix::<f64>::zeros(d, d);
-        for (weight, step) in weights.iter().zip(&steps) {
-            rank_mu += *weight * step * step.transpose();
-        }
-        let old_weight = 1.0 - c1 - cmu + if use_path { 0.0 } else { c1 * cc * (2.0 - cc) };
-        let proposed = old_weight * &covariance + c1 * &pc * pc.transpose() + cmu * rank_mu;
-        let Some((mut next_values, next_vectors)) = symmetric_eigensystem(&proposed) else {
-            run.record(iteration, &state, None, &mut progress);
-            status = PopulationStop::NumericalError;
-            break;
-        };
-        let maximum = next_values.iter().copied().fold(0.0, f64::max).max(1e-300);
-        for value in next_values.iter_mut() {
-            *value = value.max(maximum * 1e-14);
-        }
-        covariance = scaled_columns(&next_vectors, &next_values) * next_vectors.transpose();
-        eigenvalues = next_values;
-        eigenvectors = next_vectors;
-        let exponent = cs / damping * (step_path_norm / expected_norm - 1.0);
-        sigma *= exponent.clamp(-50.0, 50.0).exp();
-        mean = next_mean;
-        // Arithmetic that lost the distribution state has no valid record or convergence evidence.
-        if !sigma.is_finite()
-            || covariance
+            if !sampling_finite {
+                status = PopulationStop::NumericalError;
+                break;
+            }
+            // The sampled offspring are independent, so they form one objective batch.
+            let values = run.evaluate_rows(points.view())?;
+            state = ScalarPopulation {
+                points,
+                objectives: values,
+            };
+            for &value in &state.objectives {
+                if better(value, local_best) {
+                    local_best = value;
+                }
+            }
+            let mut order: Vec<usize> = (0..n)
+                .filter(|&i| state.objectives[i].is_some_and(f64::is_finite))
+                .collect();
+            order.sort_by(|&a, &b| {
+                state.objectives[a]
+                    .unwrap()
+                    .total_cmp(&state.objectives[b].unwrap())
+            });
+            if order.len() < mu {
+                run.record(iteration, &state, None, &mut progress);
+                status = PopulationStop::InsufficientValidOffspring;
+                break;
+            }
+            let selected = order[..mu].to_vec();
+            let steps: Vec<DVector<f64>> = selected
                 .iter()
-                .chain(pc.iter())
-                .chain(ps.iter())
-                .any(|x| !x.is_finite())
-        {
-            run.record(iteration, &state, None, &mut progress);
-            status = PopulationStop::NumericalError;
-            break;
-        }
-        let details = shared.history.algorithm_details.then(|| {
-            PopulationDetails::CovarianceMatrixAdaptation {
-                free_indices: free.clone(),
-                starting_mean,
-                mean: physical_mean(&mean, &free, initial_mean, bounds),
-                starting_covariance: matrix_to_array(&starting_covariance),
-                covariance: matrix_to_array(&covariance),
-                starting_step_size: starting_sigma,
-                step_size: sigma,
-                covariance_path: Array1::from_iter(pc.iter().copied()),
-                step_size_path: Array1::from_iter(ps.iter().copied()),
-                selected_indices: selected,
-                recombination_weights: weights.clone(),
+                .map(|&i| (&normalized[i] - &mean) / sigma)
+                .collect();
+            let mut mean_step = DVector::zeros(d);
+            let mut next_mean = DVector::zeros(d);
+            for (parent, &index) in selected.iter().enumerate() {
+                mean_step += weights[parent] * &steps[parent];
+                next_mean += weights[parent] * &normalized[index];
             }
+            let whitened = match &covariance.full {
+                Some(full) => {
+                    inverse_root_product(&covariance.eigenvalues, &full.eigenvectors, &mean_step)
+                }
+                None => mean_step.component_div(&deviations),
+            };
+            ps = (1.0 - cs) * ps + (cs * (2.0 - cs) * effective).sqrt() * whitened;
+            let step_path_norm = ps.iter().fold(0.0f64, |norm, x| norm.hypot(*x));
+            if !step_path_norm.is_finite() {
+                run.record(iteration, &state, None, &mut progress);
+                status = PopulationStop::NumericalError;
+                break;
+            }
+            let correction =
+                (1.0 - (1.0 - cs).powf(2.0 * (iteration - start_iteration) as f64)).sqrt();
+            let use_path =
+                step_path_norm / correction / expected_norm < 1.4 + 2.0 / (dimension + 1.0);
+            pc *= 1.0 - cc;
+            if use_path {
+                pc += (cc * (2.0 - cc) * effective).sqrt() * &mean_step;
+            }
+            let old_weight = 1.0 - c1 - cmu + if use_path { 0.0 } else { c1 * cc * (2.0 - cc) };
+            if covariance
+                .update(old_weight, (c1, cmu), &pc, &weights, &steps)
+                .is_none()
+            {
+                run.record(iteration, &state, None, &mut progress);
+                status = PopulationStop::NumericalError;
+                break;
+            }
+            let exponent = cs / damping * (step_path_norm / expected_norm - 1.0);
+            sigma *= exponent.clamp(-50.0, 50.0).exp();
+            mean = next_mean;
+            // Arithmetic that lost the distribution state has no valid record or convergence evidence.
+            if !sigma.is_finite() || pc.iter().chain(ps.iter()).any(|x| !x.is_finite()) {
+                run.record(iteration, &state, None, &mut progress);
+                status = PopulationStop::NumericalError;
+                break;
+            }
+            let details = starting_covariance.map(|starting_covariance| {
+                PopulationDetails::CovarianceMatrixAdaptation {
+                    free_indices: free.clone(),
+                    starting_mean,
+                    mean: physical_mean(&mean, &free, initial_mean, bounds),
+                    starting_covariance,
+                    covariance: covariance.snapshot(),
+                    starting_step_size: starting_sigma,
+                    step_size: sigma,
+                    covariance_path: Array1::from_iter(pc.iter().copied()),
+                    step_size_path: Array1::from_iter(ps.iter().copied()),
+                    selected_indices: selected,
+                    recombination_weights: weights.clone(),
+                }
+            });
+            if run.record(iteration, &state, details, &mut progress) {
+                status = PopulationStop::Stopped;
+                break;
+            }
+            // Test convergence first. A contracted distribution with flat values meets the stated test,
+            // even when its step size has left the numerical range.
+            let sampling_scale = sigma
+                * covariance
+                    .eigenvalues
+                    .iter()
+                    .copied()
+                    .fold(0.0, f64::max)
+                    .sqrt();
+            if sampling_scale <= options.point_tolerance
+                && scalar_spread(&state.objectives, Some(options.objective_tolerance))
+            {
+                status = PopulationStop::SamplingSpread;
+                break;
+            }
+            if !sampling_scale.is_finite() || sigma <= f64::MIN_POSITIVE {
+                status = PopulationStop::NumericalError;
+                break;
+            }
+        }
+        let end_rows = run.ledger.counts().total();
+        schedule.record(CovarianceMatrixAdaptationRun {
+            regime,
+            population_size: n,
+            initial_step_size,
+            status: status.status(),
+            best_value: local_best,
+            evaluations: end_rows - start_rows,
+            n_iterations: run.completed - start_iteration,
         });
-        if run.record(iteration, &state, details, &mut progress) {
-            status = PopulationStop::Stopped;
-            break;
-        }
-        // Test convergence first. A contracted distribution with flat values meets the stated test,
-        // even when its step size has left the numerical range.
-        let sampling_scale = sigma * eigenvalues.iter().copied().fold(0.0, f64::max).sqrt();
-        if sampling_scale <= options.point_tolerance
-            && scalar_spread(&state.objectives, Some(options.objective_tolerance))
+        if options.restarts == CmaRestarts::None
+            || options.max_restarts == 0
+            || (!small_limit_reached && status.status() != OptimizationStatus::Converged)
         {
-            status = PopulationStop::SamplingSpread;
             break;
         }
-        if !sampling_scale.is_finite() || sigma <= f64::MIN_POSITIVE {
-            status = PopulationStop::NumericalError;
+        if restart == options.max_restarts || run.completed == options.max_iterations {
+            status = PopulationStop::MaxIterations;
             break;
+        }
+        start_rows = end_rows;
+        restart += 1;
+    }
+    let mut result = run.finish(initial_state, state, status, bounds);
+    result.restart_summaries = schedule.summaries;
+    Ok(result)
+}
+
+/// The initial population does not contribute to either BIPOP budget.
+#[derive(Default)]
+struct CmaSchedule {
+    large_size: usize,
+    large_rows: usize,
+    small_rows: usize,
+    summaries: Vec<CovarianceMatrixAdaptationRun>,
+}
+
+impl CmaSchedule {
+    /// Return the regime, population size and initial sigma. Ties favor a large run.
+    fn next(
+        &mut self,
+        original_size: usize,
+        rows_per_design: usize,
+        options: &CovarianceMatrixAdaptationOptions,
+        rng: &mut impl Rng,
+    ) -> (CmaRegime, usize, f64) {
+        let sigma = options.initial_step_size;
+        // Reusing equal lattice designs can leave less than a full generation
+        // in the small-run allowance, even after a large population converges.
+        let small_capacity = self.large_rows / 2 / rows_per_design;
+        if self.summaries.is_empty() {
+            self.large_size = original_size;
+            (CmaRegime::Initial, original_size, sigma)
+        } else if options.restarts == CmaRestarts::Bipop
+            && self.small_rows < self.large_rows
+            && small_capacity >= original_size
+        {
+            let ratio = self.large_size as f64 / (2.0 * original_size as f64);
+            let size = (original_size as f64 * ratio.powf(rng.random::<f64>().powi(2))) as usize;
+            let scale = 10.0_f64.powf(-2.0 * rng.random::<f64>());
+            (CmaRegime::Small, size.min(small_capacity), sigma * scale)
+        } else {
+            self.large_size = self.large_size.saturating_mul(2);
+            (CmaRegime::Large, self.large_size, sigma)
         }
     }
-    Ok(run.finish(initial_state, state, status, bounds))
+
+    /// Charge only the rows actually used, including constraint callbacks.
+    fn record(&mut self, summary: CovarianceMatrixAdaptationRun) {
+        match summary.regime {
+            CmaRegime::Initial => {}
+            CmaRegime::Large => self.large_rows += summary.evaluations,
+            CmaRegime::Small => self.small_rows += summary.evaluations,
+        }
+        self.summaries.push(summary);
+    }
+}
+
+/// Only full covariance needs a dense matrix and a rotating basis.
+struct FullCovariance {
+    matrix: DMatrix<f64>,
+    eigenvectors: DMatrix<f64>,
+}
+
+/// Diagonal mode stores just the variances, in coordinate order.
+struct CmaCovariance {
+    eigenvalues: DVector<f64>,
+    full: Option<FullCovariance>,
+}
+
+impl CmaCovariance {
+    /// Start each run with independent coordinates of unit variance.
+    fn identity(mode: CovarianceMode, d: usize) -> Self {
+        Self {
+            eigenvalues: DVector::from_element(d, 1.0),
+            full: (mode == CovarianceMode::Full).then(|| FullCovariance {
+                matrix: DMatrix::identity(d, d),
+                eigenvectors: DMatrix::identity(d, d),
+            }),
+        }
+    }
+
+    /// Copy the native representation into a generation record.
+    fn snapshot(&self) -> ndarray::ArrayD<f64> {
+        match &self.full {
+            Some(full) => matrix_to_array(&full.matrix).into_dyn(),
+            None => Array1::from_iter(self.eigenvalues.iter().copied()).into_dyn(),
+        }
+    }
+
+    /// Apply both covariance updates. Return None if the new distribution is unavailable.
+    fn update(
+        &mut self,
+        old_weight: f64,
+        (c1, cmu): (f64, f64),
+        path: &DVector<f64>,
+        weights: &[f64],
+        steps: &[DVector<f64>],
+    ) -> Option<()> {
+        let d = path.len();
+        if let Some(full) = &mut self.full {
+            let mut rank_mu = DMatrix::<f64>::zeros(d, d);
+            for (weight, step) in weights.iter().zip(steps) {
+                rank_mu += *weight * step * step.transpose();
+            }
+            let proposed = old_weight * &full.matrix + c1 * path * path.transpose() + cmu * rank_mu;
+            (self.eigenvalues, full.eigenvectors) = symmetric_eigensystem(&proposed)?;
+        } else {
+            for (j, variance) in self.eigenvalues.iter_mut().enumerate() {
+                let rank_mu = weights
+                    .iter()
+                    .zip(steps)
+                    .map(|(weight, step)| weight * step[j].powi(2))
+                    .sum::<f64>();
+                *variance = old_weight * *variance + c1 * path[j].powi(2) + cmu * rank_mu;
+                if !variance.is_finite() {
+                    return None;
+                }
+            }
+        }
+        let maximum = self
+            .eigenvalues
+            .iter()
+            .copied()
+            .fold(0.0, f64::max)
+            .max(1e-300);
+        for value in self.eigenvalues.iter_mut() {
+            *value = value.max(maximum * 1e-14);
+        }
+        if let Some(full) = &mut self.full {
+            full.matrix = scaled_columns(&full.eigenvectors, &self.eigenvalues)
+                * full.eigenvectors.transpose();
+            if full.matrix.iter().any(|x| !x.is_finite()) {
+                return None;
+            }
+        }
+        Some(())
+    }
 }
 
 /// Return `matrix * diag(scales)`: column `j` of `matrix` times `scales[j]`.
@@ -2979,6 +4008,8 @@ pub type FeasiblePopulationProgressCallback<'a> =
 /// best observations of each kind, also infeasible or invalid ones.
 #[derive(Clone, Debug)]
 pub struct FeasiblePopulationResult {
+    /// CMA-ES runs in order, as in [`PopulationResult::restart_summaries`].
+    pub restart_summaries: Vec<CovarianceMatrixAdaptationRun>,
     /// Reason the method itself stopped, before a budget denial in a shared ledger changes
     /// `status`.
     pub solver_status: FeasiblePopulationStop,
@@ -3149,11 +4180,7 @@ pub fn differential_evolution_with_callbacks(
     validate_feasibility_options(feasibility, true)?;
 
     validate_population(problem.bounds, initial, &options.population, 4)?;
-    positive(options.mutation_factor, "mutation_factor")?;
-    if options.mutation_factor > 2.0 {
-        return input_error("mutation_factor must lie in (0, 2]");
-    }
-    probability(options.crossover_probability, "crossover_probability")?;
+    options.validate()?;
     let domain = IntegerDomain::new(problem, feasibility.integer_projection)?;
     let mut run = PhysicalPopulationRun::new(&options.population, feasibility);
     run.initial_rng_state = copy_rng_state(&*rng);
@@ -3167,74 +4194,38 @@ pub fn differential_evolution_with_callbacks(
         if domain.is_fixed(problem.bounds) {
             status = fixed_domain_stop(&state, feasibility.constraint_selection);
         } else if initial_stop.is_none() {
+            let mut memory = DifferentialMemory::new(options);
             for iteration in 1..=options.population.max_iterations {
                 // Only a custom convergence callback reads the previous population.
                 let previous = callbacks.convergence.is_some().then(|| state.clone());
                 let previous_best = physical_incumbent(&run).cloned();
                 let starting = Array2::from_shape_fn((n, d), |(i, j)| state[i].point[j]);
-                let mut donors = starting.clone();
-                let mut trials = starting.clone();
-                let mut sources = Vec::with_capacity(n);
-                let mut donor_coordinates = Array2::from_elem((n, d), false);
-                // The crossover draws; NaN marks a coordinate without a draw.
-                let mut factors = Array2::from_elem((n, d), f64::NAN);
-                let mut evaluate = vec![false; n];
-                let mut forced_coordinates = Vec::with_capacity(n);
-                for row in 0..n {
-                    let indices = distinct_three_excluding(n, row, rng);
-                    let [a, b, c] = indices;
-                    sources.push(indices);
-                    let factor = options.mutation_factor;
-                    for column in 0..d {
-                        let difference = starting[(b, column)] - starting[(c, column)];
-                        donors[(row, column)] = (starting[(a, column)] + factor * difference)
-                            .clamp(
-                                problem.bounds.lower()[column],
-                                problem.bounds.upper()[column],
-                            );
-                    }
-                    // Both strategies draw the row value; only whole-vector crossover reads it.
-                    let row_draw = rng.random::<f64>();
-                    let whole = row_draw < options.crossover_probability;
-                    let forced = if options.crossover == DifferentialCrossover::Binomial {
-                        Some(rng.random_range(0..d))
-                    } else {
-                        None
-                    };
-                    let projected_donor = domain.project(donors.row(row), problem.bounds)?;
-                    donors.row_mut(row).assign(&projected_donor);
-                    forced_coordinates.push(forced);
-                    for column in 0..d {
-                        let use_donor = match options.crossover {
-                            DifferentialCrossover::WholeVector => {
-                                factors[(row, column)] = row_draw;
-                                whole
-                            }
-                            // The forced coordinate takes the donor without a draw.
-                            DifferentialCrossover::Binomial => {
-                                forced == Some(column) || {
-                                    let draw = rng.random::<f64>();
-                                    factors[(row, column)] = draw;
-                                    draw < options.crossover_probability
-                                }
-                            }
-                        };
-                        donor_coordinates[(row, column)] = use_donor;
-                        if use_donor {
-                            trials[(row, column)] = donors[(row, column)];
+                let best = (options.control == DifferentialEvolutionControl::Sade).then(|| {
+                    (1..n).fold(0, |best, i| {
+                        if candidate_better(
+                            &state[i],
+                            &state[best],
+                            feasibility.constraint_selection,
+                        ) {
+                            i
+                        } else {
+                            best
                         }
-                    }
-                    let projected = domain.project(trials.row(row), problem.bounds)?;
-                    trials.row_mut(row).assign(&projected);
-                    evaluate[row] = trials.row(row) != starting.row(row);
-                }
-                // Reserve only the changed trials that need a call.
+                    })
+                });
+                let mut generation = differential_trials(
+                    &starting,
+                    best,
+                    problem.bounds,
+                    Some(&domain),
+                    options,
+                    &mut memory,
+                    rng,
+                )?;
+                let trials = &generation.trials;
+                let changed = &generation.changed;
                 let required = run
-                    .reuse_flags(
-                        (0..n)
-                            .filter(|&row| evaluate[row])
-                            .map(|row| trials.row(row)),
-                    )
+                    .reuse_flags(changed.iter().map(|&row| trials.row(row)))
                     .iter()
                     .filter(|reused| !**reused)
                     .count();
@@ -3243,9 +4234,8 @@ pub fn differential_evolution_with_callbacks(
                     break;
                 }
                 // The changed trials are independent, so they form one callback batch per channel.
-                let changed: Vec<usize> = (0..n).filter(|&row| evaluate[row]).collect();
                 let observed =
-                    run.evaluate_rows(problem, &domain, trials.select(Axis(0), &changed).view())?;
+                    run.evaluate_rows(problem, &domain, trials.select(Axis(0), changed).view())?;
                 let mut accepted = vec![false; n];
                 // An unchanged trial is its target, so it starts with the target's record.
                 let mut trial_evaluations = (feasibility.retain_evaluations
@@ -3265,21 +4255,14 @@ pub fn differential_evolution_with_callbacks(
                         accepted[row] = true;
                     }
                 }
+                memory.select(options, &mut generation, &accepted);
                 let details = options.population.history.algorithm_details.then(|| {
-                    let (base_vectors, difference_vectors) = mutation_vectors(&starting, &sources);
-                    PopulationDetails::DifferentialEvolution {
-                        starting_population: starting,
-                        donor_indices: sources,
-                        base_vectors,
-                        difference_vectors,
-                        donors,
-                        trials,
-                        trial_evaluations,
-                        donor_coordinates,
-                        recombination_factors: factors,
-                        forced_coordinates,
+                    generation.details(
+                        starting,
                         accepted,
-                    }
+                        trial_evaluations,
+                        options.retain_adaptation,
+                    )
                 });
                 if run.record(iteration, &state, details, &mut progress) {
                     status = FeasiblePopulationStop::Stopped;
@@ -4251,6 +5234,7 @@ impl<'options> PhysicalPopulationRun<'options> {
             status
         };
         FeasiblePopulationResult {
+            restart_summaries: Vec::new(),
             solver_status,
             qualification_available,
             constraint_violation,
@@ -5285,7 +6269,8 @@ pub fn genetic_algorithm_with_domain(
 ///
 /// The errors of [`genetic_algorithm_with_domain`] and of the callbacks. Also returns
 /// `InvalidInput` when `callbacks.velocity_sampling` is set, or when an operator returns a wrong
-/// shape, a non-finite value, or a parent index out of range.
+/// shape, a non-finite value, or a parent index out of range. A custom crossover conflicts with
+/// [`GeneticCrossover::Laplace`]. A custom mutation conflicts with [`GeneticMutation::Power`].
 #[allow(clippy::too_many_arguments)]
 pub fn genetic_algorithm_with_callbacks(
     problem: &mut PopulationProblem<'_, '_>,
@@ -5303,17 +6288,16 @@ pub fn genetic_algorithm_with_callbacks(
     validate_feasibility_options(feasibility, true)?;
 
     validate_population(problem.bounds, initial, &options.population, 1)?;
-    probability(options.crossover_rate, "crossover_rate")?;
-    probability(options.mutation_rate, "mutation_rate")?;
-    if let GeneticFitness::Normalized { exponent } = options.fitness {
-        nonnegative(exponent, "fitness exponent")?;
+    options.validate_operators()?;
+    let laplace = matches!(options.crossover, GeneticCrossover::Laplace(_));
+    let power = matches!(options.mutation, GeneticMutation::Power(_));
+    if laplace && operators.crossover.is_some() {
+        return input_error("Laplace crossover conflicts with a custom crossover");
     }
-    if options.selection == (GeneticSelection::Tournament { size: 0 }) {
-        return input_error("tournament size must be positive");
+    if power && operators.mutation.is_some() {
+        return input_error("power mutation conflicts with a custom mutation");
     }
-    if let GeneticMutation::Gaussian { relative_scale } = options.mutation {
-        nonnegative(relative_scale, "mutation relative_scale")?;
-    }
+    let paired = laplace && power;
     if feasibility.infeasible_objective == InfeasibleObjectiveEvaluation::Skip {
         return input_error(
             "the genetic algorithm needs finite objectives for selection; it cannot skip the objective at infeasible designs",
@@ -5328,6 +6312,11 @@ pub fn genetic_algorithm_with_callbacks(
     let bounds = problem.bounds;
     let d = bounds.dimension();
     let n = options.population.population_size;
+    let integer = if laplace || power {
+        integer_columns(d, &problem.integer_variables)?
+    } else {
+        Vec::new()
+    };
     let selection = feasibility.constraint_selection;
     let scalar_merit = selection == ConstraintSelection::ScalarMerit;
     // A member can be selected only with a finite ranked value: objective, or merit under scalar-merit.
@@ -5438,6 +6427,19 @@ pub fn genetic_algorithm_with_callbacks(
                                 factor * one[(i, j)] + (1.0 - factor) * two[(i, j)],
                                 factor * two[(i, j)] + (1.0 - factor) * one[(i, j)],
                             ),
+                            GeneticCrossover::Laplace(parameters) => {
+                                let (a, b) = parameters.children(
+                                    one[(i, j)],
+                                    two[(i, j)],
+                                    integer[j],
+                                    rng,
+                                )?;
+                                if integer[j] && !paired {
+                                    (truncate_integer(a, rng), truncate_integer(b, rng))
+                                } else {
+                                    (a, b)
+                                }
+                            }
                             GeneticCrossover::VariableExchange => {
                                 if rng.random::<bool>() {
                                     (one[(i, j)], two[(i, j)])
@@ -5476,9 +6478,14 @@ pub fn genetic_algorithm_with_callbacks(
                             .and_then(|x| x.checked_add(offset))
                             .filter(|&x| x < n)
                         {
-                            offspring
-                                .row_mut(row)
-                                .assign(&domain.project(child, bounds)?);
+                            // The paired operators pass clipped fractional children to mutation.
+                            if paired {
+                                offspring.row_mut(row).assign(&child);
+                            } else {
+                                offspring
+                                    .row_mut(row)
+                                    .assign(&domain.project(child, bounds)?);
+                            }
                             crossed[row] = true;
                         }
                     }
@@ -5503,6 +6510,17 @@ pub fn genetic_algorithm_with_callbacks(
             let mut mutation = selected_points.clone();
             for mut row in mutation.rows_mut() {
                 match options.mutation {
+                    GeneticMutation::Power(parameters) => {
+                        for j in 0..d {
+                            row[j] = parameters.step(
+                                row[j],
+                                bounds.lower()[j],
+                                bounds.upper()[j],
+                                integer[j],
+                                rng,
+                            )?;
+                        }
+                    }
                     GeneticMutation::UniformCoordinate => {
                         let j = rng.random_range(0..d);
                         let fraction = rng.random::<f64>();
@@ -5531,9 +6549,23 @@ pub fn genetic_algorithm_with_callbacks(
         }
         let mut candidates = offspring.clone();
         for (i, &row) in selected_rows.iter().enumerate() {
-            candidates
-                .row_mut(row)
-                .assign(&domain.project(mutation.row(i), bounds)?);
+            if power {
+                candidates.row_mut(row).assign(&mutation.row(i));
+            } else {
+                candidates
+                    .row_mut(row)
+                    .assign(&domain.project(mutation.row(i), bounds)?);
+            }
+        }
+        if power && !domain.intervals.is_empty() {
+            // Power mutation truncates its rows first. Unmutated Laplace children follow.
+            let unmutated = (0..n).filter(|&i| paired && !mutated[i]);
+            for i in selected_rows.iter().copied().chain(unmutated) {
+                for &(j, lower, upper) in &domain.intervals {
+                    candidates[(i, j)] =
+                        truncate_integer(candidates[(i, j)], rng).clamp(lower, upper);
+                }
+            }
         }
         let changed: Vec<_> = crossed
             .iter()
@@ -5671,6 +6703,10 @@ fn candidate_order(
 /// single admissible value is left out of the adaptation. A contracted distribution can still
 /// miss other lattice points.
 ///
+/// With equal-design reuse, only new callback rows contribute to the two BIPOP budgets.
+/// A small population must fit its allowance for at least one generation. If even the
+/// original size cannot fit, BIPOP selects a large run.
+///
 /// # Errors
 ///
 /// The errors of [`covariance_matrix_adaptation`] and the domain errors of
@@ -5753,7 +6789,9 @@ pub fn covariance_matrix_adaptation_with_callbacks(
         .population_size
         .unwrap_or_else(|| 4 + (3.0 * (d.max(1) as f64).ln()).floor() as usize);
     validate_matrix_size(n, bounds.dimension())?;
-    validate_matrix_size(d, d)?;
+    if options.covariance == CovarianceMode::Full {
+        validate_matrix_size(d, d)?;
+    }
     let shared = PopulationOptions {
         population_size: n,
         max_iterations: options.max_iterations,
@@ -5766,6 +6804,7 @@ pub fn covariance_matrix_adaptation_with_callbacks(
         ..PopulationOptions::default()
     };
     let mut run = PhysicalPopulationRun::new(&shared, feasibility);
+    let mut start_rows = run.ledger.counts().total();
     run.initial_rng_state = copy_rng_state(&*rng);
     let mut state = Vec::new();
     run.initial_plan = Some(initial_mean.insert_axis(Axis(0)).to_owned());
@@ -5781,208 +6820,282 @@ pub fn covariance_matrix_adaptation_with_callbacks(
         return Ok(run.finish(problem, initial_state, state, stop));
     }
     let dimension = d as f64;
-    let mu = n / 2;
-    let mut weights: Vec<f64> = (1..=mu)
-        .map(|i| (mu as f64 + 0.5).ln() - (i as f64).ln())
-        .collect();
-    let total: f64 = weights.iter().sum();
-    for weight in &mut weights {
-        *weight /= total;
-    }
-    let effective = 1.0 / weights.iter().map(|x| x * x).sum::<f64>();
-    let cc = (4.0 + effective / dimension) / (dimension + 4.0 + 2.0 * effective / dimension);
-    let cs = (effective + 2.0) / (dimension + effective + 5.0);
-    let c1 = 2.0 / ((dimension + 1.3).powi(2) + effective);
-    let cmu = (1.0 - c1)
-        .min(2.0 * (effective - 2.0 + 1.0 / effective) / ((dimension + 2.0).powi(2) + effective));
-    let damping = 1.0 + cs + 2.0 * (((effective - 1.0) / (dimension + 1.0)).sqrt() - 1.0).max(0.0);
-    let expected_norm =
-        dimension.sqrt() * (1.0 - 1.0 / (4.0 * dimension) + 1.0 / (21.0 * dimension.powi(2)));
-    let mut mean = DVector::from_iterator(
-        d,
-        free.iter()
-            .map(|&i| (initial_mean[i] - bounds.lower()[i]) / widths[i]),
-    );
-    let mut covariance = DMatrix::<f64>::identity(d, d);
-    // Eigenpairs of the covariance, C = V diag(lambda) V^T. The update step produces them, so
-    // the next generation samples from them without a second decomposition.
-    let mut eigenvalues = DVector::<f64>::from_element(d, 1.0);
-    let mut eigenvectors = DMatrix::<f64>::identity(d, d);
-    let mut pc = DVector::<f64>::zeros(d);
-    let mut ps = DVector::<f64>::zeros(d);
-    let mut sigma = options.initial_step_size;
-    let mut status = FeasiblePopulationStop::MaxIterations;
-    for iteration in 1..=options.max_iterations {
-        if let Some(stop) = run.reserve_batch(n, problem.constraints.is_some()) {
-            status = stop;
+    let mut schedule = CmaSchedule::default();
+    let mut status;
+    let mut restart = 0;
+    loop {
+        let rows_per_design = 1 + usize::from(problem.constraints.is_some());
+        let (regime, n, initial_step_size) = schedule.next(n, rows_per_design, options, rng);
+        if restart > 0 && n > options.max_evaluations.saturating_sub(start_rows) / rows_per_design {
+            status = FeasiblePopulationStop::MaxTotalEvaluations;
             break;
         }
-        // Only a custom convergence callback reads the previous population.
-        let previous = callbacks.convergence.is_some().then(|| state.clone());
-        let previous_best = physical_incumbent(&run).cloned();
-        // Sampling root C^(1/2) = V diag(sqrt(lambda)) V^T.
-        let root =
-            scaled_columns(&eigenvectors, &eigenvalues.map(f64::sqrt)) * eigenvectors.transpose();
-        let starting_mean = physical_mean(&mean, &free, initial_mean, bounds);
-        let starting_covariance = covariance.clone();
-        let starting_sigma = sigma;
-        let mut normalized = Vec::with_capacity(n);
-        let mut points = Array2::zeros((n, bounds.dimension()));
-        let mut sampling_finite = true;
-        for row in 0..n {
-            let z = DVector::from_fn(d, |_, _| standard_normal(rng));
-            let mut sampled = &mean + sigma * (&root * z);
-            if sampled.iter().any(|x| !x.is_finite()) {
-                sampling_finite = false;
-                break;
-            }
-            for value in sampled.iter_mut() {
-                *value = match options.boundary_repair {
-                    CovarianceBoundaryRepair::Mirrored => 1.0 - (value.rem_euclid(2.0) - 1.0).abs(),
-                    CovarianceBoundaryRepair::Clipped => value.clamp(0.0, 1.0),
-                };
-            }
-            let physical = domain.project(
-                physical_mean(&sampled, &free, initial_mean, bounds).view(),
-                bounds,
-            )?;
-            points.row_mut(row).assign(&physical);
-            // Adapt from observed repaired lattice steps, never from an unevaluated latent design.
-            normalized.push(DVector::from_iterator(
+        validate_matrix_size(n, bounds.dimension())?;
+        let start_iteration = run.completed;
+        let selection = feasibility.constraint_selection;
+        let mut local_best = (restart == 0).then(|| state[0].clone());
+        let mut small_limit_reached = false;
+
+        let mu = n / 2;
+        let mut weights: Vec<f64> = (1..=mu)
+            .map(|i| (mu as f64 + 0.5).ln() - (i as f64).ln())
+            .collect();
+        let total: f64 = weights.iter().sum();
+        for weight in &mut weights {
+            *weight /= total;
+        }
+        let effective = 1.0 / weights.iter().map(|x| x * x).sum::<f64>();
+        let cc = (4.0 + effective / dimension) / (dimension + 4.0 + 2.0 * effective / dimension);
+        let cs = (effective + 2.0) / (dimension + effective + 5.0);
+        let (c1, cmu) = options.covariance.rates(dimension, effective);
+        let damping =
+            1.0 + cs + 2.0 * (((effective - 1.0) / (dimension + 1.0)).sqrt() - 1.0).max(0.0);
+        let expected_norm =
+            dimension.sqrt() * (1.0 - 1.0 / (4.0 * dimension) + 1.0 / (21.0 * dimension.powi(2)));
+        let mut mean = if restart == 0 {
+            DVector::from_iterator(
                 d,
                 free.iter()
-                    .map(|&j| (physical[j] - bounds.lower()[j]) / widths[j]),
-            ));
-        }
-        if !sampling_finite {
-            status = FeasiblePopulationStop::NumericalError;
-            break;
-        }
-        // The sampled offspring are independent, so they form one callback batch per channel.
-        state = run.evaluate_rows(problem, &domain, points.view())?;
-        // Parents come from the offspring with a finite ranked value, in selection-mode order.
-        let selection = feasibility.constraint_selection;
-        let mut order: Vec<usize> = (0..n)
-            .filter(|&i| ranked_value(&state[i], selection).is_some_and(f64::is_finite))
-            .collect();
-        order.sort_by(|&a, &b| candidate_order(&state[a], &state[b], selection));
-        if order.len() < mu {
-            run.record(iteration, &state, None, &mut progress);
-            status = FeasiblePopulationStop::InsufficientValidOffspring;
-            break;
-        }
-        let selected = order[..mu].to_vec();
-        let steps: Vec<DVector<f64>> = selected
-            .iter()
-            .map(|&i| (&normalized[i] - &mean) / sigma)
-            .collect();
-        let mut mean_step = DVector::zeros(d);
-        let mut next_mean = DVector::zeros(d);
-        for (parent, &index) in selected.iter().enumerate() {
-            mean_step += weights[parent] * &steps[parent];
-            next_mean += weights[parent] * &normalized[index];
-        }
-        let whitened = inverse_root_product(&eigenvalues, &eigenvectors, &mean_step);
-        ps = (1.0 - cs) * ps + (cs * (2.0 - cs) * effective).sqrt() * whitened;
-        let step_path_norm = ps.iter().fold(0.0f64, |norm, x| norm.hypot(*x));
-        if !step_path_norm.is_finite() {
-            run.record(iteration, &state, None, &mut progress);
-            status = FeasiblePopulationStop::NumericalError;
-            break;
-        }
-        let correction = (1.0 - (1.0 - cs).powf(2.0 * iteration as f64)).sqrt();
-        let use_path = step_path_norm / correction / expected_norm < 1.4 + 2.0 / (dimension + 1.0);
-        pc *= 1.0 - cc;
-        if use_path {
-            pc += (cc * (2.0 - cc) * effective).sqrt() * &mean_step;
-        }
-        let mut rank_mu = DMatrix::<f64>::zeros(d, d);
-        for (weight, step) in weights.iter().zip(&steps) {
-            rank_mu += *weight * step * step.transpose();
-        }
-        let old_weight = 1.0 - c1 - cmu + if use_path { 0.0 } else { c1 * cc * (2.0 - cc) };
-        let proposed = old_weight * &covariance + c1 * &pc * pc.transpose() + cmu * rank_mu;
-        let Some((mut next_values, next_vectors)) = symmetric_eigensystem(&proposed) else {
-            run.record(iteration, &state, None, &mut progress);
-            status = FeasiblePopulationStop::NumericalError;
-            break;
+                    .map(|&i| (initial_mean[i] - bounds.lower()[i]) / widths[i]),
+            )
+        } else {
+            DVector::from_fn(d, |_, _| rng.random::<f64>())
         };
-        let maximum = next_values.iter().copied().fold(0.0, f64::max).max(1e-300);
-        for value in next_values.iter_mut() {
-            *value = value.max(maximum * 1e-14);
-        }
-        covariance = scaled_columns(&next_vectors, &next_values) * next_vectors.transpose();
-        eigenvalues = next_values;
-        eigenvectors = next_vectors;
-        let exponent = cs / damping * (step_path_norm / expected_norm - 1.0);
-        sigma *= exponent.clamp(-50.0, 50.0).exp();
-        mean = next_mean;
-        // Arithmetic that lost the distribution state has no valid record or convergence evidence.
-        if !sigma.is_finite()
-            || covariance
-                .iter()
-                .chain(pc.iter())
-                .chain(ps.iter())
-                .any(|x| !x.is_finite())
-        {
-            run.record(iteration, &state, None, &mut progress);
-            status = FeasiblePopulationStop::NumericalError;
-            break;
-        }
-        let details = shared.history.algorithm_details.then(|| {
-            PopulationDetails::CovarianceMatrixAdaptation {
-                free_indices: free.clone(),
-                starting_mean,
-                mean: physical_mean(&mean, &free, initial_mean, bounds),
-                starting_covariance: matrix_to_array(&starting_covariance),
-                covariance: matrix_to_array(&covariance),
-                starting_step_size: starting_sigma,
-                step_size: sigma,
-                covariance_path: Array1::from_iter(pc.iter().copied()),
-                step_size_path: Array1::from_iter(ps.iter().copied()),
-                selected_indices: selected,
-                recombination_weights: weights.clone(),
+        let mut covariance = CmaCovariance::identity(options.covariance, d);
+        let mut pc = DVector::<f64>::zeros(d);
+        let mut ps = DVector::<f64>::zeros(d);
+        let mut sigma = initial_step_size;
+        status = FeasiblePopulationStop::MaxIterations;
+        for iteration in start_iteration + 1..=options.max_iterations {
+            if regime == CmaRegime::Small {
+                let used = run.ledger.counts().total();
+                if n > options.max_evaluations.saturating_sub(used) / rows_per_design {
+                    status = FeasiblePopulationStop::MaxTotalEvaluations;
+                    break;
+                }
+                if n > (schedule.large_rows / 2).saturating_sub(used - start_rows) / rows_per_design
+                {
+                    status = FeasiblePopulationStop::MaxTotalEvaluations;
+                    small_limit_reached = true;
+                    break;
+                }
             }
-        });
-        if run.record(iteration, &state, details, &mut progress) {
-            status = FeasiblePopulationStop::Stopped;
-            break;
-        }
-        // Test convergence first. A contracted distribution with flat values meets the stated test,
-        // even when its step size has left the numerical range.
-        let sampling_scale = sigma * eigenvalues.iter().copied().fold(0.0, f64::max).sqrt();
-        if callbacks.convergence.is_some() {
-            if let Some(stop) = physical_convergence(
-                &run,
-                &state,
-                previous.as_deref(),
-                previous_best.as_ref(),
-                iteration,
-                callbacks,
-            )? {
+            if sigma == 0.0 {
+                status = FeasiblePopulationStop::NumericalError;
+                break;
+            }
+            if let Some(stop) = run.reserve_batch(n, problem.constraints.is_some()) {
                 status = stop;
                 break;
             }
-        } else {
-            let (spread, _) = physical_population_checks(
-                &state,
-                Some(options.objective_tolerance),
-                feasibility.constraint_selection,
-            );
-            if sampling_scale <= options.point_tolerance
-                && spread
-                && convergence_gate(&state, feasibility)
+            // Only a custom convergence callback reads the previous population.
+            let previous = callbacks.convergence.is_some().then(|| state.clone());
+            let previous_best = physical_incumbent(&run).cloned();
+            let deviations = covariance.eigenvalues.map(f64::sqrt);
+            let root = covariance.full.as_ref().map(|full| {
+                scaled_columns(&full.eigenvectors, &deviations) * full.eigenvectors.transpose()
+            });
+            let starting_mean = physical_mean(&mean, &free, initial_mean, bounds);
+            let starting_covariance = shared
+                .history
+                .algorithm_details
+                .then(|| covariance.snapshot());
+            let starting_sigma = sigma;
+            let mut normalized = Vec::with_capacity(n);
+            let mut points = Array2::zeros((n, bounds.dimension()));
+            let mut sampling_finite = true;
+            for row in 0..n {
+                let z = DVector::from_fn(d, |_, _| standard_normal(rng));
+                let step = match &root {
+                    Some(matrix) => matrix * z,
+                    None => deviations.component_mul(&z),
+                };
+                let mut sampled = &mean + sigma * step;
+                if sampled.iter().any(|x| !x.is_finite()) {
+                    sampling_finite = false;
+                    break;
+                }
+                for value in sampled.iter_mut() {
+                    *value = match options.boundary_repair {
+                        CovarianceBoundaryRepair::Mirrored => {
+                            1.0 - (value.rem_euclid(2.0) - 1.0).abs()
+                        }
+                        CovarianceBoundaryRepair::Clipped => value.clamp(0.0, 1.0),
+                    };
+                }
+                let physical = domain.project(
+                    physical_mean(&sampled, &free, initial_mean, bounds).view(),
+                    bounds,
+                )?;
+                points.row_mut(row).assign(&physical);
+                // Adapt from observed repaired lattice steps, never from an unevaluated latent design.
+                normalized.push(DVector::from_iterator(
+                    d,
+                    free.iter()
+                        .map(|&j| (physical[j] - bounds.lower()[j]) / widths[j]),
+                ));
+            }
+            if !sampling_finite {
+                status = FeasiblePopulationStop::NumericalError;
+                break;
+            }
+            // The sampled offspring are independent, so they form one callback batch per channel.
+            state = run.evaluate_rows(problem, &domain, points.view())?;
+            // Parents come from the offspring with a finite ranked value, in selection-mode order.
+            for candidate in &state {
+                if local_best
+                    .as_ref()
+                    .is_none_or(|best| candidate_better(candidate, best, selection))
+                {
+                    local_best = Some(candidate.clone());
+                }
+            }
+            let mut order: Vec<usize> = (0..n)
+                .filter(|&i| ranked_value(&state[i], selection).is_some_and(f64::is_finite))
+                .collect();
+            order.sort_by(|&a, &b| candidate_order(&state[a], &state[b], selection));
+            if order.len() < mu {
+                run.record(iteration, &state, None, &mut progress);
+                status = FeasiblePopulationStop::InsufficientValidOffspring;
+                break;
+            }
+            let selected = order[..mu].to_vec();
+            let steps: Vec<DVector<f64>> = selected
+                .iter()
+                .map(|&i| (&normalized[i] - &mean) / sigma)
+                .collect();
+            let mut mean_step = DVector::zeros(d);
+            let mut next_mean = DVector::zeros(d);
+            for (parent, &index) in selected.iter().enumerate() {
+                mean_step += weights[parent] * &steps[parent];
+                next_mean += weights[parent] * &normalized[index];
+            }
+            let whitened = match &covariance.full {
+                Some(full) => {
+                    inverse_root_product(&covariance.eigenvalues, &full.eigenvectors, &mean_step)
+                }
+                None => mean_step.component_div(&deviations),
+            };
+            ps = (1.0 - cs) * ps + (cs * (2.0 - cs) * effective).sqrt() * whitened;
+            let step_path_norm = ps.iter().fold(0.0f64, |norm, x| norm.hypot(*x));
+            if !step_path_norm.is_finite() {
+                run.record(iteration, &state, None, &mut progress);
+                status = FeasiblePopulationStop::NumericalError;
+                break;
+            }
+            let correction =
+                (1.0 - (1.0 - cs).powf(2.0 * (iteration - start_iteration) as f64)).sqrt();
+            let use_path =
+                step_path_norm / correction / expected_norm < 1.4 + 2.0 / (dimension + 1.0);
+            pc *= 1.0 - cc;
+            if use_path {
+                pc += (cc * (2.0 - cc) * effective).sqrt() * &mean_step;
+            }
+            let old_weight = 1.0 - c1 - cmu + if use_path { 0.0 } else { c1 * cc * (2.0 - cc) };
+            if covariance
+                .update(old_weight, (c1, cmu), &pc, &weights, &steps)
+                .is_none()
             {
-                status = FeasiblePopulationStop::SamplingSpread;
+                run.record(iteration, &state, None, &mut progress);
+                status = FeasiblePopulationStop::NumericalError;
+                break;
+            }
+            let exponent = cs / damping * (step_path_norm / expected_norm - 1.0);
+            sigma *= exponent.clamp(-50.0, 50.0).exp();
+            mean = next_mean;
+            // Arithmetic that lost the distribution state has no valid record or convergence evidence.
+            if !sigma.is_finite() || pc.iter().chain(ps.iter()).any(|x| !x.is_finite()) {
+                run.record(iteration, &state, None, &mut progress);
+                status = FeasiblePopulationStop::NumericalError;
+                break;
+            }
+            let details = starting_covariance.map(|starting_covariance| {
+                PopulationDetails::CovarianceMatrixAdaptation {
+                    free_indices: free.clone(),
+                    starting_mean,
+                    mean: physical_mean(&mean, &free, initial_mean, bounds),
+                    starting_covariance,
+                    covariance: covariance.snapshot(),
+                    starting_step_size: starting_sigma,
+                    step_size: sigma,
+                    covariance_path: Array1::from_iter(pc.iter().copied()),
+                    step_size_path: Array1::from_iter(ps.iter().copied()),
+                    selected_indices: selected,
+                    recombination_weights: weights.clone(),
+                }
+            });
+            if run.record(iteration, &state, details, &mut progress) {
+                status = FeasiblePopulationStop::Stopped;
+                break;
+            }
+            // Test convergence first. A contracted distribution with flat values meets the stated test,
+            // even when its step size has left the numerical range.
+            let sampling_scale = sigma
+                * covariance
+                    .eigenvalues
+                    .iter()
+                    .copied()
+                    .fold(0.0, f64::max)
+                    .sqrt();
+            if callbacks.convergence.is_some() {
+                if let Some(stop) = physical_convergence(
+                    &run,
+                    &state,
+                    previous.as_deref(),
+                    previous_best.as_ref(),
+                    iteration,
+                    callbacks,
+                )? {
+                    status = stop;
+                    break;
+                }
+            } else {
+                let (spread, _) = physical_population_checks(
+                    &state,
+                    Some(options.objective_tolerance),
+                    feasibility.constraint_selection,
+                );
+                if sampling_scale <= options.point_tolerance
+                    && spread
+                    && convergence_gate(&state, feasibility)
+                {
+                    status = FeasiblePopulationStop::SamplingSpread;
+                    break;
+                }
+            }
+            if !sampling_scale.is_finite() || sigma <= f64::MIN_POSITIVE {
+                status = FeasiblePopulationStop::NumericalError;
                 break;
             }
         }
-        if !sampling_scale.is_finite() || sigma <= f64::MIN_POSITIVE {
-            status = FeasiblePopulationStop::NumericalError;
+        let end_rows = run.ledger.counts().total();
+        schedule.record(CovarianceMatrixAdaptationRun {
+            regime,
+            population_size: n,
+            initial_step_size,
+            status: status.status(),
+            best_value: local_best
+                .as_ref()
+                .and_then(|best| ranked_value(best, selection)),
+            evaluations: end_rows - start_rows,
+            n_iterations: run.completed - start_iteration,
+        });
+        if options.restarts == CmaRestarts::None
+            || options.max_restarts == 0
+            || (!small_limit_reached && status.status() != OptimizationStatus::Converged)
+        {
             break;
         }
+        if restart == options.max_restarts || run.completed == options.max_iterations {
+            status = FeasiblePopulationStop::MaxIterations;
+            break;
+        }
+        start_rows = end_rows;
+        restart += 1;
     }
-    Ok(run.finish(problem, initial_state, state, status))
+    let mut result = run.finish(problem, initial_state, state, status);
+    result.restart_summaries = schedule.summaries;
+    Ok(result)
 }
 
 /// Evaluate one or more minimization objectives at one finite bounded design, or at a batch of rows.
@@ -6091,6 +7204,49 @@ pub struct MultiobjectivePopulation {
     pub objectives: Vec<Option<Array1<f64>>>,
 }
 
+mod reference_directions;
+mod reference_points;
+
+/// Rule for choosing survivors from a split feasible front in [`pareto_search`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ParetoSurvival {
+    /// Keep members with the largest crowding distances (NSGA-II).
+    #[default]
+    Crowding,
+    /// Balance occupation of reference lines (NSGA-III). This uses extra random draws.
+    ReferenceDirections,
+    /// Focus survival and parent tournaments near aspiration points (R-NSGA-II).
+    /// Epsilon clearing uses extra random draws.
+    ReferencePoints,
+}
+
+impl ParetoSurvival {
+    /// Return the canonical option value.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Crowding => "crowding",
+            Self::ReferenceDirections => "reference-directions",
+            Self::ReferencePoints => "reference-points",
+        }
+    }
+
+    /// Every rule in declaration order.
+    pub const ALL: [Self; 3] = [
+        Self::Crowding,
+        Self::ReferenceDirections,
+        Self::ReferencePoints,
+    ];
+
+    /// Match a name under [`designopt_core::choice_names`]. An unknown name returns `None`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|rule| designopt_core::choice_names::choice_name_matches(name, rule.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(ParetoSurvival);
+
 /// Options of [`pareto_search`]. Every objective is minimized in its own units.
 #[derive(Debug, Clone)]
 pub struct ParetoSearchOptions {
@@ -6119,6 +7275,22 @@ pub struct ParetoSearchOptions {
     /// Finite nonnegative margin of significant dominance and threshold of an archive change, in
     /// objective units. Default: `1e-6`.
     pub front_tolerance: f64,
+    /// Rule for a split feasible front. Default: [`ParetoSurvival::Crowding`].
+    pub survival: ParetoSurvival,
+    /// One or more distinct reference lines for [`ParetoSurvival::ReferenceDirections`] only.
+    /// Each row must be nonzero with one finite nonnegative coordinate per objective.
+    /// Lengths do not matter. The first direction wins a distance tie.
+    /// Default: `None` uses the largest single Das-Dennis lattice that fits the population,
+    /// or all axes if even the axes exceed that size.
+    pub reference_directions: Option<Array2<f64>>,
+    /// Desired objective vectors in raw units. Required only for [`ParetoSurvival::ReferencePoints`].
+    /// Supply at least one row with one finite value per objective. Points can lie outside
+    /// the attainable range. They set no stopping target. Default: `None`.
+    pub aspiration_points: Option<Array2<f64>>,
+    /// Finite nonnegative clearing radius in normalized Manhattan distance.
+    /// Only for [`ParetoSurvival::ReferencePoints`]. Zero clears only duplicates.
+    /// A larger radius usually spreads survivors over a wider region. Default: `None` uses 0.001.
+    pub epsilon: Option<f64>,
     /// Positive cap on the archive rows; crowding distance selects the kept rows.
     /// Default: `None` (no cap).
     pub archive_size_limit: Option<usize>,
@@ -6159,6 +7331,10 @@ impl Default for ParetoSearchOptions {
             mutation_scale: 0.1,
             max_stall_iterations: 10,
             front_tolerance: 1e-6,
+            survival: ParetoSurvival::default(),
+            reference_directions: None,
+            aspiration_points: None,
+            epsilon: None,
             archive_size_limit: None,
             sampling: PopulationSampling::Uniform,
             invalid_objective: InvalidObjectivePolicy::Error,
@@ -6180,7 +7356,8 @@ impl ParetoSearchOptions {
     /// Returns `InvalidInput` for fewer than two members, a zero `offspring_size`,
     /// `max_stall_iterations`, or `archive_size_limit`, a zero history stride or limit, a rate
     /// outside `[0, 1]`, a negative or non-finite `mutation_scale` or `front_tolerance`, or an
-    /// invalid hypervolume target.
+    /// invalid hypervolume target. Invalid or incompatible reference directions, aspiration
+    /// points and clearing radii also fail.
     pub fn validate(&self) -> Result<()> {
         if self.population_size < 2
             || self.offspring_size == Some(0)
@@ -6196,6 +7373,27 @@ impl ParetoSearchOptions {
         probability(self.mutation_rate, "mutation_rate")?;
         nonnegative(self.mutation_scale, "mutation_scale")?;
         nonnegative(self.front_tolerance, "front_tolerance")?;
+        if let Some(directions) = &self.reference_directions {
+            if self.survival != ParetoSurvival::ReferenceDirections {
+                return input_error("reference_directions requires survival=reference-directions");
+            }
+            reference_directions::validate(directions)?;
+        }
+        if self.survival == ParetoSurvival::ReferencePoints {
+            let Some(points) = &self.aspiration_points else {
+                return input_error("survival=reference-points requires aspiration_points");
+            };
+            if points.nrows() == 0 || points.ncols() < 2 || points.iter().any(|x| !x.is_finite()) {
+                return input_error(
+                    "aspiration_points needs finite rows with at least two columns",
+                );
+            }
+            if let Some(radius) = self.epsilon {
+                nonnegative(radius, "epsilon")?;
+            }
+        } else if self.aspiration_points.is_some() || self.epsilon.is_some() {
+            return input_error("aspiration_points and epsilon require survival=reference-points");
+        }
         self.hypervolume_target
             .as_ref()
             .map(HypervolumeTarget::validate)
@@ -6236,7 +7434,25 @@ pub struct ParetoIteration {
     pub selection_ranks: Option<Vec<usize>>,
     /// Crowding distances of the survivor rows in their combined fronts, when
     /// `history.algorithm_details` is true. Boundary rows have infinite distance.
+    /// Absent when aspiration points replace crowding.
     pub selection_crowding: Option<Vec<f64>>,
+    /// Best one-based rank over aspiration points before clearing in the combined front.
+    /// Zero for invalid rows. Present in survivor order with reference points and
+    /// `history.algorithm_details`.
+    pub preference_ranks: Option<Vec<usize>>,
+    /// True for survivors given lower priority by epsilon clearing in their front.
+    /// False for invalid rows. Present together with `preference_ranks`.
+    pub cleared: Option<Vec<bool>>,
+    /// Zero-based reference line per survivor, in population order. Present only with
+    /// `history.algorithm_details` when reference directions split a finite feasible front.
+    pub niche_indices: Option<Vec<usize>>,
+    /// Perpendicular distances in normalized objective space, aligned with `niche_indices`.
+    /// Absent when `niche_indices` is absent.
+    pub niche_distances: Option<Vec<f64>>,
+    /// Number of survivors added by niching, zero without a niche selection. These rows
+    /// come last in selection order. Count each line index in the preceding rows for
+    /// the initial occupancy or in all rows for the final occupancy.
+    pub niche_selection_count: usize,
     /// Wall-clock seconds since this solver call began.
     pub elapsed_seconds: f64,
 }
@@ -6297,9 +7513,10 @@ pub struct ParetoResult {
 
 /// Approximate the Pareto front of a vector objective over a box.
 ///
-/// Parents are ranked by nondominance, then by crowding distance within each rank, and binary
-/// tournaments select them. Convex crossover and width-scaled Gaussian mutation produce clipped
-/// offspring. The best `population_size` rows of the combined parents and offspring survive. A
+/// Parent tournaments compare nondominance ranks, then crowding distance or aspiration-point
+/// preferences. Convex crossover and width-scaled Gaussian mutation produce clipped
+/// offspring. [`ParetoSearchOptions::survival`] chooses from a split finite front.
+/// The best `population_size` rows of the combined parents and offspring survive. A
 /// separate archive keeps every observed nondominated design and objective pair, unless
 /// `archive_size_limit` caps it. A design dominates another when it is no worse in every
 /// objective and better by more than `front_tolerance` in one. The stall test uses the symmetric
@@ -6314,7 +7531,9 @@ pub struct ParetoResult {
 /// [`differential_evolution`]), fewer than two members, a zero `offspring_size`,
 /// `max_stall_iterations`, or `archive_size_limit`, a rate outside `[0, 1]`, a negative or
 /// non-finite `mutation_scale` or `front_tolerance`, an invalid hypervolume target, or a zero
-/// history stride or limit. Returns the errors of the objective, and an `Evaluation` error for
+/// history stride or limit. Invalid reference data, mismatched objective widths and
+/// unrepresentable normalized distances also fail. Returns the errors of the objective, and an
+/// `Evaluation` error for
 /// fewer than two objectives, a changing vector length, or a non-finite component under
 /// [`InvalidObjectivePolicy::Error`].
 pub fn pareto_search(
@@ -6350,10 +7569,9 @@ pub fn pareto_search(
         reserved_rows: 0,
         objective,
         expected: None,
-        reference_width: target.map(|target| target.reference_point.len()),
+        options,
         evaluations: 0,
         invalid: 0,
-        policy: options.invalid_objective,
     };
     let initial_rng_state = copy_rng_state(&*rng);
     let planned = initial_designs(
@@ -6400,6 +7618,8 @@ pub fn pareto_search(
     };
     // Ranks of the survivors from the last combined ranking. None before the first generation.
     let mut survivor_ranks: Option<Vec<usize>> = None;
+    let mut survivor_preferences: Option<Vec<f64>> = None;
+    let mut lattice = None;
     let mut status = if initial_count < options.population_size {
         PopulationStop::MaxEvaluations
     } else if reaches_target(target, hypervolume) {
@@ -6417,22 +7637,28 @@ pub fn pareto_search(
             }
             let current: Vec<Option<&Array1<f64>>> =
                 state.objectives.iter().map(Option::as_ref).collect();
-            let (ranks, crowding) = match survivor_ranks.take() {
+            let (ranks, scores) = match survivor_ranks.take() {
                 // The survivors are a rank-ordered prefix of the last combined ranking. Every
                 // dominator of a survivor has a lower rank, so it survived too, and the rank of the
-                // survivor among the survivors is the same. The crowding of a cut front changes,
-                // so the crowding of every survivor front is computed again.
+                // survivor among the survivors is the same. Recompute crowding after a cut,
+                // but keep the same random clearing decisions for parent selection.
                 Some(ranks) => {
-                    let crowding =
-                        front_crowding(&current, &lexicographic_order(&current), &ranks)?;
-                    (ranks, crowding)
+                    let scores = match survivor_preferences.take() {
+                        Some(scores) => scores,
+                        None => front_crowding(&current, &lexicographic_order(&current), &ranks)?,
+                    };
+                    (ranks, scores)
                 }
-                None => rank_and_crowding(&current, options.front_tolerance)?,
+                None => {
+                    let (ranks, mut scores) = rank_fronts(&current, options)?;
+                    reference_points::apply(&current, &ranks, &mut scores, options, rng)?;
+                    (ranks, scores)
+                }
             };
             let mut offspring = Array2::zeros((offspring_count, d));
             for row in 0..offspring_count {
-                let a = pareto_tournament(&ranks, &crowding, rng);
-                let b = pareto_tournament(&ranks, &crowding, rng);
+                let a = pareto_tournament(&ranks, &scores, rng);
+                let b = pareto_tournament(&ranks, &scores, rng);
                 let mix = if rng.random::<f64>() < options.crossover_rate {
                     rng.random::<f64>()
                 } else {
@@ -6500,15 +7726,28 @@ pub fn pareto_search(
             combined_values.extend(children.objectives);
             let combined_refs: Vec<Option<&Array1<f64>>> =
                 combined_values.iter().map(Option::as_ref).collect();
-            let (ranks, crowding) = rank_and_crowding(&combined_refs, options.front_tolerance)?;
+            let (ranks, mut scores) = rank_fronts(&combined_refs, options)?;
+            let preferences =
+                reference_points::apply(&combined_refs, &ranks, &mut scores, options, rng)?;
             let mut ordered: Vec<usize> = (0..combined_count).collect();
             ordered.sort_by(|&a, &b| {
                 ranks[a]
                     .cmp(&ranks[b])
-                    .then_with(|| crowding[b].total_cmp(&crowding[a]))
+                    .then_with(|| scores[b].total_cmp(&scores[a]))
             });
+            let niches = reference_directions::select_survivors(
+                &mut ordered,
+                &ranks,
+                |i| combined_refs[i],
+                options,
+                &mut lattice,
+                rng,
+            )?;
             let selected = &ordered[..options.population_size];
             survivor_ranks = Some(selected.iter().map(|&i| ranks[i]).collect());
+            survivor_preferences = preferences
+                .as_ref()
+                .map(|_| selected.iter().map(|&i| scores[i]).collect());
             state = MultiobjectivePopulation {
                 points: combined.select(ndarray::Axis(0), selected),
                 // The selected indices are distinct, so each observation moves out once.
@@ -6529,6 +7768,11 @@ pub fn pareto_search(
                 } else {
                     (None, None)
                 };
+                let details = options.history.algorithm_details;
+                let (preference_ranks, cleared) = preferences
+                    .as_ref()
+                    .map(|p| p.selected(selected, details))
+                    .unwrap_or_default();
                 let record = ParetoIteration {
                     iteration,
                     evaluations: calls.evaluations,
@@ -6545,10 +7789,13 @@ pub fn pareto_search(
                         .algorithm_details
                         .then(|| survivor_ranks.clone())
                         .flatten(),
-                    selection_crowding: options
-                        .history
-                        .algorithm_details
-                        .then(|| selected.iter().map(|&i| crowding[i]).collect()),
+                    selection_crowding: (details && preferences.is_none())
+                        .then(|| selected.iter().map(|&i| scores[i]).collect()),
+                    preference_ranks,
+                    cleared,
+                    niche_indices: niches.indices,
+                    niche_distances: niches.distances,
+                    niche_selection_count: niches.count,
                     elapsed_seconds: started.elapsed().as_secs_f64(),
                 };
                 stopped = progress.as_mut().is_some_and(|callback| callback(&record));
@@ -6678,21 +7925,33 @@ struct MultiobjectiveCalls<'a> {
     reserved_rows: usize,
     objective: &'a mut dyn MultiObjective,
     expected: Option<usize>,
-    /// Width of the hypervolume reference point, or None without a target.
-    reference_width: Option<usize>,
+    options: &'a ParetoSearchOptions,
     evaluations: usize,
     invalid: usize,
-    policy: InvalidObjectivePolicy,
 }
 
-/// Return an input error when a hypervolume reference point does not have one value per objective.
-///
-/// Inputs: the reference width, or None without a target, and the objective count of the first
-/// evaluated vector. `HypervolumeTarget::validate` cannot know that count, so the Pareto searches
-/// call this check at their first evaluated objective vector, whatever the archive holds.
-fn check_reference_width(reference_width: Option<usize>, objectives: usize) -> Result<()> {
-    if reference_width.is_some_and(|width| width != objectives) {
+/// Check reference widths as soon as the first evaluated vector gives the objective count.
+fn check_reference_width(options: &ParetoSearchOptions, objectives: usize) -> Result<()> {
+    if options
+        .hypervolume_target
+        .as_ref()
+        .is_some_and(|target| target.reference_point.len() != objectives)
+    {
         return input_error("hypervolume reference point needs one value per objective");
+    }
+    if options
+        .reference_directions
+        .as_ref()
+        .is_some_and(|lines| lines.ncols() != objectives)
+    {
+        return input_error("reference_directions needs one column per objective");
+    }
+    if options
+        .aspiration_points
+        .as_ref()
+        .is_some_and(|points| points.ncols() != objectives)
+    {
+        return input_error("aspiration_points needs one column per objective");
     }
     Ok(())
 }
@@ -6773,11 +8032,11 @@ impl MultiobjectiveCalls<'_> {
             ));
         }
         if self.expected.is_none() {
-            check_reference_width(self.reference_width, value.len())?;
+            check_reference_width(self.options, value.len())?;
         }
         self.expected = Some(value.len());
         if value.iter().any(|x| !x.is_finite()) {
-            if self.policy != InvalidObjectivePolicy::Reject {
+            if self.options.invalid_objective != InvalidObjectivePolicy::Reject {
                 return Err(DesignOptError::Evaluation("Pareto objective must return finite values; use Reject to mark nonfinite vectors invalid".into()));
             }
             self.invalid += 1;
@@ -6792,13 +8051,12 @@ fn dominates(a: ArrayView1<'_, f64>, b: ArrayView1<'_, f64>, tolerance: f64) -> 
     a.iter().zip(b).all(|(a, b)| a <= b) && a.iter().zip(b).any(|(a, b)| a < &(b - tolerance))
 }
 
-/// Rank finite rows through their lexicographically earlier dominators, then compute front crowding.
-/// Invalid observations (None) rank after all finite fronts and receive zero crowding.
-/// Inputs: one finite objective vector or None per row, and the nonnegative dominance tolerance.
-/// Output: one rank and one crowding distance per row. Errors: a front span overflows.
-fn rank_and_crowding(
+/// Rank finite rows through their lexicographically earlier dominators.
+/// Invalid observations rank after all finite fronts. Initialize scores to crowding
+/// distances unless the caller will score the fronts against aspiration points.
+fn rank_fronts(
     values: &[Option<&Array1<f64>>],
-    tolerance: f64,
+    options: &ParetoSearchOptions,
 ) -> Result<(Vec<usize>, Vec<f64>)> {
     let order = lexicographic_order(values);
     let mut ranks = vec![0usize; values.len()];
@@ -6809,7 +8067,7 @@ fn rank_and_crowding(
             if dominates(
                 values[j].unwrap().view(),
                 values[i].unwrap().view(),
-                tolerance,
+                options.front_tolerance,
             ) {
                 ranks[i] = ranks[i].max(ranks[j] + 1);
             }
@@ -6821,8 +8079,12 @@ fn rank_and_crowding(
             ranks[i] = max_rank + 1;
         }
     }
-    let crowding = front_crowding(values, &order, &ranks)?;
-    Ok((ranks, crowding))
+    let scores = if options.aspiration_points.is_some() {
+        vec![0.0; values.len()]
+    } else {
+        front_crowding(values, &order, &ranks)?
+    };
+    Ok((ranks, scores))
 }
 
 /// Return the indices of the finite rows in lexicographic objective order.
@@ -6904,11 +8166,11 @@ fn crowding_distances(values: &[&Array1<f64>]) -> Result<Vec<f64>> {
     Ok(distances)
 }
 
-/// Select the better of two uniformly drawn members by front rank, then decreasing crowding.
-fn pareto_tournament(ranks: &[usize], crowding: &[f64], rng: &mut impl Rng) -> usize {
+/// Select the better of two uniformly drawn members by front rank, then larger score.
+fn pareto_tournament(ranks: &[usize], scores: &[f64], rng: &mut impl Rng) -> usize {
     let a = rng.random_range(0..ranks.len());
     let b = rng.random_range(0..ranks.len());
-    if ranks[a] < ranks[b] || (ranks[a] == ranks[b] && crowding[a] >= crowding[b]) {
+    if ranks[a] < ranks[b] || (ranks[a] == ranks[b] && scores[a] >= scores[b]) {
         a
     } else {
         b
@@ -7204,8 +8466,19 @@ pub struct FeasibleParetoIteration {
     /// `history.algorithm_details` is true.
     pub selection_ranks: Option<Vec<usize>>,
     /// Crowding distances of the survivors in their combined fronts, when
-    /// `history.algorithm_details` is true.
+    /// `history.algorithm_details` is true and aspiration points do not replace crowding.
     pub selection_crowding: Option<Vec<f64>>,
+    /// As in [`ParetoIteration::preference_ranks`]. Infeasible rows have rank zero.
+    pub preference_ranks: Option<Vec<usize>>,
+    /// As in [`ParetoIteration::cleared`]. Infeasible rows are never cleared.
+    pub cleared: Option<Vec<bool>>,
+    /// Reference lines as in [`ParetoIteration::niche_indices`]. Infeasible and invalid
+    /// rows never enter a niche.
+    pub niche_indices: Option<Vec<usize>>,
+    /// Perpendicular distances as in [`ParetoIteration::niche_distances`].
+    pub niche_distances: Option<Vec<f64>>,
+    /// Number of survivors added by niching as in [`ParetoIteration::niche_selection_count`].
+    pub niche_selection_count: usize,
     /// Wall-clock seconds since this solver call began.
     pub elapsed_seconds: f64,
 }
@@ -7299,8 +8572,9 @@ pub struct FeasibleParetoResult {
 /// feasibility constraints.
 ///
 /// The search follows [`pareto_search`], with feasible-first ranks: infeasible designs rank
-/// after feasible ones by their violation ([`ParetoProblem::violation_ties`]), and crowding uses
-/// the objectives. The method projects every design before both callbacks. After the search it
+/// after feasible ones by their violation ([`ParetoProblem::violation_ties`]). Only feasible
+/// designs with finite objectives enter crowding, niching or preference ranking.
+/// The method projects every design before both callbacks. After the search it
 /// checks the constraints of every archive row again, unless
 /// [`ParetoProblem::verify_final_archive`] is false.
 ///
@@ -7439,6 +8713,8 @@ pub fn pareto_search_with_callbacks(
     };
     // Ranks of the survivors from the last combined ranking. None before the first generation.
     let mut survivor_ranks: Option<Vec<usize>> = None;
+    let mut survivor_preferences: Option<Vec<f64>> = None;
+    let mut lattice = None;
     if state.len() == n {
         if reaches_target(target, hypervolume) {
             status = FeasiblePopulationStop::ObjectiveThreshold;
@@ -7454,17 +8730,24 @@ pub fn pareto_search_with_callbacks(
                 }
                 // The survivors keep their ranks from the last combined ranking; see
                 // `physical_pareto_ranking` for why they are equal.
-                let (ranks, crowding) = physical_pareto_ranking(
-                    &state,
-                    options.front_tolerance,
-                    problem.violation_ties,
-                    survivor_ranks.take(),
-                )?;
+                let (ranks, scores) = if let Some(scores) = survivor_preferences.take() {
+                    // Clearing also sets preferences for the next parent tournaments.
+                    (survivor_ranks.take().unwrap(), scores)
+                } else {
+                    let (ranks, mut scores) = physical_pareto_ranking(
+                        &state,
+                        options,
+                        problem.violation_ties,
+                        survivor_ranks.take(),
+                    )?;
+                    reference_points::apply_domain(&state, &ranks, &mut scores, options, rng)?;
+                    (ranks, scores)
+                };
                 let mut children = Array2::zeros((offspring_count, d));
                 let mut finite = true;
                 for mut row in children.rows_mut() {
-                    let a = pareto_tournament(&ranks, &crowding, rng);
-                    let b = pareto_tournament(&ranks, &crowding, rng);
+                    let a = pareto_tournament(&ranks, &scores, rng);
+                    let b = pareto_tournament(&ranks, &scores, rng);
                     row.assign(&state[a].point);
                     if rng.random::<f64>() < options.crossover_rate {
                         for j in 0..d {
@@ -7518,27 +8801,44 @@ pub fn pareto_search_with_callbacks(
                     && options.history.populations)
                     .then(|| offspring.clone());
                 state.extend(offspring);
-                let (ranks, crowding) = physical_pareto_ranking(
-                    &state,
-                    options.front_tolerance,
-                    problem.violation_ties,
-                    None,
-                )?;
+                let (ranks, mut scores) =
+                    physical_pareto_ranking(&state, options, problem.violation_ties, None)?;
+                let preferences =
+                    reference_points::apply_domain(&state, &ranks, &mut scores, options, rng)?;
                 let mut order: Vec<_> = (0..state.len()).collect();
                 order.sort_by(|&a, &b| {
                     ranks[a]
                         .cmp(&ranks[b])
-                        .then_with(|| crowding[b].total_cmp(&crowding[a]))
+                        .then_with(|| scores[b].total_cmp(&scores[a]))
                 });
+                let niches = reference_directions::select_survivors(
+                    &mut order,
+                    &ranks,
+                    |i| {
+                        state[i]
+                            .objectives
+                            .as_ref()
+                            .filter(|_| state[i].physically_feasible)
+                    },
+                    options,
+                    &mut lattice,
+                    rng,
+                )?;
                 order.truncate(n);
                 let selected_ranks = options
                     .history
                     .algorithm_details
                     .then(|| order.iter().map(|&i| ranks[i]).collect());
-                let selected_crowding = options
-                    .history
-                    .algorithm_details
-                    .then(|| order.iter().map(|&i| crowding[i]).collect());
+                let details = options.history.algorithm_details;
+                let selected_crowding = (details && preferences.is_none())
+                    .then(|| order.iter().map(|&i| scores[i]).collect());
+                let (preference_ranks, cleared) = preferences
+                    .as_ref()
+                    .map(|p| p.selected(&order, details))
+                    .unwrap_or_default();
+                survivor_preferences = preferences
+                    .as_ref()
+                    .map(|_| order.iter().map(|&i| scores[i]).collect());
                 survivor_ranks = Some(order.iter().map(|&i| ranks[i]).collect());
                 // The selected indices are distinct, so each survivor moves out once.
                 let mut rows: Vec<Option<FeasibleParetoCandidate>> =
@@ -7562,6 +8862,11 @@ pub fn pareto_search_with_callbacks(
                         offspring: offspring_record,
                         selection_ranks: selected_ranks,
                         selection_crowding: selected_crowding,
+                        preference_ranks,
+                        cleared,
+                        niche_indices: niches.indices,
+                        niche_distances: niches.distances,
+                        niche_selection_count: niches.count,
                         elapsed_seconds: run.started.elapsed().as_secs_f64(),
                     };
                     stopped = progress.as_mut().is_some_and(|callback| callback(&record));
@@ -8000,13 +9305,7 @@ impl<'a> PhysicalParetoRun<'a> {
                 // The first vector fixes the objective count, so a wrong reference width fails
                 // here, also when no row ever enters the physically feasible archive.
                 if self.expected.is_none() {
-                    check_reference_width(
-                        self.options
-                            .hypervolume_target
-                            .as_ref()
-                            .map(|target| target.reference_point.len()),
-                        values.len(),
-                    )?;
+                    check_reference_width(self.options, values.len())?;
                 }
                 self.expected = Some(values.len());
                 if values.iter().all(|x| x.is_finite()) {
@@ -8066,11 +9365,9 @@ fn pareto_violation_order(
 
 /// Rank physically feasible fronts before infeasible violation levels, with invalid vectors explicit.
 ///
-/// Inputs: the candidates, the nonnegative dominance tolerance, the violation tie rule, and
-/// optionally the known ranks of these candidates. Output: one rank and one crowding distance per
-/// candidate; an infeasible candidate has crowding `-violation`. Errors: a front span overflows.
+/// Return ranks and initial scores as in `rank_fronts`. Infeasible rows score `-violation`.
 ///
-/// Known ranks: survivor selection keeps a prefix of the combined order by rank, then by crowding.
+/// Survivor selection keeps a prefix of the combined order by rank.
 /// Every dominator of a feasible survivor has a lower rank, so it survived too, and its rank among
 /// the survivors is the same. An infeasible row survives only when every feasible row survives,
 /// so the first infeasible rank is the same. The infeasible survivors hold the smallest
@@ -8079,7 +9376,7 @@ fn pareto_violation_order(
 /// the feasible fronts are computed again, in the order of the candidates.
 fn physical_pareto_ranking(
     state: &[FeasibleParetoCandidate],
-    tolerance: f64,
+    options: &ParetoSearchOptions,
     ties: ParetoViolationTies,
     known_ranks: Option<Vec<usize>>,
 ) -> Result<(Vec<usize>, Vec<f64>)> {
@@ -8101,12 +9398,12 @@ fn physical_pareto_ranking(
         }
         return Ok((ranks, crowding));
     }
-    let (local_ranks, local_crowding) = rank_and_crowding(&values, tolerance)?;
+    let (local_ranks, local_scores) = rank_fronts(&values, options)?;
     let mut ranks = vec![0; state.len()];
-    let mut crowding = vec![0.0; state.len()];
+    let mut scores = vec![0.0; state.len()];
     for (j, &i) in feasible.iter().enumerate() {
         ranks[i] = local_ranks[j];
-        crowding[i] = local_crowding[j];
+        scores[i] = local_scores[j];
     }
     let next_rank = feasible
         .iter()
@@ -8125,9 +9422,9 @@ fn physical_pareto_ranking(
             rank += 1;
         }
         ranks[i] = rank;
-        crowding[i] = -state[i].violation;
+        scores[i] = -state[i].violation;
     }
-    Ok((ranks, crowding))
+    Ok((ranks, scores))
 }
 
 /// Apply exact or relative-and-absolute adjacent-violation rank grouping with stable scaled magnitudes.
@@ -8452,6 +9749,7 @@ impl<'a> ScalarRun<'a> {
             status
         };
         PopulationResult {
+            restart_summaries: Vec::new(),
             solver_status,
             counts: self.ledger.counts(),
             qualification_available: final_state.points.nrows() > 0,
@@ -8800,40 +10098,14 @@ fn better(candidate: Option<f64>, previous: Option<f64>) -> bool {
     candidate.is_some_and(|candidate| previous.is_none_or(|old| candidate < old))
 }
 
-/// Return the differential base vectors `x_r1` and the unscaled difference vectors `x_r2 - x_r3`.
-///
-/// Inputs: the population at generation start, one design per row, and the three source indices
-/// of each target. Output: two matrices with one row per target. Each entry repeats the float
-/// operation of the mutation step, so a record built afterwards equals the generation values.
-fn mutation_vectors(starting: &Array2<f64>, sources: &[[usize; 3]]) -> (Array2<f64>, Array2<f64>) {
-    let shape = (sources.len(), starting.ncols());
-    let base = Array2::from_shape_fn(shape, |(row, column)| starting[(sources[row][0], column)]);
+/// Return the first random members and the differences of the next two random members.
+fn mutation_vectors(starting: &Array2<f64>, sources: &Array2<usize>) -> (Array2<f64>, Array2<f64>) {
+    let shape = starting.dim();
+    let base = Array2::from_shape_fn(shape, |(row, column)| starting[(sources[(row, 0)], column)]);
     let difference = Array2::from_shape_fn(shape, |(row, column)| {
-        starting[(sources[row][1], column)] - starting[(sources[row][2], column)]
+        starting[(sources[(row, 1)], column)] - starting[(sources[(row, 2)], column)]
     });
     (base, difference)
-}
-
-/// Draw three distinct source indices while excluding a target in a population of at least four rows.
-fn distinct_three_excluding(count: usize, excluded: usize, rng: &mut impl Rng) -> [usize; 3] {
-    let [a, b, c] = distinct_three(count - 1, rng);
-    [a, b, c].map(|index| index + usize::from(index >= excluded))
-}
-
-/// Draw three distinct indices from a population of at least three members.
-fn distinct_three(count: usize, rng: &mut impl Rng) -> [usize; 3] {
-    let a = rng.random_range(0..count);
-    let mut b = rng.random_range(0..count - 1);
-    if b >= a {
-        b += 1;
-    }
-    let mut c = rng.random_range(0..count - 2);
-    for excluded in [a.min(b), a.max(b)] {
-        if c >= excluded {
-            c += 1;
-        }
-    }
-    [a, b, c]
 }
 
 /// Validate a proposed dense matrix's byte count before allocation.

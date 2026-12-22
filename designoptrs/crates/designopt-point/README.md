@@ -58,8 +58,9 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 | Trust region | `trust_region::trust_region` | Learn curvature from gradients or supply it directly. Choose dogleg steps for positive definite models. |
 | Nelder-Mead simplex | `nelder_mead::nelder_mead` | Few variables in a finite box, without derivatives. |
 | Coordinate pattern search | `pattern_search`, `pattern_search_with_constraints` | Nonsmooth objectives in a finite box. Constraints are compared feasibility first. |
-| Differential evolution, particle swarm, genetic algorithm, CMA-ES | `population` | Multimodal objectives in a finite box, when many evaluations are affordable. |
-| Pareto search | `population::pareto_search` | Several objectives at once. Returns a nondominated archive. |
+| Differential evolution, particle swarm, genetic algorithm, CMA-ES | `population` | Use adaptive mutation, mixed-integer operators or covariance adaptation with restarts in a finite box. |
+| Pareto search | `population::pareto_search` | Keep a nondominated archive. Use reference directions for coverage or aspiration points for preference. |
+| Pareto analysis | `multiobjective` | Normalize objectives, generate directions and measure each point’s contribution to the dominated volume. |
 | Bayesian optimization | `bayesian::bayesian_optimization` | Expensive objectives: a Gaussian-process model chooses each evaluation. |
 | SQP, SLP, method of moving asymptotes | `constrained` | Smooth nonlinear constraints. MMA can strengthen an approximation that underestimates a trial value. |
 | Penalty, barrier, augmented Lagrangian | `constrained` | Constraints turned into a merit function for an inner unconstrained solver. |

@@ -110,7 +110,16 @@ pub fn population_stage_history<'a>(
             } => PopulationStageRecord::DifferentialEvolution {
                 iteration: record.iteration,
                 starting_population: starting_population.view(),
-                donor_indices,
+                donor_indices: donor_indices
+                    .as_slice()
+                    .filter(|_| donor_indices.ncols() == 3)
+                    .ok_or_else(|| {
+                        DesignOptError::InvalidInput(
+                            "this stage view requires three donor indices per target".into(),
+                        )
+                    })?
+                    .as_chunks::<3>()
+                    .0,
                 donor_vectors: donors.view(),
                 trial_vectors: trials.view(),
                 accepted,

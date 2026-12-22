@@ -137,6 +137,9 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 The following vectors use designoptpy.point at 1f9c0c7e. Each entry names
 the source functions and the native test that reads the file.
 
+- G063-multiobjective.json: reference_directions, achievement_scalarizing_function,
+  ideal_point, nadir_estimate, normalize_by_intercepts and hypervolume_contributions.
+  Test multiobjective_reference_vectors in multiobjective.rs.
 - G064-dfp-inverse-update.json: dfp_inverse_update.
   Test dfp_update_matches_reference in dfp_update.rs.
 - G065-trust-region-updates.json: OptimizationProblem.from_bounds and trust_region.
@@ -149,6 +152,18 @@ the source functions and the native test that reads the file.
   Test dogleg_trials_match_reference_vectors in trust_region_dogleg.rs.
 - G068-conservative-mma.json: method_of_moving_asymptotes.
   Test conservative_mma_matches_reference in conservative_mma.rs.
+- G069-cma-restarts.json: covariance_matrix_adaptation on a constant objective.
+  Test restart_summaries_match_designoptpy in cma_restarts.rs.
+- G070-cma-diagonal.json: covariance_matrix_adaptation with steps that round to zero.
+  Test zero_steps_match_designoptpy in cma_diagonal.rs.
+- G071-adaptive-differential-evolution.json: differential_evolution and benchmarks.sphere.
+  Test differential_evolution_matches_reference_cases in adaptive_differential_evolution.rs.
+- G072-reference-direction-survival.json: pareto_search with reference directions.
+  Test reference_direction_survival_matches_designoptpy in reference_direction_survival.rs.
+- G073-reference-point-preference.json: pareto_search with aspiration points.
+  Test preference_matches_designoptpy in reference_point_survival.rs.
+- G074-mixed-integer-operators.json: laplace_crossover and power_mutation.
+  Test operator_reference_cases in mixed_integer_genetic_operators.rs.
 - G075-robust-loss.json: gauss_newton and levenberg_marquardt.
   Test weighted_steps_and_budget_stops_match_reference in robust_least_squares.rs.
 

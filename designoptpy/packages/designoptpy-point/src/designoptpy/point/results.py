@@ -1730,26 +1730,21 @@ class ParetoIteration(ImmutableArrayRecord):
         Hypervolume of the archive up to the reference point of the hypervolume target. None
         without a target, or when the value exceeds the float64 range.
     niche_indices : IntArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Zero-based reference direction index per survivor, in population order.
         None without reference directions, when complete fronts fill the population exactly,
         or the split front is infeasible. Infeasible rows never enter a niche.
     niche_distances : FloatArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Perpendicular distance to each survivor's line in the normalized objective
         space used for selection. None when ``niche_indices`` is None.
     niche_selection_count : int
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Number of rows added by niching, zero without a niche selection. These rows
         come last in selection order. Count each index in the preceding rows for
         the initial occupancy, or in all rows for the final occupancy.
     preference_ranks : IntArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Best one-based distance rank over the aspiration points before clearing,
         in survivor order. Each rank compares members of one feasible front in
         the combined population. Zero for infeasible members. None without aspiration points.
     cleared : BoolArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         True for a survivor given lower priority by epsilon clearing in its front.
         False for infeasible members. None without aspiration points.
     """

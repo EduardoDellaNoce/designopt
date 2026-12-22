@@ -1,0 +1,697 @@
+{
+  "description": "DesignOptPy reference_directions, achievement_scalarizing_function, ideal_point, nadir_estimate, normalize_by_intercepts and hypervolume_contributions. Compare errors by rejection and unavailable values exactly. Intercept fits allow a relative 1e-14 for differences in the singular value decomposition. All other results are exact.",
+  "cases": [
+    {
+      "function": "reference_directions",
+      "n_objectives": 3,
+      "partitions": 2,
+      "inner_partitions": 1,
+      "expected": [
+        [
+          0.0,
+          0.0,
+          1.0
+        ],
+        [
+          0.0,
+          0.5,
+          0.5
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.5,
+          0.0,
+          0.5
+        ],
+        [
+          0.5,
+          0.5,
+          0.0
+        ],
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.16666666666666666,
+          0.16666666666666666,
+          0.6666666666666666
+        ],
+        [
+          0.16666666666666666,
+          0.6666666666666666,
+          0.16666666666666666
+        ],
+        [
+          0.6666666666666666,
+          0.16666666666666666,
+          0.16666666666666666
+        ]
+      ]
+    },
+    {
+      "function": "reference_directions",
+      "n_objectives": 2,
+      "partitions": 4,
+      "inner_partitions": 1,
+      "expected": [
+        [
+          0.0,
+          1.0
+        ],
+        [
+          0.25,
+          0.75
+        ],
+        [
+          0.5,
+          0.5
+        ],
+        [
+          0.75,
+          0.25
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "function": "reference_directions",
+      "n_objectives": 1,
+      "partitions": 3,
+      "error": "n_objectives must be an integer of at least 2; received 1"
+    },
+    {
+      "function": "achievement_scalarizing_function",
+      "objectives": [
+        [
+          4,
+          6
+        ],
+        [
+          4,
+          2
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "reference": [
+        2,
+        4
+      ],
+      "weights": [
+        1,
+        2
+      ],
+      "augmentation": 0.5,
+      "expected": [
+        3.5,
+        2.5,
+        -3.25
+      ]
+    },
+    {
+      "function": "achievement_scalarizing_function",
+      "objectives": [
+        [
+          1,
+          1
+        ]
+      ],
+      "reference": [
+        0,
+        0
+      ],
+      "weights": [
+        0,
+        1
+      ],
+      "error": "weights must hold one positive finite value per objective."
+    },
+    {
+      "function": "ideal_point",
+      "objectives": [
+        [
+          -2,
+          21,
+          1
+        ],
+        [
+          -5,
+          23,
+          2
+        ],
+        [
+          -4,
+          20,
+          4
+        ],
+        [
+          3,
+          28,
+          9
+        ]
+      ],
+      "expected": [
+        -5.0,
+        20.0,
+        1.0
+      ]
+    },
+    {
+      "function": "nadir_estimate",
+      "objectives": [
+        [
+          -2,
+          21,
+          1
+        ],
+        [
+          -5,
+          23,
+          2
+        ],
+        [
+          -4,
+          20,
+          4
+        ],
+        [
+          3,
+          28,
+          9
+        ]
+      ],
+      "expected": [
+        -2.0,
+        23.0,
+        4.0
+      ]
+    },
+    {
+      "function": "normalize_by_intercepts",
+      "objectives": [
+        [
+          -2,
+          21,
+          1
+        ],
+        [
+          -5,
+          23,
+          2
+        ],
+        [
+          -4,
+          20,
+          4
+        ],
+        [
+          3,
+          28,
+          9
+        ]
+      ],
+      "expected": [
+        [
+          0.7499999999999999,
+          0.25,
+          0.0
+        ],
+        [
+          0.0,
+          0.75,
+          0.2499999999999999
+        ],
+        [
+          0.24999999999999994,
+          0.0,
+          0.7499999999999997
+        ],
+        [
+          1.9999999999999996,
+          2.0,
+          1.9999999999999991
+        ]
+      ]
+    },
+    {
+      "function": "normalize_by_intercepts",
+      "objectives": [
+        [
+          0,
+          2,
+          1
+        ],
+        [
+          1,
+          0,
+          1
+        ],
+        [
+          2,
+          4,
+          6
+        ]
+      ],
+      "expected": [
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          2.0,
+          2.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "function": "normalize_by_intercepts",
+      "objectives": [
+        [
+          1,
+          2,
+          2
+        ],
+        [
+          2,
+          1,
+          2
+        ],
+        [
+          1,
+          1,
+          3
+        ],
+        [
+          2,
+          2,
+          4
+        ]
+      ],
+      "expected": [
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ],
+        [
+          1.0,
+          1.0,
+          2.0
+        ]
+      ]
+    },
+    {
+      "function": "normalize_by_intercepts",
+      "objectives": [
+        [
+          1,
+          1
+        ]
+      ],
+      "expected": [
+        [
+          0.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "function": "normalize_by_intercepts",
+      "objectives": [
+        [
+          -1e+308,
+          1
+        ],
+        [
+          1e+308,
+          0
+        ]
+      ],
+      "error": "The objectives span more than the float64 range."
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          1.0
+        ]
+      ],
+      "reference": [
+        3
+      ],
+      "expected": [
+        2.0
+      ]
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "reference": [
+        3,
+        3
+      ],
+      "expected": [
+        2.0,
+        2.0
+      ]
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "reference": [
+        3,
+        3,
+        3
+      ],
+      "expected": [
+        2.0,
+        2.0,
+        2.0
+      ]
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          1.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "reference": [
+        3,
+        3,
+        3,
+        3
+      ],
+      "expected": [
+        2.0,
+        2.0,
+        2.0,
+        2.0
+      ]
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          0,
+          0
+        ],
+        [
+          1,
+          1
+        ],
+        [
+          -1,
+          3
+        ],
+        [
+          3,
+          -1
+        ],
+        [
+          -1,
+          3
+        ],
+        [
+          4,
+          0
+        ]
+      ],
+      "reference": [
+        4,
+        4
+      ],
+      "expected": [
+        5.0,
+        0.0,
+        0.0,
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          1e-20,
+          0,
+          0,
+          0
+        ]
+      ],
+      "reference": [
+        1,
+        1,
+        1,
+        1
+      ],
+      "expected": [
+        1e-20,
+        0.0
+      ]
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.4965776766268446e+51,
+          0.0
+        ],
+        [
+          0.0,
+          1.4965776766268446e+51
+        ]
+      ],
+      "reference": [
+        5.260135901548374e+210,
+        5.260135901548374e+210
+      ],
+      "expected": [
+        2.2397447421778042e+102,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          1.6462354442895292e+51,
+          0.0
+        ],
+        [
+          0.0,
+          1.4965776766268446e+51
+        ]
+      ],
+      "reference": [
+        5.260135901548374e+210,
+        5.260135901548374e+210
+      ],
+      "expected": {
+        "state": "unavailable"
+      }
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          0,
+          0
+        ]
+      ],
+      "reference": [
+        1e-200,
+        1e-200
+      ],
+      "expected": {
+        "state": "unavailable"
+      }
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          0,
+          0
+        ]
+      ],
+      "reference": [
+        1e+200,
+        1e+200
+      ],
+      "expected": {
+        "state": "unavailable"
+      }
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          0,
+          0
+        ]
+      ],
+      "reference": [
+        3
+      ],
+      "error": "reference must hold one finite value per objective."
+    },
+    {
+      "function": "normalize_by_intercepts",
+      "objectives": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1048576.0
+        ],
+        [
+          0.4,
+          32768.0
+        ]
+      ],
+      "expected": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          19.2
+        ],
+        [
+          0.4,
+          0.6
+        ]
+      ]
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          0.0,
+          -1.0
+        ],
+        [
+          0.0,
+          -2.2250738585072014e-308
+        ]
+      ],
+      "reference": [
+        1.0,
+        0.0
+      ],
+      "expected": {
+        "state": "unavailable"
+      }
+    },
+    {
+      "function": "hypervolume_contributions",
+      "front": [
+        [
+          0.0,
+          -1.0
+        ]
+      ],
+      "reference": [
+        1.0,
+        2.2250738585072014e-308
+      ],
+      "expected": {
+        "state": "unavailable"
+      }
+    }
+  ]
+}

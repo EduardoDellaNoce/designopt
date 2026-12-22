@@ -16,6 +16,7 @@ macro_rules! population_result_record {
     };
 }
 evidence_record!(ScalarPopulation);
+evidence_record!(DifferentialEvolutionAdaptation);
 value_record!(PopulationIteration {
     iteration,
     point,
@@ -26,7 +27,18 @@ value_record!(PopulationIteration {
     population,
     details
 });
+value_name!(CmaRegime);
+value_record!(CovarianceMatrixAdaptationRun {
+    regime,
+    population_size,
+    initial_step_size,
+    status,
+    best_value,
+    evaluations,
+    n_iterations
+});
 population_result_record!(PopulationResult {
+    restart_summaries,
     solver_status,
     counts,
     planned_initial_population,
@@ -96,6 +108,7 @@ value_record!(FeasiblePopulationIteration {
     elapsed_seconds
 });
 population_result_record!(FeasiblePopulationResult {
+    restart_summaries,
     solver_status,
     planned_initial_population,
     qualification_available,
@@ -174,6 +187,9 @@ impl ToValue for PopulationDetails {
             Self::DifferentialEvolution {
                 starting_population,
                 donor_indices,
+                strategy_indices,
+                starting_best_index,
+                adaptation,
                 base_vectors,
                 difference_vectors,
                 donors,
@@ -184,7 +200,12 @@ impl ToValue for PopulationDetails {
                 forced_coordinates,
                 accepted,
             } => {
-                details!("differential-evolution"; starting_population, donor_indices, base_vectors, difference_vectors, donors, trials, trial_evaluations, donor_coordinates, recombination_factors, forced_coordinates, accepted)
+                let donor_indices: Vec<_> = donor_indices
+                    .rows()
+                    .into_iter()
+                    .map(|row| row.to_vec())
+                    .collect();
+                details!("differential-evolution"; starting_population, donor_indices, strategy_indices, starting_best_index, adaptation, base_vectors, difference_vectors, donors, trials, trial_evaluations, donor_coordinates, recombination_factors, forced_coordinates, accepted)
             }
             Self::ParticleSwarm {
                 starting_population,

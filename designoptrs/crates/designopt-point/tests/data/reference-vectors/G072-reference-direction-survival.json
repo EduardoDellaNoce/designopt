@@ -1,0 +1,363 @@
+{
+  "description": "ParetoSearchOptions and pareto_search with survival=reference-directions, front_tolerance=0 and max_iterations=1. The callback returns consecutive objective batches of population_size rows, independent of random offspring. The last case has two empty niches. Compare their winners in niche order because the visit order is random. Other valid cases have a single empty niche. Compare distances to 4e-15 relative for projection and norm rounding, all other values exactly. Include both sides of the subnormal rounding boundary, a wrong width and a duplicate direction. Errors retain the identifying phrase.",
+  "cases": [
+    {
+      "objectives": [
+        [
+          12.25,
+          -42.0,
+          7.0
+        ],
+        [
+          12.0,
+          -39.0,
+          7.0
+        ],
+        [
+          12.25,
+          -39.75,
+          7.0
+        ],
+        [
+          12.2525,
+          -40.5,
+          7.0
+        ],
+        [
+          12.025,
+          -38.7,
+          7.0
+        ],
+        [
+          37.0,
+          258.0,
+          7.0
+        ]
+      ],
+      "reference_directions": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          1.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "population_size": 3,
+      "population_objectives": [
+        [
+          12.25,
+          -42.0,
+          7.0
+        ],
+        [
+          12.0,
+          -39.0,
+          7.0
+        ],
+        [
+          12.25,
+          -39.75,
+          7.0
+        ]
+      ],
+      "niche_selection_count": 1,
+      "niche_indices": [
+        0,
+        1,
+        2
+      ],
+      "niche_distances": [
+        0.0,
+        0.0,
+        0.1767766952966369
+      ]
+    },
+    {
+      "objectives": [
+        [
+          12.25,
+          -42.0,
+          7.0
+        ],
+        [
+          12.0,
+          -39.0,
+          7.0
+        ],
+        [
+          12.25,
+          -39.75,
+          7.0
+        ],
+        [
+          12.2525,
+          -40.5,
+          7.0
+        ],
+        [
+          12.025,
+          -38.7,
+          7.0
+        ],
+        [
+          37.0,
+          258.0,
+          7.0
+        ]
+      ],
+      "reference_directions": [
+        [
+          1.0,
+          0.0,
+          5e-324
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          1.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "population_size": 3,
+      "population_objectives": [
+        [
+          12.25,
+          -42.0,
+          7.0
+        ],
+        [
+          12.0,
+          -39.0,
+          7.0
+        ],
+        [
+          12.25,
+          -39.75,
+          7.0
+        ]
+      ],
+      "niche_selection_count": 1,
+      "niche_indices": [
+        0,
+        1,
+        2
+      ],
+      "niche_distances": [
+        5e-324,
+        0.0,
+        0.1767766952966369
+      ]
+    },
+    {
+      "objectives": [
+        [
+          12.25,
+          -42.0,
+          7.0
+        ],
+        [
+          12.0,
+          -39.0,
+          7.0
+        ],
+        [
+          12.25,
+          -39.75,
+          7.0
+        ],
+        [
+          12.2525,
+          -40.5,
+          7.0
+        ],
+        [
+          12.025,
+          -38.7,
+          7.0
+        ],
+        [
+          37.0,
+          258.0,
+          7.0
+        ]
+      ],
+      "reference_directions": [
+        [
+          2.0,
+          0.0,
+          5e-324
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          1.0,
+          1.0,
+          0.0
+        ]
+      ],
+      "population_size": 3,
+      "error": "too small"
+    },
+    {
+      "objectives": [
+        [
+          12.25,
+          -42.0,
+          7.0
+        ],
+        [
+          12.0,
+          -39.0,
+          7.0
+        ],
+        [
+          12.25,
+          -39.75,
+          7.0
+        ],
+        [
+          12.2525,
+          -40.5,
+          7.0
+        ],
+        [
+          12.025,
+          -38.7,
+          7.0
+        ],
+        [
+          37.0,
+          258.0,
+          7.0
+        ]
+      ],
+      "reference_directions": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "population_size": 3,
+      "error": "column per objective"
+    },
+    {
+      "objectives": [
+        [
+          12.25,
+          -42.0,
+          7.0
+        ],
+        [
+          12.0,
+          -39.0,
+          7.0
+        ],
+        [
+          12.25,
+          -39.75,
+          7.0
+        ],
+        [
+          12.2525,
+          -40.5,
+          7.0
+        ],
+        [
+          12.025,
+          -38.7,
+          7.0
+        ],
+        [
+          37.0,
+          258.0,
+          7.0
+        ]
+      ],
+      "reference_directions": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          1.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "population_size": 3,
+      "error": "distinct lines"
+    },
+    {
+      "objectives": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1048576.0
+        ],
+        [
+          0.4,
+          32768.0
+        ],
+        [
+          0.8,
+          32768.0
+        ]
+      ],
+      "reference_directions": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          1.0,
+          1.0
+        ]
+      ],
+      "population_size": 2,
+      "population_objectives": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.4,
+          32768.0
+        ]
+      ],
+      "niche_selection_count": 2,
+      "niche_indices": [
+        0,
+        1
+      ],
+      "niche_distances": [
+        0.0,
+        0.14142135623730948
+      ],
+      "by_niche": true
+    }
+  ]
+}

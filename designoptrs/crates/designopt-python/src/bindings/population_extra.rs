@@ -4,7 +4,7 @@ use super::{PyDesignBox, RealArray1, RealArray2, callback_failure, native_error}
 use designopt_core::Result;
 use designopt_point::population::*;
 use numpy::IntoPyArray;
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyOverflowError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use rand::SeedableRng;
@@ -51,6 +51,47 @@ pub(super) fn covariance_options(
                 }
                 "initial_step_size" => {
                     options.initial_step_size = super::scalars::checked_extract(&value)?
+                }
+                "restarts" => {
+                    options.restarts = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["none", "ipop", "bipop"]
+                    ) {
+                        Some("none") => CmaRestarts::None,
+                        Some("ipop") => CmaRestarts::Ipop,
+                        Some("bipop") => CmaRestarts::Bipop,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "restarts must be none, ipop or bipop",
+                            ));
+                        }
+                    }
+                }
+                "max_restarts" => {
+                    options.max_restarts =
+                        super::scalars::checked_extract(&value).map_err(|error| {
+                            if error.is_instance_of::<PyOverflowError>(py) {
+                                PyValueError::new_err("max_restarts must fit a nonnegative usize")
+                            } else if error.is_instance_of::<PyTypeError>(py) {
+                                PyTypeError::new_err("max_restarts must be an integer")
+                            } else {
+                                error
+                            }
+                        })?
+                }
+                "covariance" => {
+                    options.covariance = match designopt_core::choice!(
+                        value.extract::<String>()?.as_str(),
+                        ["full", "diagonal"]
+                    ) {
+                        Some("full") => CovarianceMode::Full,
+                        Some("diagonal") => CovarianceMode::Diagonal,
+                        _ => {
+                            return Err(PyValueError::new_err(
+                                "covariance must be full or diagonal",
+                            ));
+                        }
+                    }
                 }
                 "point_tolerance" => {
                     options.point_tolerance = super::scalars::checked_extract(&value)?
@@ -254,6 +295,18 @@ pub(super) fn pareto_options(
                 "front_tolerance" => {
                     options.front_tolerance = super::scalars::checked_extract(&value)?
                 }
+                "survival" => {
+                    options.survival = ParetoSurvival::from_name(&value.extract::<String>()?)
+                        .ok_or_else(|| PyValueError::new_err("unknown Pareto survival rule"))?
+                }
+                "reference_directions" => {
+                    options.reference_directions =
+                        value.extract::<Option<RealArray2>>()?.map(|a| a.0)
+                }
+                "aspiration_points" => {
+                    options.aspiration_points = value.extract::<Option<RealArray2>>()?.map(|a| a.0)
+                }
+                "epsilon" => options.epsilon = super::scalars::checked_extract(&value)?,
                 "archive_size_limit" => {
                     options.archive_size_limit = super::scalars::checked_extract(&value)?
                 }
@@ -281,8 +334,7 @@ pub(super) fn pareto_options(
 
 /// Minimize a scalar objective with the covariance matrix adaptation evolution strategy (CMA-ES).
 ///
-/// The method adapts a full covariance matrix. A small step size and spread do not certify
-/// stationarity.
+/// A small step size and spread do not certify stationarity.
 ///
 /// Parameters:
 /// - `objective` (callable): takes a copied 1D point and returns a float. With `vectorized=True`,
@@ -295,14 +347,19 @@ pub(super) fn pareto_options(
 /// - `options` (dict or None): the fields of the native `CovarianceMatrixAdaptationOptions`
 ///   (designopt-point), which documents their meanings and defaults: `max_iterations`,
 ///   `max_evaluations`, `population_size`, `initial_step_size`, `point_tolerance`,
-///   `objective_tolerance`, and `boundary_repair` ("mirrored" or "clipped"). The shared keys
+///   `objective_tolerance`, `boundary_repair` ("mirrored" or "clipped"), and `covariance`
+///   ("full" by default or "diagonal"). Diagonal sampling and adaptation cost linear time per
+///   offspring but cannot learn correlations. `restarts` selects "none" (default), "ipop"
+///   or "bipop". `max_restarts` limits additional runs (default 9). The shared keys
 ///   `history`, `invalid_objective`, `retain_populations`, and `evaluation_budget` are as in the
 ///   `population` mapping of `optimize_population`.
 /// - `progress` (callable or None): receives a copied generation record; True stops the run.
 /// - `vectorized` (bool): see `objective`. Default False.
 ///
 /// Returns: a dictionary with the best observation, the exact counts, the status, the seed, and the
-/// optional distribution history.
+/// optional distribution history. `restart_summaries` reports each local run independently
+/// of history retention. Diagonal mode stores `starting_covariance` and `covariance`
+/// as variance vectors in the order of `free_indices`.
 ///
 /// Raises:
 /// - `ValueError`: invalid inputs or an unknown option key.
@@ -473,7 +530,7 @@ fn pareto_iteration_to_python<'py>(
     super::point_records::record(py, record, &[])
 }
 
-/// Approximate the Pareto front in a box with dominance ranks and crowding selection.
+/// Approximate the Pareto front in a box with dominance ranks and a choice of survival rule.
 ///
 /// Every objective is minimized. The dominance tolerance and the archive change use raw objective
 /// units. An archive stall does not prove that the front is complete; it reports `status`
@@ -493,6 +550,14 @@ fn pareto_iteration_to_python<'py>(
 ///   `hypervolume_options`, plus the shared keys `history`, `sampling`, `invalid_objective`,
 ///   `retain_populations`, and `evaluation_budget` of the `population` mapping of
 ///   `optimize_population`.
+///   - `survival`: "crowding" (default), "reference-directions" or "reference-points".
+///   - `reference_directions`: None for a Das-Dennis lattice or a matrix with one
+///     nonnegative nonzero row per line. Only for "reference-directions".
+///   - `aspiration_points`: required only for "reference-points". Supply one or more
+///     rows of finite desired objective values in raw units. Preference replaces crowding
+///     in survival and parent tournaments.
+///   - `epsilon`: finite nonnegative clearing radius in normalized Manhattan distance.
+///     Only for "reference-points". None uses 0.001. Zero clears only duplicates.
 ///   - `hypervolume_target`: None, or `{"reference_point": one finite value per objective,
 ///     "target": a positive finite float}`.
 ///   - `hypervolume_options`: `remove_dominated_rows`, `remove_contained_section_rows`, and

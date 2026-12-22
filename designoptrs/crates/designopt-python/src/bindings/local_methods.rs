@@ -21,9 +21,9 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
-/// Minimize half the squared norm of a residual vector with "gauss-newton" or "levenberg-marquardt".
+/// Minimize a residual cost with "gauss-newton" or "levenberg-marquardt".
 ///
-/// Only a small projected gradient `J.T @ r` gives success, so the result can still have nonzero residuals or
+/// Only a small projected cost gradient gives success, so the result can still have nonzero residuals or
 /// be a stationary point that is not a minimum.
 ///
 /// Parameters:
@@ -32,7 +32,9 @@ use std::cell::RefCell;
 /// - `jacobian(point)`: returns the finite residual-by-variable matrix. Without it, central differences
 ///   inside the bounds estimate it.
 /// - `bounds`: a PointBounds or DesignBox; None allows any finite design.
-/// - `options`: the method keys and a `common` dict. `common` holds `max_iterations` 100, `max_evaluations`
+/// - `options`: the method keys and a `common` dict. In `common`, `loss` selects "linear" (ordinary
+///   least squares, the default), "huber", "soft-l1", "cauchy", or "arctan". The positive finite
+///   `loss_scale` defaults to 1.0 in residual units. Other keys are `max_iterations` 100, `max_evaluations`
 ///   None, `gradient_tolerance` 1e-8, `step_tolerance` 1e-12, `jacobian_step` 6.06e-6,
 ///   `jacobian_relative_points` None, `typical_x` 1.0, `use_relative_step_size` True, `evaluation_batch_size`
 ///   None, `retain_derivative_records` False, `rank_tolerance` None, `retain_history` and
@@ -42,8 +44,9 @@ use std::cell::RefCell;
 ///   `damping_increase` 4.0, `damping_decrease` 0.5, and `acceptance_threshold` 1e-4.
 /// - `progress(trial)`: receives a copy of each attempted step record; True requests a stop.
 ///
-/// Returns a dict with the point, the optional final residuals and objective, the gradient checks, the work
-/// counts, and the optional history.
+/// Returns the point, raw residuals, cost, gradient checks, work counts and optional history.
+/// `inlier_count` counts final residuals with magnitude at most `loss_scale`, and `outlier_count`
+/// counts the rest. Both are None if the budget denied the initial residuals.
 #[pyfunction(signature = (method, residuals, initial_point, *, bounds=None, options=None, jacobian=None, progress=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -292,9 +295,8 @@ fn py_hessian_vector_product<'py>(
 
 /// Minimize `objective` inside `bounds` (a PointBounds or DesignBox) with a trust-region method.
 ///
-/// Each step solves the quadratic model by truncated conjugate gradients (CG); negative curvature stops the
-/// solve at the trust boundary. Only a verified projected stationarity establishes local first-order
-/// convergence.
+/// Each trial approximately minimizes a quadratic model within a Euclidean ball.
+/// Only verified projected stationarity establishes local first-order convergence.
 ///
 /// Parameters:
 /// - `objective(point)`: receives a copy of a point and returns a finite real value.
@@ -305,6 +307,10 @@ fn py_hessian_vector_product<'py>(
 ///   and a vector. It conflicts with `hessian`. Without it, `hessian_vector_difference` in
 ///   `options` can select "one-sided" or "central" probes of `gradient`. The default None
 ///   keeps the dense Hessian. Matrix-free trials store no Hessian matrix.
+/// - `options["hessian"]`: "exact" uses callbacks or differences by default. "sr1" and "bfgs"
+///   use gradients from accepted and rejected trials to update a dense model. They exclude
+///   Hessian and product callbacks. Records include `hessian_update_skipped` and, with
+///   retained derivatives, `hessian_inertia` (positive, negative and zero eigenvalue counts).
 /// - `options`: `max_iterations` 100, `max_evaluations` None (it counts objective and constraint rows),
 ///   `gradient_tolerance` 1e-6, `gradient_step` 6.06e-6, `hessian_step` 1e-4, `typical_x` 1.0,
 ///   `gradient_relative_points` and `hessian_relative_points` None, `hessian_differences`
@@ -314,7 +320,11 @@ fn py_hessian_vector_product<'py>(
 ///   `maximum_radius` 100.0, `minimum_radius` 1e-12, `acceptance_threshold` 0.1, `cg_tolerance` 0.1,
 ///   `retain_history` and `retain_derivatives` True, `history_stride` 1, `history_limit` None, and
 ///   `evaluation` (the merit, see `constraints`).
-/// - `progress(trial)`: receives a copy of each attempted trial; True requests a stop.
+/// - `options["subproblem"]`: "steihaug-cg" (default) truncates conjugate gradients.
+///   "dogleg" requires a dense model. A failed Cholesky factorization selects the Cauchy
+///   step and sets `subproblem_fallback`. Dogleg reports `cg_stop_reason="not_run"`.
+/// - `progress(trial)`: receives each completed trial. True requests a stop. A denied
+///   quasi-Newton gradient keeps the trial in history but skips this callback.
 /// - `constraints`: returns ConstraintResiduals. The method then minimizes the merit of
 ///   `options["evaluation"]` (the default merit is the objective) and qualifies the returned design with the
 ///   residuals and the optional tolerances; `objective_value` and the records report the merit.
@@ -620,6 +630,17 @@ fn least_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LeastSquare
         for (key, value) in dictionary {
             let name: String = key.extract()?;
             match name.as_str() {
+                "loss" => {
+                    let name: String = value.extract()?;
+                    options.loss = LeastSquaresLoss::from_name(&name).ok_or_else(|| {
+                        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                            "loss",
+                            &name,
+                            &LeastSquaresLoss::ALL.map(LeastSquaresLoss::as_str),
+                        ))
+                    })?;
+                }
+                "loss_scale" => options.loss_scale = super::scalars::checked_extract(&value)?,
                 "max_iterations" => {
                     options.max_iterations = super::scalars::checked_extract(&value)?
                 }
@@ -716,6 +737,16 @@ pub(super) fn trust_options(
                     options.hessian_differences =
                         super::optimization_utilities::hessian_differences(&value)?
                 }
+                "hessian" => {
+                    let name = value.extract::<String>()?;
+                    options.hessian = TrustRegionHessian::from_name(&name).ok_or_else(|| {
+                        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                            "hessian",
+                            &name,
+                            &TrustRegionHessian::ALL.map(TrustRegionHessian::as_str),
+                        ))
+                    })?;
+                }
                 "hessian_vector_difference" => {
                     options.hessian_vector_difference = value
                         .extract::<Option<String>>()?
@@ -743,6 +774,17 @@ pub(super) fn trust_options(
                 }
                 "acceptance_threshold" => {
                     options.acceptance_threshold = super::scalars::checked_extract(&value)?
+                }
+                "subproblem" => {
+                    let name = value.extract::<String>()?;
+                    options.subproblem =
+                        TrustRegionSubproblem::from_name(&name).ok_or_else(|| {
+                            PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                                "subproblem",
+                                &name,
+                                &TrustRegionSubproblem::ALL.map(TrustRegionSubproblem::as_str),
+                            ))
+                        })?;
                 }
                 "cg_tolerance" => options.cg_tolerance = super::scalars::checked_extract(&value)?,
                 "retain_history" => {
@@ -837,7 +879,8 @@ fn trust_iteration<'py>(
     py: Python<'py>,
     value: &TrustRegionIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = point_records::record(py, value, &[])?;
+    let item = point_records::record(py, value, &["hessian_inertia"])?;
+    item.set_item("hessian_inertia", value.hessian_inertia)?;
     point_records::move_before(item, &["gradient_record", "hessian_record"], "counts")
 }
 

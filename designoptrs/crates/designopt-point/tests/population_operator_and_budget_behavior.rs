@@ -43,11 +43,13 @@ fn differential_trials_use_other_sources_and_reuse_equal_integer_rows() -> Resul
     else {
         panic!("missing differential evidence");
     };
-    for row in 0..4 {
-        assert!(!donor_indices[row].contains(&row));
-        assert_ne!(donor_indices[row][0], donor_indices[row][1]);
-        assert_ne!(donor_indices[row][0], donor_indices[row][2]);
-        assert_ne!(donor_indices[row][1], donor_indices[row][2]);
+    assert_eq!(donor_indices.dim(), (4, 3));
+    for (row, indices) in donor_indices.rows().into_iter().enumerate() {
+        let (a, b, c) = (indices[0], indices[1], indices[2]);
+        assert!(![a, b, c].contains(&row));
+        assert_ne!(a, b);
+        assert_ne!(a, c);
+        assert_ne!(b, c);
         assert_eq!(
             donor_coordinates
                 .row(row)
@@ -57,7 +59,6 @@ fn differential_trials_use_other_sources_and_reuse_equal_integer_rows() -> Resul
             1
         );
         assert!(donor_coordinates[(row, forced_coordinates[row].unwrap())]);
-        let [a, b, c] = donor_indices[row];
         for column in 0..2 {
             let expected = (starting_population[(a, column)]
                 + 2.0 * (starting_population[(b, column)] - starting_population[(c, column)]))

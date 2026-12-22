@@ -708,6 +708,7 @@ class GradientIteration(TypedDict):
     step_accepted: bool
     descent_fallback: bool
     conjugacy_coefficient: float | None
+    line_search_name: str | None
     restarted: bool
     inverse_hessian: FloatArray | None
     hessian: FloatArray | None
@@ -754,7 +755,7 @@ class ConvergenceState(TypedDict):
     constraints: ConstraintResiduals | None
 
 ConvergenceCallback: TypeAlias = Callable[[ConvergenceState], bool]
-ConjugacyCallback: TypeAlias = Callable[[FloatArray, FloatArray], float]
+ConjugacyCallback: TypeAlias = Callable[[FloatArray, FloatArray, FloatArray], float]
 GradientProgress: TypeAlias = Callable[[GradientIteration], bool]
 
 class InnerDifferentialEvolutionOptions(TypedDict, total=False):
@@ -764,6 +765,9 @@ class InnerDifferentialEvolutionOptions(TypedDict, total=False):
     mutation_factor: float
     crossover_probability: float
     crossover: Literal['whole-vector', 'binomial']
+    control: Literal['fixed', 'jde', 'sade']
+    learning_period: int
+    retain_adaptation: bool
 
 class ConstrainedCommonOptions(TypedDict, total=False):
     """Control the outer budgets, the derivative steps, and the history of every constrained method.
@@ -818,6 +822,11 @@ class MovingAsymptotesDiagnostics(TypedDict):
     positive_coefficients: FloatArray | None
     negative_coefficients: FloatArray | None
     constant: FloatArray
+    inner_iterations: int
+    rho: FloatArray | None
+    feasible: bool
+    objective_change: float
+    monotonicity_verified: bool | None
 
 class ConstrainedLimitedMemoryResult(PointOptimizationResult):
     """Identify the actual native limited-memory inner solve and its transformed scalar evidence."""
@@ -920,6 +929,9 @@ class DifferentialEvolutionOptions(TypedDict, total=False):
     mutation_factor: float
     crossover_probability: float
     crossover: Literal['whole-vector', 'binomial']
+    control: Literal['fixed', 'jde', 'sade']
+    learning_period: int
+    retain_adaptation: bool
 
 class ExplicitVelocityBounds(TypedDict):
     """Give finite ordered lower and upper velocity fractions of each coordinate width."""
@@ -935,6 +947,17 @@ class ParticleSwarmOptions(TypedDict, total=False):
     coefficients: Literal['fixed', 'signed-uniform', 'positive-uniform']
     velocity_bounds: ArrayLike | ExplicitVelocityBounds
 
+class LaplaceCrossoverOptions(TypedDict, total=False):
+    """Set the location and continuous and integer scales of Laplace crossover."""
+    location: float
+    scale: float
+    integer_scale: float
+
+class PowerMutationOptions(TypedDict, total=False):
+    """Set the continuous and integer exponents of power mutation."""
+    exponent: float
+    integer_exponent: float
+
 class GeneticAlgorithmOptions(TypedDict, total=False):
     """Control native selection, variation, and age-based survival with explicit alternatives."""
     population: PopulationOptions
@@ -944,7 +967,10 @@ class GeneticAlgorithmOptions(TypedDict, total=False):
     fitness_exponent: float
     rank_fitness: bool
     tournament_size: int
-    crossover: Literal['heuristic', 'arithmetic', 'variable-exchange']
+    crossover: Literal['heuristic', 'arithmetic', 'variable-exchange', 'laplace']
+    mutation: Literal['uniform', 'power']
+    crossover_options: LaplaceCrossoverOptions
+    mutation_options: PowerMutationOptions
     gaussian_mutation_scale: float
     reuse_equal_designs: bool
 
@@ -953,11 +979,26 @@ class ScalarPopulation(TypedDict):
     points: FloatArray
     objectives: list[float | None]
 
+class DifferentialEvolutionAdaptation(TypedDict):
+    """Keep the controls used for each trial and the evidence for the next generation."""
+    mutation_factors: list[float]
+    crossover_probabilities: list[float]
+    member_mutation_factors: list[float] | None
+    member_crossover_probabilities: list[float] | None
+    attraction_factors: list[float] | None
+    strategy_probabilities: list[float] | None
+    crossover_means: list[float] | None
+    strategy_attempts: list[list[int]] | None
+    strategy_successes: list[list[int]] | None
+
 class DifferentialEvolutionDetails(TypedDict):
     """Retain mutation sources, feasible donors, crossover choices, and strict replacements."""
     kind: Literal['differential-evolution']
     starting_population: FloatArray
     donor_indices: list[list[int]]
+    strategy_indices: list[int] | None
+    starting_best_index: int | None
+    adaptation: DifferentialEvolutionAdaptation | None
     base_vectors: FloatArray
     difference_vectors: FloatArray
     donors: FloatArray
@@ -1023,6 +1064,16 @@ class PopulationIteration(TypedDict):
     population: ScalarPopulation | None
     details: PopulationDetails | None
 
+class CovarianceMatrixAdaptationRun(TypedDict):
+    """Report one local run under the shared iteration and evaluation limits."""
+    regime: Literal['initial', 'large', 'small']
+    population_size: int
+    initial_step_size: float
+    status: OptimizationStatus
+    best_value: float | None
+    evaluations: int
+    n_iterations: int
+
 class PopulationResultFields(TypedDict):
     """Hold the fields of every scalar population result: the best finite observation, native stop reason, and exact work."""
     random_algorithm: str
@@ -1038,6 +1089,7 @@ class PopulationResultFields(TypedDict):
     initial_population: ScalarPopulation | None
     final_population: ScalarPopulation | None
     history: list[PopulationIteration]
+    restart_summaries: list[CovarianceMatrixAdaptationRun]
     solver_status: PopulationStop
     qualification_available: bool
     counts: EvaluationCounts
@@ -1740,8 +1792,18 @@ class LocalOptions(TypedDict, total=False):
     retain_derivative_records: bool
     evaluation: EvaluationOptions
 
+class ConjugateGradientOptions(LocalOptions, total=False):
+    """Choose the conjugacy coefficient and an optional Powell restart."""
+    beta: Literal['fletcher-reeves', 'polak-ribiere-plus', 'hestenes-stiefel', 'dai-yuan', 'hager-zhang']
+    restart: Literal['none', 'powell']
+
 class QuasiNewtonOptions(LocalOptions, total=False):
-    """Add the BFGS curvature threshold that only the quasi-Newton method reads; another method raises ValueError for it."""
+    """Select the inverse Hessian update and its curvature threshold.
+
+    The native default keeps the rank-two form for BFGS. DFP uses the product form by default.
+    """
+    update: Literal['bfgs', 'dfp']
+    inverse_update_form: Literal['product', 'rank-two']
     curvature_tolerance: float
 
 HessianDifferences: TypeAlias = Literal['objective-four-probe', 'objective-two-probe', 'gradient-differences']
@@ -1867,6 +1929,8 @@ class MovingAsymptotesOptions(TypedDict, total=False):
     move_limit_fraction: float
     asymptote_distance_bounds: tuple[float, float]
     raa0: float
+    globalization: Literal['none', 'conservative']
+    max_inner_iterations: int
     artificial_linear_cost: float
     artificial_quadratic_cost: float
     subproblem_tolerance: float
@@ -1929,6 +1993,9 @@ class CovarianceMatrixAdaptationOptions(TypedDict, total=False):
     initial_step_size: float
     point_tolerance: float
     objective_tolerance: float
+    covariance: Literal['full', 'diagonal']
+    restarts: Literal['none', 'ipop', 'bipop']
+    max_restarts: int
     boundary_repair: Literal['mirrored', 'clipped']
     invalid_objective: Literal['error', 'positive-infinity', 'reject']
     retain_populations: bool
@@ -1985,6 +2052,10 @@ class ParetoSearchOptions(TypedDict, total=False):
     mutation_scale: float
     max_stall_iterations: int
     front_tolerance: float
+    survival: Literal['crowding', 'reference-directions', 'reference-points']
+    reference_directions: ArrayLike | None
+    aspiration_points: ArrayLike | None
+    epsilon: float | None
     archive_size_limit: int | None
     sampling: Literal['uniform', 'latin-hypercube']
     invalid_objective: Literal['error', 'positive-infinity', 'reject']
@@ -2018,6 +2089,11 @@ class ParetoIteration(TypedDict):
     offspring: MultiobjectivePopulation | None
     selection_ranks: list[int] | None
     selection_crowding: list[float] | None
+    niche_indices: list[int] | None
+    niche_distances: list[float] | None
+    niche_selection_count: int
+    preference_ranks: list[int] | None
+    cleared: list[bool] | None
     elapsed_seconds: float
 
 class ParetoResult(TypedDict):
@@ -2195,6 +2271,7 @@ class FeasiblePopulationResult(PopulationDomainEvidence):
     initial_population: list[FeasiblePopulationCandidate] | None
     final_population: list[FeasiblePopulationCandidate] | None
     history: list[FeasiblePopulationIteration]
+    restart_summaries: list[CovarianceMatrixAdaptationRun]
     solver_status: FeasiblePopulationStop
 
 class FeasibleParetoIteration(TypedDict):
@@ -2210,6 +2287,11 @@ class FeasibleParetoIteration(TypedDict):
     offspring: list[FeasibleParetoCandidate] | None
     selection_ranks: list[int] | None
     selection_crowding: list[float] | None
+    niche_indices: list[int] | None
+    niche_distances: list[float] | None
+    niche_selection_count: int
+    preference_ranks: list[int] | None
+    cleared: list[bool] | None
     elapsed_seconds: float
 
 class FeasibleParetoResult(PopulationDomainEvidence):
@@ -2394,7 +2476,9 @@ class QuadraticCallbackProgramResult(TypedDict):
 CoefficientFunction: TypeAlias = 'Callable[[FloatArray], FunctionEvaluation]'
 
 class LeastSquaresOptions(TypedDict, total=False):
-    """Describe native LeastSquaresOptions controls or retained numerical evidence."""
+    """Set the residual loss and the shared least-squares controls."""
+    loss: Literal['linear', 'huber', 'soft-l1', 'cauchy', 'arctan']
+    loss_scale: float
     max_iterations: int
     max_evaluations: int | None
     gradient_tolerance: float
@@ -2435,11 +2519,13 @@ class TrustRegionOptions(TypedDict, total=False):
     gradient_tolerance: float
     gradient_step: CoordinateControl
     hessian_step: CoordinateControl
+    hessian: Literal['exact', 'sr1', 'bfgs']
     hessian_vector_difference: Literal['one-sided', 'central'] | None
     initial_radius: float
     maximum_radius: float
     minimum_radius: float
     acceptance_threshold: float
+    subproblem: Literal['steihaug-cg', 'dogleg']
     cg_tolerance: float
     retain_history: bool
     retain_derivatives: bool
@@ -2507,6 +2593,8 @@ class LeastSquaresResult(TypedDict):
     method: Literal['gauss-newton', 'levenberg-marquardt']
     point: FloatArray
     final_residuals: FloatArray | None
+    inlier_count: int | None
+    outlier_count: int | None
     objective_value: float | None
     initial_point: FloatArray
     initial_objective_value: float | None
@@ -2542,6 +2630,9 @@ class TrustRegionIteration(TypedDict):
     step_accepted: bool
     cg_iterations: int
     cg_stop_reason: str
+    subproblem_fallback: bool
+    hessian_update_skipped: bool | None
+    hessian_inertia: tuple[int, int, int] | None
     used_cauchy_step: bool
     projected_gradient_norm: float | None
     counts: EvaluationCounts
@@ -2723,7 +2814,7 @@ class BayesianSolverOptions(TypedDict, total=False):
 
 class GradientSolverOptions(TypedDict, total=False):
     """Options record of a gradient method in solve: the method options without evaluation, and the merit record."""
-    options: LocalOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions
+    options: LocalOptions | ConjugateGradientOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions
     evaluation: EvaluationOptions
 
 SolveOptions: TypeAlias = 'SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'

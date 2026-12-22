@@ -74,8 +74,6 @@ def reference_directions(
 ) -> FloatArray:
     """Return one or two Das-Dennis lattices on the unit simplex.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Parameters
     ----------
     n_objectives : int
@@ -136,8 +134,6 @@ def _objective_matrix(objectives: ArrayLike, *, allow_empty: bool = False) -> Fl
 def ideal_point(objectives: ArrayLike) -> FloatArray:
     """Return the sample minimum of each objective.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Parameters
     ----------
     objectives : array_like of shape (n_rows, n_objectives)
@@ -158,8 +154,6 @@ def ideal_point(objectives: ArrayLike) -> FloatArray:
 
 def nadir_estimate(objectives: ArrayLike) -> FloatArray:
     """Estimate the nadir point from the worst values on the sample Pareto front.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
@@ -188,8 +182,6 @@ def achievement_scalarizing_function(
     augmentation: float = 0.0,
 ) -> FloatArray:
     """Score each minimized objective row against a reference point.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
@@ -235,8 +227,6 @@ def achievement_scalarizing_function(
 
 def normalize_by_intercepts(objectives: ArrayLike) -> FloatArray:
     """Translate objectives by the sample ideal point and scale by Deb-Jain intercepts.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
@@ -530,8 +520,6 @@ def hypervolume_contributions(
     rng: Generator | int | None = None,
 ) -> FloatArray | None:
     """Return each row's exclusive contribution to the dominated hypervolume.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

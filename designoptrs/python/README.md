@@ -66,20 +66,22 @@ The box comes from finite samples. It does not certify that every design inside 
 
 | Task | Entry point | When to use it |
 | --- | --- | --- |
-| Smooth bounded minimization | `limited_memory_bfgs`, `optimize_gradient` | Smooth objectives. L-BFGS stores no dense matrix, so it suits many variables. `optimize_gradient` selects one of four classic gradient methods by name. |
+| Smooth bounded minimization | `limited_memory_bfgs`, `optimize_gradient` | Smooth objectives. L-BFGS stores no dense matrix, so it suits many variables. `optimize_gradient` supports Powell restarts and a choice of quasi-Newton updates. |
 | Extend a sample | `halton_sample`, `sobol_sample` | Add points to a finite box without moving previous points. |
 | Step selection | `strong_wolfe_search`, `approximate_wolfe_search`, `wolfe_conditions_svg` | Check decrease and directional derivatives. Plot both tests from the retained trials. |
+| Curvature models | `trust_region`, `dfp_inverse_update` | Learn curvature from trial gradients or inspect an inverse Hessian update. |
 | Matrix-free curvature | `hessian_vector_product`, `trust_region` | Apply the Hessian to a direction when a dense matrix costs too much memory. |
 | Symmetric systems | `bunch_kaufman`, `trust_region_secular_equation` | Count eigenvalue signs or choose a shift for a trust-region step. |
 | Check a solver | `more_garbow_hillstrom`, `hock_schittkowski`, `maros_meszaros`, `pareto_reference_front` | Compare a solution with a known minimum or a trade-off front. |
 | Any point solver by name | `solve` | One call with best-feasible selection, refinement, and feasible-start recovery around the chosen solver. |
 | Derivative-free local search | `pattern_search`, `nelder_mead` | Nonsmooth or noisy objectives with few variables. |
-| Global search | `optimize_population`, `covariance_matrix_adaptation` | Multimodal objectives that are cheap to evaluate. |
+| Global search | `optimize_population`, `covariance_matrix_adaptation` | Try adaptive differential evolution, mixed-integer operators or covariance adaptation with restarts. |
 | Nonlinear constraints | `optimize_constrained` | Inequality and equality residuals. The penalty, barrier, augmented Lagrangian, sequential linear programming (SLP), sequential quadratic programming (SQP), and method of moving asymptotes (MMA) methods are available. |
 | Linear and quadratic programs | `solve_linear_program`, `solve_quadratic_program` | Known linear or convex quadratic structure. The result keeps the optimality evidence. |
-| Least squares | `optimize_least_squares` | Fit a model to data through a residual vector. |
+| Least squares | `optimize_least_squares` | Fit residuals with squared error or a robust loss. |
 | Expensive objectives | `bayesian_optimization` | Few evaluations are affordable. A Gaussian-process surrogate selects each next design. |
-| Several objectives | `pareto_search` | You need the trade-off front, not one compromise. |
+| Several objectives | `pareto_search` | Choose crowding, reference directions or aspiration points to guide survival. |
+| Pareto analysis | `reference_directions`, `normalize_by_intercepts`, `hypervolume_contributions` | Compare coverage and individual contributions on a trade-off front. |
 | Box solution space | `optimize_box`, `run_box_batch` | Independent ranges of good values for each variable. The batch runs and compares many cases. |
 | Component solution spaces | `optimize_components` | Coupled variables, where one region per group of variables keeps more good designs than a box. |
 | Product families | `optimize_product_family` | Decide which components several product variants share. |
