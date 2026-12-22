@@ -11,9 +11,13 @@
 //!
 //! - Smooth objectives: [`limited_memory_bfgs`] (projected limited-memory
 //!   Broyden-Fletcher-Goldfarb-Shanno, which avoids a dense inverse Hessian), [`gradient_methods`],
-//!   [`trust_region`], [`least_squares`], and the step rules of [`line_search`].
-//! - Nonsmooth or noisy objectives: [`pattern_search`] (adaptive coordinate polls on a finite
-//!   box), [`nelder_mead`], and the population methods of [`population`].
+//!   [`trust_region`], [`truncated_newton`], [`spectral_projected_gradient`] and the step rules of [`line_search`].
+//! - Residual fits and roots: [`least_squares`], [`trust_region_reflective`], [`dogbox`],
+//!   [`linear_least_squares`], [`powell_hybrid`] and [`broyden`].
+//! - Smooth terms with a proximal penalty: [`proximal_gradient`]. Sample averages: [`stochastic_gradient`].
+//! - Nonsmooth or noisy objectives: [`pattern_search()`] (coordinate or mesh adaptive polls on a finite
+//!   box), [`nelder_mead`], [`powell_conjugate_directions`], [`subplex`], [`implicit_filtering`]
+//!   and the population methods of [`population`].
 //! - Constraints: [`constrained`] for nonlinear constraints, and [`programming`] for linear and
 //!   convex quadratic programs.
 //! - Expensive objectives: [`bayesian`].
@@ -34,6 +38,7 @@ pub mod constrained;
 pub use accounting::{
     EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger, EvaluationReservation,
 };
+pub use constrained::{feasible_directions, gradient_projection};
 mod bounds;
 pub use bounds::PointBounds;
 pub mod differentiation;
@@ -53,19 +58,39 @@ pub mod line_search;
 pub mod merit;
 pub mod multiobjective;
 pub mod nelder_mead;
-mod pattern_search;
+pub mod pattern_search;
 mod results;
 pub mod trajectory;
 pub mod trust_region;
 
 pub mod benchmarks;
+pub mod broyden;
 pub mod coefficients;
+pub mod composite;
+pub mod dogbox;
+pub mod equations;
+pub mod implicit_filtering;
 pub mod least_squares;
+pub mod linear_least_squares;
 pub mod population;
+pub mod powell_conjugate_directions;
+pub mod powell_hybrid;
 pub mod programming;
+pub mod proximal_gradient;
 pub mod scalarization;
+pub mod spectral_projected_gradient;
+pub mod stochastic;
+pub mod stochastic_gradient;
+pub mod subplex;
+pub mod truncated_newton;
+pub mod trust_region_reflective;
 pub mod workflow;
 
+pub use composite::{
+    CompositeProblem, ProximalError, ProximalOperator, ProximalResult, prox_box, prox_l1,
+    prox_l2_ball, prox_nonnegative,
+};
+pub use equations::{EquationOptions, EquationProblem, EquationResult};
 pub use evaluation::{Objective, RowBatchObjective};
 pub use limited_memory_bfgs::{
     Gradient, LimitedMemoryBfgsOptions, ObjectiveGradient, limited_memory_bfgs,
@@ -77,9 +102,9 @@ pub use merit::{
 pub use pattern_search::{
     ConstrainedPatternSearchIteration, ConstrainedPatternSearchOptions,
     ConstrainedPatternSearchProgressCallback, ConstrainedPatternSearchResult,
-    ConstrainedPollEvaluation, PatternSearchIteration, PatternSearchOptions,
-    PatternSearchProgressCallback, PatternSearchResult, PollEvaluation, pattern_search,
-    pattern_search_with_constraints,
+    ConstrainedPollEvaluation, PatternSearchConstraintHandling, PatternSearchIteration,
+    PatternSearchOptions, PatternSearchPoll, PatternSearchProgressCallback, PatternSearchResult,
+    PollEvaluation, pattern_search, pattern_search_with_constraints,
 };
 pub use results::{
     ConvergenceState, CurvaturePair, EvaluationCounts, LimitedMemoryBfgsIteration,
@@ -92,3 +117,4 @@ pub use scalarization::{
     objective_base_terms, scalarize, scalarize_linear, scalarize_quadratic, scalarize_worst_case,
     select_objective_terms,
 };
+pub use stochastic::StochasticProblem;

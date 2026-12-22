@@ -3,8 +3,6 @@
 
 """Composite objectives and proximal operators for nonsmooth minimization.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The objective is ``f(x) + g(x)``. The smooth term f has a Lipschitz continuous gradient.
 The nonsmooth term g is closed and convex. It is finite somewhere and never minus infinity.
 For step h, the proximal operator minimizes ``g(z) + ||z - v||² / (2 h)`` over z.
@@ -75,8 +73,6 @@ def prox_l1(
 ) -> FloatArray:
     """Apply soft thresholding for the weighted L1 norm, optionally inside a box.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Parameters
     ----------
     v : array_like
@@ -126,8 +122,6 @@ def prox_l1(
 def prox_box(v: ArrayLike, step: float, *, bounds: Bounds) -> FloatArray:
     """Project onto a closed box for its indicator function.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Parameters
     ----------
     v : array_like
@@ -155,8 +149,6 @@ def prox_box(v: ArrayLike, step: float, *, bounds: Bounds) -> FloatArray:
 
 def prox_nonnegative(v: ArrayLike, step: float) -> FloatArray:
     """Project onto the nonnegative orthant for its indicator function.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
@@ -191,8 +183,6 @@ def _outside_ball(rows: FloatArray, radius: float) -> BoolArray:
 
 def prox_l2_ball(v: ArrayLike, step: float, *, radius: float = 1.0) -> FloatArray:
     """Project onto a closed Euclidean ball about zero for its indicator function.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
@@ -240,8 +230,6 @@ def prox_l2_ball(v: ArrayLike, step: float, *, radius: float = 1.0) -> FloatArra
 @dataclass(frozen=True, slots=True, eq=False)
 class CompositeProblem(ImmutableArrayRecord):
     """Minimize a smooth function plus a convex term with a known proximal operator.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------

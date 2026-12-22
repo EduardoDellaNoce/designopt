@@ -686,8 +686,6 @@ def golden_section_search(
 class BrentOptions(ImmutableArrayRecord):
     """Options for :func:`brent_search`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     max_iterations : int, default=100
@@ -725,8 +723,6 @@ class BrentOptions(ImmutableArrayRecord):
 class BrentSearchResult(LineSearchResult):
     """A bounded line search with separate step and interval tests.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     interval_converged : bool
@@ -754,8 +750,6 @@ def brent_search(
     bounds: Bounds | None = None,
 ) -> BrentSearchResult:
     """Minimize a scalar objective on a bounded line with Brent's method.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     The search samples both endpoints and the start. If refinement selects an earlier
     improving sample, a final evaluation confirms the decrease and supplies its witness.

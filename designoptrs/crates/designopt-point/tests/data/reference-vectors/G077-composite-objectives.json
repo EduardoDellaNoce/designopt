@@ -1,0 +1,289 @@
+{
+  "description": "DesignOptPy composite functions. CompositeProblem.objective uses smooth=x@slope and nonsmooth_value=0 for x[0]<=0.75, +inf otherwise. Compare exactly except nonzero prox_l2_ball entries within 5e-16 relative for norm rounding.",
+  "cases": [
+    {
+      "function": "CompositeProblem.objective",
+      "slope": [
+        3.0,
+        -4.0
+      ],
+      "initial_design": [
+        0.5,
+        1.5
+      ],
+      "lower": [
+        -1.0,
+        1.0
+      ],
+      "upper": [
+        1.0,
+        3.0
+      ],
+      "points": [
+        [
+          0.5,
+          1.5
+        ],
+        [
+          -2.0,
+          1.0
+        ],
+        [
+          1.0,
+          2.0
+        ],
+        [
+          0.0,
+          3.0
+        ]
+      ],
+      "values": [
+        -4.5,
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        },
+        -12.0
+      ]
+    },
+    {
+      "function": "prox_l1",
+      "v": [
+        [
+          -3.0,
+          4.0
+        ],
+        [
+          0.25,
+          -0.5
+        ]
+      ],
+      "step": 0.25,
+      "weight": 2.0,
+      "result": [
+        [
+          -2.5,
+          3.5
+        ],
+        [
+          0.0,
+          -0.0
+        ]
+      ]
+    },
+    {
+      "function": "prox_l1",
+      "v": [
+        [
+          -3.0,
+          4.0
+        ],
+        [
+          0.25,
+          -0.5
+        ]
+      ],
+      "step": 2.0,
+      "weight": 1.0,
+      "lower": [
+        -1.0,
+        1.0
+      ],
+      "upper": [
+        1.0,
+        3.0
+      ],
+      "result": [
+        [
+          -1.0,
+          2.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ]
+    },
+    {
+      "function": "prox_l1",
+      "v": [
+        [
+          1.0,
+          -1.0
+        ]
+      ],
+      "step": 1e-20,
+      "weight": 1.0,
+      "error": "The L1 reduction is too small to represent."
+    },
+    {
+      "function": "prox_l1",
+      "v": [
+        [
+          1.0,
+          -1.0
+        ]
+      ],
+      "step": 1e-20,
+      "weight": 1.0,
+      "lower": [
+        1.0,
+        -2.0
+      ],
+      "upper": [
+        2.0,
+        -1.0
+      ],
+      "result": [
+        [
+          1.0,
+          -1.0
+        ]
+      ]
+    },
+    {
+      "function": "prox_box",
+      "v": [
+        [
+          -3.0,
+          4.0
+        ],
+        [
+          0.25,
+          -0.5
+        ]
+      ],
+      "step": 1.0,
+      "lower": [
+        -1.0,
+        1.0
+      ],
+      "upper": [
+        1.0,
+        3.0
+      ],
+      "result": [
+        [
+          -1.0,
+          3.0
+        ],
+        [
+          0.25,
+          1.0
+        ]
+      ]
+    },
+    {
+      "function": "prox_nonnegative",
+      "v": [
+        [
+          -3.0,
+          4.0
+        ],
+        [
+          0.25,
+          -0.5
+        ]
+      ],
+      "step": 1.0,
+      "result": [
+        [
+          0.0,
+          4.0
+        ],
+        [
+          0.25,
+          0.0
+        ]
+      ]
+    },
+    {
+      "function": "prox_l2_ball",
+      "v": [
+        [
+          -3.0,
+          4.0
+        ],
+        [
+          0.25,
+          -0.5
+        ]
+      ],
+      "step": 1.0,
+      "radius": 2.0,
+      "result": [
+        [
+          -1.2,
+          1.6
+        ],
+        [
+          0.25,
+          -0.5
+        ]
+      ]
+    },
+    {
+      "function": "prox_l2_ball",
+      "v": [
+        [
+          1.5e+308,
+          1.5e+308
+        ]
+      ],
+      "step": 1.0,
+      "radius": 1.0,
+      "result": [
+        [
+          0.7071067811865475,
+          0.7071067811865475
+        ]
+      ]
+    },
+    {
+      "function": "prox_l2_ball",
+      "v": [
+        [
+          2.0,
+          0.0
+        ]
+      ],
+      "step": 1.0,
+      "radius": 1.8e-162,
+      "result": [
+        [
+          1.8e-162,
+          0.0
+        ]
+      ]
+    },
+    {
+      "function": "prox_l2_ball",
+      "v": [
+        [
+          -3.0,
+          4.0
+        ],
+        [
+          0.25,
+          -0.5
+        ]
+      ],
+      "step": 1.0,
+      "radius": 0.0,
+      "result": [
+        [
+          -0.0,
+          0.0
+        ],
+        [
+          0.0,
+          -0.0
+        ]
+      ]
+    }
+  ]
+}

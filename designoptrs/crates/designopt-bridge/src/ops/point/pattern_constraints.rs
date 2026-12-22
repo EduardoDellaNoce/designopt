@@ -1,4 +1,4 @@
-//! Feasibility-first native coordinate polling with retained physical observations.
+//! Constrained native polling with retained physical observations.
 
 use super::support::*;
 use crate::{Args, BridgeResult, CallContext, ParamKind as K, Registry, Value};
@@ -19,6 +19,9 @@ value_record!(ConstrainedPatternSearchIteration {
     violation,
     feasible,
     mesh_size,
+    frame_size,
+    h_max,
+    infeasible_point,
     next_mesh_size,
     poll_complete,
     n_poll_evaluations,
@@ -73,7 +76,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .value())
 }
 
-/// Register feasibility-first polling with original signed residuals and exact paired counts.
+/// Register constrained polling with original signed residuals and exact paired counts.
 pub(super) fn register(registry: &mut Registry) {
     add(
         registry,
@@ -92,7 +95,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Poll physical objective then combined constraints. The native ledger preserves partial admission, feasible=None, solver_status, and each retained observation. With vectorized=True the objective and constraints receive one matrix of design rows per call; a complete poll then forms one objective call and one constraint call.",
+        "Poll the objective and then the combined constraints. Set options.search.constraint_handling to current (default) for feasibility-first ranking or progressive-barrier to poll feasible and infeasible centers. The barrier keeps all constraint rows. With vectorized=True both callbacks receive a matrix of design rows. A complete poll then forms one objective call and one constraint call.",
         solve,
     );
 }

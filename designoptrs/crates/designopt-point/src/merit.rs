@@ -35,9 +35,10 @@
 //!
 //! Policy callbacks (penalties and barrier) run when `r > 0`, and also for records, so a record
 //! holds the full decomposition. At `r == 0`, [`ObjectiveEvaluator::values`] runs no policy.
-//! Nonfinite residuals exist only under `NonfiniteModelPolicy::Reject`: a rejected row (a `+inf`
-//! inequality, an infinite equality, or a `+inf` objective) has merit `+inf`, and an inactive
-//! `-inf` inequality contributes zero to every term.
+//! Under `NonfiniteModelPolicy::Reject`, a rejected row (a `+inf` inequality, an infinite
+//! equality, or a `+inf` objective) has merit `+inf`. An inactive `-inf` inequality contributes
+//! zero to every term. A scalar objective can also mark domain exclusions independently
+//! through [`Objective::allows_positive_infinity`].
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -831,14 +832,14 @@ impl<'a, 'c> ObjectiveEvaluator<'a, 'c> {
             return Ok((Array1::zeros(0), None, Vec::new()));
         }
         let base = self.objective_rows(points)?;
-        let reject_infinity = self
+        let allow_positive_infinity = self
             .constraints
             .as_ref()
-            .is_some_and(|c| c.nonfinite_policy == NonfiniteModelPolicy::Reject);
-        if base
-            .iter()
-            .any(|value| !value.is_finite() && !(reject_infinity && *value == f64::INFINITY))
-        {
+            .is_some_and(|c| c.nonfinite_policy == NonfiniteModelPolicy::Reject)
+            || matches!(&self.objective, ObjectiveSource::Scalar(f) if f.allows_positive_infinity());
+        if base.iter().any(|value| {
+            !value.is_finite() && !(allow_positive_infinity && *value == f64::INFINITY)
+        }) {
             return Err(DesignOptError::Evaluation(
                 "objective returned non-finite values".into(),
             ));
@@ -951,6 +952,11 @@ impl<'a, 'c> ObjectiveEvaluator<'a, 'c> {
 }
 
 impl Objective for ObjectiveEvaluator<'_, '_> {
+    /// A positive infinite merit marks an exclusion after the inner callbacks passed validation.
+    fn allows_positive_infinity(&self) -> bool {
+        true
+    }
+
     /// Return the merit of one design, as [`ObjectiveEvaluator::scalar`] does.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<f64> {
         self.scalar(point)

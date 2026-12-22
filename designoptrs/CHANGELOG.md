@@ -4,6 +4,30 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added square equation problems. A stationary non-root now reports `residual_stationary` with `success=false`.
+- Added composite objectives and proximal operators for absolute values, boxes, nonnegative coordinates and Euclidean balls. Validated domain exclusions survive nested evaluators.
+- Added finite-sample objectives that count each loss and gradient sample against the row budget.
+- Added truncated Newton steps with projected line search and Hessian-vector products.
+- Added the dense Moré–Sorensen trust-region solver with a check of the final step over the ball.
+- Added the generalized Lanczos trust-region solver with a separate convergence check in the reduced space.
+- Added spectral projected gradients with a nonmonotone line search.
+- Added proximal gradient steps with optional acceleration and adaptive restarts.
+- Added stochastic gradient updates with learning-rate schedules and a final full-gradient check.
+- Added feasible directions for inequalities with a feasible start.
+- Added gradient projection with active-set restoration and multiplier checks.
+- Added quadratic models to conservative moving asymptotes. Reciprocal models remain the default.
+- Added Powell direction sets and signed Brent line minimization.
+- Added mesh adaptive polls and a progressive barrier to pattern search. Coordinate polling remains the default.
+- Added Subplex for simplex searches in adaptive subspaces.
+- Added implicit filtering for objectives with small-scale noise.
+- Added reflective trust-region steps for bounded nonlinear least squares.
+- Added Dogbox for nonlinear least squares with rectangular trust regions.
+- Added nonnegative and bounded linear least squares.
+- Added Powell hybrid steps for square equations.
+- Added direct and inverse Broyden updates for square equations.
+- Constrained methods now count completed objective gradients even when the Jacobian budget runs out.
+- Constrained stationarity tests now withhold success when the descent rate or threshold overflows.
+
 - Differential evolution plots show the recorded mutation strategy, donor sources and adaptive controls for jDE and SaDE.
 - Added the `cma_covariance` lesson. Compare the sampling ellipses of full and diagonal covariance adaptation.
 - Added the `cma_restarts` lesson. Compare how increasing and bi-population restarts spend the evaluation budget.

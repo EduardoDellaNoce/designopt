@@ -1,0 +1,156 @@
+{
+  "description": "OptimizationProblem.from_bounds and implicit_filtering with retain_stencil=True on 1.5*(x - 0.375)^2 from 0.625 in [0,1]. Backtracking, inverse curvature, scale reduction, an interrupted line search and invalid scale. Counts, flags, order and text are exact. Absolute tolerance 1e-15 allows rounding in the equivalent inverse Hessian updates on a unit interval.",
+  "cases": [
+    {
+      "initial_scale": 0.03125,
+      "minimum_scale": 0.015625,
+      "max_evaluations": 12,
+      "point": [
+        0.375
+      ],
+      "objective_value": 0.0,
+      "status": "converged",
+      "success": true,
+      "n_iterations": 4,
+      "counts": {
+        "objective": 12,
+        "objective_batches": 8,
+        "gradient": 4,
+        "hessian": 0,
+        "subproblems": 0
+      },
+      "history": [
+        {
+          "iteration": 1,
+          "scale": 0.03125,
+          "point": [
+            0.25
+          ],
+          "gradient": [
+            0.75
+          ],
+          "step_size": 0.5,
+          "line_search_evaluations": 2,
+          "stencil_points": [
+            [
+              0.59375
+            ],
+            [
+              0.65625
+            ]
+          ],
+          "stencil_objectives": [
+            0.07177734375,
+            0.11865234375
+          ],
+          "stencil_failure": false,
+          "update_applied": false
+        },
+        {
+          "iteration": 2,
+          "scale": 0.03125,
+          "point": [
+            0.375
+          ],
+          "gradient": [
+            -0.375
+          ],
+          "step_size": 1.0,
+          "line_search_evaluations": 1,
+          "stencil_points": [
+            [
+              0.21875
+            ],
+            [
+              0.28125
+            ]
+          ],
+          "stencil_objectives": [
+            0.03662109375,
+            0.01318359375
+          ],
+          "stencil_failure": false,
+          "update_applied": true
+        },
+        {
+          "iteration": 3,
+          "scale": 0.03125,
+          "point": [
+            0.375
+          ],
+          "gradient": [
+            0.0
+          ],
+          "step_size": 0.0,
+          "line_search_evaluations": 0,
+          "stencil_points": [
+            [
+              0.34375
+            ],
+            [
+              0.40625
+            ]
+          ],
+          "stencil_objectives": [
+            0.00146484375,
+            0.00146484375
+          ],
+          "stencil_failure": true,
+          "update_applied": false
+        },
+        {
+          "iteration": 4,
+          "scale": 0.015625,
+          "point": [
+            0.375
+          ],
+          "gradient": [
+            0.0
+          ],
+          "step_size": 0.0,
+          "line_search_evaluations": 0,
+          "stencil_points": [
+            [
+              0.359375
+            ],
+            [
+              0.390625
+            ]
+          ],
+          "stencil_objectives": [
+            0.0003662109375,
+            0.0003662109375
+          ],
+          "stencil_failure": true,
+          "update_applied": false
+        }
+      ]
+    },
+    {
+      "initial_scale": 0.03125,
+      "minimum_scale": 0.015625,
+      "max_evaluations": 4,
+      "point": [
+        0.59375
+      ],
+      "objective_value": 0.07177734375,
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 4,
+        "objective_batches": 3,
+        "gradient": 1,
+        "hessian": 0,
+        "subproblems": 0
+      },
+      "history": []
+    },
+    {
+      "initial_scale": 0.03125,
+      "minimum_scale": 0.0625,
+      "max_evaluations": 12,
+      "error": "minimum_scale must lie in (0, initial_scale]."
+    }
+  ]
+}

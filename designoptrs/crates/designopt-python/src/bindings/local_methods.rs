@@ -4,9 +4,11 @@ use super::constrained::PyConstraintResiduals;
 use super::point_records;
 use super::{RealArray1, RealArray2, callback_failure, counts_to_python, native_error};
 use designopt_point::constrained::NonlinearConstraints;
+use designopt_point::dogbox::*;
 use designopt_point::least_squares::*;
 use designopt_point::nelder_mead::*;
 use designopt_point::trust_region::*;
+use designopt_point::trust_region_reflective::*;
 use designopt_point::{
     Gradient, Objective, ObjectiveGradient,
     differentiation::{
@@ -21,16 +23,18 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 use std::cell::RefCell;
 
-/// Minimize a residual cost with "gauss-newton" or "levenberg-marquardt".
+/// Minimize a residual cost with "gauss-newton", "levenberg-marquardt", "dogbox" or "trust-region-reflective".
 ///
-/// Only a small projected cost gradient gives success, so the result can still have nonzero residuals or
-/// be a stationary point that is not a minimum.
+/// The reflective method tests a scaled gradient and keeps free variables strictly inside the bounds.
+/// The other methods test a projected gradient. A stationary point can have nonzero residuals.
 ///
 /// Parameters:
 /// - `residuals(point)`: receives a copy of a finite point and returns a nonempty finite vector of fixed
 ///   length.
 /// - `jacobian(point)`: returns the finite residual-by-variable matrix. Without it, central differences
-///   inside the bounds estimate it.
+///   inside the bounds estimate it. Set `common.first_derivative_stencil` to "two-point" to
+///   use one probe per free variable. This costs fewer rows but can lower derivative accuracy.
+///   The default is "three-point".
 /// - `bounds`: a PointBounds or DesignBox; None allows any finite design.
 /// - `options`: the method keys and a `common` dict. In `common`, `loss` selects "linear" (ordinary
 ///   least squares, the default), "huber", "soft-l1", "cauchy", or "arctan". The positive finite
@@ -42,11 +46,15 @@ use std::cell::RefCell;
 ///   `max_backtracks` 30, `sufficient_decrease_fraction` 1e-4, and `step_contraction_factor` 0.5.
 ///   "levenberg-marquardt" takes `initial_damping` 1e-3, `minimum_damping` 1e-15, `maximum_damping` 1e15,
 ///   `damping_increase` 4.0, `damping_decrease` 0.5, and `acceptance_threshold` 1e-4.
+///   "dogbox" and "trust-region-reflective" take `initial_radius` 1, `maximum_radius` 100
+///   and `acceptance_threshold` 0.1. Both default to `evaluation_batch_size` 1 and require
+///   `rank_tolerance` None. The reflective `subproblem` defaults to "exact".
+///   "two-dimensional" saves memory but can need more trials and produce a worse fit.
 /// - `progress(trial)`: receives a copy of each attempted step record; True requests a stop.
 ///
 /// Returns the point, raw residuals, cost, gradient checks, work counts and optional history.
 /// `inlier_count` counts final residuals with magnitude at most `loss_scale`, and `outlier_count`
-/// counts the rest. Both are None if the budget denied the initial residuals.
+/// counts the rest. Both are None without an initial observation.
 #[pyfunction(signature = (method, residuals, initial_point, *, bounds=None, options=None, jacobian=None, progress=None))]
 #[allow(
     clippy::too_many_arguments,
@@ -62,24 +70,64 @@ fn optimize_least_squares<'py>(
     jacobian: Option<Bound<'py, PyAny>>,
     progress: Option<Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let method =
-        designopt_core::choice!(method, ["gauss-newton", "levenberg-marquardt"]).unwrap_or(method);
+    const METHODS: &[&str] = &[
+        "gauss-newton",
+        "levenberg-marquardt",
+        "dogbox",
+        "trust-region-reflective",
+    ];
+    let method = designopt_core::choice!(method, METHODS).ok_or_else(|| {
+        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+            "method", method, METHODS,
+        ))
+    })?;
     let bounds = bounds.map(super::extract_point_bounds).transpose()?;
-    if !matches!(method, "gauss-newton" | "levenberg-marquardt") {
-        return Err(PyValueError::new_err(
-            "method must be gauss-newton or levenberg-marquardt",
-        ));
-    }
     let mut gauss = GaussNewtonOptions::default();
     let mut levenberg = LevenbergMarquardtOptions::default();
+    let mut rectangular = DogboxOptions::default();
+    let mut reflective = TrustRegionReflectiveOptions::default();
     if let Some(dictionary) = options {
         for (key, value) in dictionary {
             let name: String = key.extract()?;
             match (method, name.as_str()) {
                 (_, "common") => {
-                    let common = least_options(Some(value.cast::<PyDict>()?))?;
-                    gauss.common = common.clone();
-                    levenberg.common = common;
+                    let common = match method {
+                        "gauss-newton" => &mut gauss.common,
+                        "levenberg-marquardt" => &mut levenberg.common,
+                        "dogbox" => &mut rectangular.common,
+                        "trust-region-reflective" => &mut reflective.common,
+                        _ => unreachable!("checked least-squares method"),
+                    };
+                    least_options(value.cast::<PyDict>()?, common)?;
+                }
+                ("dogbox", "initial_radius") => {
+                    rectangular.initial_radius = super::scalars::checked_extract(&value)?
+                }
+                ("dogbox", "maximum_radius") => {
+                    rectangular.maximum_radius = super::scalars::checked_extract(&value)?
+                }
+                ("dogbox", "acceptance_threshold") => {
+                    rectangular.acceptance_threshold = super::scalars::checked_extract(&value)?
+                }
+                ("trust-region-reflective", "initial_radius") => {
+                    reflective.initial_radius = super::scalars::checked_extract(&value)?
+                }
+                ("trust-region-reflective", "maximum_radius") => {
+                    reflective.maximum_radius = super::scalars::checked_extract(&value)?
+                }
+                ("trust-region-reflective", "acceptance_threshold") => {
+                    reflective.acceptance_threshold = super::scalars::checked_extract(&value)?
+                }
+                ("trust-region-reflective", "subproblem") => {
+                    let name: String = value.extract()?;
+                    reflective.subproblem =
+                        ReflectiveSubproblem::from_name(&name).ok_or_else(|| {
+                            PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                                "subproblem",
+                                &name,
+                                &ReflectiveSubproblem::ALL.map(ReflectiveSubproblem::as_str),
+                            ))
+                        })?;
                 }
                 ("gauss-newton", "max_backtracks") => {
                     gauss.max_backtracks = super::scalars::checked_extract(&value)?
@@ -147,61 +195,63 @@ fn optimize_least_squares<'py>(
             Err(error) => callback_failure(&errors, error),
         }
     };
-    let mut observer = |record: &LeastSquaresIteration| {
-        let result = least_iteration(py, record)
-            .and_then(|record| {
-                progress
-                    .as_ref()
-                    .expect("progress supplied")
-                    .call1((record,))
-            })
-            .and_then(|value| super::scalars::checked_extract::<bool>(&value));
-        match result {
-            Ok(value) => value,
-            Err(error) => {
-                let _: designopt_core::Result<()> = callback_failure(&errors, error);
-                true
-            }
-        }
-    };
     let derivative = if jacobian.is_some() {
         Some(&mut derivative as &mut dyn Jacobian)
     } else {
         None
     };
-    let observer = if progress.is_some() {
-        Some(&mut observer as &mut LeastSquaresProgressCallback<'_>)
-    } else {
-        None
-    };
-    let result = if method == "gauss-newton" {
-        gauss_newton(
-            &mut residual,
-            initial_point.as_array(),
-            bounds.as_ref(),
-            &gauss,
-            derivative,
-            observer,
-        )
-    } else {
-        levenberg_marquardt(
-            &mut residual,
-            initial_point.as_array(),
-            bounds.as_ref(),
-            &levenberg,
-            derivative,
-            observer,
-        )
-    };
-    if let Some(error) = errors.borrow_mut().take() {
-        return Err(error);
+    macro_rules! run {
+        ($solve:ident, $options:ident, $iteration:ty) => {{
+            let mut observer = |record: &$iteration| {
+                let result = least_iteration(py, record)
+                    .and_then(|record| {
+                        progress
+                            .as_ref()
+                            .expect("progress supplied")
+                            .call1((record,))
+                    })
+                    .and_then(|value| super::scalars::checked_extract::<bool>(&value));
+                match result {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let _: designopt_core::Result<()> = callback_failure(&errors, error);
+                        true
+                    }
+                }
+            };
+            let observer = progress
+                .as_ref()
+                .map(|_| &mut observer as &mut dyn FnMut(&$iteration) -> bool);
+            let result = $solve(
+                &mut residual,
+                initial_point.as_array(),
+                bounds.as_ref(),
+                &$options,
+                derivative,
+                observer,
+            );
+            if let Some(error) = errors.borrow_mut().take() {
+                return Err(error);
+            }
+            least_result(py, &result.map_err(native_error)?)?
+        }};
     }
-    let item = least_result(py, &result.map_err(native_error)?)?;
+    let item = match method {
+        "gauss-newton" => run!(gauss_newton, gauss, LeastSquaresIteration),
+        "levenberg-marquardt" => run!(levenberg_marquardt, levenberg, LeastSquaresIteration),
+        "dogbox" => run!(dogbox, rectangular, DogboxIteration),
+        "trust-region-reflective" => run!(
+            trust_region_reflective,
+            reflective,
+            TrustRegionReflectiveIteration
+        ),
+        _ => unreachable!("checked least-squares method"),
+    };
     item.set_item("method", method)?;
     Ok(item)
 }
 
-fn product_difference(field: &str, name: &str) -> PyResult<HessianVectorDifference> {
+pub(super) fn product_difference(field: &str, name: &str) -> PyResult<HessianVectorDifference> {
     HessianVectorDifference::from_name(name).ok_or_else(|| {
         PyValueError::new_err(designopt_core::choice_names::unknown_choice(
             field,
@@ -211,7 +261,7 @@ fn product_difference(field: &str, name: &str) -> PyResult<HessianVectorDifferen
     })
 }
 
-fn call_product(
+pub(super) fn call_product(
     py: Python<'_>,
     callback: &Bound<'_, PyAny>,
     x: ArrayView1<'_, f64>,
@@ -322,7 +372,10 @@ fn py_hessian_vector_product<'py>(
 ///   `evaluation` (the merit, see `constraints`).
 /// - `options["subproblem"]`: "steihaug-cg" (default) truncates conjugate gradients.
 ///   "dogleg" requires a dense model. A failed Cholesky factorization selects the Cauchy
-///   step and sets `subproblem_fallback`. Dogleg reports `cg_stop_reason="not_run"`.
+///   step and sets `subproblem_fallback`. "more-sorensen" solves a dense ball model and checks
+///   the final step with `ball_optimal`. "gltr" solves a sequence of reduced Lanczos models.
+///   Its `subspace_converged` flag applies to the reduced model before box truncation.
+///   `gltr_tolerance` defaults to 1e-6 and must lie strictly between zero and one.
 /// - `progress(trial)`: receives each completed trial. True requests a stop. A denied
 ///   quasi-Newton gradient keeps the trial in history but skips this callback.
 /// - `constraints`: returns ConstraintResiduals. The method then minimizes the merit of
@@ -624,75 +677,67 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
 }
 
 /// Read the `common` least squares options over the defaults; an unknown key raises `ValueError`.
-fn least_options(dictionary: Option<&Bound<'_, PyDict>>) -> PyResult<LeastSquaresOptions> {
-    let mut options = LeastSquaresOptions::default();
-    if let Some(dictionary) = dictionary {
-        for (key, value) in dictionary {
-            let name: String = key.extract()?;
-            match name.as_str() {
-                "loss" => {
-                    let name: String = value.extract()?;
-                    options.loss = LeastSquaresLoss::from_name(&name).ok_or_else(|| {
-                        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
-                            "loss",
-                            &name,
-                            &LeastSquaresLoss::ALL.map(LeastSquaresLoss::as_str),
-                        ))
-                    })?;
-                }
-                "loss_scale" => options.loss_scale = super::scalars::checked_extract(&value)?,
-                "max_iterations" => {
-                    options.max_iterations = super::scalars::checked_extract(&value)?
-                }
-                "max_evaluations" => {
-                    options.max_evaluations = super::scalars::checked_extract(&value)?
-                }
-                "gradient_tolerance" => {
-                    options.gradient_tolerance = super::scalars::checked_extract(&value)?
-                }
-                "step_tolerance" => {
-                    options.step_tolerance = super::scalars::checked_extract(&value)?
-                }
-                "jacobian_step" => options.jacobian_step = super::scalars::checked_extract(&value)?,
-                "jacobian_relative_points" => {
-                    options.jacobian_relative_points =
-                        super::optimization_utilities::relative_points(&value)?
-                }
-                "typical_x" => {
-                    options.typical_x =
-                        super::optimization_utilities::coordinate_control(&value, "typical_x")?
-                }
-                "use_relative_step_size" => {
-                    options.use_relative_step_size = super::scalars::checked_extract(&value)?
-                }
-                "evaluation_batch_size" => {
-                    options.evaluation_batch_size = super::scalars::checked_extract(&value)?
-                }
-                "retain_derivative_records" => {
-                    options.retain_derivative_records = super::scalars::checked_extract(&value)?
-                }
-                "rank_tolerance" => {
-                    options.rank_tolerance = super::scalars::checked_extract(&value)?
-                }
-                "retain_history" => {
-                    options.retain_history = super::scalars::checked_extract(&value)?
-                }
-                "retain_derivatives" => {
-                    options.retain_derivatives = super::scalars::checked_extract(&value)?
-                }
-                "history_stride" => {
-                    options.history_stride = super::scalars::checked_extract(&value)?
-                }
-                "history_limit" => options.history_limit = super::scalars::checked_extract(&value)?,
-                _ => {
-                    return Err(PyValueError::new_err(format!(
-                        "unknown LeastSquaresOptions option: {name}"
-                    )));
-                }
+fn least_options(
+    dictionary: &Bound<'_, PyDict>,
+    options: &mut LeastSquaresOptions,
+) -> PyResult<()> {
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        match name.as_str() {
+            "loss" => {
+                let name: String = value.extract()?;
+                options.loss = LeastSquaresLoss::from_name(&name).ok_or_else(|| {
+                    PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                        "loss",
+                        &name,
+                        &LeastSquaresLoss::ALL.map(LeastSquaresLoss::as_str),
+                    ))
+                })?;
+            }
+            "loss_scale" => options.loss_scale = super::scalars::checked_extract(&value)?,
+            "max_iterations" => options.max_iterations = super::scalars::checked_extract(&value)?,
+            "max_evaluations" => options.max_evaluations = super::scalars::checked_extract(&value)?,
+            "gradient_tolerance" => {
+                options.gradient_tolerance = super::scalars::checked_extract(&value)?
+            }
+            "step_tolerance" => options.step_tolerance = super::scalars::checked_extract(&value)?,
+            "jacobian_step" => options.jacobian_step = super::scalars::checked_extract(&value)?,
+            "first_derivative_stencil" => {
+                options.jacobian_stencil =
+                    super::truncated_newton::first_derivative_stencil(&value)?;
+            }
+            "jacobian_relative_points" => {
+                options.jacobian_relative_points =
+                    super::optimization_utilities::relative_points(&value)?
+            }
+            "typical_x" => {
+                options.typical_x =
+                    super::optimization_utilities::coordinate_control(&value, "typical_x")?
+            }
+            "use_relative_step_size" => {
+                options.use_relative_step_size = super::scalars::checked_extract(&value)?
+            }
+            "evaluation_batch_size" => {
+                options.evaluation_batch_size = super::scalars::checked_extract(&value)?
+            }
+            "retain_derivative_records" => {
+                options.retain_derivative_records = super::scalars::checked_extract(&value)?
+            }
+            "rank_tolerance" => options.rank_tolerance = super::scalars::checked_extract(&value)?,
+            "retain_history" => options.retain_history = super::scalars::checked_extract(&value)?,
+            "retain_derivatives" => {
+                options.retain_derivatives = super::scalars::checked_extract(&value)?
+            }
+            "history_stride" => options.history_stride = super::scalars::checked_extract(&value)?,
+            "history_limit" => options.history_limit = super::scalars::checked_extract(&value)?,
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "unknown LeastSquaresOptions option: {name}"
+                )));
             }
         }
     }
-    Ok(options)
+    Ok(())
 }
 
 /// Read the trust-region options over the defaults; an unknown key raises `ValueError`.
@@ -787,6 +832,9 @@ pub(super) fn trust_options(
                         })?;
                 }
                 "cg_tolerance" => options.cg_tolerance = super::scalars::checked_extract(&value)?,
+                "gltr_tolerance" => {
+                    options.gltr_tolerance = super::scalars::checked_extract(&value)?
+                }
                 "retain_history" => {
                     options.retain_history = super::scalars::checked_extract(&value)?
                 }
@@ -860,16 +908,19 @@ pub(super) fn simplex_options(
 }
 
 /// Copy a least squares iteration record; an unavailable value stays None.
-fn least_iteration<'py>(
+fn least_iteration<'py, I: serde::Serialize>(
     py: Python<'py>,
-    value: &LeastSquaresIteration,
+    value: &I,
 ) -> PyResult<Bound<'py, PyDict>> {
     let item = point_records::record(py, value, &[])?;
     point_records::move_before(item, &["jacobian_record"], "counts")
 }
 
 /// Copy a least squares result; an unavailable value stays None.
-fn least_result<'py>(py: Python<'py>, value: &LeastSquaresResult) -> PyResult<Bound<'py, PyDict>> {
+fn least_result<'py, I: serde::Serialize>(
+    py: Python<'py>,
+    value: &LeastSquaresResult<I>,
+) -> PyResult<Bound<'py, PyDict>> {
     let item = point_records::with_history(py, value, &value.history, least_iteration)?;
     point_records::move_before(item, &["success"], "feasible")
 }

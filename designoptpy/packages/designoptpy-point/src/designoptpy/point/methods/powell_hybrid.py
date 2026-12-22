@@ -3,8 +3,6 @@
 
 """Powell's hybrid method for square systems of smooth nonlinear equations.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The dogleg path minimizes a linear model of the residual in two stages.
 First it follows steepest descent for the squared residual norm to the
 minimum along that ray. Then it turns toward the Newton step, or a least-squares
@@ -71,8 +69,6 @@ from designoptpy.point.results import (
 class PowellHybridOptions(EquationOptions):
     """Control the scaled trust region and Jacobian refreshes in :func:`powell_hybrid`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     :class:`~designoptpy.point.EquationOptions` documents the inherited controls.
 
     Attributes
@@ -113,8 +109,6 @@ class PowellHybridOptions(EquationOptions):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class PowellHybridIteration(IterationRecord):
     """One dogleg trial and the design retained after the acceptance test.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     The inherited objective value is the residual infinity norm at the retained design.
 
@@ -190,8 +184,6 @@ def powell_hybrid(
     problem: EquationProblem, *, options: PowellHybridOptions | None = None
 ) -> EquationResult:
     """Find a root with scaled dogleg steps and Broyden updates.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

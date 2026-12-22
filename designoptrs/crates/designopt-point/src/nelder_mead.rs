@@ -346,14 +346,100 @@ pub struct NelderMeadResult {
 
 /// Retain one normalized geometric vertex with its actual evaluated physical design and scalar.
 #[derive(Clone)]
-struct Vertex {
-    normalized: Array1<f64>,
-    point: Array1<f64>,
-    value: f64,
+pub(crate) struct Vertex {
+    pub(crate) normalized: Array1<f64>,
+    pub(crate) point: Array1<f64>,
+    pub(crate) value: f64,
     /// Residuals from the same accepted observation as value.
-    residuals: Option<ConstraintResiduals>,
+    pub(crate) residuals: Option<ConstraintResiduals>,
     /// Decomposition record of the same observation, under `retain_evaluations`.
-    evaluation: Option<ObjectiveEvaluation>,
+    pub(crate) evaluation: Option<ObjectiveEvaluation>,
+}
+
+/// A denied trial stops the caller before a completed update. A partial shrink is recorded.
+pub(crate) enum SimplexStep {
+    Completed(NelderMeadOperation),
+    Denied(&'static str),
+}
+
+/// Update one ordered, full simplex. Each trial returns its vertex and whether the budget is empty.
+/// Keep an improving reflection even when an expansion cannot be evaluated.
+pub(crate) fn nelder_mead_step(
+    vertices: &mut [Vertex],
+    options: &NelderMeadOptions,
+    mut trial: impl FnMut(Array1<f64>) -> Result<Option<(Vertex, bool)>>,
+) -> Result<SimplexStep> {
+    use NelderMeadOperation::*;
+    use SimplexStep::{Completed, Denied};
+
+    let dimension = vertices.len() - 1;
+    let mut centroid = Array1::<f64>::zeros(dimension);
+    for vertex in vertices.iter().take(dimension) {
+        centroid += &vertex.normalized;
+    }
+    centroid /= dimension as f64;
+    let reflection =
+        &centroid + &((&centroid - &vertices[dimension].normalized) * options.reflection);
+    let Some((reflected, empty)) = trial(reflection)? else {
+        return Ok(Denied("Objective budget prevented the next reflection."));
+    };
+    if reflected.value < vertices[0].value && !empty {
+        let expansion = &centroid + &((&reflected.normalized - &centroid) * options.expansion);
+        vertices[dimension] = reflected;
+        let Some((expanded, _)) = trial(expansion)? else {
+            return Ok(Denied(
+                "The shared budget denied expansion; the accepted reflection remains.",
+            ));
+        };
+        if expanded.value < vertices[dimension].value {
+            vertices[dimension] = expanded;
+            return Ok(Completed(Expansion));
+        }
+        return Ok(Completed(Reflection));
+    }
+    if reflected.value < vertices[dimension - 1].value || empty {
+        if reflected.value < vertices[dimension].value {
+            vertices[dimension] = reflected;
+        }
+        return Ok(Completed(Reflection));
+    }
+
+    let outside = reflected.value < vertices[dimension].value;
+    let anchor = if outside {
+        &reflected
+    } else {
+        &vertices[dimension]
+    };
+    let contraction = &centroid + &((&anchor.normalized - &centroid) * options.contraction);
+    let Some((contracted, mut empty)) = trial(contraction)? else {
+        return Ok(Denied(
+            "The shared budget denied contraction before a completed update.",
+        ));
+    };
+    if contracted.value < anchor.value || (outside && contracted.value == anchor.value) {
+        vertices[dimension] = contracted;
+        return Ok(Completed(if outside {
+            OutsideContraction
+        } else {
+            InsideContraction
+        }));
+    }
+
+    let best = vertices[0].normalized.clone();
+    for vertex in vertices.iter_mut().skip(1) {
+        if empty {
+            return Ok(Completed(PartialShrink));
+        }
+        let candidate = &best + &((&vertex.normalized - &best) * options.shrink);
+        let Some((updated, exhausted)) = trial(candidate)? else {
+            return Ok(Denied(
+                "A callback channel denied shrink work before a completed update.",
+            ));
+        };
+        *vertex = updated;
+        empty = exhausted;
+    }
+    Ok(Completed(Shrink))
 }
 
 /// Map finite free-coordinate geometry to a finite box while preserving fixed coordinates.
@@ -547,12 +633,10 @@ pub fn nelder_mead(
                 .then(|| physical_simplex(&vertices, initial.len()));
             let mut trials = Vec::new();
             let keep_trials = diagnostics && options.retain_trials;
-            let mut operation = NelderMeadOperation::Reflection;
-            let mut budget = false;
 
             // A rank check costs O(d^3), so it can run only on every rank_check_interval-th update.
             let check_rank = (iteration - 1) % options.rank_check_interval == 0;
-            if check_rank && simplex_rank(&vertices) < dimension {
+            let operation = if check_rank && simplex_rank(&vertices) < dimension {
                 if remaining_designs(&calls, plan).is_some_and(|remaining| remaining < dimension) {
                     status = OptimizationStatus::MaxEvaluations;
                     message = "The remaining row budget cannot admit a complete coordinate-simplex rebuild.";
@@ -592,129 +676,31 @@ pub fn nelder_mead(
                     }
                     vertices[coordinate + 1] = vertex;
                 }
-                operation = NelderMeadOperation::Rebuild;
+                NelderMeadOperation::Rebuild
             } else {
-                let mut centroid = Array1::<f64>::zeros(dimension);
-                for vertex in vertices.iter().take(dimension) {
-                    centroid += &vertex.normalized;
-                }
-                centroid /= dimension as f64;
-                let reflection = &centroid
-                    + &((&centroid - &vertices[dimension].normalized) * options.reflection);
-                let Some(reflected) = evaluate_trial(
-                    &mut calls,
-                    trial_constraints,
-                    &domain,
-                    reflection,
-                    &mut trials,
-                    keep_trials,
-                    records,
-                )?
-                else {
-                    status = OptimizationStatus::MaxEvaluations;
-                    message = "Objective budget prevented the next reflection.";
-                    break;
-                };
-                if reflected.value < vertices[0].value && !budget_empty(&calls, plan) {
-                    let expansion =
-                        &centroid + &((&reflected.normalized - &centroid) * options.expansion);
-                    vertices[dimension] = reflected;
-                    let Some(expanded) = evaluate_trial(
+                let step = nelder_mead_step(&mut vertices, options, |candidate| {
+                    let vertex = evaluate_trial(
                         &mut calls,
                         trial_constraints,
                         &domain,
-                        expansion,
+                        candidate,
                         &mut trials,
                         keep_trials,
                         records,
-                    )?
-                    else {
+                    )?;
+                    Ok(vertex.map(|v| (v, budget_empty(&calls, plan))))
+                })?;
+                match step {
+                    SimplexStep::Completed(operation) => operation,
+                    SimplexStep::Denied(reason) => {
                         status = OptimizationStatus::MaxEvaluations;
-                        message =
-                            "The shared budget denied expansion; the accepted reflection remains.";
+                        message = reason;
                         break;
-                    };
-                    if expanded.value < vertices[dimension].value {
-                        vertices[dimension] = expanded;
-                        operation = NelderMeadOperation::Expansion;
-                    }
-                } else if reflected.value < vertices[dimension - 1].value
-                    || budget_empty(&calls, plan)
-                {
-                    if reflected.value < vertices[dimension].value {
-                        vertices[dimension] = reflected;
-                    }
-                } else {
-                    let outside = reflected.value < vertices[dimension].value;
-                    let anchor = if outside {
-                        &reflected.normalized
-                    } else {
-                        &vertices[dimension].normalized
-                    };
-                    let contraction = &centroid + &((anchor - &centroid) * options.contraction);
-                    let Some(contracted) = evaluate_trial(
-                        &mut calls,
-                        trial_constraints,
-                        &domain,
-                        contraction,
-                        &mut trials,
-                        keep_trials,
-                        records,
-                    )?
-                    else {
-                        status = OptimizationStatus::MaxEvaluations;
-                        message = "The shared budget denied contraction before a completed update.";
-                        break;
-                    };
-                    let threshold = if outside {
-                        reflected.value
-                    } else {
-                        vertices[dimension].value
-                    };
-                    let accepted = if outside {
-                        contracted.value <= threshold
-                    } else {
-                        contracted.value < threshold
-                    };
-                    if accepted {
-                        vertices[dimension] = contracted;
-                        operation = if outside {
-                            NelderMeadOperation::OutsideContraction
-                        } else {
-                            NelderMeadOperation::InsideContraction
-                        };
-                    } else {
-                        operation = NelderMeadOperation::Shrink;
-                        let best = vertices[0].normalized.clone();
-                        for vertex in vertices.iter_mut().skip(1) {
-                            if budget_empty(&calls, plan) {
-                                operation = NelderMeadOperation::PartialShrink;
-                                budget = true;
-                                break;
-                            }
-                            let candidate =
-                                &best + &((&vertex.normalized - &best) * options.shrink);
-                            match evaluate_trial(
-                                &mut calls,
-                                trial_constraints,
-                                &domain,
-                                candidate,
-                                &mut trials,
-                                keep_trials,
-                                records,
-                            )? {
-                                Some(updated) => *vertex = updated,
-                                None => {
-                                    status = OptimizationStatus::MaxEvaluations;
-                                    message = "A callback channel denied shrink work before a completed update.";
-                                    break 'updates;
-                                }
-                            }
-                        }
                     }
                 }
-            }
-            budget |= budget_empty(&calls, plan);
+            };
+            let budget =
+                operation == NelderMeadOperation::PartialShrink || budget_empty(&calls, plan);
             let best = best_index(&vertices);
             let (diameter, spread) = simplex_measures(&vertices);
             n_iterations = iteration;
@@ -974,7 +960,7 @@ fn budget_empty(calls: &CountedObjective<'_>, plan: RowPlan) -> bool {
 }
 
 /// Choose the first best finite scalar vertex, preserving exact objective ties.
-fn best_index(vertices: &[Vertex]) -> usize {
+pub(crate) fn best_index(vertices: &[Vertex]) -> usize {
     (1..vertices.len()).fold(0, |best, index| {
         if vertices[index].value < vertices[best].value {
             index

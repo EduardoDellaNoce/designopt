@@ -1,0 +1,317 @@
+{
+  "description": "StochasticProblem, StochasticGradientOptions and stochastic_gradient at ab2fe08a. One sample with loss (x-2)^2/2 from initial_design [0]. Scalars use relative tolerance 2e-15 for square root, cosine and bias correction. Signals, counts and zero are exact.",
+  "cases": [
+    {
+      "options": {
+        "max_iterations": 2,
+        "learning_rate": 0.5,
+        "momentum": 0.5,
+        "beta1": 0.5,
+        "beta2": 0.5,
+        "epsilon": 1.0,
+        "update": "sgd"
+      },
+      "point": 1.5,
+      "objective_value": 0.125,
+      "initial_objective_value": 2.0,
+      "projected_gradient_norm": 0.5,
+      "status": "stalled",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 3,
+        "gradient": 4
+      }
+    },
+    {
+      "options": {
+        "max_iterations": 2,
+        "learning_rate": 0.5,
+        "momentum": 0.5,
+        "beta1": 0.5,
+        "beta2": 0.5,
+        "epsilon": 1.0,
+        "update": "momentum"
+      },
+      "point": 2.0,
+      "objective_value": 0.0,
+      "initial_objective_value": 2.0,
+      "projected_gradient_norm": 0.0,
+      "status": "converged",
+      "success": true,
+      "feasible": true,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 3,
+        "gradient": 4
+      }
+    },
+    {
+      "options": {
+        "max_iterations": 2,
+        "learning_rate": 0.5,
+        "momentum": 0.5,
+        "beta1": 0.5,
+        "beta2": 0.5,
+        "epsilon": 1.0,
+        "update": "nesterov"
+      },
+      "point": 1.75,
+      "objective_value": 0.03125,
+      "initial_objective_value": 2.0,
+      "projected_gradient_norm": 0.25,
+      "status": "stalled",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 3,
+        "gradient": 4
+      }
+    },
+    {
+      "options": {
+        "max_iterations": 2,
+        "learning_rate": 0.5,
+        "momentum": 0.5,
+        "beta1": 0.5,
+        "beta2": 0.5,
+        "epsilon": 1.0,
+        "update": "adagrad"
+      },
+      "point": 0.5645953369826917,
+      "objective_value": 1.0301932733059163,
+      "initial_objective_value": 2.0,
+      "projected_gradient_norm": 1.4354046630173083,
+      "status": "stalled",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 3,
+        "gradient": 4
+      }
+    },
+    {
+      "options": {
+        "max_iterations": 2,
+        "learning_rate": 0.5,
+        "momentum": 0.5,
+        "beta1": 0.5,
+        "beta2": 0.5,
+        "epsilon": 1.0,
+        "update": "rmsprop"
+      },
+      "point": 0.7310602005700784,
+      "objective_value": 0.8051041072886249,
+      "initial_objective_value": 2.0,
+      "projected_gradient_norm": 1.2689397994299216,
+      "status": "stalled",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 3,
+        "gradient": 4
+      }
+    },
+    {
+      "options": {
+        "max_iterations": 2,
+        "learning_rate": 0.5,
+        "momentum": 0.5,
+        "beta1": 0.5,
+        "beta2": 0.5,
+        "epsilon": 1.0,
+        "update": "adam"
+      },
+      "point": 0.652536877026396,
+      "objective_value": 0.9078284338868889,
+      "initial_objective_value": 2.0,
+      "projected_gradient_norm": 1.347463122973604,
+      "status": "stalled",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 3,
+        "gradient": 4
+      }
+    },
+    {
+      "options": {
+        "max_iterations": 2,
+        "learning_rate": 0.5,
+        "momentum": 0.5,
+        "beta1": 0.5,
+        "beta2": 0.5,
+        "epsilon": 1.0,
+        "update": "amsgrad"
+      },
+      "point": 0.652536877026396,
+      "objective_value": 0.9078284338868889,
+      "initial_objective_value": 2.0,
+      "projected_gradient_norm": 1.347463122973604,
+      "status": "stalled",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 3,
+        "gradient": 4
+      }
+    },
+    {
+      "options": {
+        "max_iterations": 3,
+        "schedule": "inverse-time",
+        "record_full_objective": true
+      },
+      "point": 0.036467,
+      "objective_value": 1.9277309210445,
+      "initial_objective_value": 2.0,
+      "projected_gradient_norm": 1.963533,
+      "status": "stalled",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 3,
+      "counts": {
+        "objective": 6,
+        "objective_batches": 6,
+        "gradient": 5
+      }
+    },
+    {
+      "options": {
+        "max_iterations": 3,
+        "schedule": "cosine",
+        "final_stationarity_check": false
+      },
+      "point": 0.03976287500000001,
+      "objective_value": 1.9212647931141327,
+      "initial_objective_value": 2.0,
+      "projected_gradient_norm": {
+        "state": "unavailable"
+      },
+      "status": "max_iterations",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 3,
+      "counts": {
+        "objective": 4,
+        "objective_batches": 4,
+        "gradient": 3
+      }
+    },
+    {
+      "options": {
+        "max_iterations": 0
+      },
+      "point": 0.0,
+      "objective_value": 2.0,
+      "initial_objective_value": 2.0,
+      "projected_gradient_norm": 2.0,
+      "status": "stalled",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 1,
+        "objective_batches": 1,
+        "gradient": 2
+      }
+    },
+    {
+      "options": {
+        "max_evaluations": 0
+      },
+      "point": 0.0,
+      "objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "initial_objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "projected_gradient_norm": {
+        "state": "unavailable"
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "feasible": {
+        "state": "unavailable"
+      },
+      "n_iterations": 0,
+      "counts": {
+        "objective": 0,
+        "objective_batches": 0,
+        "gradient": 0
+      }
+    },
+    {
+      "options": {
+        "max_evaluations": 3,
+        "record_full_objective": true
+      },
+      "point": 0.02,
+      "objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "initial_objective_value": 2.0,
+      "projected_gradient_norm": {
+        "state": "unavailable"
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 1,
+        "objective_batches": 1,
+        "gradient": 2
+      }
+    },
+    {
+      "options": {
+        "learning_rate": 1e+308
+      },
+      "point": 0.0,
+      "objective_value": 2.0,
+      "initial_objective_value": 2.0,
+      "projected_gradient_norm": {
+        "state": "unavailable"
+      },
+      "status": "numerical_error",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 1,
+        "objective_batches": 1,
+        "gradient": 2
+      }
+    },
+    {
+      "options": {
+        "batch_size": 0
+      },
+      "error": "batch_size"
+    },
+    {
+      "options": {
+        "beta2": 1.0
+      },
+      "error": "beta2"
+    }
+  ]
+}

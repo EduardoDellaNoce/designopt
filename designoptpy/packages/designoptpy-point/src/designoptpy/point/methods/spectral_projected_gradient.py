@@ -3,8 +3,6 @@
 
 """Spectral projected gradient for a smooth scalar merit on a box.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The Barzilai-Borwein (BB) method estimates inverse curvature with a scalar sigma.
 For a displacement s and gradient change y, BB1 fits ``s / sigma ≈ y`` by least squares.
 BB2 fits ``sigma * y ≈ s``. Both use only the last step. A positive bounded sigma
@@ -85,8 +83,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class SpectralProjectedGradientOptions(ImmutableArrayRecord):
     """Controls for :func:`spectral_projected_gradient`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -251,8 +247,6 @@ class SpectralProjectedGradientOptions(ImmutableArrayRecord):
 class SpectralProjectedGradientIteration(GradientIteration):
     """One spectral projection and the search along its feasible segment.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     spectral_step : float
@@ -273,8 +267,6 @@ def spectral_projected_gradient(
     gradient_function: GradientFunction | None = None,
 ) -> GradientOptimizationResult:
     """Minimize a smooth merit with spectral projected gradient.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     The objective may rise between iterations by design. Only the shared projected-gradient
     test can establish convergence. The solver checks the last permitted step too.

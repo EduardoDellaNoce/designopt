@@ -881,6 +881,9 @@ fn status_message(status: OptimizationStatus) -> &'static str {
         OptimizationStatus::Stalled => {
             "Progress stopped before projected stationarity was established."
         }
+        OptimizationStatus::ResidualStationary => {
+            "The residual is stationary but exceeds the root tolerance."
+        }
         OptimizationStatus::Optimal => "A method-specific optimum certificate was established.",
         OptimizationStatus::ObjectiveThreshold => "The requested objective threshold was reached.",
         OptimizationStatus::Infeasible => "No feasible solution was obtained.",

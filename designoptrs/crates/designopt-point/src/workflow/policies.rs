@@ -312,6 +312,31 @@ fn candidates(result: &SolveResult, custom: bool, reuse: bool) -> Vec<Candidate>
                     push(&item.point, Some(item.objective_value), None);
                 }
             }
+            SolverDetails::TruncatedNewton(record) => {
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
+            SolverDetails::SpectralProjectedGradient(record) => {
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
+            SolverDetails::PowellConjugateDirections(record) => {
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
+            SolverDetails::Subplex(record) => {
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
+            SolverDetails::ImplicitFiltering(record) => {
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
             SolverDetails::NelderMead(record) => {
                 for item in &record.history {
                     push(&item.point, Some(item.objective_value), None);
@@ -853,6 +878,10 @@ impl Objective for ObservedObjective<'_> {
     /// Forward the row-batch choice of the wrapped objective.
     fn accepts_row_batches(&self) -> bool {
         self.objective.accepts_row_batches()
+    }
+
+    fn allows_positive_infinity(&self) -> bool {
+        self.objective.allows_positive_infinity()
     }
 
     /// Evaluate one batch and report its rows and output length after success.

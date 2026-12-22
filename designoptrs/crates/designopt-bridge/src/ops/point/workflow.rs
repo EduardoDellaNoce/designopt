@@ -31,6 +31,7 @@ impl ToValue for SolverDetails {
     /// Copy the native record of the solver as `{kind, result}`.
     ///
     /// `kind` is `constrained`, `pattern-search`, `unconstrained-pattern-search`, `nelder-mead`,
+    /// `truncated-newton`, `spectral-projected-gradient`, `powell-conjugate-directions`, `subplex`, `implicit-filtering`,
     /// `population`, `bayesian`, `gradient`, `limited-memory-bfgs`, `trust-region`, `sequential`
     /// (a two-phase solve; its phases are `search_result` and `refinement_result`), or `custom`.
     /// `result` is the native record, or None for `sequential` and `custom`.
@@ -41,6 +42,15 @@ impl ToValue for SolverDetails {
             Self::UnconstrainedPatternSearch(record) => {
                 ("unconstrained-pattern-search", record.value())
             }
+            Self::TruncatedNewton(record) => ("truncated-newton", record.value()),
+            Self::SpectralProjectedGradient(record) => {
+                ("spectral-projected-gradient", record.value())
+            }
+            Self::PowellConjugateDirections(record) => {
+                ("powell-conjugate-directions", record.value())
+            }
+            Self::Subplex(record) => ("subplex", record.value()),
+            Self::ImplicitFiltering(record) => ("implicit-filtering", record.value()),
             Self::NelderMead(record) => ("nelder-mead", record.value()),
             Self::Population(record) => ("population", record.value()),
             Self::Bayesian(record) => ("bayesian", record.value()),
@@ -171,6 +181,13 @@ const SOLVER_NAMES: &[&str] = &[
     "augmented-lagrangian",
     "mma",
     "pattern-search",
+    "truncated-newton",
+    "spectral-projected-gradient",
+    "powell-conjugate-directions",
+    "subplex",
+    "implicit-filtering",
+    "feasible-directions",
+    "gradient-projection",
     "nelder-mead",
     "differential-evolution",
     "particle-swarm",
@@ -195,13 +212,14 @@ const SOLVER_NAMES: &[&str] = &[
 /// any callback.
 ///
 /// The options record mirrors the payload of the `PointSolver` variant, with one rule for every
-/// name. `sqp`, `slp`, `augmented-lagrangian`, `mma`, `pattern-search`, and `nelder-mead` take their
+/// name. `sqp`, `slp`, `augmented-lagrangian`, `mma`, `feasible-directions`, `gradient-projection`,
+/// `pattern-search`, `powell-conjugate-directions`, `subplex`, `implicit-filtering` and `nelder-mead` take their
 /// native options record directly. A `common` record of the first four starts from the common
 /// defaults of that method, as in `optimize_constrained`. The seeded and policy-carrying variants
 /// take a record of wrapper fields: `{options, feasibility, seed}` for `differential-evolution`,
 /// `particle-swarm`, `genetic-algorithm`, and `covariance-matrix-adaptation`; `{options, direct,
 /// feasibility, points, seed}` for `sampling`; `{options, seed}` for `bayesian`; and
-/// `{options, evaluation}` for the six gradient-method names. Each inner `options` record is the
+/// `{options, evaluation}` for the gradient-method names. Each inner `options` record is the
 /// record of the matching standalone operation.
 pub(super) fn point_solver(
     name: &str,
@@ -223,6 +241,43 @@ pub(super) fn point_solver(
         }
         Some("pattern-search") => PointSolver::PatternSearch(record_or_default::<
             ConstrainedPatternSearchOptions,
+        >(record)?),
+        Some("truncated-newton") => {
+            let fields = wrapper_fields(record, name, &["options", "evaluation"])?;
+            PointSolver::TruncatedNewton(GradientSolver {
+                options: record_or_default::<
+                    designopt_point::truncated_newton::TruncatedNewtonOptions,
+                >(wrapper_field(&fields, "options"))?,
+                evaluation: super::merit::evaluation_options(
+                    wrapper_field(&fields, "evaluation"),
+                    callbacks,
+                )?,
+            })
+        }
+        Some("spectral-projected-gradient") => {
+            let fields = wrapper_fields(record, name, &["options", "evaluation"])?;
+            PointSolver::SpectralProjectedGradient(GradientSolver {
+                options: record_or_default::<
+                    designopt_point::spectral_projected_gradient::SpectralProjectedGradientOptions,
+                >(wrapper_field(&fields, "options"))?,
+                evaluation: super::merit::evaluation_options(
+                    wrapper_field(&fields, "evaluation"),
+                    callbacks,
+                )?,
+            })
+        }
+        Some("powell-conjugate-directions") => PointSolver::PowellConjugateDirections(
+            super::powell_conjugate_directions::read_options(record, callbacks)?,
+        ),
+        Some("subplex") => PointSolver::Subplex(super::subplex::read_options(record, callbacks)?),
+        Some("implicit-filtering") => PointSolver::ImplicitFiltering(
+            super::implicit_filtering::options_from_value(record, callbacks)?,
+        ),
+        Some("feasible-directions") => PointSolver::FeasibleDirections(record_or_default::<
+            designopt_point::feasible_directions::FeasibleDirectionsOptions,
+        >(record)?),
+        Some("gradient-projection") => PointSolver::GradientProjection(record_or_default::<
+            designopt_point::gradient_projection::GradientProjectionOptions,
         >(record)?),
         Some("nelder-mead") => {
             PointSolver::NelderMead(record_or_default::<NelderMeadOptions>(record)?)
@@ -782,7 +837,7 @@ fn optimize_score(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
 /// Expand to the shared documentation of the solver selection, for `concat!` in the operation docs.
 macro_rules! solver_doc {
     () => {
-        "solver is one native name (default sqp; DesignOptPy defaults to its SciPy adapter, which has no native analog): sqp, slp, augmented-lagrangian, mma, pattern-search, nelder-mead, differential-evolution, particle-swarm, genetic-algorithm, covariance-matrix-adaptation, sampling, bayesian, steepest-descent, conjugate-gradient, quasi-newton, modified-newton, limited-memory-bfgs, or trust-region. options mirrors the native variant: the options record itself for sqp, slp (sequential options), augmented-lagrangian, mma, pattern-search (constrained pattern-search options), and nelder-mead, where a common record of the first four starts from the common defaults of that method (as in optimize_constrained); {options, feasibility, seed=0} for the four population methods (options as in optimize_population or covariance_matrix_adaptation, feasibility as in optimize_population_domain, with its evaluation key); {options, direct, feasibility, points=None, seed=0} for sampling; {options, seed=0} for bayesian (options as in bayesian_optimization); {options, evaluation} for the six gradient methods (options as in optimize_gradient, limited_memory_bfgs, or trust_region without evaluation; evaluation an EvaluationOptions record). An options record may not carry an evaluation budget; the workflow owns it."
+        "solver is one native name (default sqp; DesignOptPy defaults to its SciPy adapter, which has no native analog): sqp, slp, augmented-lagrangian, mma, feasible-directions, gradient-projection, pattern-search, nelder-mead, subplex, implicit-filtering, powell-conjugate-directions, truncated-newton, spectral-projected-gradient, differential-evolution, particle-swarm, genetic-algorithm, covariance-matrix-adaptation, sampling, bayesian, steepest-descent, conjugate-gradient, quasi-newton, modified-newton, limited-memory-bfgs, or trust-region. options mirrors the native variant: the options record itself for sqp, slp (sequential options), augmented-lagrangian, mma, feasible-directions, gradient-projection, pattern-search (constrained pattern-search options), nelder-mead, powell-conjugate-directions, subplex and implicit-filtering, where a common record of the constrained methods starts from the common defaults of that method (as in optimize_constrained); {options, feasibility, seed=0} for the four population methods (options as in optimize_population or covariance_matrix_adaptation, feasibility as in optimize_population_domain, with its evaluation key); {options, direct, feasibility, points=None, seed=0} for sampling; {options, seed=0} for bayesian (options as in bayesian_optimization); {options, evaluation} for the gradient methods (options as in optimize_gradient, limited_memory_bfgs, truncated_newton, spectral_projected_gradient or trust_region without evaluation; evaluation an EvaluationOptions record). An options record may not carry an evaluation budget; the workflow owns it."
     };
 }
 

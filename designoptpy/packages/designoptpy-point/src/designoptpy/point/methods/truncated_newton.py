@@ -3,8 +3,6 @@
 
 """Truncated Newton minimization with bounds and a line search.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Newton's equation ``H d = -g`` gives a stationary step for the local quadratic
 model of a twice differentiable scalar merit. The gradient g and Hessian H
 include the configured constraint terms. Only the box acts directly on the step.
@@ -92,8 +90,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class TruncatedNewtonOptions(ImmutableArrayRecord):
     """Options of :func:`truncated_newton`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -242,8 +238,6 @@ type _InnerExit = Literal["residual", "negative_curvature", "limit"]
 class TruncatedNewtonIteration(GradientIteration):
     """One line search and its inner conjugate gradient (CG) solve.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     inner_iterations : int
@@ -331,8 +325,6 @@ def truncated_newton(
     line_search: LineSearch | None = None,
 ) -> GradientOptimizationResult:
     """Minimize a smooth scalar merit with line-search Newton steps and bounds.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

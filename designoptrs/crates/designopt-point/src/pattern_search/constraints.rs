@@ -1,4 +1,4 @@
-//! Feasibility-first coordinate polling with inequality and equality residuals.
+//! Bounded polling with inequality and equality residuals.
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -7,10 +7,10 @@ use std::time::Instant;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use ndarray::{Array1, ArrayView1};
-use rand::{SeedableRng, seq::SliceRandom};
-use rand_chacha::ChaCha8Rng;
+mod barrier;
+use barrier::Barrier;
 
-use super::{PatternSearchOptions, design_key, poll_moves};
+use super::{Mesh, Move, PatternSearchOptions, Poll, design_key};
 use crate::constrained::{ConstraintResiduals, NonlinearConstraints};
 use crate::evaluation::{objective_channel, validate_point};
 use crate::{
@@ -18,16 +18,17 @@ use crate::{
     OptimizationStatus, PointBounds, QualificationEvidence, qualify_result,
 };
 
-/// Configure feasibility-first coordinate polling with one total physical callback-row cap.
+/// Configure constrained polling with one total physical callback-row cap.
 #[derive(Clone, Debug, Default)]
 pub struct ConstrainedPatternSearchOptions {
-    /// Coordinate mesh, total callback-row cap, poll order, and history controls.
+    /// Mesh, constraint rule, total callback-row cap, poll order, and history controls.
     /// Default: [`PatternSearchOptions::default`].
     pub search: PatternSearchOptions,
     /// Skip the constraint row of a poll candidate that its objective already rules out.
     /// Default: `false`.
     ///
-    /// While the incumbent is feasible, a candidate replaces it only when the candidate is feasible
+    /// The progressive barrier requires both centers, so no objective alone rules out a row there.
+    /// Under feasibility-first ranking, a candidate replaces a feasible incumbent only if it is feasible
     /// and its objective is below `incumbent - objective_tolerance`. A candidate whose objective
     /// fails this test cannot be selected, whatever its residuals are. With this switch, such a
     /// candidate gets no constraint callback, and its poll record has no residuals, violation, or
@@ -54,14 +55,14 @@ pub struct ConstrainedPollEvaluation {
     /// True only for a nonrejected observation meeting physical residual tolerances.
     /// None when the constraint row was skipped.
     pub feasible: Option<bool>,
-    /// True only for the single retained poll candidate.
+    /// True if this row became a center. The barrier can select two rows or restore an older row.
     pub accepted: bool,
 }
 
-/// Explain one feasibility-first poll independently of retained history.
+/// Explain one constrained poll independently of retained history.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct ConstrainedPatternSearchIteration {
-    /// One-based attempted coordinate poll.
+    /// One-based attempted poll.
     pub iteration: usize,
     /// Incumbent before this poll.
     pub starting_point: Array1<f64>,
@@ -75,11 +76,17 @@ pub struct ConstrainedPatternSearchIteration {
     pub violation: f64,
     /// True only for verified nonrejected physical feasibility at the retained design.
     pub feasible: bool,
-    /// Relative coordinate mesh used by this poll.
+    /// Relative mesh used by this poll.
     pub mesh_size: f64,
+    /// Relative frame radius before the update. Coordinate polls use the mesh size.
+    pub frame_size: f64,
+    /// Barrier limit after the poll. Infinity while unbounded, absent without the barrier.
+    pub h_max: Option<f64>,
+    /// Infeasible barrier center after the poll, if available.
+    pub infeasible_point: Option<Array1<f64>>,
     /// Mesh after acceptance or a complete unsuccessful poll.
     pub next_mesh_size: f64,
-    /// True only if every distinct nonzero bounded coordinate candidate was evaluated.
+    /// True only if every distinct bounded candidate was evaluated.
     pub poll_complete: bool,
     /// Candidates of this poll with an objective/residual pair, independent of retention.
     /// Pairs reused by `reuse_poll_values` count. Candidates whose objective alone ruled them out
@@ -89,7 +96,7 @@ pub struct ConstrainedPatternSearchIteration {
     pub n_reused_values: usize,
     /// Optional owned original poll observations in actual evaluation order.
     pub poll_evaluations: Vec<ConstrainedPollEvaluation>,
-    /// True if this poll retained a candidate by the feasibility-first comparison.
+    /// True if at least one center changed, including restoration of an older observation.
     pub accepted: bool,
     /// Actual cumulative objective and residual calls; derivative counts are zero.
     pub counts: EvaluationCounts,
@@ -133,13 +140,13 @@ pub struct ConstrainedPatternSearchResult {
     pub constraint_violation: Option<f64>,
     /// Human-readable termination and physical-evidence limits.
     pub message: String,
-    /// Attempted coordinate polls, including a budget-interrupted poll.
+    /// Attempted polls, including a budget-interrupted poll.
     pub n_iterations: usize,
     /// Actual objective and combined residual callback rows and batches from one total ledger.
     pub counts: EvaluationCounts,
     /// Number of evaluated pairs rejected by objective or residual infinity.
     pub rejected_evaluations: usize,
-    /// Final relative coordinate mesh.
+    /// Final relative mesh.
     pub final_mesh_size: f64,
     /// Total wall-clock seconds including user callbacks.
     pub elapsed_seconds: f64,
@@ -181,6 +188,7 @@ struct PollCalls<'a, 'c> {
     constraints: &'a mut NonlinearConstraints<'c>,
     ledger: EvaluationLedger,
     rejected: usize,
+    adaptive: bool,
 }
 
 impl PollCalls<'_, '_> {
@@ -313,7 +321,7 @@ impl PollCalls<'_, '_> {
                 )
                 .sum::<f64>()
         };
-        if !rejected && !violation.is_finite() {
+        if !self.adaptive && !rejected && !violation.is_finite() {
             return Err(DesignOptError::Numerical(
                 "sum of physical constraint violations exceeded the finite supported range".into(),
             ));
@@ -343,15 +351,14 @@ impl PollCalls<'_, '_> {
 fn complete_poll_observations(
     calls: &mut PollCalls<'_, '_>,
     current: &Array1<f64>,
-    moves: &[(usize, f64)],
+    moves: &[Move],
     known: &HashMap<Vec<u64>, Observation>,
     reuse: bool,
     cutoff: Option<f64>,
 ) -> Result<Vec<Polled>> {
     let mut points = Vec::new();
-    for &(coordinate, value) in moves {
-        let mut candidate = current.clone();
-        candidate[coordinate] = value;
+    for step in moves {
+        let candidate = step.point(current);
         if !(reuse && known.contains_key(&design_key(&candidate))) {
             points.push(candidate);
         }
@@ -387,11 +394,10 @@ fn improves(candidate: &Observation, current: &Observation, objective_tolerance:
     close && candidate.objective < current.objective - objective_tolerance
 }
 
-/// Minimize a finite or explicitly rejected scalar by feasibility-first bounded coordinate polling.
+/// Minimize a finite or explicitly rejected scalar by bounded polling.
 ///
-/// The polls, the mesh rule, and the convergence limits are those of
-/// [`pattern_search`](crate::pattern_search()). A candidate replaces the incumbent by a
-/// feasibility-first comparison:
+/// The [module](mod@crate::pattern_search) describes the polls and the progressive barrier.
+/// The default rule uses one center and compares feasibility first.
 ///
 /// 1. a feasible observation beats an infeasible one, whatever the objectives;
 /// 2. two feasible observations compare the objective decrease against `objective_tolerance`;
@@ -420,8 +426,8 @@ fn improves(candidate: &Observation, current: &Observation, objective_tolerance:
 ///   tolerances that are not finite and nonnegative.
 /// - `Evaluation` for a NaN residual, a NaN or `-inf` objective, or another nonfinite value that
 ///   the nonfinite policy of `constraints` refuses.
-/// - `Numerical` when a summed violation of finite excesses overflows; this is neither a rejection
-///   nor a feasibility verdict.
+/// - `Numerical` when a summed violation overflows in ordinary coordinate search.
+///   Adaptive polls return `NumericalError` for nonfinite ranking data.
 /// - Errors of the callbacks pass through.
 pub fn pattern_search_with_constraints(
     objective: &mut dyn Objective,
@@ -460,6 +466,7 @@ pub fn pattern_search_with_constraints(
             total: search.max_evaluations,
         }),
         rejected: 0,
+        adaptive: search.adaptive(),
     };
     let mut current = initial_point.to_owned();
     // The initial point has no incumbent, so its constraint row is always evaluated.
@@ -469,7 +476,11 @@ pub fn pattern_search_with_constraints(
         None => None,
     };
     let mut observation = initial.clone();
-    let mut mesh = search.initial_mesh_size;
+    let mut mesh = Mesh::new(search, bounds, widths)?;
+    let mut barrier = initial
+        .as_ref()
+        .filter(|_| search.barrier())
+        .map(Barrier::new);
     let mut n_iterations = 0;
     let mut history = VecDeque::new();
     let mut known = HashMap::new();
@@ -483,9 +494,8 @@ pub fn pattern_search_with_constraints(
     } else {
         OptimizationStatus::MaxEvaluations
     };
-    let mut message = "Maximum feasibility-first coordinate-poll iterations reached.";
+    let mut message = "Maximum constrained poll iterations reached.";
     let diagnostics = search.retain_history || progress.is_some();
-    let mut generator = ChaCha8Rng::seed_from_u64(search.random_seed);
 
     for iteration in 1..=search.max_iterations {
         let Some(incumbent) = observation.as_ref() else {
@@ -495,24 +505,29 @@ pub fn pattern_search_with_constraints(
             status = OptimizationStatus::MaxEvaluations;
             break;
         }
-        let mut moves = poll_moves(&current, &widths, bounds, mesh);
-        if moves.is_empty() {
-            if widths.iter().all(|&w| w == 0.0) {
-                status = OptimizationStatus::Converged;
-                message = "All coordinates are fixed. Geometric convergence still requires physical feasibility for success.";
-            } else {
-                status = OptimizationStatus::NoRepresentableProgress;
-                message = "No changed bounded coordinate poll is representable; physical feasibility does not certify stationarity.";
-            }
+        if search.adaptive() && !incumbent.violation.is_finite() {
+            status = OptimizationStatus::NumericalError;
+            message = "The initial objective or violation is not finite.";
             break;
         }
-        if search.randomize_poll {
-            moves.shuffle(&mut generator);
-        }
+        let old_infeasible = barrier.as_ref().and_then(Barrier::infeasible).cloned();
+        let second = old_infeasible
+            .as_ref()
+            .filter(|_| incumbent.feasible)
+            .map(|row| &row.witness.point);
+        let (moves, lost_motion) = match mesh.poll(&current, second)? {
+            Poll::Ready { moves, lost_motion } => (moves, lost_motion),
+            Poll::Stop(reason, explanation) => {
+                status = reason;
+                message = explanation;
+                break;
+            }
+        };
         let candidate_count = moves.len();
         // A candidate whose objective is not below this cutoff cannot beat the feasible incumbent.
-        let cutoff = (options.skip_ruled_out_constraints && incumbent.feasible)
-            .then_some(incumbent.objective - search.objective_tolerance);
+        let cutoff =
+            (options.skip_ruled_out_constraints && incumbent.feasible && barrier.is_none())
+                .then_some(incumbent.objective - search.objective_tolerance);
         // A complete poll evaluates every candidate. With a row-batch callback, the candidates that
         // need callbacks form one objective batch and then one constraint batch. The loop reads
         // those observations in poll order. A candidate after the batch uses the row-by-row call.
@@ -532,13 +547,12 @@ pub fn pattern_search_with_constraints(
         let mut evaluated = 0;
         let mut reused = 0;
         let mut selected = incumbent.clone();
-        let mut selected_point = current.clone();
         let mut selected_index = None;
         let mut evaluations = Vec::new();
         let mut budget = false;
-        for (index, (coordinate, coordinate_value)) in moves.into_iter().enumerate() {
-            let mut candidate_point = current.clone();
-            candidate_point[coordinate] = coordinate_value;
+        let mut finite = true;
+        for (index, step) in moves.into_iter().enumerate() {
+            let candidate_point = step.point(&current);
             let key = search
                 .reuse_poll_values
                 .then(|| design_key(&candidate_point));
@@ -564,6 +578,7 @@ pub fn pattern_search_with_constraints(
             let candidate = match polled {
                 Polled::Observed(candidate) => candidate,
                 Polled::RuledOut(objective) => {
+                    finite &= objective.is_finite();
                     // The objective alone shows that this candidate cannot be selected.
                     if diagnostics {
                         evaluations.push(ConstrainedPollEvaluation {
@@ -580,7 +595,7 @@ pub fn pattern_search_with_constraints(
             };
             if diagnostics {
                 evaluations.push(ConstrainedPollEvaluation {
-                    point: candidate_point.clone(),
+                    point: candidate_point,
                     objective_value: candidate.objective,
                     constraints: Some(candidate.constraints.clone()),
                     violation: Some(candidate.violation),
@@ -588,28 +603,62 @@ pub fn pattern_search_with_constraints(
                     accepted: false,
                 });
             }
-            if improves(&candidate, incumbent, search.objective_tolerance)
-                && (selected_index.is_none() || improves(&candidate, &selected, 0.0))
+            finite &= candidate.violation.is_finite();
+            // The barrier ranks infeasible observations separately. A feasible
+            // candidate still qualifies against the original incumbent only once.
+            let qualifies = if let Some(barrier) = barrier.as_mut()
+                && !candidate.feasible
             {
-                selected = candidate;
-                selected_point = candidate_point;
-                selected_index = Some(index);
-                if !search.complete_poll {
-                    break;
+                barrier.consider(
+                    candidate,
+                    index,
+                    old_infeasible.as_ref(),
+                    search.objective_tolerance,
+                )
+            } else if improves(&candidate, incumbent, search.objective_tolerance) {
+                if selected_index.is_none() || improves(&candidate, &selected, 0.0) {
+                    selected = candidate;
+                    selected_index = Some(index);
                 }
+                true
+            } else {
+                false
+            };
+            if qualifies && !search.complete_poll {
+                break;
             }
         }
         let complete = evaluated == candidate_count;
-        let accepted = selected_index.is_some();
-        if diagnostics && let Some(index) = selected_index {
-            evaluations[index].accepted = true;
+        let (expand, accepted, infeasible_index) = if let Some(barrier) = barrier.as_mut() {
+            let update = barrier.update(selected_index.is_some());
+            if !selected.feasible {
+                selected = barrier.infeasible().expect("infeasible incumbent").clone();
+            }
+            update
+        } else {
+            (selected_index.is_some(), selected_index.is_some(), None)
+        };
+        let selected_point = selected.witness.point.clone();
+        if diagnostics {
+            for index in [selected_index, infeasible_index].into_iter().flatten() {
+                evaluations[index].accepted = true;
+            }
         }
-        let old_mesh = mesh;
-        if accepted {
-            mesh *= search.mesh_expansion;
-        } else if complete {
-            mesh *= search.mesh_contraction;
-        }
+        let old_mesh = mesh.size;
+        let frame_size = mesh.frame;
+        let termination = if search.adaptive() && !finite {
+            Some((
+                OptimizationStatus::NumericalError,
+                "A poll objective or violation is not finite.",
+            ))
+        } else if !accepted && lost_motion {
+            Some((
+                OptimizationStatus::NoRepresentableProgress,
+                "A free coordinate cannot move in this poll frame.",
+            ))
+        } else {
+            mesh.update(expand, !accepted && complete)
+        };
         n_iterations = iteration;
         let record = ConstrainedPatternSearchIteration {
             iteration,
@@ -620,7 +669,13 @@ pub fn pattern_search_with_constraints(
             violation: selected.violation,
             feasible: selected.feasible,
             mesh_size: old_mesh,
-            next_mesh_size: mesh,
+            frame_size,
+            h_max: barrier.as_ref().map(|b| b.h_max),
+            infeasible_point: barrier
+                .as_ref()
+                .and_then(Barrier::infeasible)
+                .map(|row| row.witness.point.clone()),
+            next_mesh_size: mesh.size,
             poll_complete: complete,
             n_poll_evaluations: evaluated,
             n_reused_values: reused,
@@ -641,26 +696,21 @@ pub fn pattern_search_with_constraints(
                 |r| r.iteration,
             );
         }
-        if budget {
-            status = OptimizationStatus::MaxEvaluations;
-            break;
-        }
-        if stop {
+        if stop && (search.adaptive() || !budget) {
             status = OptimizationStatus::Stopped;
             message = "Stopped by progress callback without a convergence certificate.";
             break;
         }
-        if !mesh.is_finite() {
-            status = OptimizationStatus::NumericalError;
-            message = "Coordinate mesh expansion exceeded the finite supported range.";
+        if budget && (!accepted || !search.adaptive()) {
+            status = OptimizationStatus::MaxEvaluations;
             break;
         }
-        if !accepted && complete && mesh <= search.mesh_tolerance {
-            status = OptimizationStatus::Converged;
-            message = "A complete unsuccessful physical poll reduced the mesh to tolerance. This is geometric convergence without stationarity or a global-optimum certificate.";
+        if let Some((reason, explanation)) = termination {
+            status = reason;
+            message = explanation;
             break;
         }
-        if calls.exhausted() {
+        if budget || calls.exhausted() {
             status = OptimizationStatus::MaxEvaluations;
             break;
         }
@@ -716,7 +766,7 @@ pub fn pattern_search_with_constraints(
         n_iterations,
         counts: calls.ledger.counts(),
         rejected_evaluations: calls.rejected,
-        final_mesh_size: mesh,
+        final_mesh_size: mesh.size,
         elapsed_seconds: start.elapsed().as_secs_f64(),
         history: Vec::from(history),
     })

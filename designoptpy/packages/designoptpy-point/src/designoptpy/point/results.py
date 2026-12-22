@@ -196,9 +196,9 @@ class OptimizationStatus(StrEnum):
     - STALLED: a progress stop rule fired, for example a small objective change, but the
       stationarity check at the returned design failed. The design is not certified. Not a
       success.
-    - RESIDUAL_STATIONARY: Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-      The equation residual exceeds the root tolerance. A fresh Jacobian confirms that the
-      projected gradient of half the squared residual norm is small. This is not a success.
+    - RESIDUAL_STATIONARY: the equation residual exceeds the root tolerance. A fresh Jacobian
+      confirms that the projected gradient of half the squared residual norm is small.
+      This is not a success.
     - NO_FINITE_CANDIDATE: no population member had a finite objective, for example because a
       barrier rejected every member, so selection could not continue. The incumbent can still
       hold a finite value from an earlier generation. Not a success.

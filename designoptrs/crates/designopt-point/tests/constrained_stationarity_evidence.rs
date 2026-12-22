@@ -337,6 +337,32 @@ fn bound_only_stationarity_check_calls_no_jacobian_provider() -> Result<()> {
     Ok(())
 }
 
+/// An overflowing scaled tolerance cannot certify stationarity.
+#[test]
+fn infinite_threshold_cannot_verify_descent() -> Result<()> {
+    let bounds = PointBounds::new(array![-1.0], array![1.0])?;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0]);
+    let mut residuals = |_: ArrayView1<'_, f64>| ConstraintResiduals::new(array![], array![]);
+    let mut constraints = NonlinearConstraints::bound_only(&mut residuals);
+    let evidence = verify_constrained_stationarity(
+        &mut objective,
+        array![0.].view(),
+        &bounds,
+        &mut constraints,
+        &StationarityOptions {
+            tolerance: Some(2.),
+            ..Default::default()
+        },
+        &StationarityCheck {
+            scale: f64::MAX,
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(evidence.threshold, f64::INFINITY);
+    assert!(!evidence.stationary);
+    Ok(())
+}
+
 /// The stationarity check reports a refused nonfinite probe as `Numerical` and keeps a callback error as `Evaluation`.
 #[test]
 fn stationarity_check_reports_a_refused_nonfinite_probe_as_numerical() -> Result<()> {

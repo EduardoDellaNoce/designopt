@@ -6,6 +6,14 @@ use crate::{
     Param, ParamKind as K, Registry, Value,
 };
 use designopt_point::PatternSearchOptions;
+use designopt_point::constrained::feasible_directions::{
+    FeasibleDirectionsDiagnostics, FeasibleDirectionsOptions, FeasibleDirectionsVariant,
+    feasible_directions_with_callbacks,
+};
+use designopt_point::constrained::gradient_projection::{
+    GradientProjectionDiagnostics, GradientProjectionKkt, GradientProjectionOptions,
+    gradient_projection_with_callbacks,
+};
 use designopt_point::constrained::*;
 use designopt_point::differentiation::CoordinateControl;
 use designopt_point::gradient_methods::QuasiNewtonOptions;
@@ -31,6 +39,8 @@ value_record!(ConstrainedIteration {
     program_result,
     approximation_result,
     moving_asymptotes,
+    feasible_directions,
+    gradient_projection,
     augmented_lagrangian,
     linearization,
     gradient_record,
@@ -65,6 +75,7 @@ value_record!(ConstrainedOptimizationResult {
     finite_view_clips,
     stationarity,
     stationarity_evidence,
+    kkt,
     complementarity,
     inequality_multipliers,
     equality_multipliers,
@@ -113,6 +124,9 @@ value_record!(StationarityEvidence {
     jacobian_evaluations
 });
 evidence_record!(MovingAsymptotesDiagnostics);
+evidence_record!(FeasibleDirectionsDiagnostics, evaluation);
+evidence_record!(GradientProjectionDiagnostics, evaluation);
+evidence_record!(GradientProjectionKkt);
 evidence_record!(designopt_point::ObservationWitness);
 evidence_record!(designopt_point::BfgsUpdateRecord);
 
@@ -413,6 +427,130 @@ impl FromValue for SqpOptions {
     }
 }
 
+/// Direct feasible-step methods share the derivative controls and require a final check.
+const FEASIBLE_STEP_KEYS: &[&str] = &[
+    "tolerance",
+    "stationarity",
+    "typical_x",
+    "use_relative_step_size",
+    "evaluation_batch_size",
+    "gradient_relative_points",
+    "jacobian_relative_points",
+    "retain_derivatives",
+    "retain_evaluations",
+];
+
+impl FromValue for FeasibleDirectionsOptions {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let mut options = Self::default();
+        for (name, value) in Args::options(
+            value,
+            "feasible-directions",
+            &method_keys(
+                &[
+                    "variant",
+                    "push_off_factors",
+                    "initial_epsilon",
+                    "simplex_options",
+                    "initial_step_size",
+                    "max_line_search_iterations",
+                    "retain_derivative_records",
+                ],
+                &[FEASIBLE_STEP_KEYS],
+            ),
+        )? {
+            match name.as_str() {
+                "common" => options.common = common(value, options.common)?,
+                "variant" => {
+                    let name = value.as_text()?;
+                    options.variant =
+                        FeasibleDirectionsVariant::from_name(name).ok_or_else(|| {
+                            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                                "variant",
+                                name,
+                                &FeasibleDirectionsVariant::ALL
+                                    .map(FeasibleDirectionsVariant::as_str),
+                            ))
+                        })?;
+                }
+                "push_off_factors" => options.push_off_factors = FromValue::read(value)?,
+                "initial_epsilon" => options.initial_epsilon = FromValue::read(value)?,
+                "simplex_options" => {
+                    options.simplex_options = overlay(&options.simplex_options, value)?
+                }
+                "initial_step_size" => options.initial_step_size = FromValue::read(value)?,
+                "max_line_search_iterations" => {
+                    options.max_line_search_iterations = FromValue::read(value)?
+                }
+                "retain_derivative_records" => {
+                    options.retain_derivative_records = FromValue::read(value)?
+                }
+                "tolerance" => options.tolerance = FromValue::read(value)?,
+                "stationarity" => options.stationarity = FromValue::read(value)?,
+                "typical_x" => options.typical_x = FromValue::read(value)?,
+                "use_relative_step_size" => {
+                    options.use_relative_step_size = FromValue::read(value)?
+                }
+                "evaluation_batch_size" => options.evaluation_batch_size = FromValue::read(value)?,
+                "gradient_relative_points" => {
+                    options.gradient_relative_points = FromValue::read(value)?
+                }
+                "jacobian_relative_points" => {
+                    options.jacobian_relative_points = FromValue::read(value)?
+                }
+                "retain_derivatives" => options.retain_derivatives = FromValue::read(value)?,
+                "retain_evaluations" => options.retain_evaluations = FromValue::read(value)?,
+                _ => unreachable!("validated feasible-directions option"),
+            }
+        }
+        Ok(options)
+    }
+}
+
+impl FromValue for GradientProjectionOptions {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let mut options = Self::default();
+        for (name, value) in Args::options(
+            value,
+            "gradient-projection",
+            &method_keys(
+                &[
+                    "active_tolerance",
+                    "initial_step",
+                    "max_backtracks",
+                    "max_restorations",
+                ],
+                &[FEASIBLE_STEP_KEYS],
+            ),
+        )? {
+            match name.as_str() {
+                "common" => options.common = common(value, options.common)?,
+                "active_tolerance" => options.active_tolerance = FromValue::read(value)?,
+                "initial_step" => options.initial_step = FromValue::read(value)?,
+                "max_backtracks" => options.max_backtracks = FromValue::read(value)?,
+                "max_restorations" => options.max_restorations = FromValue::read(value)?,
+                "tolerance" => options.tolerance = FromValue::read(value)?,
+                "stationarity" => options.stationarity = FromValue::read(value)?,
+                "typical_x" => options.typical_x = FromValue::read(value)?,
+                "use_relative_step_size" => {
+                    options.use_relative_step_size = FromValue::read(value)?
+                }
+                "evaluation_batch_size" => options.evaluation_batch_size = FromValue::read(value)?,
+                "gradient_relative_points" => {
+                    options.gradient_relative_points = FromValue::read(value)?
+                }
+                "jacobian_relative_points" => {
+                    options.jacobian_relative_points = FromValue::read(value)?
+                }
+                "retain_derivatives" => options.retain_derivatives = FromValue::read(value)?,
+                "retain_evaluations" => options.retain_evaluations = FromValue::read(value)?,
+                _ => unreachable!("validated gradient-projection option"),
+            }
+        }
+        Ok(options)
+    }
+}
+
 impl FromValue for MovingAsymptotesOptions {
     /// Read the MMA controls over `MovingAsymptotesOptions::default()`.
     ///
@@ -431,6 +569,7 @@ impl FromValue for MovingAsymptotesOptions {
                     "asymptote_distance_bounds",
                     "raa0",
                     "globalization",
+                    "approximation",
                     "max_inner_iterations",
                     "artificial_linear_cost",
                     "artificial_quadratic_cost",
@@ -455,6 +594,16 @@ impl FromValue for MovingAsymptotesOptions {
                 }
                 "raa0" => options.raa0 = FromValue::read(value)?,
                 "globalization" => options.globalization = MmaGlobalization::read(value)?,
+                "approximation" => {
+                    let name = value.as_text()?;
+                    options.approximation = MmaApproximation::from_name(name).ok_or_else(|| {
+                        BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                            "approximation",
+                            name,
+                            &MmaApproximation::ALL.map(MmaApproximation::as_str),
+                        ))
+                    })?;
+                }
                 "max_inner_iterations" => options.max_inner_iterations = FromValue::read(value)?,
                 "artificial_linear_cost" => {
                     options.artificial_linear_cost = FromValue::read(value)?
@@ -702,6 +851,13 @@ pub(super) fn nonlinear_constraints<'a>(
         optional::<Array1<f64>>(args, "inequality_tolerances")?,
         optional::<Array1<f64>>(args, "equality_tolerances")?,
     )?;
+    apply_nonfinite_policy(args, constraints)
+}
+
+fn apply_nonfinite_policy<'a>(
+    args: &Args,
+    constraints: NonlinearConstraints<'a>,
+) -> BridgeResult<NonlinearConstraints<'a>> {
     match args
         .optional("nonfinite_policy")
         .map(Value::as_text)
@@ -970,6 +1126,8 @@ fn residual_violation(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<V
 /// Canonical names of the constrained methods, matched under the choice-name rule of
 /// `designopt_core::choice_names`.
 const CONSTRAINED_METHOD_NAMES: &[&str] = &[
+    "feasible-directions",
+    "gradient-projection",
     "slp",
     "sqp",
     "mma",
@@ -1000,6 +1158,8 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     // Each reader starts from the native default of the selected method and rejects a key that
     // the method does not read.
     enum MethodOptions {
+        FeasibleDirections(FeasibleDirectionsOptions),
+        GradientProjection(GradientProjectionOptions),
         AugmentedLagrangian(AugmentedLagrangianOptions),
         Slp(SlpOptions),
         Sqp(SqpOptions),
@@ -1007,6 +1167,12 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         Penalty(PenaltyOptions),
     }
     let settings = match method {
+        "feasible-directions" => {
+            MethodOptions::FeasibleDirections(FeasibleDirectionsOptions::read(&settings_value)?)
+        }
+        "gradient-projection" => {
+            MethodOptions::GradientProjection(GradientProjectionOptions::read(&settings_value)?)
+        }
         "augmented-lagrangian" => {
             MethodOptions::AugmentedLagrangian(AugmentedLagrangianOptions::read(&settings_value)?)
         }
@@ -1020,7 +1186,6 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         )?),
     };
     let objective = args.callback("objective")?;
-    let constraint = args.callback("constraints")?;
     let progress = args
         .optional("progress")
         .map(Value::as_callback)
@@ -1031,12 +1196,29 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         callback: objective,
         vectorized: rows,
     };
-    let mut residual = HostConstraints {
-        callbacks: &callbacks,
-        callback: constraint,
-        vectorized: rows,
+    let mut residual = args
+        .optional("constraints")
+        .map(Value::as_callback)
+        .transpose()?
+        .map(|callback| HostConstraints {
+            callbacks: &callbacks,
+            callback,
+            vectorized: rows,
+        });
+    let mut empty =
+        |_: ArrayView1<'_, f64>| ConstraintResiduals::new(Array1::zeros(0), Array1::zeros(0));
+    let mut nonlinear = match residual.as_mut() {
+        Some(residual) => nonlinear_constraints(args, residual)?,
+        None if matches!(method, "feasible-directions" | "gradient-projection") => {
+            reject_unused_tolerances(args)?;
+            apply_nonfinite_policy(args, NonlinearConstraints::bound_only(&mut empty))?
+        }
+        None => {
+            return Err(BridgeError::invalid(format!(
+                "{method} requires a constraints callback"
+            )));
+        }
     };
-    let mut nonlinear = nonlinear_constraints(args, &mut residual)?;
     let mut observer = |record: &ConstrainedIteration| {
         callbacks.observe(progress.expect("supplied progress"), record.value())
     };
@@ -1046,6 +1228,24 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         &domain,
         &callbacks,
         |hooks| match &settings {
+            MethodOptions::FeasibleDirections(options) => feasible_directions_with_callbacks(
+                &mut scalar,
+                initial.view(),
+                &domain,
+                &mut nonlinear,
+                options,
+                hooks,
+                progress,
+            ),
+            MethodOptions::GradientProjection(options) => gradient_projection_with_callbacks(
+                &mut scalar,
+                initial.view(),
+                &domain,
+                &mut nonlinear,
+                options,
+                hooks,
+                progress,
+            ),
             MethodOptions::AugmentedLagrangian(options) => augmented_lagrangian_with_callbacks(
                 &mut scalar,
                 initial.view(),
@@ -1311,7 +1511,7 @@ pub(super) fn register(registry: &mut Registry) {
             &[
                 p("method", K::Text),
                 p("objective", K::Callback),
-                p("constraints", K::Callback),
+                p("constraints", K::Any),
                 p("initial_point", K::RealArray),
                 p("bounds", K::Object),
                 k("nonfinite_policy", K::Text, "error"),
@@ -1323,7 +1523,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, or moving asymptotes. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row); None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula (squared penalty, natural-log barrier, squared equality penalty). The quasi-newton inner_options accept the quasi-newton keys of the optimize_gradient options (not evaluation) over the inner defaults. common.difference_scheme selects the iteration stencil: central (default) or one-sided, which halves the probe rows with O(h) error and keeps the steps, so iterates and statuses can change (see the native DifferenceScheme). For MMA, globalization='conservative' retries underestimated rows up to max_inner_iterations times (default 30). The default 'none' solves one subproblem. The moving_asymptotes record reports objective_change, feasible, inner_iterations, rho, and monotonicity_verified. Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
+        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, moving asymptotes, feasible-directions or gradient-projection. The last two methods accept constraints=None for bounds alone. Their callbacks record accepts gradient and jacobian. Feasible directions accepts only inequalities. Each step reports feasible_directions or gradient_projection diagnostics. Projection returns kkt residuals and multipliers when available. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row); None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula (squared penalty, natural-log barrier, squared equality penalty). The quasi-newton inner_options accept the quasi-newton keys of the optimize_gradient options (not evaluation) over the inner defaults. common.difference_scheme selects the iteration stencil: central (default) or one-sided, which halves the probe rows with O(h) error and keeps the steps, so iterates and statuses can change (see the native DifferenceScheme). For MMA, globalization='conservative' retries underestimated rows up to max_inner_iterations times (default 30). The default 'none' solves one subproblem. Use approximation='quadratic' with conservative globalization for the coupled dual solve. The default 'mma' keeps reciprocal terms. The moving_asymptotes record reports objective_change, feasible, inner_iterations, rho, and monotonicity_verified. Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
         solve,
     );
     add(

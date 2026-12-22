@@ -1,0 +1,438 @@
+{
+  "description": "DesignOptPy nonnegative_least_squares and bounded_least_squares at ab2fe08a. Check releases, blockers, dependent columns, limits, overflow and errors. Allow 2e-14 times max(1, abs(expected)) for pivoted QR roundoff and cancellation near zero. Compare other fields exactly.",
+  "cases": [
+    {
+      "A": [
+        [
+          2,
+          1
+        ],
+        [
+          1,
+          1
+        ]
+      ],
+      "b": [
+        1,
+        2
+      ],
+      "point": [
+        0.0,
+        1.5
+      ],
+      "objective_value": 0.25,
+      "final_residuals": [
+        0.5,
+        -0.5
+      ],
+      "status": "optimal",
+      "success": true,
+      "feasible": true,
+      "n_iterations": 3,
+      "counts": {
+        "gradient": 4,
+        "subproblems": 3
+      },
+      "kkt_violation": 0.0,
+      "kkt_satisfied": true,
+      "history": [
+        {
+          "iteration": 1,
+          "point": [
+            0.7999999999999998,
+            0.0
+          ],
+          "entering_variable": 0,
+          "blocking_variable": {
+            "state": "unavailable"
+          },
+          "step_fraction": 1.0,
+          "objective_value": 0.9,
+          "kkt_violation": 0.6000000000000005
+        },
+        {
+          "iteration": 2,
+          "point": [
+            0.0,
+            1.333333333333333
+          ],
+          "entering_variable": 1,
+          "blocking_variable": 0,
+          "step_fraction": 0.4444444444444442,
+          "objective_value": 0.2777777777777779,
+          "kkt_violation": 0.3333333333333339
+        },
+        {
+          "iteration": 3,
+          "point": [
+            0.0,
+            1.5
+          ],
+          "entering_variable": {
+            "state": "unavailable"
+          },
+          "blocking_variable": {
+            "state": "unavailable"
+          },
+          "step_fraction": 1.0,
+          "objective_value": 0.25,
+          "kkt_violation": 0.0
+        }
+      ]
+    },
+    {
+      "A": [
+        [
+          1.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "b": [
+        3,
+        -4,
+        20
+      ],
+      "lower": [
+        0,
+        -1,
+        2
+      ],
+      "upper": [
+        1,
+        0,
+        2
+      ],
+      "point": [
+        1.0,
+        -1.0,
+        2.0
+      ],
+      "objective_value": 168.5,
+      "final_residuals": [
+        -2.0,
+        3.0,
+        -18.0
+      ],
+      "status": "optimal",
+      "success": true,
+      "feasible": true,
+      "n_iterations": 2,
+      "counts": {
+        "gradient": 3,
+        "subproblems": 2
+      },
+      "kkt_violation": 0.0,
+      "kkt_satisfied": true,
+      "history": [
+        {
+          "iteration": 1,
+          "point": [
+            0.0,
+            -1.0,
+            2.0
+          ],
+          "entering_variable": 1,
+          "blocking_variable": 1,
+          "step_fraction": 0.25,
+          "objective_value": 171.0,
+          "kkt_violation": 3.0
+        },
+        {
+          "iteration": 2,
+          "point": [
+            1.0,
+            -1.0,
+            2.0
+          ],
+          "entering_variable": 0,
+          "blocking_variable": 0,
+          "step_fraction": 0.3333333333333333,
+          "objective_value": 168.5,
+          "kkt_violation": 0.0
+        }
+      ]
+    },
+    {
+      "A": [
+        [
+          1,
+          2,
+          4
+        ],
+        [
+          2,
+          4,
+          8
+        ]
+      ],
+      "b": [
+        1,
+        2
+      ],
+      "lower": [
+        -1,
+        -1,
+        -1
+      ],
+      "upper": [
+        1,
+        1,
+        1
+      ],
+      "point": [
+        0.04761904761904763,
+        0.09523809523809526,
+        0.19047619047619047
+      ],
+      "objective_value": 0.0,
+      "final_residuals": [
+        0.0,
+        0.0
+      ],
+      "status": "optimal",
+      "success": true,
+      "feasible": true,
+      "n_iterations": 1,
+      "counts": {
+        "gradient": 2,
+        "subproblems": 1
+      },
+      "kkt_violation": 0.0,
+      "kkt_satisfied": true,
+      "history": [
+        {
+          "iteration": 1,
+          "point": [
+            0.04761904761904763,
+            0.09523809523809526,
+            0.19047619047619047
+          ],
+          "entering_variable": {
+            "state": "unavailable"
+          },
+          "blocking_variable": {
+            "state": "unavailable"
+          },
+          "step_fraction": 1.0,
+          "objective_value": 0.0,
+          "kkt_violation": 0.0
+        }
+      ]
+    },
+    {
+      "A": [
+        [
+          1,
+          1
+        ],
+        [
+          0,
+          6e-16
+        ]
+      ],
+      "b": [
+        1,
+        1
+      ],
+      "lower": [
+        -1,
+        -1
+      ],
+      "upper": [
+        1,
+        1
+      ],
+      "point": [
+        0.4999999999999998,
+        0.49999999999999994
+      ],
+      "objective_value": 0.49999999999999967,
+      "final_residuals": [
+        -2.220446049250313e-16,
+        -0.9999999999999997
+      ],
+      "status": "optimal",
+      "success": true,
+      "feasible": true,
+      "n_iterations": 1,
+      "counts": {
+        "gradient": 2,
+        "subproblems": 1
+      },
+      "kkt_violation": 8.220446049250311e-16,
+      "kkt_satisfied": true,
+      "history": [
+        {
+          "iteration": 1,
+          "point": [
+            0.4999999999999998,
+            0.49999999999999994
+          ],
+          "entering_variable": {
+            "state": "unavailable"
+          },
+          "blocking_variable": {
+            "state": "unavailable"
+          },
+          "step_fraction": 1.0,
+          "objective_value": 0.49999999999999967,
+          "kkt_violation": 8.220446049250311e-16
+        }
+      ]
+    },
+    {
+      "A": [
+        [
+          1,
+          0
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "b": [
+        2,
+        1
+      ],
+      "options": {
+        "max_iterations": 1
+      },
+      "point": [
+        2.0,
+        0.0
+      ],
+      "objective_value": 0.5,
+      "final_residuals": [
+        0.0,
+        -1.0
+      ],
+      "status": "max_iterations",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 1,
+      "counts": {
+        "gradient": 2,
+        "subproblems": 1
+      },
+      "kkt_violation": 1.0,
+      "kkt_satisfied": false,
+      "history": [
+        {
+          "iteration": 1,
+          "point": [
+            2.0,
+            0.0
+          ],
+          "entering_variable": 0,
+          "blocking_variable": {
+            "state": "unavailable"
+          },
+          "step_fraction": 1.0,
+          "objective_value": 0.5,
+          "kkt_violation": 1.0
+        }
+      ]
+    },
+    {
+      "A": [
+        [
+          1
+        ]
+      ],
+      "b": [
+        -1
+      ],
+      "options": {
+        "max_iterations": 0
+      },
+      "point": [
+        0.0
+      ],
+      "objective_value": 0.5,
+      "final_residuals": [
+        1.0
+      ],
+      "status": "optimal",
+      "success": true,
+      "feasible": true,
+      "n_iterations": 0,
+      "counts": {
+        "gradient": 1,
+        "subproblems": 0
+      },
+      "kkt_violation": 0.0,
+      "kkt_satisfied": true,
+      "history": []
+    },
+    {
+      "A": [
+        [
+          1e+308
+        ]
+      ],
+      "b": [
+        -2
+      ],
+      "point": [
+        0.0
+      ],
+      "objective_value": 2.0,
+      "final_residuals": [
+        2.0
+      ],
+      "status": "numerical_error",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 0,
+      "counts": {
+        "gradient": 1,
+        "subproblems": 0
+      },
+      "kkt_violation": {
+        "state": "unavailable"
+      },
+      "kkt_satisfied": false,
+      "history": []
+    },
+    {
+      "A": [
+        [
+          1
+        ],
+        [
+          2
+        ]
+      ],
+      "b": [
+        1
+      ],
+      "error": "rhs must have one value per matrix row."
+    },
+    {
+      "A": [
+        [
+          1
+        ]
+      ],
+      "b": [
+        1
+      ],
+      "options": {
+        "tolerance": -1
+      },
+      "error": "tolerance must be finite and nonnegative."
+    }
+  ]
+}

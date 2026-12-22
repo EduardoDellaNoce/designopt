@@ -69,16 +69,22 @@ The box comes from finite samples. It does not certify that every design inside 
 | Smooth bounded minimization | `limited_memory_bfgs`, `optimize_gradient` | Smooth objectives. L-BFGS stores no dense matrix, so it suits many variables. `optimize_gradient` supports Powell restarts and a choice of quasi-Newton updates. |
 | Extend a sample | `halton_sample`, `sobol_sample` | Add points to a finite box without moving previous points. |
 | Step selection | `strong_wolfe_search`, `approximate_wolfe_search`, `wolfe_conditions_svg` | Check decrease and directional derivatives. Plot both tests from the retained trials. |
-| Curvature models | `trust_region`, `dfp_inverse_update` | Learn curvature from trial gradients or inspect an inverse Hessian update. |
-| Matrix-free curvature | `hessian_vector_product`, `trust_region` | Apply the Hessian to a direction when a dense matrix costs too much memory. |
+| Curvature models | `trust_region`, `dfp_inverse_update` | Learn curvature from trial gradients, solve a dense ball model with `more-sorensen`, or inspect an inverse Hessian update. |
+| Matrix-free curvature | `hessian_vector_product`, `trust_region` | Apply the Hessian to a direction. Select `gltr` to solve a reduced Lanczos model. |
 | Symmetric systems | `bunch_kaufman`, `trust_region_secular_equation` | Count eigenvalue signs or choose a shift for a trust-region step. |
 | Check a solver | `more_garbow_hillstrom`, `hock_schittkowski`, `maros_meszaros`, `pareto_reference_front` | Compare a solution with a known minimum or a trade-off front. |
-| Any point solver by name | `solve` | One call with best-feasible selection, refinement, and feasible-start recovery around the chosen solver. |
-| Derivative-free local search | `pattern_search`, `nelder_mead` | Nonsmooth or noisy objectives with few variables. |
+| Scalar workflow | `solve` | One call with best-feasible selection, refinement, and feasible-start recovery around the chosen solver. |
+| Projected directions | `truncated_newton`, `spectral_projected_gradient` | Use Hessian products or choose a spectral step from successive gradients. |
+| Composite objectives | `proximal_gradient` | Minimize a smooth term plus a penalty with a known proximal operator. |
+| Finite sample averages | `stochastic_gradient` | Train on batches and verify stationarity on the full sample. |
+| Derivative-free local search | `pattern_search`, `nelder_mead`, `subplex`, `implicit_filtering` | Compare mesh adaptive polls, simplex subspaces and shrinking stencils. |
+| Line minimization | `brent_search`, `powell_conjugate_directions` | Find a minimum along one direction or update a set of directions. |
 | Global search | `optimize_population`, `covariance_matrix_adaptation` | Try adaptive differential evolution, mixed-integer operators or covariance adaptation with restarts. |
-| Nonlinear constraints | `optimize_constrained` | Inequality and equality residuals. The penalty, barrier, augmented Lagrangian, sequential linear programming (SLP), sequential quadratic programming (SQP), and method of moving asymptotes (MMA) methods are available. |
+| Nonlinear constraints | `optimize_constrained` | Inequality and equality residuals. Use feasible directions for inequalities, gradient projection for active constraints or conservative quadratic models for moving asymptotes. Penalty, barrier, augmented Lagrangian and sequential programming methods are also available. |
 | Linear and quadratic programs | `solve_linear_program`, `solve_quadratic_program` | Known linear or convex quadratic structure. The result keeps the optimality evidence. |
-| Least squares | `optimize_least_squares` | Fit residuals with squared error or a robust loss. |
+| Nonlinear least squares | `optimize_least_squares` | Fit residuals with a robust loss. Compare reflected steps with rectangular trust regions near bounds. |
+| Linear least squares | `nonnegative_least_squares`, `bounded_least_squares` | Fit a matrix model with nonnegative or bounded coefficients. |
+| Square equations | `powell_hybrid`, `broyden` | Find a root. A stationary residual above tolerance gives no success. |
 | Expensive objectives | `bayesian_optimization` | Few evaluations are affordable. A Gaussian-process surrogate selects each next design. |
 | Several objectives | `pareto_search` | Choose crowding, reference directions or aspiration points to guide survival. |
 | Pareto analysis | `reference_directions`, `normalize_by_intercepts`, `hypervolume_contributions` | Compare coverage and individual contributions on a trade-off front. |

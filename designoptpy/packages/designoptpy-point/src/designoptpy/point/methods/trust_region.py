@@ -233,7 +233,6 @@ class TrustRegionOptions(ImmutableArrayRecord):
         radius to a quarter; a ratio above 0.75 doubles it, up to ``maximum_radius``, when the
         step reaches at least 0.9 times the radius.
     subproblem : {"steihaug-cg", "dogleg", "more-sorensen", "gltr"}, default="steihaug-cg"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         ``"more-sorensen"`` checks optimality on the trust ball.
         Tradeoff: dogleg factors the dense model to reach the Newton point directly.
         Moré-Sorensen also computes eigenvectors when the Newton test fails.
@@ -245,7 +244,6 @@ class TrustRegionOptions(ImmutableArrayRecord):
         CG stops when the residual norm falls to ``cg_tolerance`` times its initial value, in
         (0, 1).
     gltr_tolerance : float, default=1e-6
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Relative tolerance for the shifted residual in GLTR, in (0, 1).
         Tradeoff: a larger tolerance can save products but miss useful curvature.
     retain_derivatives : bool, default=True
@@ -450,31 +448,24 @@ class TrustRegionIteration(GradientIteration):
         ``"residual_tolerance"``, ``"negative_curvature"``, ``"trust_boundary"``, or
         ``"dimension_limit"``. Other methods report ``"not_run"``.
     gltr_iterations : int
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Number of Lanczos vectors generated. Zero for other methods.
     gltr_stop_reason : str
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         ``"dimension_limit"`` at the free dimension, ``"breakdown"`` when no independent
         direction remains, or ``"residual_tolerance"`` for earlier convergence.
         Other methods report ``"not_run"``.
     subspace_converged : bool | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         True when the GLTR step before box truncation and Cauchy comparison satisfies
         ``||g + B p + λ p|| <= gltr_tolerance * ||g||`` on the free coordinates.
         This test uses the stored products and the reduced shift λ. It cannot certify
         optimality over the full ball. None for other methods.
     lambda_ : float | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Nonnegative Moré-Sorensen shift λ before box truncation. None for other methods.
     hard_case : bool | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         True when Moré-Sorensen added a null-space component at the singular shift.
         None for other methods.
     secular_iterations : int
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Shift trials for the secular equation. Zero if no iteration was needed.
     ball_optimal : bool | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         True when the actual step passes the Moré-Sorensen conditions on the free
         coordinates. A positive shift requires a boundary step. The relative tolerance
         is 128 machine epsilons per free coordinate for the radius and scaled equation

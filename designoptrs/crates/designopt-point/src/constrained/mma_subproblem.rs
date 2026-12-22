@@ -146,21 +146,23 @@ pub struct MmaSubproblemResult {
     pub point: Array1<f64>,
     /// Nonnegative artificial variables, one per inequality and two per equality.
     pub artificial_variables: Array1<f64>,
-    /// Reciprocal objective plus linear and quadratic artificial costs.
+    /// Model objective plus linear and quadratic artificial costs.
     pub objective_value: f64,
     /// Solver success of the subproblem, not physical feasibility.
     ///
-    /// The built-in solver reports `Some(true)` when the largest final-level perturbed-KKT
-    /// residual is at most 0.9 times the final barrier parameter. A custom solver reports its own
+    /// The reciprocal solver requires the largest perturbed Karush-Kuhn-Tucker (KKT)
+    /// residual to be at most 0.9 times the final barrier parameter. The quadratic solver checks
+    /// unperturbed KKT residuals against the specified tolerance. A custom solver reports its own
     /// value. `None` means that a custom solver gave no evidence.
     pub success: Option<bool>,
     /// Numerical termination information.
     pub message: String,
-    /// Completed Newton iterations across all barrier levels, absent for custom solvers.
+    /// Completed Newton iterations, summed over barrier levels if used. Absent for custom solvers.
     pub iterations: Option<usize>,
-    /// Largest final-level perturbed-KKT residual, absent for custom solvers.
+    /// Largest absolute KKT residual, perturbed at the final level for the reciprocal solver.
+    /// Absent for custom solvers.
     pub residual_norm: Option<f64>,
-    /// Final barrier parameter, absent for custom solvers.
+    /// Final barrier parameter, absent for quadratic models and custom solvers.
     pub barrier_parameter: Option<f64>,
     /// Multipliers of the soft rows (one per inequality and two per equality), absent for
     /// custom solvers.
@@ -183,27 +185,59 @@ pub struct MmaSubproblemContext {
     pub initial_point: Array1<f64>,
     /// Bounds `[alpha,0]` through `[beta,+infinity]`.
     pub bounds: ProgramBounds,
-    model: Model,
+    model: CallbackModel,
+    c: f64,
+    d: f64,
+}
+
+/// A custom solver can retain a copy of the exact model used by the outer iteration.
+#[derive(Clone, Debug)]
+enum CallbackModel {
+    Reciprocal(Box<Model>),
+    Quadratic(Box<QuadraticModel>, Array1<f64>),
+}
+
+impl CallbackModel {
+    fn n(&self) -> usize {
+        match self {
+            Self::Reciprocal(model) => model.n(),
+            Self::Quadratic(model, _) => model.center.len(),
+        }
+    }
+
+    fn constraints(&self, x: &Array1<f64>) -> Array1<f64> {
+        match self {
+            Self::Reciprocal(model) => model.approximation(x),
+            Self::Quadratic(model, rho) => model
+                .predictions(x, rho)
+                .slice_axis(Axis(0), Slice::from(1..))
+                .to_owned(),
+        }
+    }
 }
 
 impl MmaSubproblemContext {
-    /// Evaluate the objective for finite `[x,y]` with `x` strictly between reciprocal poles.
+    /// Evaluate the objective for finite `[x,y]`. Reciprocal models require `x` strictly between poles.
     /// Probes can lie outside move bounds and can have negative artificial variables.
     pub fn objective(&self, variables: ArrayView1<'_, f64>) -> Result<f64> {
         self.validate_probe(variables)?;
         let n = self.model.n();
         let x = Array1::from_iter(variables.iter().take(n).copied());
         let y = Array1::from_iter(variables.iter().skip(n).copied());
-        Ok(self.model.objective(&x) + self.model.c * y.sum() + 0.5 * self.model.d * y.dot(&y))
+        let value = match &self.model {
+            CallbackModel::Reciprocal(model) => model.objective(&x),
+            CallbackModel::Quadratic(model, rho) => model.predictions(&x, rho)[0],
+        };
+        Ok(value + self.c * y.sum() + 0.5 * self.d * y.dot(&y))
     }
 
-    /// Return `approximation(x)-y` for finite pole-interior probes, including infeasible probes.
+    /// Return `approximation(x)-y` for probes in the domain of [`Self::objective`].
     pub fn constraints(&self, variables: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
         self.validate_probe(variables)?;
         let n = self.model.n();
         let x = Array1::from_iter(variables.iter().take(n).copied());
         let y = Array1::from_iter(variables.iter().skip(n).copied());
-        Ok(self.model.approximation(&x) - y)
+        Ok(self.model.constraints(&x) - y)
     }
 
     /// Check the finite callback domain without treating a probe as a selected solution.
@@ -213,8 +247,9 @@ impl MmaSubproblemContext {
                 "MMA callback probes must be finite and match the subproblem dimension",
             );
         }
-        if (0..self.model.n())
-            .any(|j| variables[j] <= self.model.lower[j] || variables[j] >= self.model.upper[j])
+        if let CallbackModel::Reciprocal(model) = &self.model
+            && (0..model.n())
+                .any(|j| variables[j] <= model.lower[j] || variables[j] >= model.upper[j])
         {
             return invalid(
                 "MMA callback design probes must lie strictly between reciprocal poles",
@@ -289,25 +324,42 @@ pub(super) fn solve_with_equality_weights(
     if let Some(weights) = equality_weights {
         model.add_equality_curvature(&problem.initial_point, weights);
     }
+    if let Some(solver) = solver {
+        return solve_custom(
+            CallbackModel::Reciprocal(Box::new(model)),
+            &problem.initial_point,
+            &problem.bounds,
+            options,
+            solver,
+        );
+    }
+    Ok(interior_point(&model, &problem.bounds, options))
+}
+
+/// Build the feasible callback start and validate the solver's selected variables.
+fn solve_custom(
+    model: CallbackModel,
+    center: &Array1<f64>,
+    bounds: &DesignBox,
+    options: &MmaSubproblemOptions,
+    solver: &mut dyn MmaSubproblemSolver,
+) -> Result<MmaSubproblemResult> {
     let n = model.n();
-    let m = model.m();
-    let x = Array1::from_iter((0..n).map(|j| {
-        problem.initial_point[j].clamp(problem.bounds.lower()[j], problem.bounds.upper()[j])
-    }));
-    let y = model.approximation(&x).mapv(|v| v.max(0.0));
+    let x =
+        Array1::from_iter((0..n).map(|j| center[j].clamp(bounds.lower()[j], bounds.upper()[j])));
+    let y = model.constraints(&x).mapv(|v| v.max(0.0));
+    let m = y.len();
     let initial_point = Array1::from_iter(x.iter().chain(&y).copied());
     let bounds = ProgramBounds::new(
         Array1::from_iter(
-            problem
-                .bounds
+            bounds
                 .lower()
                 .iter()
                 .copied()
                 .chain(std::iter::repeat_n(0.0, m)),
         ),
         Array1::from_iter(
-            problem
-                .bounds
+            bounds
                 .upper()
                 .iter()
                 .copied()
@@ -318,24 +370,262 @@ pub(super) fn solve_with_equality_weights(
         initial_point,
         bounds,
         model,
+        c: options.artificial_linear_cost,
+        d: options.artificial_quadratic_cost,
     };
-    if let Some(solver) = solver {
-        let selection = solver.solve(&context)?;
-        context.validate_selection(selection.variables.view())?;
-        let value = context.objective(selection.variables.view())?;
-        return Ok(MmaSubproblemResult {
-            point: Array1::from_iter(selection.variables.iter().take(n).copied()),
-            artificial_variables: Array1::from_iter(selection.variables.iter().skip(n).copied()),
-            objective_value: value,
-            success: selection.success,
-            message: "Custom MMA subproblem solver.".into(),
-            iterations: None,
-            residual_norm: None,
-            barrier_parameter: None,
-            multipliers: None,
-        });
+    let selection = solver.solve(&context)?;
+    context.validate_selection(selection.variables.view())?;
+    let value = context.objective(selection.variables.view())?;
+    Ok(MmaSubproblemResult {
+        point: Array1::from_iter(selection.variables.iter().take(n).copied()),
+        artificial_variables: Array1::from_iter(selection.variables.iter().skip(n).copied()),
+        objective_value: value,
+        success: selection.success,
+        message: "Custom MMA subproblem solver.".into(),
+        iterations: None,
+        residual_norm: None,
+        barrier_parameter: None,
+        multipliers: None,
+    })
+}
+
+/// Centered rows in objective, inequality and signed equality order.
+#[derive(Clone, Debug)]
+pub(super) struct QuadraticModel {
+    pub center: Array1<f64>,
+    pub sigma: Array1<f64>,
+    pub values: Array1<f64>,
+    pub derivatives: Array2<f64>,
+}
+
+/// Minimizers of the Lagrangian at one vector of nonnegative multipliers.
+struct DualState {
+    x: Array1<f64>,
+    y: Array1<f64>,
+    lambda: Array1<f64>,
+    curvature: f64,
+    gradient: Array1<f64>,
+    residual: Array1<f64>,
+    cost: f64,
+    dual: f64,
+}
+
+impl QuadraticModel {
+    /// Change of any row per unit increase in its curvature.
+    pub(super) fn distance(&self, x: &Array1<f64>) -> f64 {
+        0.5 * ((x - &self.center) / &self.sigma).mapv(|v| v * v).sum()
     }
-    Ok(interior_point(&context.model, &problem.bounds, options))
+
+    /// Evaluate the unrelaxed rows before subtracting artificial variables.
+    pub(super) fn predictions(&self, x: &Array1<f64>, rho: &Array1<f64>) -> Array1<f64> {
+        &self.values + (self.derivatives.dot(&(x - &self.center)) + rho * self.distance(x))
+    }
+
+    /// Minimize each coordinate exactly for fixed multipliers, then evaluate the dual gradient.
+    fn minimize_lagrangian(
+        &self,
+        lambda: Array1<f64>,
+        rho: &Array1<f64>,
+        bounds: &DesignBox,
+        options: &MmaSubproblemOptions,
+    ) -> DualState {
+        let rows = Slice::from(1..);
+        let curvature = rho[0] + lambda.dot(&rho.slice_axis(Axis(0), rows));
+        let gradient =
+            &self.derivatives.row(0) + &lambda.dot(&self.derivatives.slice_axis(Axis(0), rows));
+        let scaled_step = -(&self.sigma * &gradient) / curvature;
+        let x = Array1::from_shape_fn(self.center.len(), |j| {
+            (self.center[j] + self.sigma[j] * scaled_step[j])
+                .clamp(bounds.lower()[j], bounds.upper()[j])
+        });
+        let c = options.artificial_linear_cost;
+        let d = options.artificial_quadratic_cost;
+        let y = lambda.mapv(|v| ((v - c) / d).max(0.0));
+        let predictions = self.predictions(&x, rho);
+        let residual = &predictions.slice_axis(Axis(0), rows) - &y;
+        let cost = predictions[0] + (c + 0.5 * d * &y).dot(&y);
+        let dual = if curvature.is_finite() && scaled_step.iter().all(|v| v.is_finite()) {
+            cost + lambda.dot(&residual)
+        } else {
+            f64::NAN
+        };
+        DualState {
+            x,
+            y,
+            lambda,
+            curvature,
+            gradient,
+            residual,
+            cost,
+            dual,
+        }
+    }
+
+    /// Maximize the concave dual by projected Newton steps or call a supplied solver.
+    pub(super) fn solve(
+        &self,
+        rho: &Array1<f64>,
+        bounds: &DesignBox,
+        options: &MmaSubproblemOptions,
+        solver: Option<&mut dyn MmaSubproblemSolver>,
+    ) -> Result<MmaSubproblemResult> {
+        if let Some(solver) = solver {
+            return solve_custom(
+                CallbackModel::Quadratic(Box::new(self.clone()), rho.clone()),
+                &self.center,
+                bounds,
+                options,
+                solver,
+            );
+        }
+        let c = options.artificial_linear_cost;
+        let d = options.artificial_quadratic_cost;
+        let mut state =
+            self.minimize_lagrangian(Array1::zeros(rho.len() - 1), rho, bounds, options);
+        let mut iterations = 0;
+        let mut success = false;
+        let mut norm;
+        let message = loop {
+            // Check the rounded minimizers. Only an inward descent direction violates
+            // stationarity at an active bound.
+            let scaled = (&state.x - &self.center) / &self.sigma;
+            let grad_x = &state.gradient + state.curvature * &scaled / &self.sigma;
+            let grad_y = c + d * &state.y - &state.lambda;
+            norm = 0.0_f64;
+            for (j, &g) in grad_x.iter().enumerate() {
+                let error = if state.x[j] == bounds.lower()[j] {
+                    g.min(0.0)
+                } else if state.x[j] == bounds.upper()[j] {
+                    g.max(0.0)
+                } else {
+                    g
+                };
+                norm = norm.max(error.abs());
+            }
+            for (i, &g) in grad_y.iter().enumerate() {
+                let error = if state.y[i] == 0.0 { g.min(0.0) } else { g };
+                norm = norm
+                    .max(error.abs())
+                    .max(state.residual[i])
+                    .max((state.lambda[i] * state.residual[i]).abs());
+            }
+            if !state.dual.is_finite()
+                || !norm.is_finite()
+                || grad_x.iter().chain(&grad_y).any(|g| !g.is_finite())
+            {
+                norm = f64::INFINITY;
+                break "nonfinite quadratic dual value or KKT residual";
+            }
+            if norm <= options.tolerance {
+                success = true;
+                break "quadratic subproblem KKT tolerance satisfied";
+            }
+            if iterations == options.max_iterations {
+                break "quadratic dual iteration limit reached";
+            }
+
+            // The negative dual Hessian uses only coordinates that can move.
+            // At zero, a multiplier can grow only when its row is violated.
+            let active: Vec<_> = (0..state.lambda.len())
+                .filter(|&i| state.lambda[i] > 0.0 || state.residual[i] > 0.0)
+                .collect();
+            let free: Vec<_> = (0..state.x.len())
+                .filter(|&j| state.x[j] > bounds.lower()[j] && state.x[j] < bounds.upper()[j])
+                .collect();
+            let jacobian = DMatrix::from_fn(active.len(), free.len(), |i, j| {
+                let row = active[i] + 1;
+                let col = free[j];
+                self.derivatives[(row, col)] * self.sigma[col] + rho[row] * scaled[col]
+            });
+            let mut system = &jacobian * jacobian.transpose() / state.curvature;
+            for (i, &row) in active.iter().enumerate() {
+                if state.lambda[row] >= c {
+                    system[(i, i)] += 1.0 / d;
+                }
+            }
+            if active.is_empty() || system.iter().any(|v| !v.is_finite()) {
+                break "no finite quadratic dual Newton system";
+            }
+            // Regularize flat directions from clipping and dependent rows.
+            let shift = f64::EPSILON.sqrt() * system.max().max(1.0);
+            for i in 0..active.len() {
+                system[(i, i)] += shift;
+            }
+            let rhs =
+                DVector::from_iterator(active.len(), active.iter().map(|&i| state.residual[i]));
+            let Some(delta) = finite_solution(system, rhs) else {
+                break "quadratic dual Newton system could not be solved";
+            };
+            let mut direction = Array1::zeros(state.lambda.len());
+            for (&i, &step) in active.iter().zip(delta.iter()) {
+                direction[i] = if state.lambda[i] == 0.0 {
+                    step.max(0.0)
+                } else {
+                    step
+                };
+            }
+            if state.residual.dot(&direction) <= 0.0 {
+                for &i in &active {
+                    direction[i] = state.residual[i];
+                }
+            }
+
+            // Stop at the first new multiplier bound to preserve the direction of
+            // the coupled step. Set that multiplier to zero exactly.
+            let hits = Array1::from_shape_fn(direction.len(), |i| {
+                if direction[i] < 0.0 {
+                    -state.lambda[i] / direction[i]
+                } else {
+                    f64::INFINITY
+                }
+            });
+            let mut length = hits.iter().copied().fold(1.0, f64::min);
+            let mut accepted = false;
+            for _ in 0..60 {
+                let trial = Array1::from_shape_fn(direction.len(), |i| {
+                    if hits[i] == length {
+                        0.0
+                    } else {
+                        (state.lambda[i] + length * direction[i]).max(0.0)
+                    }
+                });
+                let change = &trial - &state.lambda;
+                let gain = state.residual.dot(&change);
+                if gain <= 0.0 {
+                    break;
+                }
+                let candidate = self.minimize_lagrangian(trial, rho, bounds, options);
+                // Expand about the old minimizer to avoid subtracting nearly equal dual values.
+                let dx = &candidate.x - &state.x;
+                let dy = &candidate.y - &state.y;
+                let increase = candidate.residual.dot(&change)
+                    + grad_x.dot(&dx)
+                    + 0.5 * state.curvature * (&dx / &self.sigma).mapv(|v| v * v).sum()
+                    + (&grad_y + 0.5 * d * &dy).dot(&dy);
+                if candidate.dual.is_finite() && increase.is_finite() && increase >= 1e-4 * gain {
+                    state = candidate;
+                    accepted = true;
+                    break;
+                }
+                length *= 0.5;
+            }
+            if !accepted {
+                break "quadratic dual line search failed";
+            }
+            iterations += 1;
+        };
+        Ok(MmaSubproblemResult {
+            point: state.x,
+            artificial_variables: state.y,
+            objective_value: state.cost,
+            success: Some(success),
+            message: message.into(),
+            iterations: Some(iterations),
+            residual_norm: Some(norm),
+            barrier_parameter: None,
+            multipliers: Some(state.lambda),
+        })
+    }
 }
 
 /// Store reciprocal and affine rows in the reduced free-coordinate system.

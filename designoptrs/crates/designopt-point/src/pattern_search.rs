@@ -1,4 +1,34 @@
-//! Minimize bounded finite scalars by evaluating adaptive coordinate polls.
+//! Bounded pattern search with coordinate or mesh adaptive direct search (MADS) polls.
+//!
+//! Each poll tests both signs of each basis column, scaled by the mesh and the box widths.
+//! Clipping to bounds can move a trial off the mesh. Unchanged and duplicate points drop out.
+//! Coordinate polling uses the axes. MADS varies directions to find descent between the axes.
+//!
+//! Following Abramson, Audet, Dennis and Le Digabel (2009), the initial level L is zero.
+//! For initial size s the mesh is `s min(1, 4^(-L))` and the frame is `s 2^(-L)`.
+//! Success decreases L by one. A complete failure increases L by one. The mesh thus
+//! refines faster than the frame, so integer directions can approximate more angles.
+//!
+//! - Lower triangular MADS (LTMADS, Audet and Dennis, 2006) saves one random column
+//!   per level. A permuted triangular matrix completes the basis. Each column has
+//!   maximum absolute entry `2^abs(L)`.
+//! - Orthogonal MADS (OrthoMADS) rounds a scaled, centered Halton point to a vector q.
+//!   The scale maximizes its squared length up to `2^abs(L)` along the rounded ray.
+//!   The integer Householder matrix `(qᵀq)I - 2qqᵀ` supplies orthogonal directions.
+//!
+//! The progressive barrier (Audet and Dennis, 2009) can cross an infeasible region.
+//! It polls the best feasible design and the best infeasible objective below a violation
+//! limit, including equality. Ties favor smaller violation, the sum of residual excesses
+//! beyond their tolerances. The limit starts unbounded. A feasible gain or an infeasible
+//! gain in objective or violation without worsening the other expands the frame.
+//! The new limit is the previous infeasible center's violation when available.
+//! If only violation improves, the frame stays unchanged. The limit falls to the largest
+//! observed violation below that center's violation. The result favors the feasible design.
+//!
+//! The MADS convergence theorem concerns a refining subsequence of unsuccessful polls.
+//! Under local Lipschitz continuity, constraint regularity and dense refining directions,
+//! a feasible limit is Clarke stationary. No feasible direction has a negative generalized
+//! directional derivative there. A finite run cannot establish those assumptions.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -6,10 +36,9 @@
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 
+use self::mesh::{Mesh, Move, Poll};
 use designopt_core::{DesignBox, DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1};
-use rand::{SeedableRng, seq::SliceRandom};
-use rand_chacha::ChaCha8Rng;
 
 use crate::evaluation::{CountedObjective, validate_point};
 use crate::{
@@ -18,27 +47,100 @@ use crate::{
 };
 
 mod constraints;
+mod mads;
+mod mesh;
 pub use constraints::{
     ConstrainedPatternSearchIteration, ConstrainedPatternSearchOptions,
     ConstrainedPatternSearchProgressCallback, ConstrainedPatternSearchResult,
     ConstrainedPollEvaluation, pattern_search_with_constraints,
 };
 
-/// Configure box-constrained coordinate polling without objective derivatives.
+/// Select the basis for a bounded poll.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PatternSearchPoll {
+    /// Poll along each free coordinate.
+    #[default]
+    Coordinate,
+    /// Use a random lower triangular basis.
+    Ltmads,
+    /// Use a deterministic orthogonal basis from the Halton sequence.
+    Orthomads,
+}
+
+impl PatternSearchPoll {
+    /// All poll choices in declaration order.
+    pub const ALL: [Self; 3] = [Self::Coordinate, Self::Ltmads, Self::Orthomads];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Coordinate => "coordinate",
+            Self::Ltmads => "ltmads",
+            Self::Orthomads => "orthomads",
+        }
+    }
+
+    /// Parse a shared option name. Unknown names return `None`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|c| designopt_core::choice_names::choice_name_matches(name, c.as_str()))
+    }
+}
+designopt_core::choice_deserialize!(PatternSearchPoll);
+
+/// Select the rule for retaining poll centers.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PatternSearchConstraintHandling {
+    /// Rank designs by feasibility first.
+    #[default]
+    Current,
+    /// Keep a feasible and an infeasible center under a decreasing violation limit.
+    ProgressiveBarrier,
+}
+
+impl PatternSearchConstraintHandling {
+    /// All constraint rules in declaration order.
+    pub const ALL: [Self; 2] = [Self::Current, Self::ProgressiveBarrier];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Current => "current",
+            Self::ProgressiveBarrier => "progressive-barrier",
+        }
+    }
+
+    /// Parse a shared option name. Unknown names return `None`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|c| designopt_core::choice_names::choice_name_matches(name, c.as_str()))
+    }
+}
+designopt_core::choice_deserialize!(PatternSearchConstraintHandling);
+
+/// Configure bounded polling without objective derivatives.
 ///
 /// Mesh sizes are relative to box widths.
 #[derive(Clone, Debug)]
 pub struct PatternSearchOptions {
-    /// Maximum attempted coordinate polls, including a budget-interrupted poll. Default: `100`.
+    /// Poll basis. Default: `coordinate`.
+    pub poll: PatternSearchPoll,
+    /// Incumbent rule. Default: `current`.
+    pub constraint_handling: PatternSearchConstraintHandling,
+    /// Maximum attempted polls, including a budget-interrupted poll. Default: `100`.
     pub max_iterations: usize,
     /// Total objective and nonlinear-constraint row cap; `None` means no cap. Zero prevents initial
     /// model work. Default: `Some(10_000)`.
     pub max_evaluations: Option<usize>,
     /// Positive finite initial mesh relative to each coordinate's box width. Default: `0.1`.
     pub initial_mesh_size: f64,
-    /// Finite factor greater than one applied after improvement. Default: `2.0`.
+    /// Coordinate growth factor, finite and greater than one. MADS requires the default `2.0`.
     pub mesh_expansion: f64,
-    /// Finite factor in `(0, 1)` applied after a complete unsuccessful poll. Default: `0.5`.
+    /// Coordinate contraction factor in `(0, 1)`. MADS requires the default `0.5`.
     pub mesh_contraction: f64,
     /// Positive finite relative mesh tolerance for geometric convergence. Default: `1e-6`.
     pub mesh_tolerance: f64,
@@ -51,9 +153,9 @@ pub struct PatternSearchOptions {
     /// Tradeoff: first-improvement polling costs fewer rows per poll but can follow a different
     /// optimization path.
     pub complete_poll: bool,
-    /// Shuffle each poll; false uses lexicographic coordinate-point order. Default: `false`.
+    /// Shuffle each poll after constructing the bounded points. Default: `false`.
     pub randomize_poll: bool,
-    /// Reproducible ChaCha8 seed, used only when poll order is randomized. Default: `0`.
+    /// ChaCha8 seed for LTMADS and randomized poll order. Default: `0`.
     pub random_seed: u64,
     /// Reuse the stored value of a candidate whose coordinates repeat exactly. Default: `false`.
     ///
@@ -75,6 +177,8 @@ impl Default for PatternSearchOptions {
     /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
+            poll: PatternSearchPoll::default(),
+            constraint_handling: PatternSearchConstraintHandling::default(),
             max_iterations: 100,
             max_evaluations: Some(10_000),
             initial_mesh_size: 0.1,
@@ -94,6 +198,14 @@ impl Default for PatternSearchOptions {
 }
 
 impl PatternSearchOptions {
+    fn adaptive(&self) -> bool {
+        self.poll != PatternSearchPoll::Coordinate || self.barrier()
+    }
+
+    fn barrier(&self) -> bool {
+        self.constraint_handling == PatternSearchConstraintHandling::ProgressiveBarrier
+    }
+
     /// Validate finite mesh controls, objective tolerance, and positive retention controls.
     ///
     /// # Errors
@@ -123,6 +235,13 @@ impl PatternSearchOptions {
                 "mesh_contraction must lie in (0, 1)".into(),
             ));
         }
+        if self.poll != PatternSearchPoll::Coordinate
+            && (self.mesh_expansion != 2.0 || self.mesh_contraction != 0.5)
+        {
+            return Err(DesignOptError::InvalidInput(
+                "MADS requires mesh_expansion=2 and mesh_contraction=0.5.".into(),
+            ));
+        }
         if !self.objective_tolerance.is_finite() || self.objective_tolerance < 0.0 {
             return Err(DesignOptError::InvalidInput(
                 "objective_tolerance must be finite and nonnegative".into(),
@@ -137,7 +256,7 @@ impl PatternSearchOptions {
     }
 }
 
-/// Store one evaluated coordinate-poll candidate and its acceptance decision.
+/// Store one evaluated poll candidate and its acceptance decision.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct PollEvaluation {
     /// Finite evaluated candidate inside the box.
@@ -148,7 +267,7 @@ pub struct PollEvaluation {
     pub accepted: bool,
 }
 
-/// Explain an attempted coordinate poll independently of history retention.
+/// Explain an attempted poll independently of history retention.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct PatternSearchIteration {
     /// One-based attempted poll number.
@@ -161,9 +280,15 @@ pub struct PatternSearchIteration {
     pub objective_value: f64,
     /// Relative mesh used to generate this poll.
     pub mesh_size: f64,
+    /// Relative frame radius before the update. Coordinate polls use the mesh size.
+    pub frame_size: f64,
+    /// Barrier limit after the poll. Unbounded for box-only polls, absent without the barrier.
+    pub h_max: Option<f64>,
+    /// Infeasible center after the poll. Box-only polls have none.
+    pub infeasible_point: Option<Array1<f64>>,
     /// Relative mesh after acceptance or a complete unsuccessful poll.
     pub next_mesh_size: f64,
-    /// True only when all nonzero unique bounded coordinate candidates were evaluated.
+    /// True only when every distinct bounded candidate was evaluated.
     pub poll_complete: bool,
     /// Number of candidates with a value, independent of diagnostic storage. Reused values count.
     pub n_poll_evaluations: usize,
@@ -219,7 +344,7 @@ pub struct PatternSearchResult {
     pub history: Vec<PatternSearchIteration>,
 }
 
-/// Minimize a bounded finite scalar through adaptive positive and negative coordinate polling.
+/// Minimize a bounded finite scalar through derivative-free polling.
 ///
 /// `initial_point` is a finite design inside `bounds`. Box widths must be finite and
 /// representable; fixed coordinates are valid. `progress` observes each attempted poll and can
@@ -227,21 +352,11 @@ pub struct PatternSearchResult {
 /// termination, counts, time, and history. Budget exhaustion is an ordinary result, and no
 /// objective call exceeds `max_evaluations`, including an interrupted complete poll.
 ///
-/// # Algorithm and limits
-///
-/// Each poll evaluates the incumbent (the best retained design) plus and minus `mesh_size *
-/// box_width` along each free coordinate, clipped to the box, without duplicates or unchanged
-/// points. First-improvement polling stops at the first qualifying decrease in the selected
-/// order. Complete polling compares every qualifying candidate and selects the best scalar. Both
-/// policies compare the objective tolerance against the incumbent only once. The mesh expands
-/// after an accepted poll and contracts only after a complete unsuccessful poll. The search stops
-/// geometrically when that contraction reaches `mesh_tolerance`. A nonfixed box with no
-/// representable coordinate motion returns `NoRepresentableProgress`.
-///
-/// For an objective with a Lipschitz-continuous gradient and zero `objective_tolerance`, a complete
-/// unsuccessful poll on a small mesh bounds the projected gradient by a multiple of the mesh size. `Converged` therefore requires that contraction; an
-/// incomplete unsuccessful poll cannot justify it. Geometric convergence does not certify
-/// stationarity of a nonsmooth objective, and no global-optimum certificate is produced.
+/// The [module](mod@crate::pattern_search) describes the polls and their limits.
+/// The first-improvement policy stops at the first qualifying decrease. A complete poll
+/// selects the best qualifying scalar. Both apply the objective tolerance only against
+/// the incumbent. A failed adaptive poll needs representable motion in every free coordinate.
+/// The exact integer limit for a MADS basis is `2^53`.
 ///
 /// # Errors
 ///
@@ -307,14 +422,13 @@ pub(crate) fn pattern_search_counted(
             "pattern_search requires finite representable box widths".into(),
         ));
     }
-    let all_fixed = widths.iter().all(|&width| width == 0.0);
     let mut current = initial_point.to_owned();
     let initial_value = calls.evaluate(current.view())?;
     let mut value = initial_value;
     let mut witness = initial_value
         .map(|scalar| ObservationWitness::new(current.clone(), Some(scalar), true, None))
         .transpose()?;
-    let mut mesh = options.initial_mesh_size;
+    let mut mesh = Mesh::new(options, bounds, widths)?;
     let mut history = VecDeque::new();
     let mut known = HashMap::new();
     if options.reuse_poll_values
@@ -328,9 +442,8 @@ pub(crate) fn pattern_search_counted(
     } else {
         OptimizationStatus::MaxEvaluations
     };
-    let mut message = "Maximum coordinate-poll iterations reached.";
+    let mut message = "Maximum poll iterations reached.";
     let diagnostics = options.retain_history || progress.is_some();
-    let mut generator = ChaCha8Rng::seed_from_u64(options.random_seed);
 
     for iteration in 1..=options.max_iterations {
         let Some(current_value) = value else { break };
@@ -338,20 +451,19 @@ pub(crate) fn pattern_search_counted(
             status = OptimizationStatus::MaxEvaluations;
             break;
         }
-        let mut moves = poll_moves(&current, &widths, bounds, mesh);
-        if moves.is_empty() {
-            if all_fixed {
-                status = OptimizationStatus::Converged;
-                message = "Every coordinate is fixed. No bounded design motion is available.";
-            } else {
-                status = OptimizationStatus::NoRepresentableProgress;
-                message = "No different bounded coordinate poll is representable. Stationarity was not verified.";
-            }
+        if options.adaptive() && !current_value.is_finite() {
+            status = OptimizationStatus::NumericalError;
+            message = "The initial objective is not finite.";
             break;
         }
-        if options.randomize_poll {
-            moves.shuffle(&mut generator);
-        }
+        let (moves, lost_motion) = match mesh.poll(&current, None)? {
+            Poll::Ready { moves, lost_motion } => (moves, lost_motion),
+            Poll::Stop(reason, explanation) => {
+                status = reason;
+                message = explanation;
+                break;
+            }
+        };
         let candidate_count = moves.len();
         // A complete poll evaluates every candidate, so a row-batch objective receives the
         // candidates that need a callback in one admitted batch. The loop below reads those
@@ -369,9 +481,9 @@ pub(crate) fn pattern_search_counted(
         let mut selected_value = current_value;
         let mut selected_index = None;
         let mut budget_exhausted = false;
-        for (index, (coordinate, coordinate_value)) in moves.into_iter().enumerate() {
-            let mut candidate = current.clone();
-            candidate[coordinate] = coordinate_value;
+        let mut finite = true;
+        for (index, step) in moves.into_iter().enumerate() {
+            let candidate = step.point(&current);
             let key = options.reuse_poll_values.then(|| design_key(&candidate));
             let stored = key.as_ref().and_then(|key| known.get(key).copied());
             let candidate_value = if let Some(stored) = stored {
@@ -380,6 +492,9 @@ pub(crate) fn pattern_search_counted(
             } else {
                 let observed = match batch_values.next() {
                     Some(value) => Some(value),
+                    // An adaptive poll may end at its own row cap without a denied
+                    // reservation. The progress callback then takes precedence.
+                    None if options.adaptive() && calls.remaining() == Some(0) => None,
                     None => calls.evaluate(candidate.view())?,
                 };
                 let Some(observed) = observed else {
@@ -392,6 +507,7 @@ pub(crate) fn pattern_search_counted(
                 observed
             };
             evaluated += 1;
+            finite &= candidate_value.is_finite();
             if diagnostics {
                 evaluations.push(PollEvaluation {
                     point: candidate.clone(),
@@ -414,12 +530,21 @@ pub(crate) fn pattern_search_counted(
         if diagnostics && let Some(index) = selected_index {
             evaluations[index].accepted = true;
         }
-        let old_mesh = mesh;
-        if accepted {
-            mesh *= options.mesh_expansion;
-        } else if poll_complete {
-            mesh *= options.mesh_contraction;
-        }
+        let old_mesh = mesh.size;
+        let frame_size = mesh.frame;
+        let termination = if options.adaptive() && !finite {
+            Some((
+                OptimizationStatus::NumericalError,
+                "A poll objective is not finite.",
+            ))
+        } else if !accepted && lost_motion {
+            Some((
+                OptimizationStatus::NoRepresentableProgress,
+                "A free coordinate cannot move in this poll frame.",
+            ))
+        } else {
+            mesh.update(accepted, !accepted && poll_complete)
+        };
         n_iterations = iteration;
         let record = PatternSearchIteration {
             iteration,
@@ -427,7 +552,10 @@ pub(crate) fn pattern_search_counted(
             point: selected_point.clone(),
             objective_value: selected_value,
             mesh_size: old_mesh,
-            next_mesh_size: mesh,
+            frame_size,
+            h_max: options.barrier().then_some(f64::INFINITY),
+            infeasible_point: None,
+            next_mesh_size: mesh.size,
             poll_complete,
             n_poll_evaluations: evaluated,
             n_reused_values: reused,
@@ -451,27 +579,22 @@ pub(crate) fn pattern_search_counted(
                 |r| r.iteration,
             );
         }
-        if budget_exhausted {
-            status = OptimizationStatus::MaxEvaluations;
-            break;
-        }
-        if requested_stop {
+        if requested_stop && (options.adaptive() || !budget_exhausted) {
             status = OptimizationStatus::Stopped;
             message =
                 "Stopped by the progress callback without a geometric-convergence certificate.";
             break;
         }
-        if !mesh.is_finite() {
-            status = OptimizationStatus::NumericalError;
-            message = "Mesh expansion overflowed. No convergence certificate was produced.";
+        if budget_exhausted && (!accepted || !options.adaptive()) {
+            status = OptimizationStatus::MaxEvaluations;
             break;
         }
-        if !accepted && poll_complete && mesh <= options.mesh_tolerance {
-            status = OptimizationStatus::Converged;
-            message = "A complete unsuccessful coordinate poll reduced the mesh to tolerance. This is geometric convergence, without a gradient-stationarity or global-optimum certificate.";
+        if let Some((reason, explanation)) = termination {
+            status = reason;
+            message = explanation;
             break;
         }
-        if calls.remaining() == Some(0) || calls.ledger().exhausted() {
+        if budget_exhausted || calls.remaining() == Some(0) || calls.ledger().exhausted() {
             status = OptimizationStatus::MaxEvaluations;
             break;
         }
@@ -503,7 +626,7 @@ pub(crate) fn pattern_search_counted(
         message: message.into(),
         n_iterations,
         counts: calls.refresh_counts(),
-        final_mesh_size: mesh,
+        final_mesh_size: mesh.size,
         elapsed_seconds: start.elapsed().as_secs_f64(),
         history: Vec::from(history),
     })
@@ -552,14 +675,13 @@ fn poll_moves(
 fn complete_poll_values(
     calls: &mut CountedObjective<'_>,
     current: &Array1<f64>,
-    moves: &[(usize, f64)],
+    moves: &[Move],
     known: &HashMap<Vec<u64>, f64>,
     reuse: bool,
 ) -> Result<Vec<f64>> {
     let mut rows = Vec::new();
-    for &(coordinate, value) in moves {
-        let mut candidate = current.clone();
-        candidate[coordinate] = value;
+    for step in moves {
+        let candidate = step.point(current);
         if !(reuse && known.contains_key(&design_key(&candidate))) {
             rows.push(candidate);
         }

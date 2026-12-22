@@ -3,8 +3,6 @@
 
 """Rectangular trust-region dogleg steps for nonlinear least squares.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Dogbox limits each coordinate change by the trust radius. Intersecting that box
 with the design bounds gives another box. At each design the solver fixes the
 coordinates where a bound blocks descent, and those with equal bounds.
@@ -74,8 +72,6 @@ from designoptpy.point.results import (
 class DogboxOptions(LeastSquaresOptions):
     """Control the box size and step acceptance in :func:`dogbox`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     :class:`~designoptpy.point.LeastSquaresOptions` documents the inherited controls.
 
     Attributes
@@ -109,8 +105,6 @@ class DogboxOptions(LeastSquaresOptions):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class DogboxIteration(GradientIteration):
     """One dogleg trial and the design retained after the agreement test.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     The gradient and residual model belong to ``starting_point``.
     The search direction is the evaluated displacement. The step size is one
@@ -210,8 +204,6 @@ def dogbox(
     problem: LeastSquaresProblem, *, options: DogboxOptions | None = None
 ) -> LeastSquaresResult:
     """Minimize a residual cost with rectangular trust-region dogleg steps.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     The stationarity and step tests follow :class:`~designoptpy.point.LeastSquaresOptions`.
     A trial that rounds back to its nonstationary start gives STALLED.

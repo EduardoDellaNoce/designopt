@@ -25,6 +25,25 @@ class TrustRegionDoglegTests(unittest.TestCase):
             self.assertEqual(trial["cg_stop_reason"] == "not_run", method == "dogleg")
             self.assertEqual(result["counts"]["subproblems"], 1)
 
+    def test_dense_and_reduced_certificates(self) -> None:
+        """Only the dense solver verifies the step over the full ball."""
+        for method in ("more-sorensen", "gltr"):
+            result = trust_region(
+                lambda x: float(x @ x),
+                [1.0],
+                DesignBox([-2.0], [2.0]),
+                options={"subproblem": method, "gltr_tolerance": 1e-5},
+            )
+            trial = result["history"][0]
+            if method == "gltr":
+                self.assertIsNone(trial["ball_optimal"])
+                self.assertTrue(trial["subspace_converged"])
+                self.assertEqual(trial["gltr_iterations"], 1)
+            else:
+                self.assertTrue(trial["ball_optimal"])
+                self.assertIsNone(trial["subspace_converged"])
+                self.assertGreaterEqual(trial["lambda_"], 0.0)
+
     def test_dogleg_excludes_product_callbacks(self) -> None:
         """A product callback must fail before the solver evaluates the objective."""
         with self.assertRaisesRegex(ValueError, "hessian_vector_function"):

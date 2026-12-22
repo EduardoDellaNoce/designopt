@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Callable, Literal, TypeAlias, TypedDict, Gener
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 if TYPE_CHECKING:
-    from ._native import ClassificationPredicate, PointBounds, ConstraintResiduals, DesignBox, DesignEvaluation, MappingResponse, RungeKuttaTableau, XRayEvaluation, FilterState, OdeEvaluation, CandidateRegion, Classifier, ComponentLayout, Prediction, ResponseLimits, SelectedSurrogate, Surrogate, NativeEvaluator, AssignmentIterator, AssignmentScheme, StencilDifferentiationPlan, AffineCoefficients, CallbackSurrogate, FunctionEvaluation, QuadraticCoefficients, Ellipsoid, FunctionalVariable, InterpolationCurve, LinearProgram, MappedDesignEvaluator, QuadraticProgram, TrussDesignRejected, TrussGeometry, TrussModel, XRayDomain, PredictionRange, TrussApplicationDefinition, IsosurfaceData, MmaSubproblem, PreparedDistanceMetric, RunArchive, Scene3d, SpreadsheetValue, SvgPlot, Workbook, WorkbookCell, ContinuousVariableMapping, FixedVariableMapping, FunctionalCurve, GridResponse, CallableMapping, DynamicRegionCut, MappingPrediction, MappingResult, MeasureOutput, RegionMetadata, RegionRegistry, SurrogateMapping, ValidationPlan, LearningEvaluation, CheckedXRayResult, WorkflowClassifier, XRayEvaluatorRegistry, XRayInputSnapshot, XRayJobControl, XRaySamplingOutcome, XRaySession, XRayWorker, ScheduledSelector, ComponentStrategyCut
+    from ._native import LinearLeastSquares, ClassificationPredicate, PointBounds, ConstraintResiduals, DesignBox, DesignEvaluation, MappingResponse, RungeKuttaTableau, XRayEvaluation, FilterState, OdeEvaluation, CandidateRegion, Classifier, ComponentLayout, Prediction, ResponseLimits, SelectedSurrogate, Surrogate, NativeEvaluator, AssignmentIterator, AssignmentScheme, StencilDifferentiationPlan, AffineCoefficients, CallbackSurrogate, FunctionEvaluation, QuadraticCoefficients, Ellipsoid, FunctionalVariable, InterpolationCurve, LinearProgram, MappedDesignEvaluator, QuadraticProgram, TrussDesignRejected, TrussGeometry, TrussModel, XRayDomain, PredictionRange, TrussApplicationDefinition, IsosurfaceData, MmaSubproblem, PreparedDistanceMetric, RunArchive, Scene3d, SpreadsheetValue, SvgPlot, Workbook, WorkbookCell, ContinuousVariableMapping, FixedVariableMapping, FunctionalCurve, GridResponse, CallableMapping, DynamicRegionCut, MappingPrediction, MappingResult, MeasureOutput, RegionMetadata, RegionRegistry, SurrogateMapping, ValidationPlan, LearningEvaluation, CheckedXRayResult, WorkflowClassifier, XRayEvaluatorRegistry, XRayInputSnapshot, XRayJobControl, XRaySamplingOutcome, XRaySession, XRayWorker, ScheduledSelector, ComponentStrategyCut
 FloatArray: TypeAlias = NDArray[np.float64]
 BoolArray: TypeAlias = NDArray[np.bool_]
 CoordinateControl: TypeAlias = float | FloatArray
@@ -357,7 +357,9 @@ class SamplingResult(TypedDict):
     history: SamplingHistory | None
 
 class PatternSearchOptions(TypedDict, total=False):
-    """Control coordinate polling. max_evaluations caps total objective and constraint callback rows."""
+    """Control coordinate or mesh adaptive polling and the optional progressive barrier. max_evaluations caps total objective and constraint callback rows."""
+    poll: Literal['coordinate', 'ltmads', 'orthomads']
+    constraint_handling: Literal['current', 'progressive-barrier']
     max_iterations: int
     max_evaluations: int | None
     initial_mesh_size: float
@@ -385,6 +387,9 @@ class PatternSearchIteration(TypedDict):
     point: FloatArray
     objective_value: float
     mesh_size: float
+    frame_size: float
+    h_max: float | None
+    infeasible_point: FloatArray | None
     next_mesh_size: float
     poll_complete: bool
     n_poll_evaluations: int
@@ -812,7 +817,7 @@ class PenaltyOptions(TypedDict, total=False):
     evaluation_batch_size: int | None
 
 class MovingAsymptotesDiagnostics(TypedDict):
-    'Describe a retained native reciprocal approximation when available.'
+    'For quadratic models, constant holds center values and reciprocal coefficients are None.'
     free_coordinates: list[int]
     matching_point: FloatArray
     lower_poles: FloatArray
@@ -852,6 +857,8 @@ class ConstrainedIteration(TypedDict):
     program_result: ProgramResult | None
     approximation_result: MmaSubproblemResult | None
     moving_asymptotes: MovingAsymptotesDiagnostics | None
+    gradient_projection: GradientProjectionDiagnostics | None
+    feasible_directions: FeasibleDirectionsDiagnostics | None
     counts: EvaluationCounts
     elapsed_seconds: float
     stationarity_threshold: float | None
@@ -896,8 +903,9 @@ class ConstrainedOptimizationResult(TypedDict):
     budget_exhausted: bool
     constraint_violation: float | None
     stationarity_evidence: StationarityEvidence | None
+    kkt: GradientProjectionKkt | None
 
-ConstrainedMethod: TypeAlias = Literal['penalty', 'barrier', 'augmented-lagrangian', 'slp', 'sqp', 'mma']
+ConstrainedMethod: TypeAlias = Literal['penalty', 'barrier', 'augmented-lagrangian', 'slp', 'sqp', 'mma', 'feasible-directions', 'gradient-projection']
 ConstraintCallback: TypeAlias = Callable[[FloatArray], 'ConstraintResiduals']
 ConstrainedProgress: TypeAlias = Callable[[ConstrainedIteration], bool]
 
@@ -1847,7 +1855,7 @@ class GradientLineSearchGenerator(Protocol):
 
 MeritLineSearch: TypeAlias = Callable[[FloatArray, FloatArray, float], CustomLineSearchChoice | CustomLineSearchGenerator]
 CustomLineSearch: TypeAlias = Callable[[FloatArray, FloatArray, float], CustomLineSearchChoice | CustomLineSearchGenerator | GradientLineSearchGenerator]
-OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected', 'max_model_fits', 'max_acquisition_rows']
+OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'residual_stationary', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected', 'max_model_fits', 'max_acquisition_rows']
 
 class AugmentedLagrangianOptions(TypedDict, total=False):
     """Options of the Powell-Hestenes-Rockafellar augmented Lagrangian method.
@@ -1921,8 +1929,9 @@ class SqpOptions(TypedDict, total=False):
     retain_derivatives: bool
 
 class MovingAsymptotesOptions(TypedDict, total=False):
-    """Control reciprocal approximations, pole adaptation, and artificial-variable subproblem solves."""
+    """The default uses reciprocal models. Quadratic models require conservative globalization."""
     common: ConstrainedCommonOptions
+    approximation: Literal['mma', 'quadratic']
     initial_asymptote_fraction: float
     asymptote_update: float
     asymptote_relaxation_exponent: float
@@ -2484,6 +2493,7 @@ class LeastSquaresOptions(TypedDict, total=False):
     gradient_tolerance: float
     step_tolerance: float
     jacobian_step: float
+    first_derivative_stencil: Literal['three-point', 'two-point']
     rank_tolerance: float
     retain_history: bool
     retain_derivatives: bool
@@ -2525,8 +2535,9 @@ class TrustRegionOptions(TypedDict, total=False):
     maximum_radius: float
     minimum_radius: float
     acceptance_threshold: float
-    subproblem: Literal['steihaug-cg', 'dogleg']
+    subproblem: Literal['steihaug-cg', 'dogleg', 'more-sorensen', 'gltr']
     cg_tolerance: float
+    gltr_tolerance: float
     retain_history: bool
     retain_derivatives: bool
     history_stride: int
@@ -2588,9 +2599,658 @@ class LeastSquaresIteration(TypedDict):
     descent_fallback: bool
     jacobian_record: StencilDerivativeResult | None
 
-class LeastSquaresResult(TypedDict):
+class TruncatedNewtonOptions(TypedDict, total=False):
+    """Control the inner Newton solve, projected line search and diagnostics."""
+    max_iterations: int
+    max_evaluations: int | None
+    gradient_tolerance: float
+    forcing: Literal['superlinear', 'quadratic', 'constant']
+    max_inner_iterations: int | None
+    preconditioner: Literal['none', 'diagonal']
+    hessian_vector_difference: Literal['one-sided', 'central'] | None
+    gradient_step: CoordinateControl
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    first_derivative_stencil: Literal['three-point', 'two-point']
+    gradient_relative_points: ArrayLike | None
+    evaluation_batch_size: int | None
+    line_search: LocalGoldenSectionOptions | LocalBacktrackingOptions | LocalStrongWolfeOptions | LocalApproximateWolfeOptions
+    retain_derivatives: bool
+    retain_derivative_records: bool
+    retain_line_search: bool
+    retain_evaluations: bool
+    history_stride: int
+    history_limit: int | None
+    evaluation: EvaluationOptions
+
+class TruncatedNewtonIteration(TypedDict):
+    """Report one completed line search and the inner conjugate gradient solve."""
+    iteration: int
+    starting_point: FloatArray
+    point: FloatArray
+    objective_value: float
+    evaluation: ObjectiveEvaluation | None
+    gradient: FloatArray | None
+    gradient_record: StencilDerivativeResult | None
+    search_direction: FloatArray | None
+    step_size: float
+    line_search: ScalarLineSearchResult | None
+    descent_fallback: bool
+    inner_iterations: int
+    inner_exit: Literal['residual', 'negative_curvature', 'limit']
+    hessian_vector_products: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class TruncatedNewtonResult(TypedDict):
+    """Return the retained design, stationarity evidence and completed searches."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    projected_gradient_norm: float | None
+    elapsed_seconds: float
+    history: list[TruncatedNewtonIteration]
+
+class SpectralProjectedGradientOptions(TypedDict, total=False):
+    """Control spectral projection, nonmonotone acceptance and retained diagnostics."""
+    memory: int
+    spectral_step: Literal['bb1', 'bb2', 'alternating']
+    initial_spectral_step: float
+    min_spectral_step: float
+    max_spectral_step: float
+    sufficient_decrease_fraction: float
+    step_contraction_factor: float
+    max_line_search_iterations: int
+    max_iterations: int
+    max_evaluations: int | None
+    gradient_tolerance: float
+    gradient_step: CoordinateControl
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    first_derivative_stencil: Literal['three-point', 'two-point']
+    gradient_relative_points: ArrayLike | None
+    evaluation_batch_size: int | None
+    retain_derivatives: bool
+    retain_derivative_records: bool
+    retain_line_search: bool
+    retain_evaluations: bool
+    history_stride: int
+    history_limit: int | None
+    evaluation: EvaluationOptions
+
+class SpectralProjectedGradientIteration(TypedDict):
+    """Keep the spectral scale, merit reference and evidence from one completed search."""
+    iteration: int
+    starting_point: FloatArray
+    point: FloatArray
+    objective_value: float
+    evaluation: ObjectiveEvaluation | None
+    gradient: FloatArray | None
+    gradient_record: StencilDerivativeResult | None
+    search_direction: FloatArray | None
+    step_size: float
+    line_search: ScalarLineSearchResult | None
+    spectral_step: float
+    reference_value: float
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class SpectralProjectedGradientResult(TypedDict):
+    """Return the retained design with feasibility and projected stationarity evidence."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    projected_gradient_norm: float | None
+    elapsed_seconds: float
+    history: list[SpectralProjectedGradientIteration]
+
+class ProximalGradientOptions(TypedDict, total=False):
+    """Select momentum, the model search, mapping tolerance and retained diagnostics."""
+    acceleration: Literal['none', 'fista']
+    restart: Literal['none', 'function', 'gradient']
+    initial_lipschitz: float
+    backtracking_factor: float
+    max_backtracking_trials: int
+    mapping_tolerance: float
+    max_iterations: int
+    max_evaluations: int | None
+    retain_derivatives: bool
+    history_stride: int
+    history_limit: int | None
+
+class ProximalGradientIteration(TypedDict):
+    """One accepted step and the momentum decision for the next model."""
+    iteration: int
+    starting_point: FloatArray
+    model_point: FloatArray
+    gradient: FloatArray
+    point: FloatArray
+    objective_value: float
+    lipschitz: float
+    backtracks: int
+    restarted: bool
+    mapping_norm: float
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class ProximalGradientResult(TypedDict):
+    """Return the last accepted design and the gradient mapping evidence."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    mapping_norm: float | None
+    mapping_threshold: float | None
+    history: list[ProximalGradientIteration]
+    elapsed_seconds: float
+
+class StochasticGradientOptions(TypedDict, total=False):
+    """Choose the mini-batch update, epoch schedule, row limits and diagnostics."""
+    update: Literal["sgd", "momentum", "nesterov", "adagrad", "rmsprop", "adam", "amsgrad"]
+    learning_rate: float
+    schedule: Literal["constant", "inverse-time", "cosine"]
+    batch_size: int
+    momentum: float
+    beta1: float
+    beta2: float
+    epsilon: float
+    max_iterations: int
+    max_evaluations: int | None
+    gradient_tolerance: float
+    final_stationarity_check: bool
+    record_full_objective: bool
+    history_stride: int
+    history_limit: int | None
+
+class StochasticGradientIteration(TypedDict):
+    """Record a completed epoch before the final stationarity check."""
+    iteration: int
+    point: FloatArray
+    objective_value: float | None
+    mean_batch_loss: float
+    gradient_norm: float
+    learning_rate: float
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class StochasticGradientResult(TypedDict):
+    """Return the last projected design and available full-gradient evidence."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    projected_gradient_norm: float | None
+    history: list[StochasticGradientIteration]
+    elapsed_seconds: float
+    initial_rng_state: ChaChaGeneratorState | None
+
+class FeasibleDirectionsOptions(TypedDict, total=False):
+    """Control the direction LP, feasible line search and mandatory final verification."""
+    common: ConstrainedCommonOptions
+    variant: Literal['topkis-veinott', 'zoutendijk']
+    push_off_factors: CoordinateControl | None
+    initial_epsilon: float | None
+    tolerance: float
+    simplex_options: SimplexOptions
+    stationarity: StationarityOptions
+    initial_step_size: float
+    max_line_search_iterations: int
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    retain_evaluations: bool
+    retain_derivatives: bool
+    retain_derivative_records: bool
+
+class FeasibleDirectionsDiagnostics(TypedDict):
+    """Describe the direction and accepted step of a constrained iteration."""
+    direction: FloatArray
+    epsilon: float | None
+    step_size: float
+    line_search_iterations: int
+    evaluation: ObjectiveEvaluation | None
+
+class GradientProjectionOptions(TypedDict, total=False):
+    """Control the active set, tangent step, Newton corrections and final stationarity check."""
+    common: ConstrainedCommonOptions
+    tolerance: float
+    active_tolerance: float
+    initial_step: float
+    max_backtracks: int
+    max_restorations: int
+    stationarity: StationarityOptions
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    retain_evaluations: bool
+    retain_derivatives: bool
+
+class GradientProjectionDiagnostics(TypedDict):
+    """Compare the projected direction with the accepted step after restoration."""
+    evaluation: ObjectiveEvaluation | None
+    step: FloatArray
+    direction: FloatArray | None
+    step_length: float
+    active_rank: int
+    released: int
+    restorations: int
+
+class GradientProjectionKkt(TypedDict):
+    """Report Karush-Kuhn-Tucker residuals and multipliers at the returned design."""
+    primal_residual: float
+    stationarity_residual: float
+    dual_residual: float
+    complementarity_residual: float
+    equality_multipliers: FloatArray
+    inequality_multipliers: FloatArray
+    lower_multipliers: FloatArray
+    upper_multipliers: FloatArray
+
+class BrentOptions(TypedDict, total=False):
+    """Control bounded line refinement and trial retention."""
+    max_iterations: int
+    step_tolerance: float
+    retain_history: bool
+
+class BrentSearchResult(TypedDict):
+    """Report strict decrease independently of interval convergence."""
+    step_size: float
+    converged: bool
+    interval_converged: bool
+    final_interval: tuple[float, float]
+    iterations: list[LineSearchIteration]
+    accepted_trial: LineSearchIteration | None
+    accepted_evaluation: ObjectiveEvaluation | None
+    last_rejected_trial: LineSearchIteration | None
+    n_evaluations: int
+
+class PowellConjugateDirectionsOptions(TypedDict, total=False):
+    """Control Powell cycles, line searches, row limits and merit evaluation."""
+    max_iterations: int
+    max_evaluations: int
+    objective_tolerance: float
+    line_search: BrentOptions
+    history_stride: int
+    history_limit: int | None
+    evaluation: EvaluationOptions
+
+class PowellConjugateDirectionsIteration(TypedDict):
+    """Record a full cycle and the basis used at its start."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    evaluation: ObjectiveEvaluation
+    starting_point: FloatArray
+    starting_objective_value: float
+    directions: FloatArray
+    line_searches: list[BrentSearchResult]
+    extrapolated_objective: float | None
+    replaced_direction: int | None
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class PowellConjugateDirectionsResult(TypedDict):
+    """Return the last accepted observation and completed Powell cycles."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    history: list[PowellConjugateDirectionsIteration]
+
+class SubplexOptions(TypedDict, total=False):
+    """Override cycle limits, normalized step controls, merit policy and retention."""
+    max_iterations: int
+    max_evaluations: int
+    initial_step: float
+    step_tolerance: float
+    simplex_reduction: float
+    step_reduction: float
+    history_stride: int
+    history_limit: int | None
+    retain_evaluations: bool
+    evaluation: EvaluationOptions
+
+class SubplexIteration(TypedDict):
+    """One completed cycle with zero-based coordinate groups and normalized steps."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    evaluation: ObjectiveEvaluation | None
+    subspaces: list[list[int]]
+    displacement: FloatArray
+    steps: FloatArray
+    step_norm: float
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class SubplexResult(TypedDict):
+    """Return the best observation, its constraint evidence and complete cycle records."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    history: list[SubplexIteration]
+
+class ImplicitFilteringOptions(TypedDict, total=False):
+    """Set stencil scales as fractions of bound widths and control the projected line search."""
+    initial_scale: float
+    minimum_scale: float
+    max_backtracks: int
+    max_iterations: int
+    max_evaluations: int
+    evaluation: EvaluationOptions
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+    retain_stencil: bool
+
+class ImplicitFilteringIteration(TypedDict):
+    """Keep the difference gradient at the starting point and the resulting center."""
+    iteration: int
+    starting_point: FloatArray
+    point: FloatArray
+    objective_value: float
+    scale: float
+    gradient: FloatArray
+    update_applied: bool
+    line_search_evaluations: int
+    step_size: float
+    stencil_failure: bool
+    stencil_points: FloatArray | None
+    stencil_objectives: FloatArray | None
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class ImplicitFilteringResult(TypedDict):
+    """Return the accepted observation, its feasibility evidence and selected stencil history."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    history: list[ImplicitFilteringIteration]
+
+class TrustRegionReflectiveOptions(TypedDict, total=False):
+    """Set the radius and subproblem for strictly interior least-squares steps."""
+    common: LeastSquaresOptions
+    initial_radius: float
+    maximum_radius: float
+    acceptance_threshold: float
+    subproblem: Literal['exact', 'two-dimensional']
+
+
+class TrustRegionReflectiveIteration(TypedDict):
+    """Inspect one reflective trial and its agreement with the scaled model."""
+    iteration: int
+    starting_point: FloatArray
+    point: FloatArray
+    objective_value: float
+    residuals: FloatArray
+    jacobian: FloatArray | None
+    gradient: FloatArray | None
+    search_direction: FloatArray | None
+    step_size: float
+    gradient_norm: float
+    trial_point: FloatArray
+    trial_objective: float
+    trust_radius: float
+    next_trust_radius: float
+    step_kind: Literal['direct', 'shortened', 'reflected', 'cauchy']
+    predicted_reduction: float
+    actual_reduction: float
+    bound_penalty: float
+    agreement_ratio: float
+    step_accepted: bool
+    jacobian_record: StencilDerivativeResult | None
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+
+_LeastIterationT = TypeVar('_LeastIterationT')
+
+class DogboxOptions(TypedDict, total=False):
+    """Control the box size and acceptance of rectangular dogleg trials."""
+    common: LeastSquaresOptions
+    initial_radius: float
+    maximum_radius: float
+    acceptance_threshold: float
+
+class DogboxIteration(TypedDict):
+    """Describe the residual model, free coordinates and agreement of a dogbox trial."""
+    iteration: int
+    starting_point: FloatArray
+    point: FloatArray
+    objective_value: float
+    residuals: FloatArray
+    jacobian: FloatArray | None
+    jacobian_record: StencilDerivativeResult | None
+    gradient: FloatArray | None
+    gradient_norm: float
+    free_variables: BoolArray
+    jacobian_rank: int
+    search_direction: FloatArray | None
+    step_size: float
+    trial_point: FloatArray
+    trial_objective: float
+    trust_radius: float
+    next_trust_radius: float
+    predicted_reduction: float
+    actual_reduction: float
+    agreement_ratio: float
+    step_accepted: bool
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class LinearLeastSquaresOptions(TypedDict, total=False):
+    """Control the active-set steps, absolute gradient tolerance and retained history."""
+    max_iterations: int
+    tolerance: float
+    history_stride: int
+    history_limit: int | None
+
+class LinearLeastSquaresIteration(TypedDict):
+    """Record a free-set solve and any bound contact at the accepted point."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    entering_variable: int | None
+    blocking_variable: int | None
+    step_fraction: float
+    kkt_violation: float
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class LinearLeastSquaresResult(TypedDict):
+    """Describe the fit, final residuals and checked optimality evidence."""
+    model: LinearLeastSquares
+    initial_point: FloatArray
+    initial_objective_value: float
+    point: FloatArray
+    objective_value: float
+    final_residuals: FloatArray
+    kkt_violation: float | None
+    kkt_satisfied: bool
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    history: list[LinearLeastSquaresIteration]
+
+class EquationOptions(TypedDict, total=False):
+    """Set equation tolerances, work limits, finite differences and history controls."""
+
+    max_iterations: int
+    max_evaluations: int | None
+    residual_tolerance: float
+    gradient_tolerance: float
+    step_tolerance: float
+    jacobian_step: float
+    evaluation_batch_size: int | None
+    history_stride: int
+    history_limit: int | None
+    retain_derivatives: bool
+
+
+_EquationIterationT = TypeVar("_EquationIterationT")
+
+
+class EquationResult(TypedDict, Generic[_EquationIterationT]):
+    """Return the last accepted design and the evidence for the stopping decision.
+
+    Only a checked root succeeds. A stationary non-root needs a fresh Jacobian.
+    The objective value is the largest absolute residual.
+    """
+
+    point: FloatArray
+    final_residuals: FloatArray | None
+    residual_norm: float | None
+    gradient_norm: float | None
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    feasible: bool | None
+    constraint_violation: float | None
+    history: list[_EquationIterationT]
+    elapsed_seconds: float
+
+
+class PowellHybridOptions(TypedDict, total=False):
+    """Set the scaled trust radius, acceptance threshold and Jacobian refresh interval."""
+
+    common: EquationOptions
+    initial_radius: float
+    maximum_radius: float
+    acceptance_threshold: float
+    restart_after: int
+
+
+class PowellHybridIteration(TypedDict):
+    """Describe one dogleg trial and the design retained after the acceptance test."""
+
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    starting_point: FloatArray
+    residuals: FloatArray
+    jacobian: FloatArray | None
+    jacobian_refreshed: bool
+    scale: FloatArray
+    trust_radius: float
+    next_trust_radius: float
+    trial_point: FloatArray
+    trial_residuals: FloatArray
+    agreement_ratio: float | None
+    trial_gradient_norm: float | None
+    step_accepted: bool
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class BroydenOptions(TypedDict, total=False):
+    """Select a secant model and control the nonmonotone line search."""
+    common: EquationOptions
+    update: Literal["good", "bad"]
+    initial_allowance: float
+    sufficient_decrease: float
+    max_backtracks: int
+    update_tolerance: float
+
+class BroydenIteration(TypedDict):
+    """Describe a completed search and its Jacobian or inverse model."""
+    iteration: int
+    starting_point: FloatArray
+    point: FloatArray
+    objective_value: float
+    residuals: FloatArray
+    update: Literal["good", "bad"]
+    model: FloatArray | None
+    search_direction: FloatArray
+    step_size: float
+    trials: int
+    allowance: float
+    updated: bool
+    restarted: bool
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class LeastSquaresResult(TypedDict, Generic[_LeastIterationT]):
     """Describe native LeastSquaresResult controls or retained numerical evidence."""
-    method: Literal['gauss-newton', 'levenberg-marquardt']
+    method: Literal['gauss-newton', 'levenberg-marquardt', 'dogbox', 'trust-region-reflective']
     point: FloatArray
     final_residuals: FloatArray | None
     inlier_count: int | None
@@ -2606,7 +3266,7 @@ class LeastSquaresResult(TypedDict):
     gradient_norm: float | None
     jacobian_rank: int | None
     elapsed_seconds: float
-    history: list[LeastSquaresIteration]
+    history: list[_LeastIterationT]
     solver_status: OptimizationStatus
     feasible: bool | None
     final_damping: float | None
@@ -2630,6 +3290,13 @@ class TrustRegionIteration(TypedDict):
     step_accepted: bool
     cg_iterations: int
     cg_stop_reason: str
+    lambda_: float | None
+    hard_case: bool | None
+    secular_iterations: int
+    ball_optimal: bool | None
+    gltr_iterations: int
+    gltr_stop_reason: Literal['not_run', 'dimension_limit', 'breakdown', 'residual_tolerance']
+    subspace_converged: bool | None
     subproblem_fallback: bool
     hessian_update_skipped: bool | None
     hessian_inertia: tuple[int, int, int] | None
@@ -2735,7 +3402,7 @@ class ConstrainedCallbacks(TypedDict, total=False):
     mma_solver: MmaSubproblemSolver | None
 
 class ConstrainedPatternSearchOptions(TypedDict, total=False):
-    """Control feasibility-first polling through one total callback-row budget in search."""
+    """Use a shared row budget for feasibility-first polling or a progressive barrier."""
     search: PatternSearchOptions
     skip_ruled_out_constraints: bool
 
@@ -2758,6 +3425,9 @@ class ConstrainedPatternSearchIteration(TypedDict):
     violation: float
     feasible: bool
     mesh_size: float
+    frame_size: float
+    h_max: float | None
+    infeasible_point: FloatArray | None
     next_mesh_size: float
     poll_complete: bool
     n_poll_evaluations: int
@@ -2791,7 +3461,7 @@ class ConstrainedPatternSearchResult(TypedDict):
 if TYPE_CHECKING:
     from ._native import BayesianSurrogate, FeasibilityModel
 
-SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region']
+SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'implicit-filtering', 'feasible-directions', 'gradient-projection']
 
 class PopulationSolverOptions(TypedDict, total=False):
     """Options record of a population solver of solve: method options, domain policies, and the seed (default 0)."""
@@ -2814,10 +3484,10 @@ class BayesianSolverOptions(TypedDict, total=False):
 
 class GradientSolverOptions(TypedDict, total=False):
     """Options record of a gradient method in solve: the method options without evaluation, and the merit record."""
-    options: LocalOptions | ConjugateGradientOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions
+    options: LocalOptions | ConjugateGradientOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions | TruncatedNewtonOptions | SpectralProjectedGradientOptions
     evaluation: EvaluationOptions
 
-SolveOptions: TypeAlias = 'SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
+SolveOptions: TypeAlias = 'SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | SubplexOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
 
 class ObjectiveLog(TypedDict):
     """Retained objective calls of solve: one design matrix and one value vector per call, in call order."""
@@ -2835,12 +3505,12 @@ class ConstraintLog(TypedDict):
     number_of_evaluations: int
     truncated: bool
 
-SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom']
+SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'implicit-filtering']
 
 class SolverDetails(TypedDict):
     """Native record of the solver of one solve phase; result is None for a two-phase solve (sequential)."""
     kind: SolverDetailsKind
-    result: ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | None
+    result: ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | TruncatedNewtonResult | SpectralProjectedGradientResult | PowellConjugateDirectionsResult | SubplexResult | ImplicitFilteringResult | None
 
 class SolveResult(TypedDict):
     """Return one solve envelope. success needs a converged or threshold stop at a verified feasible design.
@@ -6474,7 +7144,7 @@ class MmaSubproblemOptions(TypedDict, total=False):
     max_iterations: int
 
 class MmaSubproblemResult(TypedDict):
-    """Retain a reciprocal candidate and available perturbed Karush-Kuhn-Tucker residual evidence."""
+    """Keep the model candidate and optimality residuals. Quadratic models have no barrier parameter."""
     point: FloatArray
     artificial_variables: FloatArray
     objective_value: float

@@ -3,8 +3,6 @@
 
 """Stochastic optimization of a mean loss over a fixed set of samples.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Each sample defines a differentiable loss. Differentiation commutes with the finite
 sum, so averaging sample gradients gives the gradient of the mean loss. A uniformly
 drawn subset gives an unbiased estimate at a fixed design. Its gradient can vanish
@@ -63,8 +61,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class StochasticProblem(ImmutableArrayRecord):
     """Mean loss and gradient of a finite sample set, with optional design bounds.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Both callbacks receive ``(points, sample_indices)``. Each of the b rows of
     ``points`` repeats one design of d variables. Row j uses sample ``sample_indices[j]``.

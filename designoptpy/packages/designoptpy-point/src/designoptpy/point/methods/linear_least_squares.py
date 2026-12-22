@@ -3,8 +3,6 @@
 
 """Active-set methods for dense linear least squares with bounds.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Lawson and Hanson's nonnegative least squares (NNLS, chapter 23 of *Solving Least
 Squares Problems*) holds active variables at zero. The remaining variables form the
 passive or free set. Stark and Parker's bounded-variable least squares (BVLS, 1995)
@@ -68,8 +66,6 @@ from designoptpy.point.results import (
 class LinearLeastSquaresOptions(ImmutableArrayRecord):
     """Control the active-set steps and the final optimality test.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     max_iterations : int, default=1000
@@ -116,8 +112,6 @@ class LinearLeastSquaresOptions(ImmutableArrayRecord):
 class LinearLeastSquaresIteration(IterationRecord):
     """One free-set solve and the feasible step toward its solution.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     entering_variable : int | None
@@ -140,8 +134,6 @@ class LinearLeastSquaresIteration(IterationRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LinearLeastSquaresResult(OptimizationResult):
     """Linear least-squares fit with the evidence at the returned design.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     ``counts.gradient`` counts checks of the negative gradient, including the initial check.
     ``counts.subproblems`` counts attempted free-set solves. Direct matrix operations cost
@@ -174,8 +166,6 @@ def nonnegative_least_squares(
     options: LinearLeastSquaresOptions | None = None,
 ) -> LinearLeastSquaresResult:
     """Fit A @ x to b with nonnegative variables by the Lawson-Hanson method.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
@@ -211,8 +201,6 @@ def bounded_least_squares(
     options: LinearLeastSquaresOptions | None = None,
 ) -> LinearLeastSquaresResult:
     """Fit A @ x to b inside a box by the Stark-Parker method.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

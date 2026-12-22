@@ -3,8 +3,6 @@
 
 """Powell's derivative-free conjugate-direction method on a finite box.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Powell (1964, doi:10.1093/comjnl/7.2.155) minimizes along a set of directions in
 turn. For a positive definite quadratic with Hessian H, directions p and q are
 conjugate if pᵀHq vanishes. Moving along q then preserves a line minimum along p.
@@ -66,8 +64,6 @@ from designoptpy.point.results import (
 class PowellConjugateDirectionsOptions(ImmutableArrayRecord):
     """Controls for :func:`powell_conjugate_directions`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     max_iterations : int, default=500
@@ -127,8 +123,6 @@ class PowellConjugateDirectionsOptions(ImmutableArrayRecord):
 class PowellConjugateDirectionsIteration(IterationRecord):
     """One completed cycle of line minimizations.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     starting_point : FloatArray
@@ -158,8 +152,6 @@ def powell_conjugate_directions(
     problem: OptimizationProblem, *, options: PowellConjugateDirectionsOptions | None = None
 ) -> ConstrainedOptimizationResult:
     """Minimize a merit function by Powell's conjugate-direction method.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

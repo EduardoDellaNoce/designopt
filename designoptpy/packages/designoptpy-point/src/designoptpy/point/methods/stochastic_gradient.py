@@ -3,8 +3,6 @@
 
 """Projected stochastic gradient descent on a finite mean loss.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 An epoch visits each sample once in random order. Each mini-batch estimates
 the gradient from its sample rows at one design. A short last batch also
 makes one update. Projection clips each step to the box. Smaller batches
@@ -81,8 +79,6 @@ from designoptpy.point.stochastic import StochasticProblem, _mean, _StochasticEv
 @dataclass(frozen=True, slots=True, eq=False)
 class StochasticGradientOptions(ImmutableArrayRecord):
     """Update rule, epoch limits and diagnostics for :func:`stochastic_gradient`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -190,8 +186,6 @@ class StochasticGradientOptions(ImmutableArrayRecord):
 class StochasticGradientIteration(IterationRecord):
     """One completed epoch and its mini-batch diagnostics.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     objective_value : float
@@ -215,8 +209,6 @@ class StochasticGradientIteration(IterationRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class StochasticGradientResult(OptimizationResult):
     """Last projected design and full-gradient evidence after stochastic updates.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     CONVERGED requires a successful full-gradient check. A failed check gives
     STALLED. Without the check, completing the epochs gives MAX_ITERATIONS.
@@ -357,8 +349,6 @@ def stochastic_gradient(
     problem: StochasticProblem, *, options: StochasticGradientOptions | None = None
 ) -> StochasticGradientResult:
     """Minimize a finite mean loss with shuffled mini-batches and box projection.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

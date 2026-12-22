@@ -364,7 +364,6 @@ class MmaOptions(ImmutableArrayRecord):
         Maximum number of repeated solves per conservative outer iteration, at least zero.
         Zero checks the first trial and stops if any row underestimates.
     approximation : {'mma', 'quadratic'}, default="mma"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         "mma" uses reciprocal terms. "quadratic" requires ``globalization="conservative"``.
         Its native solver uses a coupled dual Newton step. The ``newton_system`` choice
         applies only to the reciprocal interior-point solver.

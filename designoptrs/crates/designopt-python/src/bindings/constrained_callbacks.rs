@@ -750,6 +750,7 @@ const OPTIMIZATION_STATUS_NAMES: &[&str] = &[
     "no_feasible_step",
     "no_representable_progress",
     "stalled",
+    "residual_stationary",
     "stopped",
     "numerical_error",
     "max_model_fits",
@@ -780,6 +781,7 @@ fn optimization_status_from_python(value: &Bound<'_, PyAny>) -> PyResult<Optimiz
         Some("no_feasible_step") => Ok(OptimizationStatus::NoFeasibleStep),
         Some("no_representable_progress") => Ok(OptimizationStatus::NoRepresentableProgress),
         Some("stalled") => Ok(OptimizationStatus::Stalled),
+        Some("residual_stationary") => Ok(OptimizationStatus::ResidualStationary),
         Some("stopped") => Ok(OptimizationStatus::Stopped),
         Some("numerical_error") => Ok(OptimizationStatus::NumericalError),
         Some("max_model_fits") => Ok(OptimizationStatus::MaxModelFits),
@@ -969,7 +971,7 @@ fn custom_inner_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<CustomI
     })
 }
 
-/// The artificial-variable subproblem of MMA, as a custom `mma_solver` receives it.
+/// The reciprocal or quadratic model with artificial variables supplied to a custom `mma_solver`.
 #[pyclass(name = "MmaSubproblemContext", frozen, module = "designoptrs")]
 struct PyMmaCallbackContext {
     inner: MmaSubproblemContext,
@@ -1011,17 +1013,13 @@ impl PyMmaCallbackContext {
             .constraints(self.inner.initial_point.view())
             .map_err(native_error)?
             .len();
-        let mut values = Vec::new();
-        let mut residual_width = None;
-        for row in rows.rows() {
-            let residual = self.inner.constraints(row).map_err(native_error)?;
-            residual_width = Some(residual.len());
-            values.extend(residual);
+        let mut values = Array2::zeros((rows.nrows(), width));
+        for (i, row) in rows.rows().into_iter().enumerate() {
+            values
+                .row_mut(i)
+                .assign(&self.inner.constraints(row).map_err(native_error)?);
         }
-        let columns = residual_width.unwrap_or(width);
-        Ok(Array2::from_shape_vec((rows.nrows(), columns), values)
-            .map_err(|e| PyValueError::new_err(e.to_string()))?
-            .into_pyarray(py))
+        Ok(values.into_pyarray(py))
     }
 }
 
@@ -1058,7 +1056,7 @@ fn invoke_mma_solver(
     })
 }
 
-/// Copy an MMA subproblem result with its perturbed Karush-Kuhn-Tucker (KKT) evidence.
+/// Copy the subproblem result with its Karush-Kuhn-Tucker (KKT) evidence.
 ///
 /// Unavailable fields stay None.
 pub(super) fn mma_result_to_python<'py>(
@@ -1099,7 +1097,7 @@ fn mma_options_from_python(
     Ok(options)
 }
 
-/// Solve an `MmaSubproblem` and return the solution with its artificial variables and KKT evidence.
+/// Solve a reciprocal `MmaSubproblem` and return its artificial variables and KKT evidence.
 ///
 /// `options` keys: `artificial_linear_cost` (default 1000.0) and `artificial_quadratic_cost` (default 1.0),
 /// both positive; `tolerance` (default 1e-7), the final barrier bound; and `max_iterations` (default 200)

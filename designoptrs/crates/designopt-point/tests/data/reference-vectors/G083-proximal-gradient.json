@@ -1,0 +1,496 @@
+{
+  "description": "proximal_gradient with f(x) = (x - 2)^2 / 2 and prox_l1 for g(x) = |x|, starting at [0]. Check backtracking, momentum, budgets and unavailable evidence. Absolute tolerance 2e-15 near unit scale allows rounding in extrapolation and cancellation in the mapping. The threshold, text, counts and flags are exact. A denied initial objective is NaN in Python and unavailable in Rust.",
+  "cases": [
+    {
+      "options": {
+        "initial_lipschitz": 0.25,
+        "acceleration": "none"
+      },
+      "status": "converged",
+      "success": true,
+      "feasible": true,
+      "message": "Gradient mapping norm 0 is within 1e-06.",
+      "point": [
+        1.0
+      ],
+      "objective_value": 1.5,
+      "initial_objective_value": 2.0,
+      "mapping_norm": 0.0,
+      "mapping_threshold": 1e-06,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 4,
+        "objective_batches": 4,
+        "gradient": 2,
+        "subproblems": 5
+      },
+      "history": [
+        {
+          "iteration": 1,
+          "model_point": [
+            0.0
+          ],
+          "point": [
+            1.0
+          ],
+          "gradient": [
+            -2.0
+          ],
+          "mapping_norm": 0.0,
+          "backtracks": 2,
+          "lipschitz": 1.0,
+          "restarted": false
+        }
+      ]
+    },
+    {
+      "options": {
+        "initial_lipschitz": 3.0,
+        "restart": "function",
+        "max_iterations": 8,
+        "history_limit": 3
+      },
+      "status": "max_iterations",
+      "success": false,
+      "feasible": true,
+      "message": "Maximum iterations reached.",
+      "point": [
+        1.0202636307289372
+      ],
+      "objective_value": 1.5002053073651593,
+      "initial_objective_value": 2.0,
+      "mapping_norm": 0.020263630728937,
+      "mapping_threshold": 1e-06,
+      "n_iterations": 8,
+      "counts": {
+        "objective": 14,
+        "objective_batches": 14,
+        "gradient": 14,
+        "subproblems": 17
+      },
+      "history": [
+        {
+          "iteration": 6,
+          "model_point": [
+            1.0255310893652372
+          ],
+          "point": [
+            1.0170207262434914
+          ],
+          "gradient": [
+            -0.9744689106347628
+          ],
+          "mapping_norm": 0.017020726243491602,
+          "backtracks": 0,
+          "lipschitz": 3.0,
+          "restarted": false
+        },
+        {
+          "iteration": 7,
+          "model_point": [
+            1.045593169140109
+          ],
+          "point": [
+            1.030395446093406
+          ],
+          "gradient": [
+            -0.954406830859891
+          ],
+          "mapping_norm": 0.030395446093406164,
+          "backtracks": 0,
+          "lipschitz": 3.0,
+          "restarted": true
+        },
+        {
+          "iteration": 8,
+          "model_point": [
+            1.030395446093406
+          ],
+          "point": [
+            1.0202636307289372
+          ],
+          "gradient": [
+            -0.9696045539065941
+          ],
+          "mapping_norm": 0.020263630728937,
+          "backtracks": 0,
+          "lipschitz": 3.0,
+          "restarted": false
+        }
+      ]
+    },
+    {
+      "options": {
+        "initial_lipschitz": 3.0,
+        "restart": "gradient",
+        "max_iterations": 8,
+        "history_limit": 3
+      },
+      "status": "max_iterations",
+      "success": false,
+      "feasible": true,
+      "message": "Maximum iterations reached.",
+      "point": [
+        1.0075647672193295
+      ],
+      "objective_value": 1.5000286128515414,
+      "initial_objective_value": 2.0,
+      "mapping_norm": 0.007564767219329527,
+      "mapping_threshold": 1e-06,
+      "n_iterations": 8,
+      "counts": {
+        "objective": 13,
+        "objective_batches": 13,
+        "gradient": 13,
+        "subproblems": 17
+      },
+      "history": [
+        {
+          "iteration": 6,
+          "model_point": [
+            1.0255310893652372
+          ],
+          "point": [
+            1.0170207262434914
+          ],
+          "gradient": [
+            -0.9744689106347628
+          ],
+          "mapping_norm": 0.017020726243491602,
+          "backtracks": 0,
+          "lipschitz": 3.0,
+          "restarted": true
+        },
+        {
+          "iteration": 7,
+          "model_point": [
+            1.0170207262434914
+          ],
+          "point": [
+            1.0113471508289942
+          ],
+          "gradient": [
+            -0.9829792737565086
+          ],
+          "mapping_norm": 0.011347150828993957,
+          "backtracks": 0,
+          "lipschitz": 3.0,
+          "restarted": false
+        },
+        {
+          "iteration": 8,
+          "model_point": [
+            1.0113471508289942
+          ],
+          "point": [
+            1.0075647672193295
+          ],
+          "gradient": [
+            -0.9886528491710058
+          ],
+          "mapping_norm": 0.007564767219329527,
+          "backtracks": 0,
+          "lipschitz": 3.0,
+          "restarted": false
+        }
+      ]
+    },
+    {
+      "options": {
+        "initial_lipschitz": 3.0,
+        "restart": "none",
+        "max_iterations": 8,
+        "history_limit": 3
+      },
+      "status": "max_iterations",
+      "success": false,
+      "feasible": true,
+      "message": "Maximum iterations reached.",
+      "point": [
+        1.0263950111645015
+      ],
+      "objective_value": 1.500348348307187,
+      "initial_objective_value": 2.0,
+      "mapping_norm": 0.026395011164501714,
+      "mapping_threshold": 1e-06,
+      "n_iterations": 8,
+      "counts": {
+        "objective": 15,
+        "objective_batches": 15,
+        "gradient": 15,
+        "subproblems": 17
+      },
+      "history": [
+        {
+          "iteration": 6,
+          "model_point": [
+            1.0255310893652372
+          ],
+          "point": [
+            1.0170207262434914
+          ],
+          "gradient": [
+            -0.9744689106347628
+          ],
+          "mapping_norm": 0.017020726243491602,
+          "backtracks": 0,
+          "lipschitz": 3.0,
+          "restarted": false
+        },
+        {
+          "iteration": 7,
+          "model_point": [
+            1.045593169140109
+          ],
+          "point": [
+            1.030395446093406
+          ],
+          "gradient": [
+            -0.954406830859891
+          ],
+          "mapping_norm": 0.030395446093406164,
+          "backtracks": 0,
+          "lipschitz": 3.0,
+          "restarted": false
+        },
+        {
+          "iteration": 8,
+          "model_point": [
+            1.0395925167467523
+          ],
+          "point": [
+            1.0263950111645015
+          ],
+          "gradient": [
+            -0.9604074832532477
+          ],
+          "mapping_norm": 0.026395011164501714,
+          "backtracks": 0,
+          "lipschitz": 3.0,
+          "restarted": false
+        }
+      ]
+    },
+    {
+      "options": {
+        "initial_lipschitz": 0.25,
+        "max_backtracking_trials": 2
+      },
+      "status": "no_feasible_step",
+      "success": false,
+      "feasible": true,
+      "message": "No trial met the quadratic upper bound.",
+      "point": [
+        0.0
+      ],
+      "objective_value": 2.0,
+      "initial_objective_value": 2.0,
+      "mapping_norm": 1.0,
+      "mapping_threshold": 1e-06,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 3,
+        "objective_batches": 3,
+        "gradient": 1,
+        "subproblems": 3
+      },
+      "history": []
+    },
+    {
+      "options": {
+        "max_iterations": 0
+      },
+      "status": "max_iterations",
+      "success": false,
+      "feasible": true,
+      "message": "Maximum iterations reached.",
+      "point": [
+        0.0
+      ],
+      "objective_value": 2.0,
+      "initial_objective_value": 2.0,
+      "mapping_norm": {
+        "state": "unavailable"
+      },
+      "mapping_threshold": {
+        "state": "unavailable"
+      },
+      "n_iterations": 0,
+      "counts": {
+        "objective": 1,
+        "objective_batches": 1,
+        "gradient": 0,
+        "subproblems": 0
+      },
+      "history": []
+    },
+    {
+      "options": {
+        "max_evaluations": 0
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "feasible": {
+        "state": "unavailable"
+      },
+      "message": "The evaluation budget denied the objective batch (1 row). The result keeps the last accepted design.",
+      "point": [
+        0.0
+      ],
+      "objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "initial_objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "mapping_norm": {
+        "state": "unavailable"
+      },
+      "mapping_threshold": {
+        "state": "unavailable"
+      },
+      "n_iterations": 0,
+      "counts": {
+        "objective": 0,
+        "objective_batches": 0,
+        "gradient": 0,
+        "subproblems": 0
+      },
+      "history": []
+    },
+    {
+      "options": {
+        "initial_lipschitz": 3.0,
+        "max_evaluations": 4,
+        "retain_derivatives": false
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "feasible": true,
+      "message": "The evaluation budget denied the objective batch (1 row). The result keeps the last accepted design.",
+      "point": [
+        0.5555555555555556
+      ],
+      "objective_value": 1.5987654320987654,
+      "initial_objective_value": 2.0,
+      "mapping_norm": 0.4444444444444444,
+      "mapping_threshold": 1e-06,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 4,
+        "objective_batches": 4,
+        "gradient": 4,
+        "subproblems": 6
+      },
+      "history": [
+        {
+          "iteration": 1,
+          "model_point": [
+            0.0
+          ],
+          "point": [
+            0.3333333333333333
+          ],
+          "gradient": [],
+          "mapping_norm": 0.6666666666666669,
+          "backtracks": 0,
+          "lipschitz": 3.0,
+          "restarted": false
+        },
+        {
+          "iteration": 2,
+          "model_point": [
+            0.3333333333333333
+          ],
+          "point": [
+            0.5555555555555556
+          ],
+          "gradient": [],
+          "mapping_norm": 0.4444444444444444,
+          "backtracks": 0,
+          "lipschitz": 3.0,
+          "restarted": false
+        }
+      ]
+    },
+    {
+      "options": {
+        "initial_lipschitz": 1e-308
+      },
+      "status": "numerical_error",
+      "success": false,
+      "feasible": true,
+      "message": "The gradient mapping or its threshold is unavailable.",
+      "point": [
+        0.0
+      ],
+      "objective_value": 2.0,
+      "initial_objective_value": 2.0,
+      "mapping_norm": {
+        "state": "nonfinite",
+        "value": "positive_infinity"
+      },
+      "mapping_threshold": {
+        "state": "unavailable"
+      },
+      "n_iterations": 0,
+      "counts": {
+        "objective": 1,
+        "objective_batches": 1,
+        "gradient": 1,
+        "subproblems": 0
+      },
+      "history": []
+    },
+    {
+      "options": {
+        "initial_lipschitz": 1e-320
+      },
+      "error": "ValueError"
+    },
+    {
+      "options": {
+        "backtracking_factor": 1.0
+      },
+      "error": "ValueError"
+    },
+    {
+      "options": {
+        "mapping_tolerance": -1.0
+      },
+      "error": "ValueError"
+    },
+    {
+      "options": {
+        "history_limit": 0
+      },
+      "error": "ValueError"
+    },
+    {
+      "options": {
+        "history_stride": 0
+      },
+      "error": "ValueError"
+    },
+    {
+      "options": {
+        "max_backtracking_trials": 0
+      },
+      "error": "ValueError"
+    },
+    {
+      "options": {
+        "acceleration": "invalid"
+      },
+      "error": "ValueError"
+    },
+    {
+      "options": {
+        "restart": "invalid"
+      },
+      "error": "ValueError"
+    }
+  ]
+}

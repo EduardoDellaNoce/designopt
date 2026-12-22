@@ -3,8 +3,6 @@
 
 """Square nonlinear systems with optional bounds on the variables.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 A root solves every equation in the vector F(x) = 0. The infinity norm of F is the
 largest absolute residual, so a single threshold checks every equation. Scale the
 equations to comparable units before choosing this threshold.
@@ -86,8 +84,6 @@ class _SquareResidualModel(LeastSquaresProblem):
 @dataclass(frozen=True, slots=True, eq=False)
 class EquationProblem(ImmutableArrayRecord):
     """A system of n equations in n real variables with one starting design.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -172,8 +168,6 @@ class EquationProblem(ImmutableArrayRecord):
 class EquationOptions(ImmutableArrayRecord):
     """Shared tolerances, work limits, and diagnostics of equation solvers.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     max_iterations : int, default=100
@@ -248,8 +242,6 @@ class EquationOptions(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class EquationResult(OptimizationResult):
     """Equation solution or last accepted design with its residual and derivative evidence.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Only a checked root gives CONVERGED and success. RESIDUAL_STATIONARY means the
     projected gradient is within tolerance at a non-root. A callback stop takes

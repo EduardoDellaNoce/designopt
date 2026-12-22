@@ -1097,6 +1097,21 @@ fn solve_runs_each_native_solver_kind_with_its_options_record() {
     let cases = vec![
         ("sqp", Value::None, "constrained"),
         ("nelder-mead", Value::None, "nelder-mead"),
+        ("truncated-newton", Value::None, "truncated-newton"),
+        (
+            "spectral-projected-gradient",
+            Value::None,
+            "spectral-projected-gradient",
+        ),
+        (
+            "powell-conjugate-directions",
+            Value::None,
+            "powell-conjugate-directions",
+        ),
+        ("subplex", Value::None, "subplex"),
+        ("implicit-filtering", Value::None, "implicit-filtering"),
+        ("feasible-directions", Value::None, "constrained"),
+        ("gradient-projection", Value::None, "constrained"),
         (
             "pattern-search",
             Value::None,

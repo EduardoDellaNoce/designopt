@@ -55,17 +55,25 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 | Projected limited-memory BFGS | `limited_memory_bfgs` | Smooth objectives with many variables and simple bounds. A good first choice. |
 | Steepest descent, conjugate gradients, quasi-Newton, modified Newton | `gradient_methods` | Compare gradient directions, test Powell restarts or choose a quasi-Newton update. |
 | Strong and approximate Wolfe searches | `line_search` | Use gradients to reject steps that are too short even when the objective decreases. |
-| Trust region | `trust_region::trust_region` | Learn curvature from gradients or supply it directly. Choose dogleg steps for positive definite models. |
+| Trust region | `trust_region::trust_region` | Choose a dogleg step for positive definite models. Compare the dense Moré–Sorensen solution with a Lanczos subspace step. |
+| Projected directions | `truncated_newton`, `spectral_projected_gradient` | Use Hessian products or choose a spectral step from successive gradients. |
+| Composite objectives | `proximal_gradient` | Minimize a smooth term plus a penalty with a known proximal operator. |
+| Finite sample averages | `stochastic_gradient` | Train on batches and verify stationarity on the full sample. |
 | Nelder-Mead simplex | `nelder_mead::nelder_mead` | Few variables in a finite box, without derivatives. |
-| Coordinate pattern search | `pattern_search`, `pattern_search_with_constraints` | Nonsmooth objectives in a finite box. Constraints are compared feasibility first. |
+| Pattern search | `pattern_search`, `pattern_search_with_constraints` | Compare coordinate and mesh adaptive polls. A progressive barrier allows controlled infeasibility. |
+| Direction sets | `powell_conjugate_directions`, `line_search::brent_search` | Minimize along signed line intervals and update the directions. |
+| Subspaces and stencils | `subplex`, `implicit_filtering` | Search smaller variable groups or reduce the stencil size as the search progresses. |
 | Differential evolution, particle swarm, genetic algorithm, CMA-ES | `population` | Use adaptive mutation, mixed-integer operators or covariance adaptation with restarts in a finite box. |
 | Pareto search | `population::pareto_search` | Keep a nondominated archive. Use reference directions for coverage or aspiration points for preference. |
 | Pareto analysis | `multiobjective` | Normalize objectives, generate directions and measure each point’s contribution to the dominated volume. |
 | Bayesian optimization | `bayesian::bayesian_optimization` | Expensive objectives: a Gaussian-process model chooses each evaluation. |
-| SQP, SLP, method of moving asymptotes | `constrained` | Smooth nonlinear constraints. MMA can strengthen an approximation that underestimates a trial value. |
+| SQP, SLP, method of moving asymptotes | `constrained` | Smooth nonlinear constraints. Conservative MMA supports reciprocal and quadratic models. |
+| Feasible directions and gradient projection | `feasible_directions`, `gradient_projection` | Start inside inequalities or restore active constraints after a tangent step. |
 | Penalty, barrier, augmented Lagrangian | `constrained` | Constraints turned into a merit function for an inner unconstrained solver. |
 | Linear and quadratic programs | `programming` | Linear constraints with a linear or convex quadratic objective. |
-| Gauss-Newton, Levenberg-Marquardt | `least_squares` | Fit residuals with squared error or reduce the influence of outliers with a robust loss. |
+| Nonlinear least squares | `least_squares`, `trust_region_reflective`, `dogbox` | Fit residuals with a robust loss. Compare reflected steps with rectangular trust regions near bounds. |
+| Linear least squares | `linear_least_squares` | Fit a matrix model with nonnegative or bounded coefficients. |
+| Square equations | `powell_hybrid`, `broyden` | Find a root. A stationary residual above tolerance gives no success. |
 
 `workflow::PointSolver` selects every scalar solver, also by name (`"sqp"`, `"limited-memory-bfgs"`, `"bayesian"`, and so on).
 Its `WorkflowOptions` add best-feasible selection, a refinement phase, feasible-start recovery, and constraint back-off.

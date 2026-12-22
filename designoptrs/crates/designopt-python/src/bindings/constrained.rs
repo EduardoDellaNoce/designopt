@@ -5,12 +5,19 @@ use super::{
 };
 use designopt_core::{DesignOptError, Result};
 use designopt_point::PatternSearchOptions;
+use designopt_point::constrained::feasible_directions::{
+    FeasibleDirectionsOptions, FeasibleDirectionsVariant, feasible_directions_with_callbacks,
+};
+use designopt_point::constrained::gradient_projection::{
+    GradientProjectionOptions, gradient_projection_with_callbacks,
+};
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstrainedInnerResult, ConstrainedInnerSolver,
     ConstrainedIteration, ConstrainedOptimizationResult, ConstrainedOptions, ConstraintResiduals,
     DifferenceScheme, FeasibleStartOptions, FeasibleStartResult, InnerDifferentialEvolution,
-    MmaGlobalization, MovingAsymptotesOptions, NonlinearConstraints, PenaltyFunction, PenaltyMode,
-    PenaltyOptions, SlpOptions, SqpCurvaturePolicy, SqpHessian, SqpOptions, StationarityOptions,
+    MmaApproximation, MmaGlobalization, MovingAsymptotesOptions, NonlinearConstraints,
+    PenaltyFunction, PenaltyMode, PenaltyOptions, SlpOptions, SqpCurvaturePolicy, SqpHessian,
+    SqpOptions, StationarityOptions,
 };
 use designopt_point::gradient_methods::GradientMethodOptions;
 use designopt_point::merit::EvaluationOptions;
@@ -337,6 +344,131 @@ macro_rules! sweep_option {
     };
 }
 
+/// Both feasible-step methods require a stationarity check and use one absolute tolerance.
+macro_rules! feasible_step_option {
+    ($options:expr, $method:literal, $name:expr, $value:expr) => {
+        match $name {
+            "common" => {}
+            "tolerance" => $options.tolerance = super::scalars::checked_extract($value)?,
+            "stationarity" => {
+                if $value.is_none() {
+                    return Err(PyValueError::new_err(
+                        "stationarity must be a settings dictionary",
+                    ));
+                }
+                $options.stationarity = stationarity_options($value.cast::<PyDict>()?)?;
+            }
+            "typical_x" => {
+                $options.typical_x =
+                    super::optimization_utilities::coordinate_control($value, "typical_x")?
+            }
+            "use_relative_step_size" => {
+                $options.use_relative_step_size = super::scalars::checked_extract($value)?
+            }
+            "evaluation_batch_size" => {
+                $options.evaluation_batch_size = super::scalars::checked_extract($value)?
+            }
+            "gradient_relative_points" => {
+                $options.gradient_relative_points =
+                    super::optimization_utilities::relative_points($value)?
+            }
+            "jacobian_relative_points" => {
+                $options.jacobian_relative_points =
+                    super::optimization_utilities::relative_points($value)?
+            }
+            "retain_derivatives" => {
+                $options.retain_derivatives = super::scalars::checked_extract($value)?
+            }
+            "retain_evaluations" => {
+                $options.retain_evaluations = super::scalars::checked_extract($value)?
+            }
+            other => return Err(unknown_option($method, other)),
+        }
+    };
+}
+
+/// Read direction-search controls and preserve the solver's simplex history default.
+pub(super) fn feasible_directions_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<FeasibleDirectionsOptions> {
+    let mut options = FeasibleDirectionsOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(dictionary, options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let value = &value;
+        match name.as_str() {
+            "variant" => {
+                let name: String = value.extract()?;
+                options.variant = FeasibleDirectionsVariant::from_name(&name).ok_or_else(|| {
+                    PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                        "variant",
+                        &name,
+                        &FeasibleDirectionsVariant::ALL.map(FeasibleDirectionsVariant::as_str),
+                    ))
+                })?;
+            }
+            "push_off_factors" => {
+                options.push_off_factors = if value.is_none() {
+                    None
+                } else {
+                    Some(super::optimization_utilities::coordinate_control(
+                        value,
+                        "push_off_factors",
+                    )?)
+                };
+            }
+            "initial_epsilon" => options.initial_epsilon = super::scalars::checked_extract(value)?,
+            "simplex_options" => {
+                options.simplex_options = super::programming::simplex_options(
+                    Some(value.cast::<PyDict>()?),
+                    options.simplex_options,
+                )?
+            }
+            "initial_step_size" => {
+                options.initial_step_size = super::scalars::checked_extract(value)?
+            }
+            "max_line_search_iterations" => {
+                options.max_line_search_iterations = super::scalars::checked_extract(value)?
+            }
+            "retain_derivative_records" => {
+                options.retain_derivative_records = super::scalars::checked_extract(value)?
+            }
+            other => feasible_step_option!(options, "feasible-directions", other, value),
+        }
+    }
+    Ok(options)
+}
+
+/// Read projection, backtracking and restoration limits over the native defaults.
+pub(super) fn gradient_projection_options(
+    dictionary: Option<&Bound<'_, PyDict>>,
+) -> PyResult<GradientProjectionOptions> {
+    let mut options = GradientProjectionOptions::default();
+    let Some(dictionary) = dictionary else {
+        return Ok(options);
+    };
+    options.common = common_options(dictionary, options.common)?;
+    for (key, value) in dictionary {
+        let name: String = key.extract()?;
+        let value = &value;
+        match name.as_str() {
+            "active_tolerance" => {
+                options.active_tolerance = super::scalars::checked_extract(value)?
+            }
+            "initial_step" => options.initial_step = super::scalars::checked_extract(value)?,
+            "max_backtracks" => options.max_backtracks = super::scalars::checked_extract(value)?,
+            "max_restorations" => {
+                options.max_restorations = super::scalars::checked_extract(value)?
+            }
+            other => feasible_step_option!(options, "gradient-projection", other, value),
+        }
+    }
+    Ok(options)
+}
+
 /// Return the `ValueError` of a key that the selected constrained method does not read.
 fn unknown_option(method: &str, name: &str) -> PyErr {
     PyValueError::new_err(format!("unknown {method} option: {name}"))
@@ -577,6 +709,16 @@ pub(super) fn moving_options(
                 options.asymptote_distance_bounds = super::scalars::checked_extract(value)?
             }
             "raa0" => options.raa0 = super::scalars::checked_extract(value)?,
+            "approximation" => {
+                let name: String = value.extract()?;
+                options.approximation = MmaApproximation::from_name(&name).ok_or_else(|| {
+                    PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                        "approximation",
+                        &name,
+                        &MmaApproximation::ALL.map(MmaApproximation::as_str),
+                    ))
+                })?;
+            }
             "globalization" => {
                 let name: String = value.extract()?;
                 options.globalization = MmaGlobalization::from_name(&name).ok_or_else(|| {
@@ -1087,6 +1229,32 @@ fn iteration_to_python<'py>(
         })
         .transpose()?;
     item.set_item("moving_asymptotes", moving)?;
+    let directions = record
+        .feasible_directions
+        .as_ref()
+        .map(|step| -> PyResult<_> {
+            let data = super::point_records::record(py, step, &["evaluation"])?;
+            data.set_item(
+                "evaluation",
+                super::point_records::optional_evaluation(py, step.evaluation.as_ref())?,
+            )?;
+            Ok(data)
+        })
+        .transpose()?;
+    item.set_item("feasible_directions", directions)?;
+    let projection = record
+        .gradient_projection
+        .as_ref()
+        .map(|step| -> PyResult<_> {
+            let data = super::point_records::record(py, step, &["evaluation"])?;
+            data.set_item(
+                "evaluation",
+                super::point_records::optional_evaluation(py, step.evaluation.as_ref())?,
+            )?;
+            Ok(data)
+        })
+        .transpose()?;
+    item.set_item("gradient_projection", projection)?;
     item.set_item(
         "augmented_lagrangian",
         record
@@ -1157,6 +1325,14 @@ pub(super) fn result_to_python<'py>(
     item.set_item("initial_objective_value", result.initial_objective_value)?;
     item.set_item("stationarity_threshold", result.stationarity_threshold)?;
     item.set_item(
+        "kkt",
+        result
+            .kkt
+            .as_ref()
+            .map(|kkt| super::point_records::record(py, kkt, &[]))
+            .transpose()?,
+    )?;
+    item.set_item(
         "curvature_modification_count",
         result.curvature_modification_count,
     )?;
@@ -1217,6 +1393,8 @@ pub(super) fn result_to_python<'py>(
 
 /// The constrained method names, matched under the rule of `designopt_core::choice_names`.
 const CONSTRAINED_METHOD_NAMES: &[&str] = &[
+    "feasible-directions",
+    "gradient-projection",
     "slp",
     "sqp",
     "mma",
@@ -1228,11 +1406,16 @@ const CONSTRAINED_METHOD_NAMES: &[&str] = &[
 /// Minimize a scalar objective subject to nonlinear constraints and bounds.
 ///
 /// Parameters:
-/// - `method`: "slp", "sqp", "mma", "augmented-lagrangian", "penalty", or "barrier".
+/// - `method`: "slp", "sqp", "mma", "augmented-lagrangian", "penalty", "barrier",
+///   "feasible-directions" or "gradient-projection".
 /// - `objective(x)` returns a scalar; `constraints(x)` returns `ConstraintResiduals`. Each receives a copy of
 ///   the point. With `vectorized=True`, both receive a 2-D array of design rows: the objective returns one
 ///   value per row, and the constraints return one `ConstraintResiduals` per row.
-/// - `initial_point` and `bounds`: the start and the finite box.
+///   For "feasible-directions" or "gradient-projection", pass None for bounds alone.
+///   Feasible directions accepts only inequalities. Both methods accept only gradient and
+///   Jacobian providers in `callbacks`. Their iteration records include `feasible_directions`
+///   or `gradient_projection`. Projection also returns final multiplier evidence in `kkt` when available.
+/// - `initial_point` and `bounds`: the start and the box of allowed designs.
 /// - `inequality_tolerances` and `equality_tolerances` fix the residual counts. Without both, every residual
 ///   of the first counted evaluation gets the tolerance 1e-6.
 /// - `nonfinite_policy`: "error" (default) or "reject". A positive-infinity objective or residual always
@@ -1241,6 +1424,8 @@ const CONSTRAINED_METHOD_NAMES: &[&str] = &[
 ///   An omitted key keeps the default of the method. A key that the method does not read raises
 ///   `ValueError`. For MMA, `globalization="conservative"` retries underestimated rows up to
 ///   `max_inner_iterations` times (default 30). The default `"none"` solves one subproblem.
+///   MMA uses reciprocal terms by default. `approximation="quadratic"` requires
+///   `globalization="conservative"` and uses a projected Newton solve of the dual.
 ///   The iteration's `moving_asymptotes` record contains the original objective change, feasibility,
 ///   retry count, curvature parameters (`rho`) and cumulative monotonicity evidence.
 /// - `progress(record)` receives each outer iteration; True stops the run.
@@ -1286,6 +1471,8 @@ fn optimize_constrained<'py>(
     // Each reader starts from the native default of the selected method and rejects a key that the method
     // does not read.
     enum MethodOptions {
+        FeasibleDirections(FeasibleDirectionsOptions),
+        GradientProjection(GradientProjectionOptions),
         AugmentedLagrangian(AugmentedLagrangianOptions),
         Slp(SlpOptions),
         Sqp(SqpOptions),
@@ -1293,6 +1480,12 @@ fn optimize_constrained<'py>(
         Penalty(PenaltyOptions),
     }
     let settings = match method {
+        "feasible-directions" => {
+            MethodOptions::FeasibleDirections(feasible_directions_options(options)?)
+        }
+        "gradient-projection" => {
+            MethodOptions::GradientProjection(gradient_projection_options(options)?)
+        }
         "augmented-lagrangian" => MethodOptions::AugmentedLagrangian(augmented_options(options)?),
         "slp" => MethodOptions::Slp(slp_options(options)?),
         "sqp" => MethodOptions::Sqp(sqp_options(options)?),
@@ -1331,15 +1524,29 @@ fn optimize_constrained<'py>(
             }
         }
     };
-    let mut constraints = super::constrained::apply_nonfinite_policy(
+    let mut empty =
+        |_: ArrayView1<'_, f64>| ConstraintResiduals::new(Array1::zeros(0), Array1::zeros(0));
+    let nonlinear = if constraints.is_none() {
+        if !matches!(method, "feasible-directions" | "gradient-projection") {
+            return Err(PyValueError::new_err(format!(
+                "{method} requires a constraints callback"
+            )));
+        }
+        if inequality_tolerances.is_some() || equality_tolerances.is_some() {
+            return Err(PyValueError::new_err(
+                "nonlinear tolerances require a constraints callback",
+            ));
+        }
+        NonlinearConstraints::bound_only(&mut empty)
+    } else {
         NonlinearConstraints::with_optional_tolerances(
             &mut residuals,
             inequality_tolerances.map(|array| array.0),
             equality_tolerances.map(|array| array.0),
         )
-        .map_err(native_error)?,
-        nonfinite_policy,
-    )?;
+        .map_err(native_error)?
+    };
+    let mut constraints = apply_nonfinite_policy(nonlinear, nonfinite_policy)?;
     let progress = if progress.is_some() {
         Some(&mut observer as &mut designopt_point::constrained::ConstrainedProgressCallback<'_>)
     } else {
@@ -1351,6 +1558,24 @@ fn optimize_constrained<'py>(
         &bounds,
         &errors,
         |callbacks| match &settings {
+            MethodOptions::FeasibleDirections(options) => feasible_directions_with_callbacks(
+                &mut scalar,
+                initial_point.as_array(),
+                &bounds,
+                &mut constraints,
+                options,
+                callbacks,
+                progress,
+            ),
+            MethodOptions::GradientProjection(options) => gradient_projection_with_callbacks(
+                &mut scalar,
+                initial_point.as_array(),
+                &bounds,
+                &mut constraints,
+                options,
+                callbacks,
+                progress,
+            ),
             MethodOptions::AugmentedLagrangian(options) => {
                 designopt_point::constrained::augmented_lagrangian_with_callbacks(
                     &mut scalar,

@@ -164,7 +164,8 @@ pub struct LeastSquaresOptions {
     pub max_iterations: usize,
     /// Hard residual-call cap, including numerical Jacobian probes. Default: `None` (no cap).
     pub max_evaluations: Option<usize>,
-    /// Finite nonnegative projected-gradient tolerance, scaled by `max(1, initial projected norm)`.
+    /// Finite nonnegative gradient tolerance, relative to `max(1, initial norm)`.
+    /// The reflective method uses the scaled gradient. The others use the projected gradient.
     /// Default: `1e-8`.
     pub gradient_tolerance: f64,
     /// Finite nonnegative relative displacement threshold. A small nonstationary step reports
@@ -219,7 +220,7 @@ pub struct LeastSquaresOptions {
     ///
     /// `None` uses `max(rows, columns) * EPSILON` of each solved matrix, the usual pseudoinverse
     /// rule (NumPy `lstsq` with `rcond=None`). A singular value at or below the threshold times the
-    /// largest singular value counts as zero.
+    /// largest singular value counts as zero. Dogbox and the reflective method require `None`.
     pub rank_tolerance: Option<f64>,
     /// Retain selected attempted-step records. Progress observation does not require history.
     /// Default: `true`.
@@ -229,7 +230,8 @@ pub struct LeastSquaresOptions {
     /// A record copies the `m x n` Jacobian of its starting design. With `m` residuals, `n`
     /// variables, and `k` records, the history then holds `k m n` values. With this switch off,
     /// `LeastSquaresIteration::jacobian` is `None`, and the history holds `O(k (m + n))` values.
-    /// The solver path, the counts, and the status do not change; only the records lose the matrix.
+    /// Dogbox and reflective records also omit the gradient and direction in this mode.
+    /// The solver path, the counts, and the status do not change.
     pub retain_derivatives: bool,
     /// Positive spacing for retained records. The first and latest attempts are also selected.
     /// Default: `1`.
@@ -510,10 +512,10 @@ pub type LeastSquaresProgressCallback<'a> = dyn FnMut(&LeastSquaresIteration) ->
 /// Success certifies only first-order stationarity within `gradient_tolerance`.
 /// A stationary residual objective can have nonzero residuals or be a nonminimum stationary point.
 #[derive(Clone, Debug, serde::Serialize)]
-pub struct LeastSquaresResult {
+pub struct LeastSquaresResult<I = LeastSquaresIteration> {
     /// Finite retained design inside the optional bounds.
     pub point: Array1<f64>,
-    /// Last raw residual vector, absent only if no initial residual call was permitted.
+    /// Last raw residual vector, absent if there was no initial observation.
     pub final_residuals: Option<Array1<f64>>,
     /// Number of final residuals with magnitude at most `loss_scale`. Absent without residuals.
     pub inlier_count: Option<usize>,
@@ -521,7 +523,7 @@ pub struct LeastSquaresResult {
     pub outlier_count: Option<usize>,
     /// Selected cost, absent before initial evaluation or if the initial cost overflows.
     pub objective_value: Option<f64>,
-    /// Validated finite initial design.
+    /// Validated finite initial design, after any reflective adjustment into the open box.
     pub initial_point: Array1<f64>,
     /// Initial residual objective, absent before initial evaluation.
     pub initial_objective_value: Option<f64>,
@@ -541,7 +543,7 @@ pub struct LeastSquaresResult {
     /// Objective counts are residual calls. Gradient counts are Jacobian attempts.
     /// Subproblem counts include every attempted singular-value residual-model solve.
     pub counts: EvaluationCounts,
-    /// Endpoint projected-gradient infinity norm; absent before a matching Jacobian is available.
+    /// Endpoint stationarity norm. Absent without finite evidence at this exact design.
     pub gradient_norm: Option<f64>,
     /// Numerical rank of the free weighted Jacobian at the endpoint, when decomposed.
     pub jacobian_rank: Option<usize>,
@@ -550,12 +552,66 @@ pub struct LeastSquaresResult {
     /// The value is `initial_damping` when no trial completed, else `next_damping` of the last completed
     /// trial. A progress-callback stop reports `next_damping` of the trial that it observed. A budget
     /// denial or a numerical stop inside a trial keeps the current damping, which is the `next_damping`
-    /// of the previous trial. `None` for every Gauss-Newton result, which has no damping.
+    /// of the previous trial. `None` for methods without damping.
     pub final_damping: Option<f64>,
     /// Seconds for the complete call, including callbacks.
     pub elapsed_seconds: f64,
     /// Selected attempted-step records. Empty when retention is disabled.
-    pub history: Vec<LeastSquaresIteration>,
+    pub history: Vec<I>,
+}
+
+impl<I> LeastSquaresResult<I> {
+    /// Before the first observation, no residual evidence is available.
+    pub(crate) fn new(initial_point: Array1<f64>) -> Self {
+        Self {
+            point: initial_point.clone(),
+            final_residuals: None,
+            inlier_count: None,
+            outlier_count: None,
+            objective_value: None,
+            initial_point,
+            initial_objective_value: None,
+            status: OptimizationStatus::MaxIterations,
+            solver_status: OptimizationStatus::MaxIterations,
+            feasible: None,
+            success: false,
+            message: "Maximum permitted residual steps reached without stationarity verification."
+                .into(),
+            n_iterations: 0,
+            counts: EvaluationCounts::default(),
+            gradient_norm: None,
+            jacobian_rank: None,
+            final_damping: None,
+            elapsed_seconds: 0.0,
+            history: Vec::new(),
+        }
+    }
+
+    /// Preserve the last accepted observation without a second callback.
+    pub(crate) fn store(&mut self, residuals: Array1<f64>, value: f64, scale: f64) {
+        self.objective_value = Some(value);
+        self.feasible = Some(true);
+        store_residuals(self, residuals, scale);
+    }
+
+    /// Count all work, including the last interrupted trial.
+    pub(crate) fn finish(
+        mut self,
+        status: OptimizationStatus,
+        message: &str,
+        counts: EvaluationCounts,
+        started: Instant,
+        history: VecDeque<I>,
+    ) -> Self {
+        self.status = status;
+        self.solver_status = status;
+        self.success = status == OptimizationStatus::Converged && self.feasible == Some(true);
+        self.message = message.into();
+        self.counts = counts;
+        self.history = history.into();
+        self.elapsed_seconds = started.elapsed().as_secs_f64();
+        self
+    }
 }
 
 /// Select the local step and acceptance mechanism while sharing residual accounting.
@@ -565,11 +621,11 @@ enum Method<'a> {
 }
 
 /// Count callback work and enforce the fixed residual dimension and hard residual-call cap.
-struct Evaluator<'a> {
+pub(crate) struct Evaluator<'a> {
     residual: &'a mut dyn Residual,
     ledger: EvaluationLedger,
     width: Option<usize>,
-    counts: EvaluationCounts,
+    pub(crate) counts: EvaluationCounts,
 }
 
 /// Distinguish an interrupted numerical Jacobian from a completed finite matrix with its optional record.
@@ -578,7 +634,72 @@ enum Derivative {
     Budget,
 }
 
-impl Evaluator<'_> {
+impl<'a> Evaluator<'a> {
+    pub(crate) fn new(residual: &'a mut dyn Residual, total: Option<usize>) -> Self {
+        Self {
+            residual,
+            ledger: EvaluationLedger::new(EvaluationBudget { total }),
+            width: None,
+            counts: EvaluationCounts::default(),
+        }
+    }
+
+    /// Trust-region methods reject an unrepresentable cost at the callback boundary.
+    pub(crate) fn observe(
+        &mut self,
+        point: &Array1<f64>,
+        options: &LeastSquaresOptions,
+    ) -> Result<Option<(Array1<f64>, f64)>> {
+        let Some(residuals) = self.residual(point)? else {
+            return Ok(None);
+        };
+        let value = if options.loss == LeastSquaresLoss::Linear {
+            0.5 * residuals.dot(&residuals)
+        } else {
+            cost(&residuals, options).unwrap_or(f64::INFINITY)
+        };
+        if !value.is_finite() {
+            return invalid("residual cost must be finite.");
+        }
+        Ok(Some((residuals, value)))
+    }
+
+    /// Keep a linearization for every trial at the same design. A denied probe returns `None`.
+    pub(crate) fn linearize(
+        &mut self,
+        point: &Array1<f64>,
+        residuals: &Array1<f64>,
+        bounds: &PointBounds,
+        analytic: &mut Option<&mut dyn Jacobian>,
+        options: &LeastSquaresOptions,
+        diagnostics: bool,
+    ) -> Result<Option<Linearization>> {
+        let controls = DerivativeControls {
+            step: &CoordinateControl::Scalar(options.jacobian_step),
+            typical_x: &options.typical_x,
+            use_relative_step_size: options.use_relative_step_size,
+            relative_points: options.jacobian_relative_points.as_ref(),
+            evaluation_batch_size: options.evaluation_batch_size,
+            retain_record: diagnostics && options.retain_derivative_records,
+        };
+        let Derivative::Ready(computed) = self.jacobian(
+            point,
+            residuals,
+            bounds,
+            analytic,
+            &controls,
+            options.jacobian_stencil,
+        )?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(Linearization {
+            weighted: weighted_model(residuals, &computed.value, options)?,
+            jacobian: computed.value,
+            jacobian_record: computed.record,
+        }))
+    }
+
     /// Evaluate one trial as a one-row physical residual batch.
     fn residual(&mut self, point: &Array1<f64>) -> Result<Option<Array1<f64>>> {
         let rows = point.view().insert_axis(ndarray::Axis(0));
@@ -822,6 +943,25 @@ struct WeightedModel {
     jacobian: Array2<f64>,
 }
 
+/// Keep raw derivatives for diagnostics, even when the solver uses weighted rows.
+pub(crate) struct Linearization {
+    pub(crate) jacobian: Array2<f64>,
+    pub(crate) jacobian_record: Option<StencilDerivativeResult>,
+    weighted: Option<WeightedModel>,
+}
+
+impl Linearization {
+    pub(crate) fn weighted<'a>(
+        &'a self,
+        residuals: &'a Array1<f64>,
+    ) -> (&'a Array1<f64>, &'a Array2<f64>) {
+        match &self.weighted {
+            Some(model) => (&model.residuals, &model.jacobian),
+            None => (residuals, &self.jacobian),
+        }
+    }
+}
+
 /// Scale both model arrays by the square root of the loss derivative at each row.
 /// Linear loss reuses the raw arrays without allocating a copy.
 fn weighted_model(
@@ -859,11 +999,59 @@ fn weighted_model(
 }
 
 /// Classify the raw residuals at the retained point, including an initial cost overflow.
-fn store_residuals(result: &mut LeastSquaresResult, residuals: Array1<f64>, scale: f64) {
+fn store_residuals<I>(result: &mut LeastSquaresResult<I>, residuals: Array1<f64>, scale: f64) {
     let inliers = residuals.iter().filter(|r| r.abs() <= scale).count();
     result.inlier_count = Some(inliers);
     result.outlier_count = Some(residuals.len() - inliers);
     result.final_residuals = Some(residuals);
+}
+
+/// Require a radius that shrinks after every rejected trial.
+pub(crate) fn validate_radius(
+    common: &LeastSquaresOptions,
+    initial_radius: f64,
+    maximum_radius: f64,
+    acceptance_threshold: f64,
+) -> Result<()> {
+    common.validate()?;
+    if common.rank_tolerance.is_some() {
+        return invalid("rank_tolerance must be None for this trust-region method.");
+    }
+    if !initial_radius.is_finite() || initial_radius <= 0.0 {
+        return invalid("initial_radius must be finite and positive.");
+    }
+    if !maximum_radius.is_finite() || maximum_radius < initial_radius {
+        return invalid("maximum_radius must be finite and at least initial_radius.");
+    }
+    if !(0.0 < acceptance_threshold && acceptance_threshold < 0.25) {
+        return invalid("acceptance_threshold must lie strictly between zero and 0.25.");
+    }
+    Ok(())
+}
+
+/// Shrink below a poor trial's length. Expand only near the trust boundary.
+pub(crate) fn next_radius(radius: f64, maximum_radius: f64, step_norm: f64, agreement: f64) -> f64 {
+    if agreement < 0.25 {
+        0.25 * step_norm.min(radius)
+    } else if agreement > 0.75 && step_norm >= 0.95 * radius {
+        (2.0 * radius).min(maximum_radius)
+    } else {
+        radius
+    }
+}
+
+/// A common scale keeps the relative displacement finite even when either norm overflows.
+pub(crate) fn small_step(
+    displacement: &Array1<f64>,
+    current: &Array1<f64>,
+    step_tolerance: f64,
+) -> bool {
+    if step_tolerance == 0.0 {
+        return displacement.iter().all(|&d| d == 0.0);
+    }
+    let scale = infinity_norm(displacement.iter().chain(current).copied()).max(1.0);
+    let norm = |v: &Array1<f64>| v.iter().fold(0.0_f64, |n, &x| n.hypot(x / scale));
+    norm(displacement) / (1.0 / scale + norm(current)) <= step_tolerance
 }
 
 /// Return a finite infinity norm, or infinity when an arithmetic entry is nonfinite.
@@ -1014,6 +1202,16 @@ fn linear_step(
         .then(|| Array1::from_iter(values.iter().copied()))
 }
 
+/// Return the free Gauss-Newton step and rank for a rectangular dogleg.
+pub(crate) fn gauss_newton_step(
+    jacobian: &Array2<f64>,
+    residuals: &Array1<f64>,
+    free: Vec<usize>,
+) -> Option<(Array1<f64>, usize)> {
+    let factor = factor_jacobian(jacobian, free, None, true);
+    linear_step(&factor, jacobian, residuals, None, None, false).map(|p| (p, factor.rank))
+}
+
 /// Apply common residual accounting while keeping the two acceptance algorithms explicit.
 fn solve(
     residual: &mut dyn Residual,
@@ -1030,38 +1228,11 @@ fn solve(
         |domain| Ok(domain.clone()),
     )?;
     validate_domain(initial_point, Some(&bounds))?;
-    let mut evaluator = Evaluator {
-        residual,
-        ledger: EvaluationLedger::new(EvaluationBudget {
-            total: options.max_evaluations,
-        }),
-        width: None,
-        counts: EvaluationCounts::default(),
-    };
-    let mut result = LeastSquaresResult {
-        point: initial_point.to_owned(),
-        final_residuals: None,
-        inlier_count: None,
-        outlier_count: None,
-        objective_value: None,
-        initial_point: initial_point.to_owned(),
-        initial_objective_value: None,
-        status: OptimizationStatus::MaxIterations,
-        solver_status: OptimizationStatus::MaxIterations,
-        feasible: None,
-        success: false,
-        message: "Maximum permitted residual steps reached without stationarity verification."
-            .into(),
-        n_iterations: 0,
-        counts: EvaluationCounts::default(),
-        gradient_norm: None,
-        jacobian_rank: None,
-        final_damping: match method {
-            Method::GaussNewton(_) => None,
-            Method::LevenbergMarquardt(controls) => Some(controls.initial_damping),
-        },
-        elapsed_seconds: 0.0,
-        history: Vec::new(),
+    let mut evaluator = Evaluator::new(residual, options.max_evaluations);
+    let mut result = LeastSquaresResult::new(initial_point.to_owned());
+    result.final_damping = match method {
+        Method::GaussNewton(_) => None,
+        Method::LevenbergMarquardt(controls) => Some(controls.initial_damping),
     };
     let Some(mut residuals) = evaluator.residual(&result.point)? else {
         result.status = OptimizationStatus::MaxEvaluations;
@@ -1083,17 +1254,7 @@ fn solve(
     result.initial_objective_value = Some(value);
     let diagnostics = options.retain_history || progress.is_some();
     let mut history = VecDeque::new();
-    let mut jacobian_cache: Option<Array2<f64>> = None;
-    let mut weighted = None;
-    let jacobian_step = CoordinateControl::Scalar(options.jacobian_step);
-    let jacobian_controls = DerivativeControls {
-        step: &jacobian_step,
-        typical_x: &options.typical_x,
-        use_relative_step_size: options.use_relative_step_size,
-        relative_points: options.jacobian_relative_points.as_ref(),
-        evaluation_batch_size: options.evaluation_batch_size,
-        retain_record: diagnostics && options.retain_derivative_records,
-    };
+    let mut jacobian_cache = None;
     // The record of a Jacobian computed in this attempt; a reused Jacobian has none.
     let mut jacobian_record = None;
     let mut factor_cache: Option<JacobianFactor> = None;
@@ -1105,20 +1266,19 @@ fn solve(
     };
     while result.n_iterations < options.max_iterations || stagnant {
         if jacobian_cache.is_none() {
-            match evaluator.jacobian(
+            match evaluator.linearize(
                 &result.point,
                 &residuals,
                 &bounds,
                 &mut analytic,
-                &jacobian_controls,
-                options.jacobian_stencil,
+                options,
+                diagnostics,
             )? {
-                Derivative::Ready(computed) => {
-                    weighted = weighted_model(&residuals, &computed.value, options)?;
-                    jacobian_cache = Some(computed.value);
-                    jacobian_record = computed.record;
+                Some(mut model) => {
+                    jacobian_record = model.jacobian_record.take();
+                    jacobian_cache = Some(model);
                 }
-                Derivative::Budget => {
+                None => {
                     result.status = OptimizationStatus::MaxEvaluations;
                     result.message =
                         "The residual budget interrupted the endpoint Jacobian.".into();
@@ -1126,13 +1286,11 @@ fn solve(
                 }
             }
         }
-        let jacobian = jacobian_cache
+        let model = jacobian_cache
             .as_ref()
             .expect("current residual linearization");
-        let (model_residuals, model_jacobian) = match &weighted {
-            Some(model) => (&model.residuals, &model.jacobian),
-            None => (&residuals, jacobian),
-        };
+        let jacobian = &model.jacobian;
+        let (model_residuals, model_jacobian) = model.weighted(&residuals);
         let gradient = model_jacobian.t().dot(model_residuals);
         if gradient.iter().any(|g| !g.is_finite()) {
             result.status = OptimizationStatus::NumericalError;
@@ -1380,7 +1538,6 @@ fn solve(
         });
         if accepted && !unchanged {
             jacobian_cache = None;
-            weighted = None;
             factor_cache = None;
         }
         result.n_iterations = iteration;

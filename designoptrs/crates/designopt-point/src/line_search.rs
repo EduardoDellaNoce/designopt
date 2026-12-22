@@ -1,11 +1,17 @@
-//! Select a nonnegative step by scalar refinement or a descent test.
+//! Select a step by scalar refinement or a descent test.
 //!
 //! A search minimizes `phi(t) = f(x + t d)` over `0 <= t <= maximum_step`.
+//! Brent's method also accepts a negative lower limit.
 //!
 //! - Golden section ([`golden_section_search`]) expands or contracts trial steps until three
 //!   samples bracket a local minimum, shrinks the bracket by golden-ratio comparisons, and then
 //!   evaluates one guarded parabola through three samples. It accepts the parabola step only on a
 //!   strict decrease.
+//! - Brent (1973, chapter 5) assumes a unimodal line on a finite interval. It samples
+//!   both endpoints and the start. A parabola through three distinct samples predicts
+//!   the next step. A prediction outside the interval or too large for safe progress
+//!   gives way to a golden-section step on the longer side. With multiple minima the
+//!   search can discard the best region. Interval convergence alone proves no decrease.
 //! - Armijo backtracking ([`backtracking_search`]) starts at `initial_step` and multiplies the
 //!   step by the contraction factor until `phi(t) <= phi(0) + fraction * t * phi'(0)` holds
 //!   (equality accepts).
@@ -28,15 +34,16 @@
 //! Golden section needs no derivative and reduces the bracket by a fixed ratio per sample,
 //! but it assumes a unimodal line. Armijo needs the directional derivative and accepts any step
 //! with a fixed fraction of the predicted linear decrease, so it costs fewer samples. The policy
-//! changes the path and can change solution quality. Trial points are clipped to the bounds and
-//! snapped to a reached finite face, so an accepted trial is the stored endpoint and needs no
-//! second call. A `+inf` merit from an evaluator search ranks after every finite value, so the
+//! changes the path and can change solution quality. Bounds clip trial points. Brent's search
+//! rechecks an earlier improving sample when it selects that sample after refinement.
+//! A `+inf` merit from an evaluator search ranks after every finite value, so the
 //! trial is rejected. The search result says whether the line search accepted a step; it does not
 //! certify stationarity.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+mod brent;
 mod wolfe;
 use crate::PointBounds;
 use crate::differentiation::RecordedDerivative;
@@ -44,6 +51,8 @@ use crate::differentiation::{
     CoordinateControl, DEFAULT_GRADIENT_STEP, DerivativeControls, FirstDerivativeStencil,
     bounded_step_point, calculate_gradient, maximum_step as bounded_maximum, validate_domain,
 };
+pub(crate) use brent::brent_observations;
+pub use brent::{BrentOptions, BrentSearchResult, brent_search, brent_search_with_evaluator};
 use designopt_core::{DesignOptError, Result};
 use nalgebra::Matrix3;
 use ndarray::{Array1, ArrayView1, ArrayView2};
@@ -330,8 +339,14 @@ impl LineSearchOptions {
 /// Explain why a particular scalar line sample was evaluated or proposed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LineSearchPhase {
-    /// Record the value and slope before the first Wolfe trial.
+    /// Record the starting value and any known slope.
     Start,
+    /// Sample a nonzero endpoint before Brent refinement.
+    Endpoint,
+    /// Reduce the longer side when a parabolic step is unavailable or unsafe.
+    GoldenSection,
+    /// Confirm a previously sampled minimum.
+    Selection,
     /// Interpolate between bracket endpoints with safeguarded cubic and quadratic models.
     Interpolation,
     /// Interpolate a zero of the slope.
@@ -361,6 +376,9 @@ impl LineSearchPhase {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Start => "start",
+            Self::Endpoint => "endpoint",
+            Self::GoldenSection => "golden_section",
+            Self::Selection => "selection",
             Self::Interpolation => "interpolation",
             Self::Secant => "secant",
             Self::SecondSecant => "second_secant",
@@ -596,7 +614,7 @@ fn golden_section_standalone(
         bounds,
         snap_faces: false,
     };
-    let mut result = golden_section_counted(calls, &domain, options, value, true)?;
+    let mut result = golden_section_counted(calls, &domain, options, value, true, true)?;
     result.n_evaluations += usize::from(starting_value.is_none());
     Ok(result)
 }
@@ -1255,7 +1273,7 @@ pub(crate) fn search_counted(
 ) -> Result<ScalarLineSearchResult> {
     match options {
         LineSearchOptions::GoldenSection(options) => {
-            golden_section_counted(calls, domain, options, value, retain)
+            golden_section_counted(calls, domain, options, value, retain, true)
         }
         LineSearchOptions::Armijo(options) => backtracking_counted(
             calls,
@@ -1304,12 +1322,16 @@ pub(crate) fn search_counted(
 }
 
 /// Bracket, refine, and interpolate a bounded scalar line while retaining best available budget evidence.
-fn golden_section_counted(
+///
+/// Disable `reuse_selection` when the caller needs the last physical observation to hold
+/// the selected endpoint and its constraint residuals.
+pub(crate) fn golden_section_counted(
     calls: &mut CountedObjective<'_>,
     domain: &LineDomain<'_>,
     options: &GoldenSectionOptions,
     value: f64,
     retain: bool,
+    reuse_selection: bool,
 ) -> Result<ScalarLineSearchResult> {
     let maximum = domain.maximum_step;
     let zero_length = maximum == 0.0 || domain.direction.iter().all(|&d| d == 0.0);
@@ -1521,10 +1543,10 @@ fn golden_section_counted(
     let step =
         quadratic_vertex([left, middle, right], [f_left, f_middle, f_right]).clamp(left, right);
     // A placeholder, an unresolved curvature, or a clipped vertex gives a sampled step.
-    // Its stored value is then the final value, and no second callback is needed.
+    // Reuse its value only when the caller accepts an earlier observation.
     let known = [(left, f_left), (middle, f_middle), (right, f_right)]
         .into_iter()
-        .find(|&(sampled, _)| sampled == step)
+        .find(|&(sampled, _)| reuse_selection && sampled == step)
         .map(|(_, stored)| stored);
     let final_value = match known {
         Some(stored) => {

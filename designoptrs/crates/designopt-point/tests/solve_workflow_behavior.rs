@@ -505,7 +505,39 @@ fn agreeing_observations_qualify_the_returned_design_without_a_query() {
     assert_eq!((result.counts.objective, result.counts.constraints), (2, 2));
 }
 
-/// `solve` dispatches the six gradient-method names with their merit policy.
+/// A spent workflow ledger blocks even the first objective or constraint call.
+#[test]
+fn local_methods_respect_an_empty_ledger() {
+    for name in [
+        "truncated-newton",
+        "spectral-projected-gradient",
+        "powell-conjugate-directions",
+        "subplex",
+        "implicit-filtering",
+        "feasible-directions",
+        "gradient-projection",
+    ] {
+        let solver = PointSolver::from_name(name).unwrap();
+        assert_eq!(solver.as_str(), name);
+        let mut objective =
+            |_: ArrayView1<'_, f64>| -> Result<f64> { panic!("unexpected call from {name}") };
+        let bounds = PointBounds::new(array![-1.0], array![1.0]).unwrap();
+        let mut problem = PointProblem::new(&mut objective, bounds, array![0.5].view());
+        problem.evaluation_budget = EvaluationBudget { total: Some(0) };
+        let result = solve(
+            &mut problem,
+            SolverSelection::Native(&solver),
+            &WorkflowOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(result.status, OptimizationStatus::MaxEvaluations, "{name}");
+        assert_eq!(result.counts.objective + result.counts.constraints, 0);
+        assert!(result.objective_value.is_none());
+        assert!(!result.success);
+    }
+}
+
+/// `solve` dispatches the gradient methods with their merit policy.
 #[test]
 fn solve_runs_the_gradient_methods_with_their_merit_policy() {
     for name in [

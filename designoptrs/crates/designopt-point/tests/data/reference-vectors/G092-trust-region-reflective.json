@@ -1,0 +1,291 @@
+{
+  "description": "trust_region_reflective first trials with analytic Jacobians, strict interior limits and invalid radius. Compare floats to 1e-12 relative plus 1e-14 absolute for cancellation in reductions and the singular vector solve. Compare statuses, counts, order, choices and flags exactly.",
+  "cases": [
+    {
+      "jacobian": [
+        [
+          1.0,
+          1.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "target": [
+        1.0,
+        2.0
+      ],
+      "initial_design": [
+        0.0,
+        0.0
+      ],
+      "lower": [
+        -0.1,
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        }
+      ],
+      "upper": [
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        }
+      ],
+      "initial_radius": 3.0,
+      "subproblem": "exact",
+      "loss": "linear",
+      "max_iterations": 1,
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 2,
+        "objective_batches": 2,
+        "gradient": 1,
+        "subproblems": 1
+      },
+      "initial_point": [
+        0.0,
+        0.0
+      ],
+      "point": [
+        0.3846153846153847,
+        1.1692307692307689
+      ],
+      "objective_value": 0.4984615384615386,
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "history": [
+        {
+          "step_kind": "reflected",
+          "step_accepted": true,
+          "gradient_norm": 3.0,
+          "predicted_reduction": 2.0015384615384613,
+          "actual_reduction": 2.0015384615384613,
+          "agreement_ratio": 1.0,
+          "bound_penalty": 0.0,
+          "next_trust_radius": 3.0
+        }
+      ]
+    },
+    {
+      "jacobian": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "target": [
+        12.0,
+        3.0
+      ],
+      "initial_design": [
+        2.0,
+        0.0
+      ],
+      "lower": [
+        2.0,
+        0.0
+      ],
+      "upper": [
+        2.0,
+        1.0
+      ],
+      "initial_radius": 1.0,
+      "subproblem": "two-dimensional",
+      "loss": "huber",
+      "max_iterations": 1,
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 2,
+        "objective_batches": 2,
+        "gradient": 1,
+        "subproblems": 1
+      },
+      "initial_point": [
+        2.0,
+        1e-10
+      ],
+      "point": [
+        2.0,
+        0.7500000000374999
+      ],
+      "objective_value": 11.249999999962501,
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "history": [
+        {
+          "step_kind": "direct",
+          "step_accepted": true,
+          "gradient_norm": 0.9999999999,
+          "predicted_reduction": 0.37499999996874994,
+          "actual_reduction": 0.7499999999374989,
+          "agreement_ratio": 1.2499999999874973,
+          "bound_penalty": 0.28124999998124994,
+          "next_trust_radius": 1.0
+        }
+      ]
+    },
+    {
+      "jacobian": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1e-309
+        ]
+      ],
+      "target": [
+        0.5,
+        1.0
+      ],
+      "initial_design": [
+        0.0,
+        0.0
+      ],
+      "lower": [
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "negative_infinity"
+        }
+      ],
+      "upper": [
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        },
+        {
+          "state": "nonfinite",
+          "value": "positive_infinity"
+        }
+      ],
+      "initial_radius": 1.0,
+      "subproblem": "exact",
+      "loss": "linear",
+      "max_iterations": 1,
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 2,
+        "objective_batches": 2,
+        "gradient": 1,
+        "subproblems": 1
+      },
+      "initial_point": [
+        0.0,
+        0.0
+      ],
+      "point": [
+        0.5,
+        0.8660254037844386
+      ],
+      "objective_value": 0.5,
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "history": [
+        {
+          "step_kind": "direct",
+          "step_accepted": true,
+          "gradient_norm": 0.5,
+          "predicted_reduction": 0.125,
+          "actual_reduction": 0.125,
+          "agreement_ratio": 1.0,
+          "bound_penalty": 0.0,
+          "next_trust_radius": 2.0
+        }
+      ]
+    },
+    {
+      "jacobian": [
+        [
+          1.0
+        ]
+      ],
+      "target": [
+        2.0
+      ],
+      "initial_design": [
+        1.0
+      ],
+      "lower": [
+        1.0
+      ],
+      "upper": [
+        1.0000000000000002
+      ],
+      "initial_radius": 1.0,
+      "subproblem": "exact",
+      "loss": "linear",
+      "max_iterations": 1,
+      "status": "numerical_error",
+      "success": false,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 0,
+        "objective_batches": 0,
+        "gradient": 0,
+        "subproblems": 0
+      },
+      "initial_point": [
+        1.0
+      ],
+      "point": [
+        1.0
+      ],
+      "objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "gradient_norm": {
+        "state": "unavailable"
+      },
+      "history": []
+    },
+    {
+      "jacobian": [
+        [
+          1.0
+        ]
+      ],
+      "target": [
+        1.0
+      ],
+      "initial_design": [
+        0.0
+      ],
+      "lower": [
+        -1.0
+      ],
+      "upper": [
+        1.0
+      ],
+      "initial_radius": 0.0,
+      "subproblem": "exact",
+      "loss": "linear",
+      "max_iterations": 1,
+      "error": "initial_radius must be finite and positive."
+    }
+  ]
+}

@@ -71,6 +71,9 @@ pub enum OptimizationStatus {
     NoRepresentableProgress,
     /// A progress stop rule fired while the stationarity check still failed.
     Stalled,
+    /// The residual exceeds the root tolerance. A fresh Jacobian confirms stationarity of
+    /// half the squared residual norm within the bounds. This is not a successful root solve.
+    ResidualStationary,
     /// The progress callback requested termination.
     Stopped,
     /// Internal arithmetic could not produce finite stationarity or descent evidence.
@@ -108,6 +111,7 @@ impl OptimizationStatus {
             Self::NoFeasibleStep => "no_feasible_step",
             Self::NoRepresentableProgress => "no_representable_progress",
             Self::Stalled => "stalled",
+            Self::ResidualStationary => "residual_stationary",
             Self::Stopped => "stopped",
             Self::NumericalError => "numerical_error",
             Self::MaxModelFits => "max_model_fits",
@@ -139,7 +143,9 @@ pub struct EvaluationCounts {
     /// Objective callback invocations.
     pub objective_batches: usize,
     /// Completed gradients, including numerical sweeps and the gradients of rejected trials.
-    /// Matrix-free trust-region solves count each gradient callback, even on a budget denial.
+    /// Matrix-free trust-region and truncated Newton solves count each gradient callback
+    /// on entry, including calls that later fail.
+    /// Stochastic solvers count sample rows sent to the gradient callback.
     pub gradient: usize,
     /// Design rows that reached a nonlinear constraint callback, including rows of failed calls.
     pub constraints: usize,

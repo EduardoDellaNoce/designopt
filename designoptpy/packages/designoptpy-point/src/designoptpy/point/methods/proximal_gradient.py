@@ -3,8 +3,6 @@
 
 """Proximal gradient with backtracking and optional Nesterov acceleration.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The iterative shrinkage-thresholding algorithm (ISTA) minimizes the sum f + g
 of :mod:`designoptpy.point.composite`. It keeps g exact and replaces f near y
 by its tangent plus a quadratic penalty on displacement. For curvature L, the
@@ -79,8 +77,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class ProximalGradientOptions(ImmutableArrayRecord):
     """Controls for proximal gradient and its stationarity test.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -170,8 +166,6 @@ class ProximalGradientOptions(ImmutableArrayRecord):
 class ProximalGradientIteration(IterationRecord):
     """One accepted step and the momentum decision for the next model.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     starting_point, model_point : FloatArray
@@ -201,8 +195,6 @@ class ProximalGradientIteration(IterationRecord):
 class ProximalGradientResult(OptimizationResult):
     """Last accepted design and the composite stationarity evidence.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     composite_problem : CompositeProblem
@@ -227,8 +219,6 @@ def proximal_gradient(
     problem: CompositeProblem, *, options: ProximalGradientOptions | None = None
 ) -> ProximalGradientResult:
     """Minimize a smooth term plus a convex term with a known proximal operator.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

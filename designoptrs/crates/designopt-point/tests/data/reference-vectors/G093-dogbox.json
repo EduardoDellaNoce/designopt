@@ -1,0 +1,113 @@
+{
+  "description": "dogbox on residuals [x-2, 2x+4y-4] with an analytic Jacobian, starting at [0,0] in [-0.7,2.4] x [-0.85,0.64]. Turn at the upper y bound and end at the trust radius in x. Check denied trials and invalid radius. Float tolerance 1e-13 times max(1, abs(expected)) for solver rounding and cancellation at the root.",
+  "cases": [
+    {
+      "initial_radius": 1.4,
+      "evaluation_budget": {
+        "total": 3
+      },
+      "point": [
+        1.9999999999999993,
+        2.498001805406602e-16
+      ],
+      "objective_value": 3.2047474274603605e-31,
+      "success": true,
+      "status": "converged",
+      "gradient_norm": 1.7763568394002505e-15,
+      "counts": {
+        "objective": 3,
+        "gradient": 3,
+        "subproblems": 2
+      },
+      "history": [
+        {
+          "trial_point": [
+            1.4,
+            0.23999999999999977
+          ],
+          "step_accepted": true,
+          "jacobian_rank": 2,
+          "trust_radius": 1.4,
+          "next_trust_radius": 2.8,
+          "predicted_reduction": 9.7912,
+          "actual_reduction": 9.7912,
+          "agreement_ratio": 1.0
+        },
+        {
+          "trial_point": [
+            1.9999999999999993,
+            2.498001805406602e-16
+          ],
+          "step_accepted": true,
+          "jacobian_rank": 2,
+          "trust_radius": 2.8,
+          "next_trust_radius": 2.8,
+          "predicted_reduction": 0.20880000000000035,
+          "actual_reduction": 0.20880000000000032,
+          "agreement_ratio": 0.9999999999999999
+        }
+      ]
+    },
+    {
+      "initial_radius": 1.4,
+      "evaluation_budget": {
+        "total": 2
+      },
+      "point": [
+        1.4,
+        0.23999999999999977
+      ],
+      "objective_value": 0.20880000000000032,
+      "success": false,
+      "status": "max_evaluations",
+      "gradient_norm": 1.0800000000000023,
+      "counts": {
+        "objective": 2,
+        "gradient": 2,
+        "subproblems": 2
+      },
+      "history": [
+        {
+          "trial_point": [
+            1.4,
+            0.23999999999999977
+          ],
+          "step_accepted": true,
+          "jacobian_rank": 2,
+          "trust_radius": 1.4,
+          "next_trust_radius": 2.8,
+          "predicted_reduction": 9.7912,
+          "actual_reduction": 9.7912,
+          "agreement_ratio": 1.0
+        }
+      ]
+    },
+    {
+      "initial_radius": 1.4,
+      "evaluation_budget": {
+        "total": 1
+      },
+      "point": [
+        0.0,
+        0.0
+      ],
+      "objective_value": 10.0,
+      "success": false,
+      "status": "max_evaluations",
+      "gradient_norm": 16.0,
+      "counts": {
+        "objective": 1,
+        "gradient": 1,
+        "subproblems": 1
+      },
+      "history": []
+    },
+    {
+      "initial_radius": 0.0,
+      "evaluation_budget": {
+        "total": 3
+      },
+      "error": "initial_radius must be finite and positive."
+    }
+  ]
+}

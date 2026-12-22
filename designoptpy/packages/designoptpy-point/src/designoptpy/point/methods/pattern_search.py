@@ -155,11 +155,9 @@ class PatternSearchOptions(ImmutableArrayRecord):
     stop_callback : StopCallback | None, default=None
         Called after each poll. A True return stops the run with STOPPED.
     poll : {"coordinate", "ltmads", "orthomads"}, default="coordinate"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Coordinate steps, random triangular bases or deterministic orthogonal bases.
         MADS uses the level updates in the module docstring.
     constraint_handling : {"current", "progressive-barrier"}, default="current"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Feasibility-first ranking or separate feasible and infeasible poll centers.
 
     Raises
@@ -254,13 +252,10 @@ class PatternSearchIteration(IterationRecord):
         True marks each row selected as an incumbent. The barrier can select two rows
         or restore a previously observed infeasible incumbent.
     frame_size : float
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Poll radius before the update. It equals the mesh size for coordinate search.
     h_max : float | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Barrier limit after the poll, infinity while unbounded. None without a barrier.
     infeasible_point : FloatArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Infeasible barrier incumbent after the poll, shape (n_variables,), if available.
     """
 

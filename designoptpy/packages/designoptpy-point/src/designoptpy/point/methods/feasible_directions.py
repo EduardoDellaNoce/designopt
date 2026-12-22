@@ -3,8 +3,6 @@
 
 """Feasible directions for smooth minimization with inequalities.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 At a feasible point x, a direction d that lowers f and moves inside every active
 constraint permits a short feasible descent step. The linear program (LP) searches
 for a common improvement margin b. It removes fixed coordinates and treats each
@@ -101,8 +99,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class FeasibleDirectionsOptions(ImmutableArrayRecord):
     """Options for :func:`feasible_directions`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -234,8 +230,6 @@ class FeasibleDirectionsOptions(ImmutableArrayRecord):
 class FeasibleDirectionsIteration(ConstrainedIteration):
     """One direction search and its accepted endpoint or unchanged design.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     direction : FloatArray
@@ -274,8 +268,6 @@ def feasible_directions(
     jacobian_function: JacobianFunction | None = None,
 ) -> ConstrainedOptimizationResult:
     """Minimize a smooth objective from a feasible design under inequalities and bounds.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

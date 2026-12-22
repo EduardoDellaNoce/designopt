@@ -1,9 +1,10 @@
-//! Derivative-free pattern search by coordinate polling.
+//! Derivative-free coordinate and mesh adaptive direct search.
 
 use super::point_records;
 use super::{PyDesignBox, RealArray1, callback_failure, native_error};
 use designopt_point::{
-    PatternSearchIteration, PatternSearchOptions, PatternSearchResult, pattern_search,
+    PatternSearchConstraintHandling, PatternSearchIteration, PatternSearchOptions,
+    PatternSearchPoll, PatternSearchResult, pattern_search,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -19,6 +20,28 @@ pub(super) fn options_from_python(
         for (key, value) in dictionary {
             let name: String = key.extract()?;
             match name.as_str() {
+                "poll" => {
+                    let name = value.extract::<String>()?;
+                    options.poll = PatternSearchPoll::from_name(&name).ok_or_else(|| {
+                        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                            "poll",
+                            &name,
+                            &PatternSearchPoll::ALL.map(PatternSearchPoll::as_str),
+                        ))
+                    })?;
+                }
+                "constraint_handling" => {
+                    let name = value.extract::<String>()?;
+                    options.constraint_handling = PatternSearchConstraintHandling::from_name(&name)
+                        .ok_or_else(|| {
+                            PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+                                "constraint_handling",
+                                &name,
+                                &PatternSearchConstraintHandling::ALL
+                                    .map(PatternSearchConstraintHandling::as_str),
+                            ))
+                        })?;
+                }
                 "max_iterations" => {
                     options.max_iterations = super::scalars::checked_extract(&value)?
                 }
@@ -70,6 +93,8 @@ pub(super) fn options_from_python(
 fn pattern_search_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let options = PatternSearchOptions::default();
     let dictionary = PyDict::new(py);
+    dictionary.set_item("poll", options.poll.as_str())?;
+    dictionary.set_item("constraint_handling", options.constraint_handling.as_str())?;
     dictionary.set_item("max_iterations", options.max_iterations)?;
     dictionary.set_item("max_evaluations", options.max_evaluations)?;
     dictionary.set_item("initial_mesh_size", options.initial_mesh_size)?;
@@ -106,8 +131,12 @@ pub(super) fn result_to_python<'py>(
 
 /// Minimize `objective` inside a finite box without derivatives, by pattern search.
 ///
-/// Convergence means that an unsuccessful complete poll reduced the mesh to the tolerance. It does not prove
-/// gradient stationarity or global optimality.
+/// A complete unsuccessful poll can reduce the mesh to tolerance. This does not prove stationarity.
+/// Set `poll` to `coordinate` (default), `ltmads` for random triangular bases or `orthomads` for
+/// deterministic orthogonal bases. Both adaptive bases require the default mesh factors.
+/// `frame_size` limits the reach of a poll. `mesh_size` spaces its steps.
+/// `constraint_handling` defaults to `current`. The `progressive-barrier` limit stays unbounded
+/// without nonlinear constraints.
 ///
 /// Parameters:
 /// - `objective(point)`: receives a copy of a point and returns a finite real value.

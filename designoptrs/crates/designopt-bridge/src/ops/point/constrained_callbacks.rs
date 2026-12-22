@@ -405,7 +405,7 @@ impl ScopeServices for NativeCallbackServices {
     }
 }
 
-/// Evaluate native MMA callbacks over vectors or matrix rows without changing their pole-interior domain.
+/// Evaluate the native reciprocal or quadratic model on one vector or a matrix of rows.
 fn mma_evaluate(
     context: &MmaSubproblemContext,
     variables: &Value,
@@ -552,7 +552,7 @@ pub(super) fn register(registry: &mut Registry) {
     registry
         .register_class(Class {
             name: "MmaSubproblemContext",
-            doc: "Owned native artificial-variable model context. No public constructor.",
+            doc: "The custom MMA solver receives a reciprocal or quadratic model with artificial variables. No public constructor.",
             constructor: None,
             getters: &[],
             methods: const {

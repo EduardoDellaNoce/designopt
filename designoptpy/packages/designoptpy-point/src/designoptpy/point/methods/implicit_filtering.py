@@ -62,8 +62,6 @@ from designoptpy.point.results import (
 class ImplicitFilteringOptions(ImmutableArrayRecord):
     """Controls for :func:`implicit_filtering`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     initial_scale : float, default=0.125
@@ -133,8 +131,6 @@ class ImplicitFilteringOptions(ImmutableArrayRecord):
 class ImplicitFilteringIteration(IterationRecord):
     """One stencil and the resulting center in physical coordinates.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     starting_point : FloatArray
@@ -170,8 +166,6 @@ def implicit_filtering(
     problem: OptimizationProblem, *, options: ImplicitFilteringOptions | None = None
 ) -> ConstrainedOptimizationResult:
     """Minimize a scalar merit by implicit filtering on a finite box.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

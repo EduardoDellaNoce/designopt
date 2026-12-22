@@ -338,6 +338,10 @@ impl Objective for ObjectiveLogger<'_> {
         self.objective.accepts_row_batches()
     }
 
+    fn allows_positive_infinity(&self) -> bool {
+        self.objective.allows_positive_infinity()
+    }
+
     /// Count the call and its rows, evaluate the batch, and retain it after success.
     fn evaluate_rows(&mut self, points: ArrayView2<'_, f64>) -> Result<Array1<f64>> {
         self.history.count(points.nrows());

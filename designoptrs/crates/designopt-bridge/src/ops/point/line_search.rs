@@ -8,6 +8,8 @@ use designopt_point::line_search::*;
 use designopt_point::{LineSearchIteration, LineSearchResult, Objective, PointBounds};
 use ndarray::{Array1, ArrayView1};
 
+option_record!(BrentOptions, "BrentOptions" { max_iterations, step_tolerance, retain_history });
+evidence_record!(BrentSearchResult, accepted_evaluation);
 option_record!(GoldenSectionOptions, "golden-section" { max_iterations, sectioning_relative_tolerance,
     initial_step, initial_step_relative_factor, bracketing_update_factor, retain_history });
 option_record!(BacktrackingOptions, "Armijo" { initial_step, max_iterations,
@@ -78,6 +80,10 @@ impl FromValue for LineSearchOptions {
     }
 }
 
+/// Minimize on an interval that can include negative steps.
+fn brent(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    standalone(args, context, Policy::Brent)
+}
 /// Run native golden-section search over the supplied nonnegative ray interval.
 fn golden(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     standalone(args, context, Policy::Golden)
@@ -93,6 +99,7 @@ fn approximate(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     standalone(args, context, Policy::Approximate)
 }
 enum Policy {
+    Brent,
     Golden,
     Armijo,
     Strong,
@@ -152,6 +159,19 @@ fn standalone(args: &Args, context: &mut CallContext, policy: Policy) -> BridgeR
             merit_policy,
         )?;
         match policy {
+            Policy::Brent => {
+                let result = brent_search_with_evaluator(
+                    &mut evaluator,
+                    start.view(),
+                    direction.view(),
+                    maximum,
+                    optional(args, "minimum_step")?.unwrap_or(0.0),
+                    domain.as_ref(),
+                    &options::<BrentOptions>(args)?,
+                    starting_value,
+                );
+                return Ok(callbacks.finish(result)?.value());
+            }
             Policy::Golden => golden_section_search_with_evaluator(
                 &mut evaluator,
                 start.view(),
@@ -196,6 +216,19 @@ fn standalone(args: &Args, context: &mut CallContext, policy: Policy) -> BridgeR
         }
     } else {
         match policy {
+            Policy::Brent => {
+                let result = brent_search(
+                    &mut scalar,
+                    start.view(),
+                    direction.view(),
+                    maximum,
+                    optional(args, "minimum_step")?.unwrap_or(0.0),
+                    domain.as_ref(),
+                    &options::<BrentOptions>(args)?,
+                    starting_value,
+                );
+                return Ok(callbacks.finish(result)?.value());
+            }
             Policy::Golden => golden_section_search(
                 &mut scalar,
                 start.view(),
@@ -418,6 +451,32 @@ macro_rules! evaluator_doc {
 
 /// Register standalone search contracts. Custom search is an optimize callback.
 pub(super) fn register(registry: &mut Registry) {
+    add(
+        registry,
+        "brent_search",
+        const {
+            &[
+                p("objective", K::Callback),
+                p("starting_point", K::RealArray),
+                p("direction", K::RealArray),
+                p("maximum_step", K::Real),
+                k("minimum_step", K::Real, "0.0"),
+                k("options", K::Any, "None"),
+                k("starting_value", K::Any, "None"),
+                k("bounds", K::Any, "None"),
+                k("constraints", K::Any, "None"),
+                k("inequality_tolerances", K::Any, "None"),
+                k("equality_tolerances", K::Any, "None"),
+                k("nonfinite_policy", K::Text, "error"),
+                k("evaluation", K::Any, "None"),
+            ]
+        },
+        concat!(
+            "Minimize on a unimodal line. The step interval must contain zero and have finite width after clipping to bounds. Options are max_iterations (100), step_tolerance (1e-10) and retain_history (true). The converged flag records strict decrease. The interval_converged flag describes final_interval. ",
+            evaluator_doc!()
+        ),
+        brent,
+    );
     add(
         registry,
         "golden_section_search",

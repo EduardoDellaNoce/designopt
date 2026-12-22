@@ -1,0 +1,237 @@
+{
+  "description": "spectral_projected_gradient with the exact gradient of x[0]^2/2 + 3*x[1]^2 from [10, 1] in [-20, 20]^2. Compare secant updates, window lengths, rejected and denied trials. Use 1e-14 relative tolerance for dot product rounding and exact steps, counts and statuses.",
+  "cases": [
+    {
+      "spectral_step": "bb1",
+      "memory": 2,
+      "max_iterations": 2,
+      "max_evaluations": 20,
+      "max_line_search_iterations": 60,
+      "point": [
+        2.848101265822785,
+        3.1645569620253164
+      ],
+      "objective_value": 34.09910270789938,
+      "status": "max_iterations",
+      "success": false,
+      "projected_gradient_norm": 18.9873417721519,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 4,
+        "gradient": 3
+      },
+      "history": [
+        {
+          "spectral_step": 1.0,
+          "reference_value": 53.0,
+          "step_size": 0.5,
+          "objective_value": 24.5,
+          "n_evaluations": 2
+        },
+        {
+          "spectral_step": 0.43037974683544306,
+          "reference_value": 53.0,
+          "step_size": 1.0,
+          "objective_value": 34.09910270789938,
+          "n_evaluations": 1
+        }
+      ]
+    },
+    {
+      "spectral_step": "bb1",
+      "memory": 1,
+      "max_iterations": 2,
+      "max_evaluations": 20,
+      "max_line_search_iterations": 60,
+      "point": [
+        3.9240506329113924,
+        0.5822784810126582
+      ],
+      "objective_value": 8.716231373177376,
+      "status": "max_iterations",
+      "success": false,
+      "projected_gradient_norm": 3.9240506329113924,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 5,
+        "gradient": 3
+      },
+      "history": [
+        {
+          "spectral_step": 1.0,
+          "reference_value": 53.0,
+          "step_size": 0.5,
+          "objective_value": 24.5,
+          "n_evaluations": 2
+        },
+        {
+          "spectral_step": 0.43037974683544306,
+          "reference_value": 24.5,
+          "step_size": 0.5,
+          "objective_value": 8.716231373177376,
+          "n_evaluations": 2
+        }
+      ]
+    },
+    {
+      "spectral_step": "bb2",
+      "memory": 2,
+      "max_iterations": 2,
+      "max_evaluations": 20,
+      "max_line_search_iterations": 60,
+      "point": [
+        3.8681948424068766,
+        0.7163323782234956
+      ],
+      "objective_value": 9.020861897685569,
+      "status": "max_iterations",
+      "success": false,
+      "projected_gradient_norm": 4.297994269340974,
+      "n_iterations": 2,
+      "counts": {
+        "objective": 4,
+        "gradient": 3
+      },
+      "history": [
+        {
+          "spectral_step": 1.0,
+          "reference_value": 53.0,
+          "step_size": 0.5,
+          "objective_value": 24.5,
+          "n_evaluations": 2
+        },
+        {
+          "spectral_step": 0.22636103151862463,
+          "reference_value": 53.0,
+          "step_size": 1.0,
+          "objective_value": 9.020861897685569,
+          "n_evaluations": 1
+        }
+      ]
+    },
+    {
+      "spectral_step": "alternating",
+      "memory": 2,
+      "max_iterations": 3,
+      "max_evaluations": 20,
+      "max_line_search_iterations": 60,
+      "point": [
+        2.3620267744969152,
+        -0.07593964681381582
+      ],
+      "objective_value": 2.806885731594772,
+      "status": "max_iterations",
+      "success": false,
+      "projected_gradient_norm": 2.3620267744969152,
+      "n_iterations": 3,
+      "counts": {
+        "objective": 5,
+        "gradient": 4
+      },
+      "history": [
+        {
+          "spectral_step": 1.0,
+          "reference_value": 53.0,
+          "step_size": 0.5,
+          "objective_value": 24.5,
+          "n_evaluations": 2
+        },
+        {
+          "spectral_step": 0.43037974683544306,
+          "reference_value": 53.0,
+          "step_size": 1.0,
+          "objective_value": 34.09910270789938,
+          "n_evaluations": 1
+        },
+        {
+          "spectral_step": 0.1706661547321943,
+          "reference_value": 34.09910270789938,
+          "step_size": 1.0,
+          "objective_value": 2.806885731594772,
+          "n_evaluations": 1
+        }
+      ]
+    },
+    {
+      "spectral_step": "bb1",
+      "memory": 2,
+      "max_iterations": 2,
+      "max_evaluations": 20,
+      "max_line_search_iterations": 1,
+      "point": [
+        10.0,
+        1.0
+      ],
+      "objective_value": 53.0,
+      "status": "no_feasible_step",
+      "success": false,
+      "projected_gradient_norm": 10.0,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 2,
+        "gradient": 1
+      },
+      "history": [
+        {
+          "spectral_step": 1.0,
+          "reference_value": 53.0,
+          "step_size": 0.0,
+          "objective_value": 53.0,
+          "n_evaluations": 1
+        }
+      ]
+    },
+    {
+      "spectral_step": "bb1",
+      "memory": 2,
+      "max_iterations": 2,
+      "max_evaluations": 2,
+      "max_line_search_iterations": 60,
+      "point": [
+        10.0,
+        1.0
+      ],
+      "objective_value": 53.0,
+      "status": "max_evaluations",
+      "success": false,
+      "projected_gradient_norm": 10.0,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 2,
+        "gradient": 1
+      },
+      "history": []
+    },
+    {
+      "spectral_step": "bb1",
+      "memory": 2,
+      "max_iterations": 0,
+      "max_evaluations": 20,
+      "max_line_search_iterations": 60,
+      "point": [
+        10.0,
+        1.0
+      ],
+      "objective_value": 53.0,
+      "status": "max_iterations",
+      "success": false,
+      "projected_gradient_norm": {
+        "state": "unavailable"
+      },
+      "n_iterations": 0,
+      "counts": {
+        "objective": 1,
+        "gradient": 0
+      },
+      "history": []
+    },
+    {
+      "spectral_step": "bb1",
+      "memory": 0,
+      "max_iterations": 2,
+      "max_evaluations": 20,
+      "max_line_search_iterations": 60,
+      "error": "ValueError"
+    }
+  ]
+}

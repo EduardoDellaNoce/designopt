@@ -26,11 +26,16 @@ use crate::constrained::{
     method_of_moving_asymptotes_with_callbacks, sequential_linear_programming_with_callbacks,
     sequential_quadratic_programming_with_callbacks,
 };
+use crate::feasible_directions::{FeasibleDirectionsOptions, feasible_directions_with_callbacks};
 use crate::gradient_methods::{
     ConjugateGradientOptions, GradientCallbacks, GradientMethodHooks, GradientMethodOptions,
     GradientOptimizationResult, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions,
     conjugate_gradient, gradient_method_with_constraints, modified_newton, quasi_newton,
     steepest_descent,
+};
+use crate::gradient_projection::{GradientProjectionOptions, gradient_projection_with_callbacks};
+use crate::implicit_filtering::{
+    ImplicitFilteringOptions, ImplicitFilteringResult, implicit_filtering_with_budget,
 };
 use crate::nelder_mead::{NelderMeadOptions, NelderMeadResult, nelder_mead};
 use crate::population::{
@@ -41,6 +46,18 @@ use crate::population::{
     PopulationProblem, brute_force_sampling_with_callbacks,
     covariance_matrix_adaptation_with_domain, differential_evolution_with_domain,
     genetic_algorithm_with_domain, particle_swarm_with_domain, validate_feasibility_options,
+};
+use crate::powell_conjugate_directions::{
+    PowellConjugateDirectionsOptions, PowellConjugateDirectionsResult,
+    powell_conjugate_directions_with_budget,
+};
+use crate::spectral_projected_gradient::{
+    SpectralProjectedGradientOptions, SpectralProjectedGradientResult,
+    spectral_projected_gradient_with_budget,
+};
+use crate::subplex::{SubplexOptions, SubplexResult, subplex_with_budget};
+use crate::truncated_newton::{
+    TruncatedNewtonOptions, TruncatedNewtonResult, truncated_newton_with_budget,
 };
 use crate::trust_region::{
     TrustRegionOptions, TrustRegionResult, trust_region, trust_region_with_constraints,
@@ -62,7 +79,7 @@ pub struct PointProblem<'model, 'constraint> {
     pub objective: &'model mut dyn Objective,
     /// Optional nonlinear residuals with their tolerances and nonfinite policy.
     pub constraints: Option<&'model mut NonlinearConstraints<'constraint>>,
-    /// Design bounds. Population, sampling, pattern-search, Nelder-Mead, MMA, and Bayesian solvers
+    /// Design bounds. Population, sampling, direct search, MMA, and Bayesian solvers
     /// need finite bounds.
     pub bounds: PointBounds,
     /// Zero or more start rows, one design per row. Local solvers and CMA-ES require exactly one row.
@@ -193,10 +210,24 @@ pub enum PointSolver {
     AugmentedLagrangian(AugmentedLagrangianOptions),
     /// Method of moving asymptotes, `"mma"`. It needs finite bounds and a nonlinear constraint.
     MovingAsymptotes(MovingAsymptotesOptions),
+    /// Feasible directions from a feasible start with inequalities only, `"feasible-directions"`.
+    FeasibleDirections(FeasibleDirectionsOptions),
+    /// Gradient projection with active-set restoration, `"gradient-projection"`.
+    GradientProjection(GradientProjectionOptions),
     /// Coordinate pattern search, `"pattern-search"`. Without constraints it runs the box-only search.
     PatternSearch(ConstrainedPatternSearchOptions),
     /// Bounded Nelder-Mead simplex, `"nelder-mead"`.
     NelderMead(NelderMeadOptions),
+    /// Projected Newton steps from Hessian-vector products, `"truncated-newton"`.
+    TruncatedNewton(GradientSolver<TruncatedNewtonOptions>),
+    /// Spectral projected gradient with nonmonotone search, `"spectral-projected-gradient"`.
+    SpectralProjectedGradient(GradientSolver<SpectralProjectedGradientOptions>),
+    /// Powell searches along conjugate directions, `"powell-conjugate-directions"`.
+    PowellConjugateDirections(PowellConjugateDirectionsOptions),
+    /// Nelder-Mead searches in adaptive subspaces, `"subplex"`.
+    Subplex(SubplexOptions),
+    /// Stencil search at decreasing scales, `"implicit-filtering"`.
+    ImplicitFiltering(ImplicitFilteringOptions),
     /// Differential evolution, `"differential-evolution"`.
     DifferentialEvolution(PopulationSolver<DifferentialEvolutionOptions>),
     /// Particle swarm, `"particle-swarm"`.
@@ -240,8 +271,15 @@ impl PointSolver {
             Self::Slp(_) => "slp",
             Self::AugmentedLagrangian(_) => "augmented-lagrangian",
             Self::MovingAsymptotes(_) => "mma",
+            Self::FeasibleDirections(_) => "feasible-directions",
+            Self::GradientProjection(_) => "gradient-projection",
             Self::PatternSearch(_) => "pattern-search",
             Self::NelderMead(_) => "nelder-mead",
+            Self::TruncatedNewton(_) => "truncated-newton",
+            Self::SpectralProjectedGradient(_) => "spectral-projected-gradient",
+            Self::PowellConjugateDirections(_) => "powell-conjugate-directions",
+            Self::Subplex(_) => "subplex",
+            Self::ImplicitFiltering(_) => "implicit-filtering",
             Self::DifferentialEvolution(_) => "differential-evolution",
             Self::ParticleSwarm(_) => "particle-swarm",
             Self::GeneticAlgorithm(_) => "genetic-algorithm",
@@ -273,6 +311,13 @@ impl PointSolver {
                     "mma",
                     "pattern-search",
                     "nelder-mead",
+                    "feasible-directions",
+                    "gradient-projection",
+                    "truncated-newton",
+                    "spectral-projected-gradient",
+                    "powell-conjugate-directions",
+                    "subplex",
+                    "implicit-filtering",
                     "differential-evolution",
                     "particle-swarm",
                     "genetic-algorithm",
@@ -293,10 +338,27 @@ impl PointSolver {
                     Self::AugmentedLagrangian(AugmentedLagrangianOptions::default())
                 }
                 Some("mma") => Self::MovingAsymptotes(MovingAsymptotesOptions::default()),
+                Some("feasible-directions") => {
+                    Self::FeasibleDirections(FeasibleDirectionsOptions::default())
+                }
+                Some("gradient-projection") => {
+                    Self::GradientProjection(GradientProjectionOptions::default())
+                }
                 Some("pattern-search") => {
                     Self::PatternSearch(ConstrainedPatternSearchOptions::default())
                 }
                 Some("nelder-mead") => Self::NelderMead(NelderMeadOptions::default()),
+                Some("truncated-newton") => Self::TruncatedNewton(GradientSolver::default()),
+                Some("spectral-projected-gradient") => {
+                    Self::SpectralProjectedGradient(GradientSolver::default())
+                }
+                Some("powell-conjugate-directions") => {
+                    Self::PowellConjugateDirections(PowellConjugateDirectionsOptions::default())
+                }
+                Some("subplex") => Self::Subplex(SubplexOptions::default()),
+                Some("implicit-filtering") => {
+                    Self::ImplicitFiltering(ImplicitFilteringOptions::default())
+                }
                 Some("differential-evolution") => {
                     Self::DifferentialEvolution(PopulationSolver::default())
                 }
@@ -374,6 +436,10 @@ impl PointSolver {
                 | Self::ModifiedNewton(_)
                 | Self::LimitedMemoryBfgs(_)
                 | Self::TrustRegion(_)
+                | Self::TruncatedNewton(_)
+                | Self::SpectralProjectedGradient(_)
+                | Self::FeasibleDirections(_)
+                | Self::GradientProjection(_)
         );
         let bounds = &problem.bounds;
         if needs_finite_bounds
@@ -395,8 +461,21 @@ impl PointSolver {
             Self::Slp(options) => options.validate(),
             Self::AugmentedLagrangian(options) => options.validate(),
             Self::MovingAsymptotes(options) => options.validate(),
+            Self::FeasibleDirections(options) => options.validate(),
+            Self::GradientProjection(options) => options.validate(),
             Self::PatternSearch(options) => options.search.validate(),
             Self::NelderMead(options) => options.validate(),
+            Self::TruncatedNewton(solver) => {
+                solver.options.validate()?;
+                solver.evaluation.validate()
+            }
+            Self::SpectralProjectedGradient(solver) => {
+                solver.options.validate()?;
+                solver.evaluation.validate()
+            }
+            Self::PowellConjugateDirections(options) => options.validate(),
+            Self::Subplex(options) => options.validate(),
+            Self::ImplicitFiltering(options) => options.validate(),
             Self::DifferentialEvolution(solver) => {
                 if solver.options.population.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
@@ -592,6 +671,16 @@ pub enum SolverDetails {
     UnconstrainedPatternSearch(Box<PatternSearchResult>),
     /// Nelder-Mead simplex.
     NelderMead(Box<NelderMeadResult>),
+    /// Projected Newton steps from Hessian-vector products.
+    TruncatedNewton(Box<TruncatedNewtonResult>),
+    /// Spectral projected gradient with nonmonotone search.
+    SpectralProjectedGradient(Box<SpectralProjectedGradientResult>),
+    /// Powell searches along conjugate directions.
+    PowellConjugateDirections(Box<PowellConjugateDirectionsResult>),
+    /// Nelder-Mead searches in adaptive subspaces.
+    Subplex(Box<SubplexResult>),
+    /// Stencil search at decreasing scales.
+    ImplicitFiltering(Box<ImplicitFilteringResult>),
     /// DE, PSO, GA, CMA-ES, or direct sampling. Its `counts` are those of its own phase ledger.
     Population(Box<FeasiblePopulationResult>),
     /// Bayesian optimization. Its `counts` are those of its own phase ledger. The mapped workflows
@@ -887,7 +976,7 @@ impl Default for WorkflowOptions {
 /// - a local solver or CMA-ES without exactly one start row;
 /// - integer coordinates with a solver other than DE, PSO, GA, or sampling;
 /// - SLP, augmented Lagrangian, or MMA without a nonlinear constraint;
-/// - a population, sampling, pattern-search, Nelder-Mead, MMA, or Bayesian solver with an
+/// - a population, sampling, direct search, MMA, or Bayesian solver with an
 ///   infinite bound;
 /// - an `evaluation_ledger` in the solver options, or `BruteForceOptions::initial_designs`:
 ///   `solve` owns them;
@@ -1574,6 +1663,36 @@ fn run_native(
                 )
             })?
         }
+        PointSolver::FeasibleDirections(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                feasible_directions_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::GradientProjection(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                gradient_projection_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
         PointSolver::MovingAsymptotes(options) => {
             let mut options = options.clone();
             options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
@@ -1611,6 +1730,150 @@ fn run_native(
                     None,
                 )?),
             }
+        }
+        PointSolver::TruncatedNewton(solver) => {
+            let result = truncated_newton_with_budget(
+                &mut *problem.objective,
+                problem.initial_design.row(0),
+                &problem.bounds,
+                problem.constraints.as_deref_mut(),
+                &solver.options,
+                &solver.evaluation,
+                None,
+                None,
+                None,
+                None,
+                remaining,
+            )?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.details = SolverDetails::TruncatedNewton(Box::new(result));
+            envelope
+        }
+        PointSolver::SpectralProjectedGradient(solver) => {
+            let result = spectral_projected_gradient_with_budget(
+                &mut *problem.objective,
+                problem.initial_design.row(0),
+                &problem.bounds,
+                problem.constraints.as_deref_mut(),
+                &solver.options,
+                &solver.evaluation,
+                None,
+                None,
+                remaining,
+            )?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.details = SolverDetails::SpectralProjectedGradient(Box::new(result));
+            envelope
+        }
+        PointSolver::PowellConjugateDirections(options) => {
+            let result = powell_conjugate_directions_with_budget(
+                &mut *problem.objective,
+                problem.initial_design.row(0),
+                &problem.bounds,
+                problem.constraints.as_deref_mut(),
+                options,
+                None,
+                remaining,
+            )?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.details = SolverDetails::PowellConjugateDirections(Box::new(result));
+            envelope
+        }
+        PointSolver::Subplex(options) => {
+            let result = subplex_with_budget(
+                &mut *problem.objective,
+                problem.initial_design.row(0),
+                &problem.bounds,
+                problem.constraints.as_deref_mut(),
+                options,
+                None,
+                remaining,
+            )?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.details = SolverDetails::Subplex(Box::new(result));
+            envelope
+        }
+        PointSolver::ImplicitFiltering(options) => {
+            let result = implicit_filtering_with_budget(
+                &mut *problem.objective,
+                problem.initial_design.row(0),
+                &problem.bounds,
+                problem.constraints.as_deref_mut(),
+                options,
+                None,
+                remaining,
+            )?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.details = SolverDetails::ImplicitFiltering(Box::new(result));
+            envelope
         }
         PointSolver::NelderMead(options) => {
             let mut options = options.clone();
@@ -2279,6 +2542,10 @@ impl Objective for CountedProblemObjective<'_> {
     /// Forward the row-batch choice of the wrapped objective.
     fn accepts_row_batches(&self) -> bool {
         self.objective.accepts_row_batches()
+    }
+
+    fn allows_positive_infinity(&self) -> bool {
+        self.objective.allows_positive_infinity()
     }
 
     /// Reserve and record the rows of one batch, then evaluate it.

@@ -1,0 +1,281 @@
+{
+  "description": "DesignOptPy ab2fe08a gradient_projection minimizes -x-y on x^2+y^2=1 in [-3,3]^2 with analytic derivatives. GradientProjectionOptions covers restoration, row admission and validation. Compare unit-scale coordinates, multipliers and residuals within 1e-12 absolute for cancellation in the QR and Newton solves. Compare counts and status exactly.",
+  "cases": [
+    {
+      "initial_design": [
+        0,
+        1
+      ],
+      "options": {},
+      "result": {
+        "point": [
+          0.7071067811873449,
+          0.7071067811873448
+        ],
+        "objective_value": -1.4142135623746896,
+        "status": "converged",
+        "success": true,
+        "feasible": true,
+        "n_iterations": 1,
+        "counts": {
+          "objective": 2,
+          "constraints": 7,
+          "objective_batches": 2,
+          "constraint_batches": 7,
+          "gradient": 2,
+          "subproblems": 0
+        },
+        "history": [
+          {
+            "point": [
+              0.7071067811873449,
+              0.7071067811873448
+            ],
+            "direction": [
+              1.0,
+              0.0
+            ],
+            "step_length": 1.0,
+            "restorations": 4,
+            "active_rank": 1
+          }
+        ],
+        "kkt": {
+          "equality_multipliers": [
+            0.7071067811857503
+          ],
+          "stationarity_residual": 2.220446049250313e-16
+        },
+        "stationarity_evidence": {
+          "stationary": true,
+          "threshold": 0.001
+        }
+      }
+    },
+    {
+      "initial_design": [
+        0,
+        2
+      ],
+      "options": {},
+      "result": {
+        "point": [
+          0.7071067811873446,
+          0.7071067811873453
+        ],
+        "objective_value": -1.4142135623746899,
+        "status": "converged",
+        "success": true,
+        "feasible": true,
+        "n_iterations": 2,
+        "counts": {
+          "objective": 3,
+          "constraints": 12,
+          "objective_batches": 3,
+          "constraint_batches": 12,
+          "gradient": 3,
+          "subproblems": 0
+        },
+        "history": [
+          {
+            "point": [
+              0.0,
+              1.000000000000001
+            ],
+            "direction": {
+              "state": "unavailable"
+            },
+            "step_length": 0.0,
+            "restorations": 5,
+            "active_rank": 0
+          },
+          {
+            "point": [
+              0.7071067811873446,
+              0.7071067811873453
+            ],
+            "direction": [
+              1.0,
+              0.0
+            ],
+            "step_length": 1.0,
+            "restorations": 4,
+            "active_rank": 1
+          }
+        ],
+        "kkt": {
+          "equality_multipliers": [
+            0.7071067811857501
+          ],
+          "stationarity_residual": 4.440892098500626e-16
+        },
+        "stationarity_evidence": {
+          "stationary": true,
+          "threshold": 0.001
+        }
+      }
+    },
+    {
+      "initial_design": [
+        0,
+        1
+      ],
+      "options": {
+        "max_evaluations": 1
+      },
+      "result": {
+        "point": [
+          0.0,
+          1.0
+        ],
+        "objective_value": -1.0,
+        "status": "max_evaluations",
+        "success": false,
+        "feasible": {
+          "state": "unavailable"
+        },
+        "n_iterations": 0,
+        "counts": {
+          "objective": 1,
+          "constraints": 0,
+          "objective_batches": 1,
+          "constraint_batches": 0,
+          "gradient": 0,
+          "subproblems": 0
+        },
+        "history": [],
+        "kkt": {
+          "state": "unavailable"
+        },
+        "stationarity_evidence": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "initial_design": [
+        0,
+        1
+      ],
+      "options": {
+        "max_evaluations": 4
+      },
+      "result": {
+        "point": [
+          0.0,
+          1.0
+        ],
+        "objective_value": -1.0,
+        "status": "max_evaluations",
+        "success": false,
+        "feasible": true,
+        "n_iterations": 0,
+        "counts": {
+          "objective": 1,
+          "constraints": 3,
+          "objective_batches": 1,
+          "constraint_batches": 3,
+          "gradient": 1,
+          "subproblems": 0
+        },
+        "history": [],
+        "kkt": {
+          "equality_multipliers": [
+            0.5
+          ],
+          "stationarity_residual": 1.0
+        },
+        "stationarity_evidence": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "initial_design": [
+        0,
+        1
+      ],
+      "options": {
+        "max_restorations": 0,
+        "max_backtracks": 0
+      },
+      "result": {
+        "point": [
+          0.0,
+          1.0
+        ],
+        "objective_value": -1.0,
+        "status": "no_feasible_step",
+        "success": false,
+        "feasible": true,
+        "n_iterations": 0,
+        "counts": {
+          "objective": 1,
+          "constraints": 3,
+          "objective_batches": 1,
+          "constraint_batches": 3,
+          "gradient": 1,
+          "subproblems": 0
+        },
+        "history": [],
+        "kkt": {
+          "equality_multipliers": [
+            0.5
+          ],
+          "stationarity_residual": 1.0
+        },
+        "stationarity_evidence": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "initial_design": [
+        0,
+        1
+      ],
+      "options": {
+        "max_iterations": 0
+      },
+      "result": {
+        "point": [
+          0.0,
+          1.0
+        ],
+        "objective_value": -1.0,
+        "status": "max_iterations",
+        "success": false,
+        "feasible": true,
+        "n_iterations": 0,
+        "counts": {
+          "objective": 1,
+          "constraints": 2,
+          "objective_batches": 1,
+          "constraint_batches": 2,
+          "gradient": 1,
+          "subproblems": 0
+        },
+        "history": [],
+        "kkt": {
+          "equality_multipliers": [
+            0.5
+          ],
+          "stationarity_residual": 1.0
+        },
+        "stationarity_evidence": {
+          "state": "unavailable"
+        }
+      }
+    },
+    {
+      "initial_design": [
+        0,
+        1
+      ],
+      "options": {
+        "tolerance": 0
+      },
+      "error": "tolerance must be finite and positive."
+    }
+  ]
+}

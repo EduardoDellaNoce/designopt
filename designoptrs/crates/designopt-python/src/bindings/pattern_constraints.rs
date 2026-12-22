@@ -1,4 +1,4 @@
-//! Pattern search with nonlinear constraints and feasibility-first comparisons.
+//! Pattern search with nonlinear constraints and optional progressive barrier.
 
 use super::constrained::PyConstraintResiduals;
 use super::point_records;
@@ -123,9 +123,11 @@ pub(super) fn result_to_python<'py>(
 
 /// Minimize `objective` inside a finite box subject to `constraints`, by pattern search.
 ///
-/// A comparison prefers a feasible candidate, then a smaller objective. Among infeasible candidates, it
-/// prefers a smaller violation after the tolerances. Convergence of the mesh does not prove stationarity
-/// or global optimality.
+/// By default, `search["constraint_handling"]` is `current`. This favors feasibility, then lower
+/// objective among feasible designs or lower violation among infeasible designs. With
+/// `progressive-barrier`, polls also test an infeasible center within a decreasing violation limit.
+/// The barrier needs all constraint rows. Each record reports the limit `h_max` and the
+/// `infeasible_point` after the poll. The result favors the feasible design when available.
 ///
 /// Parameters:
 /// - `objective(point)`: receives a copy of a finite point and returns a real value; +inf rejects the design.

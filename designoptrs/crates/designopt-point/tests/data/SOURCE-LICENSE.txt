@@ -167,6 +167,53 @@ the source functions and the native test that reads the file.
 - G075-robust-loss.json: gauss_newton and levenberg_marquardt.
   Test weighted_steps_and_budget_stops_match_reference in robust_least_squares.rs.
 
+The following vectors use designoptpy.point at ab2fe08a unless specified.
+Each entry names the source functions and the native test that reads the file.
+- G076-square-equations.json: EquationProblem.evaluate_residuals.
+  Test square_observations_match_designoptpy in square_equations.rs.
+- G077-composite-objectives.json: objective exclusions and proximal minimizers
+  from CompositeProblem.objective, prox_l1, prox_box, prox_nonnegative and
+  prox_l2_ball. The test composite_values_match_reference_vectors in
+  composite_objectives.rs reads it.
+- G078-stochastic-evaluation.json: StochasticProblem and stochastic_gradient at zero epochs.
+  Test full_gradient_matches_reference in unit/stochastic_evaluation.rs.
+- G079-truncated-newton.json: OptimizationProblem.from_bounds and truncated_newton.
+  Test newton_steps_match_designoptpy in truncated_newton.rs.
+- G080-trust-region-more-sorensen.json: OptimizationProblem.from_bounds, TrustRegionOptions and trust_region.
+  Test more_sorensen_trials_match_reference_vectors in trust_region_more_sorensen.rs.
+- G081-trust-region-gltr.json: OptimizationProblem.from_bounds, TrustRegionOptions and trust_region.
+  Test gltr_trials_match_reference_vectors in trust_region_gltr.rs.
+- G082-spectral-projected-gradient.json: OptimizationProblem.from_bounds and spectral_projected_gradient.
+  Test spectral_search_matches_designoptpy in spectral_projected_gradient.rs.
+- G083-proximal-gradient.json: CompositeProblem, prox_l1 and proximal_gradient at cc2ecef1.
+  Test proximal_gradient_matches_designoptpy in proximal_gradient.rs.
+- G084-stochastic-gradient.json: StochasticProblem, StochasticGradientOptions and stochastic_gradient.
+  Test stochastic_gradient_matches_reference in stochastic_gradient.rs.
+- G085-feasible-directions.json: FeasibleDirectionsOptions and feasible_directions.
+  Test feasible_directions_matches_designoptpy in feasible_directions.rs.
+- G086-gradient-projection.json: OptimizationProblem.from_bounds, GradientProjectionOptions and gradient_projection.
+  Test projection_and_restoration_match_designoptpy in gradient_projection.rs.
+- G087-quadratic-mma.json: MmaOptions and method_of_moving_asymptotes.
+  Test quadratic_mma_matches_reference in quadratic_mma.rs.
+- G088-powell-conjugate-directions.json: powell_conjugate_directions and brent_search.
+  Test powell_and_brent_match_designoptpy in powell_conjugate_directions.rs.
+- G089-mesh-adaptive-search.json: OptimizationProblem.from_bounds, PatternSearchOptions and pattern_search.
+  Test adaptive_polls_match_designoptpy in mesh_adaptive_search.rs.
+- G090-subplex.json: OptimizationProblem.from_bounds, SubplexOptions and subplex.
+  Test adaptive_cycles_match_designoptpy in subplex.rs.
+- G091-implicit-filtering.json: OptimizationProblem.from_bounds and implicit_filtering.
+  Test stencil_decisions_match_designoptpy in implicit_filtering.rs.
+- G092-trust-region-reflective.json: trust_region_reflective.
+  Test reflective_trials_match_designoptpy in trust_region_reflective.rs.
+- G093-dogbox.json: dogbox with DogboxOptions and LeastSquaresProblem.
+  Test rectangular_trials_match_designoptpy in dogbox.rs.
+- G094-linear-least-squares.json: nonnegative_least_squares and bounded_least_squares.
+  Test active_sets_match_designoptpy in linear_least_squares.rs.
+- G095-powell-hybrid.json: EquationProblem, PowellHybridOptions and powell_hybrid.
+  Test hybrid_trials_match_designoptpy in powell_hybrid.rs.
+- G096-broyden.json: EquationProblem, BroydenOptions and broyden.
+  Test secant_searches_match_designoptpy in broyden.rs.
+
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in
 agreement without the Python source tree.

@@ -3,8 +3,6 @@
 
 """Bounded Subplex search with adaptive groups of coordinates.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Rowan's Subplex method groups coordinates that moved similar distances in the last
 cycle. It orders them by decreasing absolute displacement. Each group maximizes the
 difference between its mean displacement magnitude and that of the remaining coordinates.
@@ -70,8 +68,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class SubplexOptions(ImmutableArrayRecord):
     """Controls for :func:`subplex`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -148,8 +144,6 @@ class SubplexOptions(ImmutableArrayRecord):
 class SubplexIteration(IterationRecord):
     """One completed cycle of subspace searches.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     subspaces : tuple[tuple[int, ...], ...]
@@ -200,8 +194,6 @@ def subplex(
     problem: OptimizationProblem, *, options: SubplexOptions | None = None
 ) -> ConstrainedOptimizationResult:
     """Minimize a scalar merit by repeated Nelder-Mead searches in adaptive subspaces.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

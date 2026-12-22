@@ -104,6 +104,13 @@ const SOLVER_NAMES: &[&str] = &[
     "augmented-lagrangian",
     "mma",
     "pattern-search",
+    "truncated-newton",
+    "spectral-projected-gradient",
+    "powell-conjugate-directions",
+    "subplex",
+    "implicit-filtering",
+    "feasible-directions",
+    "gradient-projection",
     "nelder-mead",
     "differential-evolution",
     "particle-swarm",
@@ -143,6 +150,37 @@ pub(super) fn point_solver(
         Some("pattern-search") => {
             PointSolver::PatternSearch(super::pattern_constraints::options_from_python(options)?)
         }
+        Some("truncated-newton") => {
+            let record = wrapper(options, name, &gradient)?;
+            PointSolver::TruncatedNewton(GradientSolver {
+                options: super::truncated_newton::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                evaluation: evaluation_field(record.as_ref(), errors)?,
+            })
+        }
+        Some("spectral-projected-gradient") => {
+            let record = wrapper(options, name, &gradient)?;
+            PointSolver::SpectralProjectedGradient(GradientSolver {
+                options: super::spectral_projected_gradient::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                evaluation: evaluation_field(record.as_ref(), errors)?,
+            })
+        }
+        Some("powell-conjugate-directions") => PointSolver::PowellConjugateDirections(
+            super::powell_conjugate_directions::read_options(options, errors)?,
+        ),
+        Some("subplex") => PointSolver::Subplex(super::subplex::read_options(options, errors)?),
+        Some("implicit-filtering") => PointSolver::ImplicitFiltering(
+            super::implicit_filtering::options_from_python(options, errors)?,
+        ),
+        Some("feasible-directions") => PointSolver::FeasibleDirections(
+            super::constrained::feasible_directions_options(options)?,
+        ),
+        Some("gradient-projection") => PointSolver::GradientProjection(
+            super::constrained::gradient_projection_options(options)?,
+        ),
         Some("nelder-mead") => {
             PointSolver::NelderMead(super::local_methods::simplex_options(options)?)
         }
@@ -348,6 +386,7 @@ fn constraint_log_to_python<'py>(
 /// Copy the native record of a solve phase as `{kind, result}`.
 ///
 /// `kind` is `constrained`, `pattern-search`, `unconstrained-pattern-search`, `nelder-mead`,
+/// `truncated-newton`, `spectral-projected-gradient`, `powell-conjugate-directions`, `subplex`, `implicit-filtering`,
 /// `population`, `bayesian`, `gradient`, `limited-memory-bfgs`, `trust-region`, `sequential` (a
 /// two-phase solve; its phases are `search_result` and `refinement_result`), or `custom`. `result`
 /// is the record of the matching standalone function, or None for `sequential` and `custom`.
@@ -369,6 +408,28 @@ fn details_to_python<'py>(
         SolverDetails::UnconstrainedPatternSearch(record) => (
             "unconstrained-pattern-search",
             Some(super::pattern::result_to_python(py, record)?),
+        ),
+        SolverDetails::TruncatedNewton(record) => (
+            "truncated-newton",
+            Some(super::truncated_newton::result(py, record)?),
+        ),
+        SolverDetails::SpectralProjectedGradient(record) => (
+            "spectral-projected-gradient",
+            Some(super::spectral_projected_gradient::result_to_python(
+                py, record,
+            )?),
+        ),
+        SolverDetails::PowellConjugateDirections(record) => (
+            "powell-conjugate-directions",
+            Some(super::powell_conjugate_directions::result(py, record)?),
+        ),
+        SolverDetails::Subplex(record) => (
+            "subplex",
+            Some(super::subplex::result_converter(py, record)?),
+        ),
+        SolverDetails::ImplicitFiltering(record) => (
+            "implicit-filtering",
+            Some(super::implicit_filtering::result_to_python(py, record)?),
         ),
         SolverDetails::NelderMead(record) => (
             "nelder-mead",
@@ -548,17 +609,18 @@ fn solve_result_to_python<'py>(
 /// - `backoff_tolerance` (float or None): residual tolerance of the tightened problem. Default
 ///   None, the smallest back-off divided by 10. It needs a positive back-off.
 ///
-/// Options records: `sqp`, `slp`, `augmented-lagrangian`, and `mma` take the options of
+/// Options records: `sqp`, `slp`, `augmented-lagrangian`, `mma`, `feasible-directions`
+/// and `gradient-projection` take the options of
 /// `optimize_constrained` (an optional `common` dictionary plus the method keys). `pattern-search`
-/// takes the options of `pattern_search_with_constraints`, and `nelder-mead` those of
-/// `nelder_mead`. The other solvers take a record of wrapper fields, where each inner `options` is
+/// takes the options of `pattern_search_with_constraints`. `nelder-mead`, `subplex`,
+/// `implicit-filtering` and `powell-conjugate-directions` take their standalone options. The other solvers take a record of wrapper fields, where each inner `options` is
 /// the record of the matching standalone function and `seed` defaults to 0:
 /// - `{options, feasibility, seed}` for `differential-evolution`, `particle-swarm`,
 ///   `genetic-algorithm`, and `covariance-matrix-adaptation`;
 /// - `{options, direct, feasibility, points, seed}` for `sampling`;
 /// - `{options, seed}` for `bayesian`;
 /// - `{options, evaluation}` for `steepest-descent`, `conjugate-gradient`, `quasi-newton`,
-///   `modified-newton`, `limited-memory-bfgs`, and `trust-region`.
+///   `modified-newton`, `limited-memory-bfgs`, `truncated-newton`, `spectral-projected-gradient` and `trust-region`.
 ///
 /// Returns a dictionary with the fields of the native `SolveResult` (designopt-point), which
 /// documents each field and status: `point`, `objective_value`, `status`, `solver_status`,

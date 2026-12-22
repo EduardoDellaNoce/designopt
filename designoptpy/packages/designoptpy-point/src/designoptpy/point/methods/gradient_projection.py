@@ -3,8 +3,6 @@
 
 """Rosen gradient projection for smooth objectives with constraints and bounds.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The working set contains the equality rows and the active inequality and bound
 normals. Let A stack these rows. The direction d projects the negative gradient
 onto the null space of A. A column-pivoted QR factorization of A.T identifies
@@ -100,8 +98,6 @@ from designoptpy.point.results import (
 class GradientProjectionOptions(ImmutableArrayRecord):
     """Options for :func:`gradient_projection`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     max_iterations : int, default=200
@@ -190,8 +186,6 @@ class GradientProjectionOptions(ImmutableArrayRecord):
 class GradientProjectionKkt(ImmutableArrayRecord):
     """Karush-Kuhn-Tucker residuals and multipliers at the returned design.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     primal_residual : float
@@ -221,8 +215,6 @@ class GradientProjectionKkt(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GradientProjectionIteration(ConstrainedIteration):
     """An accepted projection step or the recovery of an infeasible start.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -254,8 +246,6 @@ class GradientProjectionIteration(ConstrainedIteration):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GradientProjectionResult(ConstrainedOptimizationResult):
     """Solution and first-order evidence from :func:`gradient_projection`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     CONVERGED requires the native Karush-Kuhn-Tucker tests and the independent
     stationarity check. STALLED means the projection vanished but verification
@@ -524,8 +514,6 @@ def gradient_projection(
     jacobian_function: JacobianFunction | None = None,
 ) -> GradientProjectionResult:
     """Minimize a smooth objective with Rosen gradient projection.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

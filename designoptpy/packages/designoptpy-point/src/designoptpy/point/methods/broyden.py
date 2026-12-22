@@ -3,8 +3,6 @@
 
 """Broyden's rank-one methods for square nonlinear systems.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 For a smooth residual F, Newton's step solves J d = -F. Broyden (1965) uses
 the change y in F over the last accepted step s to save Jacobian evaluations.
 The "good" update makes the smallest change in Frobenius norm to the Jacobian
@@ -69,8 +67,6 @@ from designoptpy.point.results import (
 class BroydenOptions(EquationOptions):
     """Secant update and line search controls for :func:`broyden`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     See :class:`~designoptpy.point.equations.EquationOptions` for the inherited controls.
 
     Attributes
@@ -119,8 +115,6 @@ class BroydenOptions(EquationOptions):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class BroydenIteration(IterationRecord):
     """One completed line search and its secant update.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -186,8 +180,6 @@ def _secant_update(
 
 def broyden(problem: EquationProblem, *, options: BroydenOptions | None = None) -> EquationResult:
     """Find a root by updating a dense Jacobian or its inverse between searches.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

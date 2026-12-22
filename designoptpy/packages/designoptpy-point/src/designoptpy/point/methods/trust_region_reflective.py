@@ -3,8 +3,6 @@
 
 """Trust-region reflective minimization of a bounded residual cost.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Let g be the cost gradient at an interior design x. Remove the fixed variables.
 For each remaining variable, take the distance to the bound in the descent direction.
 Use unit distance if that bound is infinite. Let D be the diagonal of these distances.
@@ -89,8 +87,6 @@ type _StepKind = Literal["direct", "shortened", "reflected", "cauchy"]
 class TrustRegionReflectiveOptions(LeastSquaresOptions):
     """Controls for :func:`trust_region_reflective`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     :class:`~designoptpy.point.LeastSquaresOptions` defines the loss, Jacobian,
     stopping and history controls. Here the gradient test uses D g from the module docstring.
 
@@ -133,8 +129,6 @@ class TrustRegionReflectiveOptions(LeastSquaresOptions):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class TrustRegionReflectiveIteration(GradientIteration):
     """One reflective trial and the evidence for its acceptance.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     The gradient holds zero on fixed variables. The search direction is the evaluated step.
     Its multiplier is one on acceptance and zero on rejection.
@@ -344,8 +338,6 @@ def trust_region_reflective(
     problem: LeastSquaresProblem, *, options: TrustRegionReflectiveOptions | None = None
 ) -> LeastSquaresResult:
     """Minimize a residual cost with strictly interior reflective steps.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     A start on a free bound moves inside before evaluation. The result reports that
     adjusted start. A free interval without an interior float gives NUMERICAL_ERROR.

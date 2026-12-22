@@ -79,8 +79,6 @@ def _symmetric_part(matrix: FloatArray) -> FloatArray:
 class LinearLeastSquares(ImmutableArrayRecord):
     """Minimize half the squared Euclidean norm of ``matrix @ x - rhs`` inside a box.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     matrix : FloatArray
