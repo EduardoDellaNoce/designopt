@@ -28,13 +28,17 @@ Read [steepest_descent.py](steepest_descent.py) first.
 | [point_gradient_search.py](point_gradient_search.py) | Steepest descent, conjugate gradient, quasi-Newton, and modified Newton in the narrow Rosenbrock valley. |
 | [quasi_newton_updates.py](quasi_newton_updates.py) | How two inverse Hessian estimates can reproduce the same step and predict different steps for another gradient change. |
 | [conjugate_gradient_restarts.py](conjugate_gradient_restarts.py) | How a Powell restart changes the second conjugate-gradient direction. |
+| [trust_region_sr1.py](trust_region_sr1.py) | How a rejected step gives a symmetric rank-one model the correct curvature on a quadratic. |
+| [robust_fit.py](robust_fit.py) | How Huber loss limits the effect of one shifted observation on a fitted line. |
 | [trust_region_dogleg.py](trust_region_dogleg.py) | Where the trust radius cuts the path from the Cauchy point to the Newton point. |
 | [point_constrained_search.py](point_constrained_search.py) | SLP, SQP, penalty, augmented-Lagrangian, and barrier searches toward a constrained minimum, with its multiplier. |
 | [point_population_search.py](point_population_search.py) | The genetic algorithm, differential evolution, and particle swarm on the four minima of the Himmelblau function. |
+| [mixed_integer_operators.py](mixed_integer_operators.py) | How Laplace crossover and power mutation keep fractional coordinates until the last integer choice. |
 | [cma_restarts.py](cma_restarts.py) | How population sizes and evaluation counts change after each CMA-ES restart. |
 | [cma_covariance.py](cma_covariance.py) | Why diagonal covariance cannot rotate a sampling ellipse along a tilted valley. |
 | [conservative_mma.py](conservative_mma.py) | Why a constraint model needs more curvature before the solver accepts a trial. |
 | [programming_solver_demos.py](programming_solver_demos.py) | The linear, quadratic, SLP, SQP, and moving-asymptotes solvers on hand-derived programs. |
+| [pareto_survival.py](pareto_survival.py) | How three survival rules choose five designs from the same Pareto front. |
 | [pareto_search_demo.py](pareto_search_demo.py) | A Pareto archive against a known front and its exact hypervolume. |
 | [bayesian_feasibility_search.py](bayesian_feasibility_search.py) | Bayesian optimization that models the probability of feasibility instead of querying the constraint. |
 | [point_progress_views.py](point_progress_views.py) | Replays of a gradient search, its line search, and a constrained search. |

@@ -4,6 +4,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The symmetric rank-one lesson shows how a rejected step changes a trust-region model.
+- The robust fit lesson compares ordinary least squares and Huber loss on the same observations.
+- The Pareto survival lesson compares crowding, reference directions and aspiration points.
+- The mixed-integer lesson follows both children through crossover, mutation and randomized truncation.
 - The CMA-ES restart lesson compares how increasing and bi-population restarts spend an evaluation budget.
 - The covariance lesson compares full and diagonal CMA-ES sampling ellipses.
 - The conservative MMA lesson compares a rejected trial with the accepted retry.
