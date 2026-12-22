@@ -55,6 +55,13 @@ def test_subnormal_pivots_and_solutions_keep_their_signs() -> None:
         bunch_kaufman([[1e308, 1e-10], [1e-10, 0.0]])
 
 
+def test_backward_solve_keeps_a_rounded_nonzero_subnormal_product() -> None:
+    """A representable backward update must not trigger the lost-product guard."""
+    matrix = np.array([[1e308, 5e307], [5e307, 1e308]])
+    solution = bunch_kaufman(matrix).solve([1.0, 0.0])
+    np.testing.assert_allclose(solution * 1e308, [4 / 3, -2 / 3], rtol=2e-15)
+
+
 def test_two_by_two_pivot_scales_each_right_hand_side() -> None:
     """Keep finite solutions when dividing a right-hand side by the pivot would overflow."""
     factors = bunch_kaufman([[0.3, 0.5], [0.5, -0.3]])
@@ -74,9 +81,17 @@ def test_two_by_two_solve_preserves_both_scales_in_one_column() -> None:
 
 def test_forward_solve_overflow_stops_before_the_pivot_solve() -> None:
     """A nonfinite intermediate must produce the documented arithmetic error."""
-    factors = bunch_kaufman([[1, 0.5, 0], [0.5, 0.25, 1], [0, 1, 0]])
+    factors = bunch_kaufman(np.array([[1, 0.5, 0], [0.5, 0.25, 1], [0, 1, 0]]))
     with pytest.raises(FloatingPointError):
         factors.solve([-1.6e308, 1.6e308, 0])
+
+
+def test_forward_solve_keeps_a_product_amplified_by_the_next_pivot() -> None:
+    """A forward product below float64 range can still control a representable solution."""
+    factors = bunch_kaufman([[1e100, 1e-100], [1e-100, 0.0]])
+    solution = factors.solve([1e-200, 0.0])
+    assert abs(solution[0]) < 1e-314
+    assert solution[1] == pytest.approx(1e-100, rel=1e-14, abs=0)
 
 
 def test_zero_pivot_preserves_inertia_but_prevents_a_unique_solve() -> None:
@@ -138,3 +153,11 @@ def test_subnormal_radius_can_have_a_finite_secular_derivative() -> None:
     value, derivative = trust_region_secular_equation([1e-310], [[10.0]], 1e-310)
     assert value == 0
     assert derivative == pytest.approx(1e308, rel=1e-14)
+
+
+def test_secular_derivative_keeps_a_small_step_amplified_by_the_factor() -> None:
+    """Normalization must not erase the dominant component of the triangular solve."""
+    step = [1e100, 1e-250]
+    value, derivative = trust_region_secular_equation(step, np.diag([1e100, 1e-300]), 1e100)
+    assert value == 0
+    assert derivative == pytest.approx(1e-200, rel=1e-14, abs=0)

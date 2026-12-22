@@ -41,7 +41,6 @@ from math import sqrt
 
 import numpy as np
 from numpy.typing import ArrayLike
-from scipy.linalg import solve_triangular
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, IntArray, as_float_array
 from designoptpy.point.problem import _as_real_scalar
@@ -101,14 +100,32 @@ class BunchKaufmanFactorization(ImmutableArrayRecord):
             raise ValueError(f"rhs must be finite with shape ({n},) or ({n}, m).")
         if self.inertia[2]:
             raise np.linalg.LinAlgError("Cannot solve with a zero pivot.")
-        work: FloatArray = solve_triangular(
-            self.lower, values[self.permutation], lower=True, unit_diagonal=True
-        )
-        if not np.isfinite(work).all():
-            raise FloatingPointError("The forward solve exceeds the float64 range.")
+        permuted = values[self.permutation]
+        try:
+            result = self._solve_permuted(permuted)
+        except FloatingPointError:
+            # A tiny intermediate can be amplified by a later pivot. Retry small
+            # right-hand sides with an exact power-of-two scale per column.
+            _, exponents = np.frexp(np.max(np.abs(permuted), axis=0))
+            shifts = np.maximum(0, -exponents)
+            if not np.any(shifts):
+                raise
+            scaled = self._solve_permuted(np.ldexp(permuted, shifts))
+            with np.errstate(under="ignore"):
+                result = np.ldexp(scaled, -shifts)
+            if np.any((result == 0) & (scaled != 0)):
+                raise FloatingPointError("The solution is below the float64 range.") from None
+        solution = np.empty_like(result)
+        solution[self.permutation] = result
+        return solution
+
+    def _solve_permuted(self, rhs: FloatArray) -> FloatArray:
+        """Solve in elimination order without discarding tiny intermediate products."""
+        n = len(rhs)
         diagonal = self.block_diagonal
         k = 0
         with np.errstate(over="raise", divide="raise", invalid="raise", under="raise"):
+            work = _substitute(self.lower, rhs)
             while k < n:
                 if k + 1 < n and diagonal[k + 1, k] != 0:
                     pair = slice(k, k + 2)
@@ -117,13 +134,28 @@ class BunchKaufmanFactorization(ImmutableArrayRecord):
                 else:
                     work[k : k + 1] = _solve_scalar(diagonal[k, k], work[k : k + 1])
                     k += 1
-            solution = np.empty_like(work)
-            solution[self.permutation] = solve_triangular(
-                self.lower, work, lower=True, trans="T", unit_diagonal=True, check_finite=False
-            )
-        if not np.isfinite(solution).all():
-            raise FloatingPointError("The solution exceeds the float64 range.")
-        return solution
+            return _substitute(self.lower.T[::-1, ::-1], work[::-1])[::-1]
+
+
+def _substitute(lower: FloatArray, rhs: FloatArray) -> FloatArray:
+    """Solve a lower triangular system with checked column updates."""
+    # A library triangular solve can silently round a product to zero. A later
+    # division by a small diagonal entry can make that product significant.
+    work = rhs.copy().reshape(len(rhs), -1)
+    for k in range(len(rhs)):
+        if lower[k, k] != 1.0:
+            work[k] = _solve_scalar(lower[k, k], work[k])
+        column = lower[k + 1 :, k, None]
+        try:
+            update = column * work[k]
+        except FloatingPointError:
+            # A rounded subnormal can still carry the required correction.
+            with np.errstate(under="ignore"):
+                update = column * work[k]
+            if np.any((update == 0) & (column != 0) & (work[k] != 0)):
+                raise
+        work[k + 1 :] -= update
+    return work.reshape(rhs.shape)
 
 
 def _solve_scalar(pivot: float, rhs: FloatArray) -> FloatArray:
@@ -312,7 +344,7 @@ def trust_region_secular_equation(
     ValueError
         Invalid step, factor or radius.
     FloatingPointError
-        The norm, residual or positive derivative cannot be represented in float64.
+        The triangular solve, norm, residual or positive derivative leaves the float64 range.
     """
     p = as_float_array(step, name="step", ndim=1)
     factor = as_float_array(lower_cholesky, name="lower_cholesky", ndim=2)
@@ -336,8 +368,13 @@ def trust_region_secular_equation(
         residual = ((radius - length) / max(length, radius)) / min(length, radius)
         if residual == 0 and length != radius:
             raise FloatingPointError("The secular residual is below the float64 range.")
-        scaled = solve_triangular(factor, p / length, lower=True)
-        norm = np.hypot.reduce(scaled)
+        with np.errstate(under="raise"):
+            try:
+                scaled = _substitute(factor, p / length)
+                norm = np.hypot.reduce(scaled)
+            except FloatingPointError:
+                # Normalize after substitution if dividing first loses a component.
+                norm = np.hypot.reduce(_substitute(factor, p)) / length
         # Divide by the square root before squaring to avoid an unbounded reciprocal.
         ratio = norm / sqrt(length)
         derivative = ratio * ratio
