@@ -17,6 +17,7 @@ from designoptpy.point import (
     LineSearchResult,
     OptimizationProblem,
     OptimizationStatus,
+    QuasiNewtonOptions,
     StrongWolfeOptions,
     approximate_wolfe_search,
     limited_memory_bfgs,
@@ -216,6 +217,55 @@ def test_trial_gradients_are_counted_and_reused(search: Callable[..., LineSearch
             assert line.n_gradient_evaluations == len(line.iterations) - 1
             trials += len(line.iterations) - 1
         assert len(calls) == trials + 1 and trials > result.n_iterations
+
+
+def test_trial_callbacks_can_reuse_a_gradient_buffer() -> None:
+    """A later trial must not replace the gradient used by the curvature update."""
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda x: x[:, 0] ** 2 + 10 * x[:, 1] ** 2,
+        initial_design=[1.0, 1.0],
+        lower=[-3.0, -3.0],
+        upper=[3.0, 3.0],
+    )
+    buffer = np.empty(2)
+
+    def gradient(scalar: Callable[[FloatArray], float], x: FloatArray) -> FloatArray:
+        """Return the analytic gradient in shared storage. The scalar is unused."""
+        buffer[:] = 2 * x * [1, 10]
+        return buffer
+
+    result = quasi_newton(
+        problem,
+        options=QuasiNewtonOptions(max_iterations=3),
+        line_search=strong_wolfe_search,
+        gradient_function=gradient,
+    )
+    first = result.history[0]
+    assert isinstance(first, GradientIteration)
+    np.testing.assert_array_equal(first.gradient, [2.0, 20.0])
+    assert result.status == OptimizationStatus.CONVERGED
+
+
+def test_budget_stop_counts_an_interrupted_analytic_gradient() -> None:
+    """A callback counts even if its own scalar evaluation exceeds the budget."""
+    problem = OptimizationProblem(
+        lambda x: x[:, 0] ** 2,
+        np.array([[1.0]]),
+        Bounds(np.array([-3.0]), np.array([3.0])),
+        evaluation_budget=EvaluationBudget(total=3),
+    )
+    calls = 0
+
+    def gradient(scalar: Callable[[FloatArray], float], x: FloatArray) -> FloatArray:
+        """Request the scalar at the derivative point before returning its gradient."""
+        nonlocal calls
+        calls += 1
+        scalar(x)
+        return 2 * x
+
+    result = quasi_newton(problem, line_search=strong_wolfe_search, gradient_function=gradient)
+    assert result.status == OptimizationStatus.MAX_EVALUATIONS
+    assert result.counts.gradient == calls == 2
 
 
 def test_incomplete_trial_gradient_cannot_accept_a_step() -> None:

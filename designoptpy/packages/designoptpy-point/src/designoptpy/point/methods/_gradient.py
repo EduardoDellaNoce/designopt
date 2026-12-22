@@ -973,7 +973,10 @@ class _LineGradients:
     ) -> tuple[FloatArray, DerivativeResult | None]:
         """Evaluate the same derivative with the same settings inside and outside the search."""
         options = self.options
-        result = _gradient(
+        # A callback counts on entry, even if a scalar request inside it hits the budget.
+        if self.gradient_function is not None:
+            self.calls += 1
+        gradient, record = _gradient(
             self.evaluator.scalar,
             point,
             options.gradient_step,
@@ -988,8 +991,12 @@ class _LineGradients:
             evaluation_batch_size=options.evaluation_batch_size,
             retain_record=options.retain_derivative_records,
         )
-        self.calls += 1
-        return result
+        if self.gradient_function is None:
+            # Only a complete finite-difference stencil produces a gradient.
+            self.calls += 1
+            return gradient, record
+        # The next trial may overwrite the callback's output buffer.
+        return gradient.copy(), record
 
     def at_iterate(
         self, point: FloatArray, value: float
