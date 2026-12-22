@@ -55,7 +55,7 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 | Projected limited-memory BFGS | `limited_memory_bfgs` | Smooth objectives with many variables and simple bounds. A good first choice. |
 | Steepest descent, conjugate gradients, quasi-Newton, modified Newton | `gradient_methods` | Smooth objectives, and for learning how each search direction behaves. |
 | Strong and approximate Wolfe searches | `line_search` | Use gradients to reject steps that are too short even when the objective decreases. |
-| Trust region | `trust_region::trust_region` | Smooth objectives with indefinite curvature. Use Hessian-vector products to avoid storing a dense Hessian. |
+| Trust region | `trust_region::trust_region` | Learn curvature from gradients or supply it directly. Choose dogleg steps for positive definite models. |
 | Nelder-Mead simplex | `nelder_mead::nelder_mead` | Few variables in a finite box, without derivatives. |
 | Coordinate pattern search | `pattern_search`, `pattern_search_with_constraints` | Nonsmooth objectives in a finite box. Constraints are compared feasibility first. |
 | Differential evolution, particle swarm, genetic algorithm, CMA-ES | `population` | Multimodal objectives in a finite box, when many evaluations are affordable. |
@@ -64,7 +64,7 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 | SQP, SLP, method of moving asymptotes | `constrained` | Smooth nonlinear constraints. MMA uses separable convex approximations, common in structural design. |
 | Penalty, barrier, augmented Lagrangian | `constrained` | Constraints turned into a merit function for an inner unconstrained solver. |
 | Linear and quadratic programs | `programming` | Linear constraints with a linear or convex quadratic objective. |
-| Gauss-Newton, Levenberg-Marquardt | `least_squares` | Fitting: minimize a sum of squared residuals. |
+| Gauss-Newton, Levenberg-Marquardt | `least_squares` | Fit residuals with squared error or reduce the influence of outliers with a robust loss. |
 
 `workflow::PointSolver` selects every scalar solver, also by name (`"sqp"`, `"limited-memory-bfgs"`, `"bayesian"`, and so on).
 Its `WorkflowOptions` add best-feasible selection, a refinement phase, feasible-start recovery, and constraint back-off.

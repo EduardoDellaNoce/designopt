@@ -145,7 +145,6 @@ class TrustRegionOptions(ImmutableArrayRecord):
         design variable. The default, about ``6.1e-6``, balances the truncation
         and rounding errors of the three-point stencil.
     hessian : {"exact", "sr1", "bfgs"}, default="exact"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         "exact" uses a Hessian or its products from callbacks or finite differences.
         "sr1" and "bfgs" update a dense model from gradients before the stop callback.
         Tradeoff: updates avoid Hessian evaluations but need gradients even at rejected
@@ -208,7 +207,6 @@ class TrustRegionOptions(ImmutableArrayRecord):
         radius to a quarter; a ratio above 0.75 doubles it, up to ``maximum_radius``, when the
         step reaches at least 0.9 times the radius.
     subproblem : {"steihaug-cg", "dogleg"}, default="steihaug-cg"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Choose Steihaug conjugate gradient (CG) or Powell's dogleg method.
         Tradeoff: dogleg factors the dense model to reach the Newton point directly.
         This can cost more than truncated CG and can change the steps and termination.
@@ -376,14 +374,12 @@ class TrustRegionIteration(GradientIteration):
         Hessian model for this trial, shape (n_variables, n_variables). Shape (0, 0)
         when ``retain_derivatives`` is False or the solve is matrix-free.
     hessian_update_skipped : bool | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         True when this trial skips the update. A zero step, infinite merit or denied
         trial gradient prevents an update. SR1 also skips a zero denominator or
         ``|r.T s| < 1e-8 ||s|| ||r||``. For BFGS see
         :class:`~designoptpy.point.differentiation.BfgsUpdateRecord`.
         False after an update. None for ``hessian="exact"``.
     hessian_inertia : tuple[int, int, int] | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Positive, negative and zero eigenvalue counts of the model used for this trial.
         Only retained quasi-Newton models incur the cubic cost of factoring the matrix.
         None otherwise or if the factorization exceeds the floating-point range.
@@ -406,7 +402,6 @@ class TrustRegionIteration(GradientIteration):
         ``"residual_tolerance"``, ``"negative_curvature"``, ``"trust_boundary"``, or
         ``"dimension_limit"``. Dogleg reports ``"not_run"``.
     subproblem_fallback : bool
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         True when Cholesky factorization failed and dogleg used the Cauchy step.
     used_cauchy_step : bool
         True for a subproblem fallback or when the Cauchy step improved on the

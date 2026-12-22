@@ -226,10 +226,8 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         points : FloatArray
             Finite designs, one per row.
         loss : str, default="linear"
-            Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
             Loss name from :class:`LeastSquaresOptions`.
         loss_scale : float, default=1.0
-            Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
             Positive finite scale in residual units.
 
         Returns
@@ -263,10 +261,8 @@ class LeastSquaresProblem(ImmutableArrayRecord):
         Parameters
         ----------
         loss : str, default="linear"
-            Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
             Loss name from :class:`LeastSquaresOptions`.
         loss_scale : float, default=1.0
-            Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
             Positive finite scale in residual units.
 
         Returns
@@ -301,11 +297,9 @@ class LeastSquaresOptions(ImmutableArrayRecord):
     Attributes
     ----------
     loss : {"linear", "huber", "soft-l1", "cauchy", "arctan"}, default="linear"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         ``"linear"`` minimizes half the squared residual norm. The other losses reduce
         the influence of outliers. The module docstring defines each function.
     loss_scale : float, default=1.0
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Positive finite scale in residual units. It sets the transition to lower weights
         and the threshold for the inlier count. For ``"linear"``, only the counts use it.
     max_iterations : int, default=100
@@ -478,10 +472,8 @@ class LeastSquaresResult(OptimizationResult):
         Raw residual vector at ``point``, shape (n_residuals,). None when the budget denied
         the initial evaluation. Then ``point`` is the initial design and ``objective_value`` is NaN.
     inlier_count : int | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Number of final residuals with magnitude at most ``loss_scale``. None without residuals.
     outlier_count : int | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Number of final residuals with magnitude above ``loss_scale``. None without residuals.
     gradient_norm : float | None
         ``||pg||_inf`` at ``point``: the quantity of the stationarity test. None when the solver

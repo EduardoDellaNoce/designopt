@@ -1,8 +1,17 @@
-//! Minimize half the squared residual norm with native Gauss-Newton or adaptive damping.
+//! Minimize residual costs with native Gauss-Newton or adaptive damping.
 //!
-//! Both methods minimize `F(x) = 0.5 * |r(x)|^2` with the gradient `g = J^T r`, optionally inside
-//! point bounds. `r` is the residual vector and `J` its Jacobian (one row per residual). Each
-//! iteration linearizes `r(x + p) ~ r(x) + J p` on the free coordinates.
+//! Both methods minimize `F(x) = 0.5 sum_i rho(r_i²)`, optionally inside bounds.
+//! The residual vector is `r` and its Jacobian `J` has one row per residual.
+//! For loss scale C, `rho(s) = C² L(s / C²)`. [`LeastSquaresLoss`] defines L.
+//!
+//! Iteratively reweighted least squares multiplies each residual and its Jacobian row
+//! by `sqrt(w_i)`, with `w_i = rho'(r_i²)`. This preserves the exact cost gradient
+//! `g = J^T (w * r)`. The model omits the Triggs radial curvature correction
+//! `2 rho''(r_i²) r_i² J_i^T J_i` for each row. This term is negative semidefinite
+//! wherever it exists. Omitting it keeps the model curvature positive semidefinite.
+//! Each step uses the linear model `r(x + p) ≈ r + J p` on the free coordinates.
+//! Below, `J` and `r` include the row weights, held fixed during each linearization.
+//! Both methods test trial points with the selected cost F.
 //!
 //! - [`gauss_newton`] solves `J_free p = -r` in the least-squares sense, falls back to `-g` when
 //!   the step is not a descent direction, and runs an Armijo backtracking search.
@@ -16,11 +25,31 @@
 //! decomposition (SVD) of `J` instead. A relative rank threshold drops singular values that
 //! rounding cannot resolve, which gives the minimum-norm step for dependent columns. The damping
 //! term penalizes step length, so the method moves between Gauss-Newton steps (small `mu`) and
-//! short gradient steps (large `mu`). Success requires a small projected residual gradient `J^T r`
-//! at the returned design; a small step alone reports stagnation.
+//! short gradient steps (large `mu`). Success requires a small projected cost gradient
+//! at the returned design. A small step alone reports stagnation.
 //!
 //! Limits: a stationary point can have nonzero residuals or be a saddle point, and no result
-//! certifies a global minimum.
+//! certifies a global minimum. Cauchy and arctan can give several local minima even for
+//! affine residuals.
+//!
+//! # Example
+//!
+//! Fit a constant to two zeros and one large observation. Huber loss limits
+//! the contribution of the large residual to the gradient.
+//!
+//! ```
+//! use designopt_point::least_squares::{GaussNewtonOptions, LeastSquaresLoss, gauss_newton};
+//! use ndarray::{ArrayView1, array};
+//!
+//! let mut residual = |x: ArrayView1<'_, f64>| Ok(array![x[0], x[0], x[0] - 8.0]);
+//! let mut options = GaussNewtonOptions::default();
+//! options.common.loss = LeastSquaresLoss::Huber;
+//! let fit = gauss_newton(&mut residual, array![0.0].view(), None, &options, None, None)?;
+//! assert!(fit.success);
+//! assert!((fit.point[0] - 0.5).abs() < 1e-7);
+//! assert_eq!(fit.outlier_count, Some(1));
+//! # Ok::<(), designopt_core::DesignOptError>(())
+//! ```
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -43,7 +72,7 @@ use crate::{EvaluationCounts, OptimizationStatus};
 
 /// Evaluate a fixed, nonempty finite residual vector at one finite design vector.
 ///
-/// The minimized objective is `0.5 * residual^Tresidual`. Mutable local state is allowed.
+/// Return raw residuals without loss weights. Mutable local state is allowed.
 pub trait Residual {
     /// Return one finite vector with a fixed positive residual count for `point`.
     fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>>;
@@ -75,9 +104,61 @@ where
     }
 }
 
+/// Select the loss function L of the normalized squared residual z.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LeastSquaresLoss {
+    /// Ordinary least squares, `L(z) = z`.
+    #[default]
+    Linear,
+    /// `L(z) = z` up to one and `2 sqrt(z) - 1` above one.
+    Huber,
+    /// `L(z) = 2 (sqrt(1 + z) - 1)`.
+    SoftL1,
+    /// `L(z) = log(1 + z)`.
+    Cauchy,
+    /// `L(z) = arctan(z)`.
+    Arctan,
+}
+
+impl LeastSquaresLoss {
+    /// All losses in declaration order.
+    pub const ALL: [Self; 5] = [
+        Self::Linear,
+        Self::Huber,
+        Self::SoftL1,
+        Self::Cauchy,
+        Self::Arctan,
+    ];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Linear => "linear",
+            Self::Huber => "huber",
+            Self::SoftL1 => "soft-l1",
+            Self::Cauchy => "cauchy",
+            Self::Arctan => "arctan",
+        }
+    }
+
+    /// Parse the shared option name, or return `None` if it is unknown.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|loss| designopt_core::choice_names::choice_name_matches(name, loss.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(LeastSquaresLoss);
+
 /// Configure residual evaluations, derivative accuracy, stopping tests, and diagnostic retention.
 #[derive(Clone, Debug)]
 pub struct LeastSquaresOptions {
+    /// Cost of each residual. Default: [`LeastSquaresLoss::Linear`].
+    pub loss: LeastSquaresLoss,
+    /// Positive finite scale in residual units. Default: `1.0`.
+    /// It controls downweighting and the inlier count. Linear loss uses it only for counts.
+    pub loss_scale: f64,
     /// Maximum completed steps, including rejected trials. Zero evaluates only the initial residual.
     /// Default: `100`.
     pub max_iterations: usize,
@@ -161,6 +242,8 @@ impl Default for LeastSquaresOptions {
     /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
+            loss: LeastSquaresLoss::Linear,
+            loss_scale: 1.0,
             max_iterations: 100,
             max_evaluations: None,
             gradient_tolerance: 1e-8,
@@ -188,6 +271,9 @@ impl LeastSquaresOptions {
     ///
     /// `InvalidInput` for a value outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
+        if !self.loss_scale.is_finite() || self.loss_scale <= 0.0 {
+            return invalid("loss_scale must be finite and positive.");
+        }
         for (name, value) in [
             ("gradient_tolerance", self.gradient_tolerance),
             ("step_tolerance", self.step_tolerance),
@@ -360,7 +446,7 @@ impl LevenbergMarquardtOptions {
 pub struct LeastSquaresTrial {
     /// Trial design in original coordinates.
     pub point: Array1<f64>,
-    /// Half the squared residual norm at the trial design.
+    /// Selected residual cost at the trial design.
     pub objective_value: f64,
     /// Multiplier applied to the local linearized direction.
     pub step_size: f64,
@@ -375,18 +461,18 @@ pub struct LeastSquaresIteration {
     pub starting_point: Array1<f64>,
     /// Retained design after this attempt.
     pub point: Array1<f64>,
-    /// Half the squared residual norm at the retained design.
+    /// Selected residual cost at the retained design.
     pub objective_value: f64,
-    /// Residual vector at the starting design.
+    /// Raw residual vector at the starting design.
     pub residuals: Array1<f64>,
-    /// Residual Jacobian at the starting design. `None` when `retain_derivatives` is false.
+    /// Raw residual Jacobian at the starting design. `None` when `retain_derivatives` is false.
     pub jacobian: Option<Array2<f64>>,
     /// Finite-difference record of the Jacobian computed for this attempt, with `retain_derivative_records`.
     ///
     /// None without the switch, for an analytic Jacobian, and for an attempt that reuses the
     /// Jacobian of an unchanged design. Its columns are the residuals.
     pub jacobian_record: Option<StencilDerivativeResult>,
-    /// Objective gradient `J^Tr` at the starting design.
+    /// Cost gradient at the starting design, including loss weights.
     pub gradient: Array1<f64>,
     /// Free-coordinate residual direction, or the projected-gradient fallback.
     pub search_direction: Array1<f64>,
@@ -396,7 +482,7 @@ pub struct LeastSquaresIteration {
     pub step_accepted: bool,
     /// A non-descent Gauss-Newton model was replaced by projected-gradient motion.
     pub descent_fallback: bool,
-    /// Numerical rank of the undamped residual Jacobian.
+    /// Numerical rank of the free columns of the weighted Jacobian before damping.
     pub jacobian_rank: usize,
     /// Positive damping for Levenberg-Marquardt, absent for Gauss-Newton.
     pub damping: Option<f64>,
@@ -427,9 +513,13 @@ pub type LeastSquaresProgressCallback<'a> = dyn FnMut(&LeastSquaresIteration) ->
 pub struct LeastSquaresResult {
     /// Finite retained design inside the optional bounds.
     pub point: Array1<f64>,
-    /// Last residual vector, absent only if no initial residual call was permitted.
+    /// Last raw residual vector, absent only if no initial residual call was permitted.
     pub final_residuals: Option<Array1<f64>>,
-    /// Half the squared residual norm, absent only before initial evaluation.
+    /// Number of final residuals with magnitude at most `loss_scale`. Absent without residuals.
+    pub inlier_count: Option<usize>,
+    /// Number of final residuals with magnitude above `loss_scale`. Absent without residuals.
+    pub outlier_count: Option<usize>,
+    /// Selected cost, absent before initial evaluation or if the initial cost overflows.
     pub objective_value: Option<f64>,
     /// Validated finite initial design.
     pub initial_point: Array1<f64>,
@@ -453,7 +543,7 @@ pub struct LeastSquaresResult {
     pub counts: EvaluationCounts,
     /// Endpoint projected-gradient infinity norm; absent before a matching Jacobian is available.
     pub gradient_norm: Option<f64>,
-    /// Numerical rank of the final available endpoint Jacobian.
+    /// Numerical rank of the free weighted Jacobian at the endpoint, when decomposed.
     pub jacobian_rank: Option<usize>,
     /// Levenberg-Marquardt damping for the next trial, independent of history retention.
     ///
@@ -593,7 +683,7 @@ impl VectorFunction for ResidualProbeBatch<'_, '_> {
     }
 }
 
-/// Minimize `0.5 * ||r(x)||^2` with Gauss-Newton directions and Armijo backtracking.
+/// Minimize the selected residual cost with Gauss-Newton directions and Armijo backtracking.
 ///
 /// `initial_point` is a finite design inside `bounds` (`None`: unbounded). An analytic `jacobian`
 /// avoids numerical residual probes. `progress` observes each attempt and returns true to stop.
@@ -605,8 +695,9 @@ impl VectorFunction for ResidualProbeBatch<'_, '_> {
 ///
 /// # Errors
 ///
-/// `InvalidInput` when `options` fails its `validate` method or `initial_point` is empty, not
-/// finite, or outside `bounds`. `Evaluation` for a residual or Jacobian of the wrong shape or with
+/// `InvalidInput` for invalid options, a robust row multiplier that underflows to zero,
+/// or an empty, nonfinite or out-of-bounds `initial_point`.
+/// `Evaluation` for a residual or Jacobian of the wrong shape or with
 /// a nonfinite entry. Errors of the callbacks pass through.
 ///
 /// # Examples
@@ -645,7 +736,7 @@ pub fn gauss_newton(
     )
 }
 
-/// Minimize `0.5 * ||r(x)||^2` with adaptive Levenberg-Marquardt damping.
+/// Minimize the selected residual cost with adaptive Levenberg-Marquardt damping.
 ///
 /// Inputs, outputs, and errors follow [`gauss_newton`]. The history also records the model
 /// agreement and the damping of each trial. Budget and arithmetic stops return ordinary results.
@@ -677,13 +768,102 @@ fn invalid<T>(message: &str) -> Result<T> {
     Err(DesignOptError::InvalidInput(message.into()))
 }
 
-/// Calculate half a finite squared residual norm with scaled norm accumulation.
-fn cost(residual: &Array1<f64>) -> Option<f64> {
-    let norm = residual
-        .iter()
-        .fold(0.0_f64, |norm, &value| norm.hypot(value));
-    let value = (norm / std::f64::consts::SQRT_2).powi(2);
+/// Evaluate the selected cost on raw residuals. Keep scaled norm accumulation for linear loss.
+fn cost(residual: &Array1<f64>, options: &LeastSquaresOptions) -> Option<f64> {
+    let value = if options.loss == LeastSquaresLoss::Linear {
+        let norm = residual
+            .iter()
+            .fold(0.0_f64, |norm, &value| norm.hypot(value));
+        (norm / std::f64::consts::SQRT_2).powi(2)
+    } else {
+        residual
+            .iter()
+            .map(|r| robust_cost(r.abs(), options.loss, options.loss_scale))
+            .sum()
+    };
     value.is_finite().then_some(value)
+}
+
+/// Evaluate half the nonlinear loss without squaring a large residual or normalized ratio.
+fn robust_cost(magnitude: f64, loss: LeastSquaresLoss, scale: f64) -> f64 {
+    let smaller = magnitude.min(scale);
+    let larger = magnitude.max(scale);
+    let ratio = smaller / larger;
+    let z = ratio * ratio;
+    let factor = match loss {
+        LeastSquaresLoss::Linear => unreachable!("linear loss uses the scaled residual norm"),
+        LeastSquaresLoss::Huber => return smaller * (magnitude - 0.5 * smaller),
+        LeastSquaresLoss::SoftL1 => {
+            // Rationalize the square root difference to keep small costs near zero.
+            return smaller * (magnitude / (1.0_f64.hypot(ratio) + scale / larger));
+        }
+        LeastSquaresLoss::Cauchy if magnitude > scale => {
+            // log(1 + 1/z) = log(1 + z) - log(z). Separate logs only on overflow.
+            let mut log_ratio = ((larger - scale) / scale).ln_1p();
+            if log_ratio.is_infinite() {
+                log_ratio = larger.ln() - scale.ln();
+            }
+            z.ln_1p() + 2.0 * log_ratio
+        }
+        LeastSquaresLoss::Arctan if magnitude > scale => std::f64::consts::FRAC_PI_2 - z.atan(),
+        // Inside the scale, L(z) / z tends to one as z tends to zero.
+        _ if z == 0.0 => 1.0,
+        LeastSquaresLoss::Cauchy => z.ln_1p() / z,
+        LeastSquaresLoss::Arctan => z.atan() / z,
+    };
+    smaller * (smaller * (0.5 * factor))
+}
+
+/// Weighted residuals and Jacobian for one linearization, reused after a rejected trial.
+struct WeightedModel {
+    /// Scaled residual vector.
+    residuals: Array1<f64>,
+    /// Jacobian scaled by the same row multipliers.
+    jacobian: Array2<f64>,
+}
+
+/// Scale both model arrays by the square root of the loss derivative at each row.
+/// Linear loss reuses the raw arrays without allocating a copy.
+fn weighted_model(
+    residuals: &Array1<f64>,
+    jacobian: &Array2<f64>,
+    options: &LeastSquaresOptions,
+) -> Result<Option<WeightedModel>> {
+    if options.loss == LeastSquaresLoss::Linear {
+        return Ok(None);
+    }
+    let scale = options.loss_scale;
+    let mut target = residuals.clone();
+    let mut matrix = jacobian.clone();
+    for (r, mut row) in target.iter_mut().zip(matrix.rows_mut()) {
+        let magnitude = r.abs();
+        let larger = magnitude.max(scale);
+        let ratio = magnitude.min(scale) / larger;
+        let root_weight = match options.loss {
+            LeastSquaresLoss::Linear => unreachable!("linear loss reuses the raw arrays"),
+            LeastSquaresLoss::Huber => scale.sqrt() / larger.sqrt(),
+            LeastSquaresLoss::SoftL1 => scale.sqrt() / larger.sqrt() / 1.0_f64.hypot(ratio).sqrt(),
+            LeastSquaresLoss::Cauchy => (scale / larger) / 1.0_f64.hypot(ratio),
+            LeastSquaresLoss::Arctan => (scale / larger).powi(2) / 1.0_f64.hypot(ratio * ratio),
+        };
+        if root_weight == 0.0 {
+            return invalid("Robust row weights underflowed. Rescale the residual model.");
+        }
+        *r *= root_weight;
+        row *= root_weight;
+    }
+    Ok(Some(WeightedModel {
+        residuals: target,
+        jacobian: matrix,
+    }))
+}
+
+/// Classify the raw residuals at the retained point, including an initial cost overflow.
+fn store_residuals(result: &mut LeastSquaresResult, residuals: Array1<f64>, scale: f64) {
+    let inliers = residuals.iter().filter(|r| r.abs() <= scale).count();
+    result.inlier_count = Some(inliers);
+    result.outlier_count = Some(residuals.len() - inliers);
+    result.final_residuals = Some(residuals);
 }
 
 /// Return a finite infinity norm, or infinity when an arithmetic entry is nonfinite.
@@ -861,6 +1041,8 @@ fn solve(
     let mut result = LeastSquaresResult {
         point: initial_point.to_owned(),
         final_residuals: None,
+        inlier_count: None,
+        outlier_count: None,
         objective_value: None,
         initial_point: initial_point.to_owned(),
         initial_objective_value: None,
@@ -889,11 +1071,11 @@ fn solve(
         return Ok(result);
     };
     result.feasible = Some(true);
-    let Some(mut value) = cost(&residuals) else {
+    let Some(mut value) = cost(&residuals, options) else {
         result.status = OptimizationStatus::NumericalError;
         result.solver_status = result.status;
         result.message = "The initial residual cost overflowed.".into();
-        result.final_residuals = Some(residuals);
+        store_residuals(&mut result, residuals, options.loss_scale);
         result.counts = evaluator.counts;
         result.elapsed_seconds = started.elapsed().as_secs_f64();
         return Ok(result);
@@ -902,6 +1084,7 @@ fn solve(
     let diagnostics = options.retain_history || progress.is_some();
     let mut history = VecDeque::new();
     let mut jacobian_cache: Option<Array2<f64>> = None;
+    let mut weighted = None;
     let jacobian_step = CoordinateControl::Scalar(options.jacobian_step);
     let jacobian_controls = DerivativeControls {
         step: &jacobian_step,
@@ -931,6 +1114,7 @@ fn solve(
                 options.jacobian_stencil,
             )? {
                 Derivative::Ready(computed) => {
+                    weighted = weighted_model(&residuals, &computed.value, options)?;
                     jacobian_cache = Some(computed.value);
                     jacobian_record = computed.record;
                 }
@@ -945,7 +1129,11 @@ fn solve(
         let jacobian = jacobian_cache
             .as_ref()
             .expect("current residual linearization");
-        let gradient = jacobian.t().dot(&residuals);
+        let (model_residuals, model_jacobian) = match &weighted {
+            Some(model) => (&model.residuals, &model.jacobian),
+            None => (&residuals, jacobian),
+        };
+        let gradient = model_jacobian.t().dot(model_residuals);
         if gradient.iter().any(|g| !g.is_finite()) {
             result.status = OptimizationStatus::NumericalError;
             result.message = "The residual gradient overflowed.".into();
@@ -980,7 +1168,7 @@ fn solve(
             .is_none_or(|factor| factor.free != free)
         {
             factor_cache = Some(factor_jacobian(
-                jacobian,
+                model_jacobian,
                 free,
                 options.rank_tolerance,
                 vectors,
@@ -994,8 +1182,8 @@ fn solve(
         evaluator.counts.subproblems += 1;
         let Some(motion) = linear_step(
             factor,
-            jacobian,
-            &residuals,
+            model_jacobian,
+            model_residuals,
             damping,
             options.rank_tolerance,
             closed_form,
@@ -1066,7 +1254,7 @@ fn solve(
                                 budget = true;
                                 break;
                             };
-                            let Some(observed_value) = cost(&observed) else {
+                            let Some(observed_value) = cost(&observed, options) else {
                                 numerical = true;
                                 break;
                             };
@@ -1099,7 +1287,7 @@ fn solve(
                     result.message = "The residual budget denied the damped trial.".into();
                     break;
                 };
-                let Some(observed_value) = cost(&observed) else {
+                let Some(observed_value) = cost(&observed, options) else {
                     result.status = OptimizationStatus::NumericalError;
                     result.message = "The damped trial cost overflowed.".into();
                     break;
@@ -1111,7 +1299,7 @@ fn solve(
                     objective_value: trial_value,
                     step_size: 1.0,
                 });
-                let change = jacobian.dot(&actual_step);
+                let change = model_jacobian.dot(&actual_step);
                 let reduction = -gradient.dot(&actual_step) - 0.5 * change.dot(&change);
                 predicted = reduction.is_finite().then_some(reduction);
                 let ratio = if reduction > 0.0 {
@@ -1192,6 +1380,7 @@ fn solve(
         });
         if accepted && !unchanged {
             jacobian_cache = None;
+            weighted = None;
             factor_cache = None;
         }
         result.n_iterations = iteration;
@@ -1245,7 +1434,7 @@ fn solve(
         damping = next_damping;
     }
     result.history = Vec::from(history);
-    result.final_residuals = Some(residuals);
+    store_residuals(&mut result, residuals, options.loss_scale);
     result.objective_value = Some(value);
     result.final_damping = damping;
     result.counts = evaluator.counts;

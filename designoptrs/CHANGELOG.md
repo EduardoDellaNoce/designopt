@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Trust-region search can learn a symmetric rank-one or BFGS model from trial gradients, including rejected trials.
+- Trust-region search can follow a dogleg path. A failed Cholesky factorization selects the Cauchy step.
+- Gauss–Newton and Levenberg–Marquardt support robust losses and report inlier and outlier counts.
 - The sampling lesson shows how cell counts change when Halton and Sobol samples double.
 - `halton_sample` and `sobol_sample` generate repeatable blocks. Scrambling is off by default. Existing samplers are unchanged.
 - `bunch_kaufman` factors symmetric matrices for inertia counts and solves. `trust_region_secular_equation` gives the residual and derivative.

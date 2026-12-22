@@ -1,0 +1,275 @@
+{
+  "description": "DesignOptPy trust_region with the exact gradient of curvature*x^2/2 on [-5,5] from 1. Rejection, exact secants, negative curvature and Powell damping. Absolute tolerance 1e-12 for roundoff in rank updates, all counts and decisions exact.",
+  "cases": [
+    {
+      "hessian": "sr1",
+      "initial_radius": 3.0,
+      "curvature": 10.0,
+      "status": "converged",
+      "success": true,
+      "point": [
+        0.0
+      ],
+      "counts": {
+        "objective": 4,
+        "gradient": 4,
+        "hessian": 0,
+        "subproblems": 3
+      },
+      "history": [
+        {
+          "hessian": [
+            [
+              1.0
+            ]
+          ],
+          "hessian_inertia": [
+            1,
+            0,
+            0
+          ],
+          "hessian_update_skipped": false,
+          "step_accepted": false,
+          "trial_point": [
+            -2.0
+          ],
+          "point": [
+            1.0
+          ],
+          "gradient": [
+            10.0
+          ],
+          "trust_radius": 3.0
+        },
+        {
+          "hessian": [
+            [
+              10.0
+            ]
+          ],
+          "hessian_inertia": [
+            1,
+            0,
+            0
+          ],
+          "hessian_update_skipped": true,
+          "step_accepted": true,
+          "trial_point": [
+            0.25
+          ],
+          "point": [
+            0.25
+          ],
+          "gradient": [
+            10.0
+          ],
+          "trust_radius": 0.75
+        },
+        {
+          "hessian": [
+            [
+              10.0
+            ]
+          ],
+          "hessian_inertia": [
+            1,
+            0,
+            0
+          ],
+          "hessian_update_skipped": true,
+          "step_accepted": true,
+          "trial_point": [
+            0.0
+          ],
+          "point": [
+            0.0
+          ],
+          "gradient": [
+            2.5
+          ],
+          "trust_radius": 1.5
+        }
+      ]
+    },
+    {
+      "hessian": "sr1",
+      "initial_radius": 1.0,
+      "curvature": -1.0,
+      "status": "converged",
+      "success": true,
+      "point": [
+        5.0
+      ],
+      "counts": {
+        "objective": 4,
+        "gradient": 4,
+        "hessian": 0,
+        "subproblems": 3
+      },
+      "history": [
+        {
+          "hessian": [
+            [
+              1.0
+            ]
+          ],
+          "hessian_inertia": [
+            1,
+            0,
+            0
+          ],
+          "hessian_update_skipped": false,
+          "step_accepted": true,
+          "trial_point": [
+            2.0
+          ],
+          "point": [
+            2.0
+          ],
+          "gradient": [
+            -1.0
+          ],
+          "trust_radius": 1.0
+        },
+        {
+          "hessian": [
+            [
+              -1.0
+            ]
+          ],
+          "hessian_inertia": [
+            0,
+            1,
+            0
+          ],
+          "hessian_update_skipped": true,
+          "step_accepted": true,
+          "trial_point": [
+            4.0
+          ],
+          "point": [
+            4.0
+          ],
+          "gradient": [
+            -2.0
+          ],
+          "trust_radius": 2.0
+        },
+        {
+          "hessian": [
+            [
+              -1.0
+            ]
+          ],
+          "hessian_inertia": [
+            0,
+            1,
+            0
+          ],
+          "hessian_update_skipped": true,
+          "step_accepted": true,
+          "trial_point": [
+            5.0
+          ],
+          "point": [
+            5.0
+          ],
+          "gradient": [
+            -4.0
+          ],
+          "trust_radius": 4.0
+        }
+      ]
+    },
+    {
+      "hessian": "bfgs",
+      "initial_radius": 1.0,
+      "curvature": -1.0,
+      "status": "converged",
+      "success": true,
+      "point": [
+        5.0
+      ],
+      "counts": {
+        "objective": 4,
+        "gradient": 4,
+        "hessian": 0,
+        "subproblems": 3
+      },
+      "history": [
+        {
+          "hessian": [
+            [
+              1.0
+            ]
+          ],
+          "hessian_inertia": [
+            1,
+            0,
+            0
+          ],
+          "hessian_update_skipped": false,
+          "step_accepted": true,
+          "trial_point": [
+            2.0
+          ],
+          "point": [
+            2.0
+          ],
+          "gradient": [
+            -1.0
+          ],
+          "trust_radius": 1.0
+        },
+        {
+          "hessian": [
+            [
+              0.19999999999999996
+            ]
+          ],
+          "hessian_inertia": [
+            1,
+            0,
+            0
+          ],
+          "hessian_update_skipped": false,
+          "step_accepted": true,
+          "trial_point": [
+            4.0
+          ],
+          "point": [
+            4.0
+          ],
+          "gradient": [
+            -2.0
+          ],
+          "trust_radius": 2.0
+        },
+        {
+          "hessian": [
+            [
+              0.03999999999999998
+            ]
+          ],
+          "hessian_inertia": [
+            1,
+            0,
+            0
+          ],
+          "hessian_update_skipped": false,
+          "step_accepted": true,
+          "trial_point": [
+            5.0
+          ],
+          "point": [
+            5.0
+          ],
+          "gradient": [
+            -4.0
+          ],
+          "trust_radius": 4.0
+        }
+      ]
+    }
+  ]
+}
