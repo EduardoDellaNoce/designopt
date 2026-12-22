@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Compare random, Latin-hypercube, hit-and-run, and full-factorial samples on three regions.
+"""Compare region samplers and extend Halton and Sobol sequences in a unit square.
 
 Problem: draw ``number_samples`` points from each of three two-dimensional regions with
 several sampling methods and compare how the points cover the region.
@@ -32,11 +32,18 @@ The smallest distance between two rows is a simple coverage cue: a grid or a str
 design keeps it larger than independent random rows do. A chain can return close neighbors,
 unless its thinning spreads the rows.
 
+The sequence figure compares two consecutive blocks of ``number_samples`` points.
+Circles mark the first block. Triangles add the next block without moving the circles.
+Each heading reports the range of cell counts before and after the extension.
+For example, the first 64 Sobol points fill each cell of an eight-by-eight grid once.
+The next 64 fill each cell once more. This balance depends on the grid and block size.
+
 A call of :func:`run`, and also direct execution, prints for each region and method the row
 count and the smallest distance between two returned rows, and the level count of the full
 factorial grid. It records this console output in a new
 ``RESULTS/sampling_methods/<timestamp>`` folder below the current folder and saves one figure
 per region, ``sampling_box.png``, ``sampling_outside_circle.png``, and ``sampling_corner.png``.
+It also saves the sequence comparison as ``sampling_sequences.png``.
 Then it shows the figures and waits until their windows close. ``results_folder=None``, or the
 script option ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, shows
 no window. ``keep_figures=True`` keeps the figures open after the call for interactive
@@ -154,7 +161,7 @@ def run(
     show_figures: bool = True,
     keep_figures: bool = False,
 ) -> tuple[RegionSamples, ...]:
-    """Sample the three regions with every method, print coverage cues, and draw the samples.
+    """Sample the three regions, print coverage cues, and illustrate sequence extension.
 
     Parameters
     ----------
@@ -174,7 +181,7 @@ def run(
         Parent of a new ``<results_folder>/sampling_methods/<timestamp>`` run folder.
         A relative path starts at the current folder. The run folder receives
         ``Console Output.txt``, a copy of the console output of the call, and the figures
-        ``sampling_box.png``, ``sampling_outside_circle.png``, and ``sampling_corner.png``.
+        listed in the module docstring.
         None writes no file.
     show_figures : bool, default=True
         Show the figures after the run folder closes. Without ``keep_figures``, the call waits
@@ -284,6 +291,14 @@ def run(
                             assert archive.path is not None
                             stem = region.name.replace("-", "_")
                             save_figure(figure, archive.path / f"sampling_{stem}.png")
+                    width, _ = figure_size("iso_landscape")
+                    # Two square panels share the width. Reserve room for the key and titles.
+                    figure = plt.figure(figsize=(width, width / 2 + 1.44))
+                    figures.append(figure)
+                    _draw_sequences(figure, number_samples)
+                    if archive is not None:
+                        assert archive.path is not None
+                        save_figure(figure, archive.path / "sampling_sequences.png")
                 except BaseException:
                     for created in figures:
                         plt.close(created)
@@ -393,11 +408,90 @@ def _draw_region(axes: Axes, region: RegionSamples) -> None:
     axes.set_title(f"Sampling methods: region {region.name}")
 
 
+def _draw_sequences(figure: Figure, count: int) -> None:
+    """Compare two consecutive blocks on the same unit grid."""
+    from designoptpy.core.plotting.style import item_color
+    from designoptpy.core.sampling import halton_sample, sobol_sample
+
+    side = math.isqrt(count)
+    # Limit the grid density so the lines stay distinct for large samples.
+    divisions = min(side, 16)
+    grid = np.linspace(0.0, 1.0, divisions + 1)
+    box = Box(np.zeros(2), np.ones(2))
+    panels = figure.subplots(1, 2, sharey=True)
+    figure.set_layout_engine("compressed")
+    size = min(6.5, max(3.8, 38 / side))
+
+    def occupancy(rows: FloatArray) -> str:
+        """Return the range of counts over the displayed cells."""
+        bins, _, _ = np.histogram2d(rows[:, 0], rows[:, 1], bins=(grid, grid))
+        low, high = int(bins.min()), int(bins.max())
+        return str(low) if low == high else f"{low} to {high}"
+
+    for axes, name, sample in zip(
+        panels, ("Halton", "Sobol"), (halton_sample, sobol_sample), strict=True
+    ):
+        first = sample(box, count)
+        added = sample(box, count, start_index=count)
+        points = np.vstack((first, added))
+        axes.set_title(
+            f"{name} points per cell\n"
+            f"Before {occupancy(first)}  $\\mid$  After {occupancy(points)}",
+            fontsize=10.5,
+            linespacing=1.4,
+            pad=8,
+        )
+        axes.set(xlim=(0, 1), ylim=(0, 1), aspect="equal")
+        axes.set_xticks([0, 0.5, 1], ["0", "0.5", "1"])
+        axes.set_yticks([0, 0.5, 1], ["0", "0.5", "1"])
+        axes.grid(False)
+        axes.vlines(grid, 0, 1, color="#A6B4C3", lw=0.7)
+        axes.hlines(grid, 0, 1, color="#A6B4C3", lw=0.7)
+        axes.set_xlabel("$x_1$")
+        axes.plot(
+            *first.T,
+            "o",
+            color=item_color(0),
+            ms=size * 1.10,
+            markeredgewidth=0,
+            clip_on=False,
+            zorder=3,
+            label=f"First {count} (fixed)",
+        )
+        axes.plot(
+            *added.T,
+            "^",
+            color=item_color(3),
+            ms=size * 1.12,
+            markerfacecolor="none",
+            markeredgewidth=1,
+            clip_on=False,
+            zorder=4,
+            label=f"Next {count} ({2 * count} total)",
+        )
+    panels[0].set_ylabel("$x_2$")
+    handles, labels = panels[0].get_legend_handles_labels()
+    figure.legend(
+        handles,
+        labels,
+        loc="outside lower center",
+        ncols=2,
+        markerscale=min(1.15, 6 / size),
+        labelspacing=0.8,
+        fontsize=10.5,
+        title_fontsize=10.5,
+        title="Use the cell above or right of a line, and upper right at a crossing.",
+    )
+    figure.suptitle(
+        f"Doubling from {count} to {2 * count} points ({divisions} $\\times$ {divisions} grid)"
+    )
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
         description=(
-            "Compare four sampling methods on three regions, record the run below RESULTS in "
-            "the current folder, and show the figures."
+            "Compare region samplers and extend Halton and Sobol sequences. "
+            "Record the run below RESULTS in the current folder and show the figures."
         )
     )
     parser.add_argument("--no-save", action="store_true", help="write no file")

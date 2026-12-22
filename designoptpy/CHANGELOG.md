@@ -4,6 +4,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The sampling lesson shows how cell counts change when Halton and Sobol samples double.
 - `strong_wolfe_search` and `approximate_wolfe_search` add optional line searches. Custom smooth searches now receive a trial gradient callback and bounds.
 - `trust_region` accepts analytic Hessian-vector products or differences of gradients. The default still forms the Hessian.
 - `point.benchmarks` adds reference minima, active sets and Pareto fronts for solver tests.

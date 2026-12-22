@@ -45,7 +45,7 @@ Each demo teaches one numerical tool of `designoptpy-core` or `designoptpy-point
 | [convex_hull_membership.py](convex_hull_membership.py) | The facet-normal and the linear-programming tests of convex-hull membership. |
 | [ellipse_classification.py](ellipse_classification.py) | Samples classified against a rotated ellipse and ellipsoid, beside the exact area and volume ratios. |
 | [bounding_box_samples.py](bounding_box_samples.py) | Strict and relaxed bounding boxes, boundary samples, and shape-definition samples. |
-| [sampling_methods.py](sampling_methods.py) | Random, Latin-hypercube, hit-and-run, and full-factorial samples in a box, outside a circle, and in a narrow corner. |
+| [sampling_methods.py](sampling_methods.py) | Compare sampling methods on three regions. Double Halton and Sobol samples and compare the coverage of a square grid. |
 | [runge_kutta_oscillator.py](runge_kutta_oscillator.py) | Explicit Runge-Kutta methods against the analytic mass-spring oscillator. |
 | [signal_filtering.py](signal_filtering.py) | Spencer smoothing, a low-pass filter, and a derivative filter on a noisy signal. |
 | [coefficient_extraction.py](coefficient_extraction.py) | Probe designs that recover the coefficients of affine and quadratic callbacks. |
