@@ -35,6 +35,22 @@
 //! - Feasible-start recovery ([`feasible_start`]) minimizes the squared tolerance excess and
 //!   evaluates no objective.
 //!
+//! # Conservative MMA
+//!
+//! Globally convergent MMA (GCMMA) checks the objective and each unrelaxed constraint model
+//! at the trial design z. Each prediction must be at least the original function value there.
+//! Each signed equality starts as a linearization. Raising a row's curvature parameter by
+//! one adds `D(z) = sum((U-L)(z-x)^2 / ((U-z)(z-L)w))` to that row, where w is design width.
+//! D and its gradient vanish at the current design x. Thus the method can correct an
+//! underestimate without new derivatives. It divides the error by D to estimate the correction,
+//! adds a safety margin and caps the growth (Svanberg, *MMA and GCMMA*, equations 4.7–4.9).
+//!
+//! With inequalities alone, the upper bounds imply feasibility and a nonincreasing objective
+//! under the conditions of [`MovingAsymptotesDiagnostics::monotonicity_verified`] (Svanberg,
+//! 2002, doi:10.1137/S1052623499362822). The native barrier solver usually returns positive
+//! artificial variables. A measured decrease alone does not establish those conditions.
+//! Conservative globalization gives no global optimality certificate.
+//!
 //! # First-order check
 //!
 //! The check solves a linear program (LP) for the steepest first-order descent direction `d` in
@@ -7757,6 +7773,38 @@ pub fn sequential_quadratic_programming(
     )
 }
 
+/// Acceptance rule for the method of moving asymptotes (MMA).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MmaGlobalization {
+    /// Solve one subproblem per outer iteration.
+    #[default]
+    None,
+    /// Increase curvature only for rows that underestimate and repeat the solve.
+    Conservative,
+}
+
+impl MmaGlobalization {
+    /// Every rule in declaration order.
+    pub const ALL: [Self; 2] = [Self::None, Self::Conservative];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Conservative => "conservative",
+        }
+    }
+
+    /// Parse the shared name under the rule of [`designopt_core::choice_names`].
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|rule| designopt_core::choice_names::choice_name_matches(name, rule.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(MmaGlobalization);
+
 /// Options of Svanberg's 2007 Method of Moving Asymptotes (MMA).
 #[derive(Clone, Debug)]
 pub struct MovingAsymptotesOptions {
@@ -7780,9 +7828,17 @@ pub struct MovingAsymptotesOptions {
     /// With width `w`, derivative `df`, and poles `L, U`, each row uses
     /// `common = 0.001 |df| + raa0 / w`, `p = (max(df, 0) + common) (U - x)^2`, and
     /// `q = (max(-df, 0) + common) (x - L)^2` (Svanberg 2007). `common` cancels in the first
-    /// derivative and adds curvature on both reciprocal sides, so the step stays conservative near a
-    /// stationary point. Tradeoff: a larger value gives shorter, safer steps and slower progress.
+    /// derivative and adds curvature on both reciprocal sides. A larger value shortens steps.
     pub raa0: f64,
+    /// Trial acceptance rule. The default [`MmaGlobalization::None`] keeps a single solve.
+    /// Conservative globalization requires positive `raa0` and a stationarity check.
+    /// Objective and inequality parameters start at `raa0`. Signed equality parameters start
+    /// at zero. The first equality correction lies between `raa0` and `10 * raa0`.
+    /// Each new outer iteration divides positive parameters by ten with floor `raa0`.
+    pub globalization: MmaGlobalization,
+    /// Maximum retries per conservative outer iteration, default 30. Zero checks only the first
+    /// trial. Exhaustion returns `MaxIterations` at the last accepted design.
+    pub max_inner_iterations: usize,
     /// Positive artificial-variable linear cost. Default: `1000.0`.
     pub artificial_linear_cost: f64,
     /// Positive artificial-variable quadratic cost. Default: `1.0`.
@@ -7871,6 +7927,8 @@ impl Default for MovingAsymptotesOptions {
             move_limit_fraction: 0.1,
             asymptote_distance_bounds: (0.01, 10.0),
             raa0: 1e-2,
+            globalization: MmaGlobalization::None,
+            max_inner_iterations: 30,
             artificial_linear_cost: 1000.0,
             artificial_quadratic_cost: 1.0,
             subproblem_tolerance: 1e-7,
@@ -7910,6 +7968,14 @@ impl MovingAsymptotesOptions {
             self.initial_asymptote_fraction,
         )?;
         nonnegative("raa0", self.raa0)?;
+        if self.globalization == MmaGlobalization::Conservative {
+            positive("raa0", self.raa0)?;
+            if self.stationarity.is_none() {
+                return Err(DesignOptError::InvalidInput(
+                    "Conservative globalization requires a stationarity check.".into(),
+                ));
+            }
+        }
         nonnegative(
             "asymptote_relaxation_exponent",
             self.asymptote_relaxation_exponent,
@@ -7961,6 +8027,19 @@ impl MovingAsymptotesOptions {
 /// Retain the value/gradient-matched reciprocal model in physical coordinate order.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct MovingAsymptotesDiagnostics {
+    /// Original objective after the accepted step minus its value before the step.
+    pub objective_change: f64,
+    /// Whether the original residuals meet their tolerances at the accepted point.
+    pub feasible: bool,
+    /// Repeated solves after the first subproblem in this outer iteration.
+    pub inner_iterations: usize,
+    /// One row per solve, including the first. Columns are the objective, inequalities,
+    /// positive equalities, then negative equalities. Absent without a conservative solve.
+    pub rho: Option<Array2<f64>>,
+    /// True only for inequalities alone, an exactly feasible start, and zero artificial
+    /// variables, satisfied model constraints and a nonincreasing model objective at every
+    /// accepted step through this one. Absent without a conservative solve.
+    pub monotonicity_verified: Option<bool>,
     /// Physical coordinate indices included in the reciprocal model.
     pub free_coordinates: Vec<usize>,
     /// Physical expansion point.
@@ -7983,6 +8062,68 @@ pub struct MovingAsymptotesDiagnostics {
     pub constant: Array1<f64>,
 }
 
+/// Stack the objective, inequalities and both signs of the equalities in model order.
+fn mma_values(point: &ModelPoint) -> Array1<f64> {
+    Array1::from_iter(
+        std::iter::once(point.objective)
+            .chain(point.residuals.inequality.iter().copied())
+            .chain(point.residuals.equality.iter().copied())
+            .chain(point.residuals.equality.iter().map(|&h| -h)),
+    )
+}
+
+/// Evaluate each unrelaxed model from its exact value and gradient at the center.
+/// The quadratic remainder avoids subtracting nearly equal reciprocal terms at a short step.
+fn centered_predictions(
+    problem: &MmaSubproblem,
+    center: &ModelPoint,
+    trial: &Array1<f64>,
+    derivatives: &ModelDerivatives,
+    free: &[usize],
+    equality_weights: Option<&Array2<f64>>,
+) -> Array1<f64> {
+    let mut predictions = mma_values(center);
+    let rows = problem.constants.len();
+    let me = center.residuals.equality.len();
+    for (row, value) in predictions.iter_mut().enumerate() {
+        let mut linear = 0.0;
+        let mut remainder = 0.0;
+        for (k, &j) in free.iter().enumerate() {
+            let x = center.point[j];
+            let z = trial[j];
+            let upper = problem.upper_asymptote[k];
+            let lower = problem.lower_asymptote[k];
+            let step = z - x;
+            let (df, p, q) = if row < rows {
+                let df = if row == 0 {
+                    derivatives.objective[j]
+                } else {
+                    derivatives.inequality[(row - 1, j)]
+                };
+                (
+                    df,
+                    problem.positive_coefficients[(row, k)],
+                    problem.negative_coefficients[(row, k)],
+                )
+            } else {
+                let i = row - rows;
+                let sign = if i < me { 1.0 } else { -1.0 };
+                let weight = equality_weights.map_or(0.0, |weights| weights[(i, k)]);
+                (
+                    sign * derivatives.equality[(i % me, j)],
+                    weight * (upper - x).powi(2),
+                    weight * (x - lower).powi(2),
+                )
+            };
+            linear += df * step;
+            remainder += p / (upper - z) * (step / (upper - x)).powi(2)
+                + q / (z - lower) * (step / (x - lower)).powi(2);
+        }
+        *value += linear + remainder;
+    }
+    predictions
+}
+
 /// Minimize a smooth constrained scalar with Svanberg's artificial-variable MMA subproblems.
 ///
 /// Supply a finite initial design and finite bounds. Fixed coordinates are removed from reciprocal
@@ -7990,6 +8131,8 @@ pub struct MovingAsymptotesDiagnostics {
 /// feasible-direction verification. Approximations need not preserve physical feasibility.
 /// An explicit subproblem failure returns `NumericalError` at the last accepted design. Rounded move
 /// bounds that collide with a pole or with each other return `NoRepresentableProgress`.
+/// Conservative globalization also returns `NumericalError` for nonfinite model predictions,
+/// nonfinite measurements or an unavailable curvature correction.
 pub fn method_of_moving_asymptotes(
     objective: &mut dyn Objective,
     initial_point: ArrayView1<'_, f64>,
@@ -8061,7 +8204,19 @@ pub fn method_of_moving_asymptotes_with_callbacks(
     let mut approximation_failure = None;
     let mut lambda = Array1::zeros(calls.constraints.tolerances.inequality.len());
     let mut mu = Array1::zeros(calls.constraints.tolerances.equality.len());
-    for iteration in 1..=controls.max_iterations {
+    let conservative = options.globalization == MmaGlobalization::Conservative;
+    let mut rho = conservative.then(|| {
+        Array1::from_shape_fn(1 + lambda.len() + 2 * mu.len(), |i| {
+            if i <= lambda.len() { options.raa0 } else { 0.0 }
+        })
+    });
+    let mut monotonicity_verified = conservative
+        && mu.is_empty()
+        && initial
+            .as_ref()
+            .is_some_and(|start| start.residuals.inequality.iter().all(|&g| g <= 0.0));
+    let mut correction_failure = None;
+    'outer: for iteration in 1..=controls.max_iterations {
         let Some(value) = &current else {
             status = OptimizationStatus::MaxEvaluations;
             break;
@@ -8108,6 +8263,11 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                 program_result: None,
                 approximation_result: None,
                 moving_asymptotes: Some(MovingAsymptotesDiagnostics {
+                    objective_change: 0.0,
+                    feasible: value.residuals.feasible(&calls.constraints.tolerances)?,
+                    inner_iterations: 0,
+                    rho: None,
+                    monotonicity_verified: None,
                     free_coordinates: Vec::new(),
                     matching_point: point.clone(),
                     lower_poles: Array1::from_elem(n, f64::NAN),
@@ -8245,74 +8405,180 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             .filter_map(|(i, c)| c.is_finite().then_some(i))
             .collect();
         let rows = 1 + active.len();
-        let mut p = Array2::zeros((rows, free.len()));
-        let mut q = p.clone();
-        let mut constants = Array1::from_iter(
-            std::iter::once(value.objective)
-                .chain(active.iter().map(|&i| value.residuals.inequality[i])),
-        );
-        for row in 0..rows {
-            for (column, &j) in free.iter().enumerate() {
-                let df = if row == 0 {
-                    derivative.objective[j]
-                } else {
-                    derivative.inequality[(active[row - 1], j)]
-                };
-                // Equal regularization cancels in p/(U-x)^2-q/(x-L)^2, preserving df.
-                let common = 0.001 * df.abs() + options.raa0 / widths[j];
-                p[(row, column)] = (df.max(0.0) + common) * distance[j].powi(2);
-                q[(row, column)] = ((-df).max(0.0) + common) * distance[j].powi(2);
-                constants[row] -= (p[(row, column)] + q[(row, column)]) / distance[j];
+        if conservative && active.len() != lambda.len() {
+            status = OptimizationStatus::NumericalError;
+            correction_failure =
+                Some("The conservative test requires finite model and trial values.");
+            break;
+        }
+        if iteration > 1
+            && let Some(parameters) = rho.as_mut()
+        {
+            for parameter in parameters {
+                if *parameter > 0.0 {
+                    *parameter = (0.1 * *parameter).max(options.raa0);
+                }
             }
         }
-        let problem = MmaSubproblem {
-            initial_point: Array1::from_iter(free.iter().map(|&j| point[j])),
-            positive_coefficients: p,
-            negative_coefficients: q,
-            constants,
-            lower_asymptote: Array1::from_iter(free.iter().map(|&j| lower[j])),
-            upper_asymptote: Array1::from_iter(free.iter().map(|&j| upper[j])),
-            bounds: DesignBox::new(
-                Array1::from_iter(free.iter().map(|&j| alpha[j])),
-                Array1::from_iter(free.iter().map(|&j| beta[j])),
-            )?,
-            equality_initial_values: value.residuals.equality.clone(),
-            equality_gradients: Array2::from_shape_fn(
-                (value.residuals.equality.len(), free.len()),
-                |(i, k)| derivative.equality[(i, free[k])],
-            ),
+        let mut inner_iterations = 0;
+        let mut rho_history = Vec::new();
+        let (problem, approximation, candidate, next) = loop {
+            if let Some(parameters) = &rho
+                && (keeps_records(controls) || progress.is_some())
+            {
+                rho_history.push(parameters.clone());
+            }
+            let mut p = Array2::zeros((rows, free.len()));
+            let mut q = p.clone();
+            let mut constants = Array1::from_iter(
+                std::iter::once(value.objective)
+                    .chain(active.iter().map(|&i| value.residuals.inequality[i])),
+            );
+            for row in 0..rows {
+                for (column, &j) in free.iter().enumerate() {
+                    let df = if row == 0 {
+                        derivative.objective[j]
+                    } else {
+                        derivative.inequality[(active[row - 1], j)]
+                    };
+                    // Equal regularization cancels in p/(U-x)^2-q/(x-L)^2, preserving df.
+                    let curvature = rho.as_ref().map_or(options.raa0, |r| r[row]);
+                    let common = 0.001 * df.abs() + curvature / widths[j];
+                    let (up, down) = if conservative {
+                        (upper[j] - point[j], point[j] - lower[j])
+                    } else {
+                        (distance[j], distance[j])
+                    };
+                    p[(row, column)] = (df.max(0.0) + common) * up.powi(2);
+                    q[(row, column)] = ((-df).max(0.0) + common) * down.powi(2);
+                    constants[row] -= if conservative {
+                        p[(row, column)] / up + q[(row, column)] / down
+                    } else {
+                        (p[(row, column)] + q[(row, column)]) / distance[j]
+                    };
+                }
+            }
+            let problem = MmaSubproblem {
+                initial_point: Array1::from_iter(free.iter().map(|&j| point[j])),
+                positive_coefficients: p,
+                negative_coefficients: q,
+                constants,
+                lower_asymptote: Array1::from_iter(free.iter().map(|&j| lower[j])),
+                upper_asymptote: Array1::from_iter(free.iter().map(|&j| upper[j])),
+                bounds: DesignBox::new(
+                    Array1::from_iter(free.iter().map(|&j| alpha[j])),
+                    Array1::from_iter(free.iter().map(|&j| beta[j])),
+                )?,
+                equality_initial_values: value.residuals.equality.clone(),
+                equality_gradients: Array2::from_shape_fn(
+                    (value.residuals.equality.len(), free.len()),
+                    |(i, k)| derivative.equality[(i, free[k])],
+                ),
+            };
+            let equality_weights = rho.as_ref().filter(|_| !mu.is_empty()).map(|r| {
+                Array2::from_shape_fn((2 * mu.len(), free.len()), |(i, k)| {
+                    r[rows + i] / widths[free[k]]
+                })
+            });
+            calls.counts.subproblems += 1;
+            let approximation = mma_subproblem::solve_with_equality_weights(
+                &problem,
+                &options.subproblem_options(),
+                callbacks
+                    .mma_solver
+                    .as_mut()
+                    .map(|solver| &mut **solver as &mut dyn MmaSubproblemSolver),
+                equality_weights.as_ref(),
+            )?;
+            if approximation.success == Some(false) {
+                approximation_failure = Some(approximation);
+                status = OptimizationStatus::NumericalError;
+                break 'outer;
+            }
+            let mut candidate = point.clone();
+            for (k, &j) in free.iter().enumerate() {
+                candidate[j] = approximation.point[k];
+            }
+            candidate = bounds.clip(candidate.view())?;
+            let Some(next) = calls.evaluate(&candidate)?.complete() else {
+                status = OptimizationStatus::MaxEvaluations;
+                break 'outer;
+            };
+            if next.rejected() {
+                status = OptimizationStatus::NoFeasibleStep;
+                break 'outer;
+            }
+            let Some(parameters) = rho.as_mut() else {
+                break (problem, approximation, candidate, next);
+            };
+            let actual = mma_values(&next);
+            let predicted = centered_predictions(
+                &problem,
+                value,
+                &candidate,
+                &derivative,
+                &free,
+                equality_weights.as_ref(),
+            );
+            if actual.iter().chain(&predicted).any(|v| !v.is_finite()) {
+                status = OptimizationStatus::NumericalError;
+                correction_failure =
+                    Some("The conservative test requires finite model and trial values.");
+                break 'outer;
+            }
+            if predicted.iter().zip(&actual).all(|(m, f)| m >= f) {
+                monotonicity_verified &=
+                    approximation.artificial_variables.iter().all(|&y| y == 0.0)
+                        && predicted.iter().skip(1).all(|&g| g <= 0.0)
+                        && predicted[0] <= value.objective;
+                break (problem, approximation, candidate, next);
+            }
+            if inner_iterations == options.max_inner_iterations {
+                status = OptimizationStatus::MaxIterations;
+                correction_failure =
+                    Some("The MMA inner iteration limit left a nonconservative approximation.");
+                break 'outer;
+            }
+            // The same trial determines D for all rows. Only an underestimate needs correction.
+            let d = free
+                .iter()
+                .map(|&j| {
+                    let step = candidate[j] - point[j];
+                    (upper[j] - lower[j]) / widths[j]
+                        * (step / (upper[j] - candidate[j]))
+                        * (step / (candidate[j] - lower[j]))
+                })
+                .sum::<f64>();
+            if !d.is_finite() || d <= 0.0 {
+                status = OptimizationStatus::NumericalError;
+                correction_failure =
+                    Some("No finite curvature correction is available for this MMA trial.");
+                break 'outer;
+            }
+            for (i, parameter) in parameters.iter_mut().enumerate() {
+                if actual[i] > predicted[i] {
+                    let delta = (actual[i] - predicted[i]) / d;
+                    let raised = (1.1 * (*parameter + delta))
+                        .min(10.0 * parameter.max(options.raa0))
+                        .max(options.raa0);
+                    if !raised.is_finite() || raised <= *parameter {
+                        status = OptimizationStatus::NumericalError;
+                        correction_failure =
+                            Some("No finite curvature correction is available for this MMA trial.");
+                        break 'outer;
+                    }
+                    *parameter = raised;
+                }
+            }
+            inner_iterations += 1;
         };
-        calls.counts.subproblems += 1;
-        let approximation = if let Some(solver) = callbacks.mma_solver.as_mut() {
-            mma_subproblem(&problem, &options.subproblem_options(), Some(&mut **solver))?
-        } else {
-            mma_subproblem(&problem, &options.subproblem_options(), None)?
-        };
-        // The solve borrowed the model. Its coefficients return for the optional diagnostics.
+        // Only the accepted trial supplies the outer record and updates the multipliers.
         let MmaSubproblem {
             positive_coefficients: p,
             negative_coefficients: q,
             constants,
             ..
         } = problem;
-        if approximation.success == Some(false) {
-            approximation_failure = Some(approximation);
-            status = OptimizationStatus::NumericalError;
-            break;
-        }
-        let mut candidate = point.clone();
-        for (k, &j) in free.iter().enumerate() {
-            candidate[j] = approximation.point[k];
-        }
-        candidate = bounds.clip(candidate.view())?;
-        let Some(next) = calls.evaluate(&candidate)?.complete() else {
-            status = OptimizationStatus::MaxEvaluations;
-            break;
-        };
-        if next.rejected() {
-            status = OptimizationStatus::NoFeasibleStep;
-            break;
-        }
         lambda.fill(0.0);
         mu.fill(0.0);
         if let Some(l) = &approximation.multipliers {
@@ -8325,6 +8591,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                 mu[i] = l[mi + i] - l[mi + me + i];
             }
         }
+        let feasible = next.residuals.feasible(&calls.constraints.tolerances)?;
         // The physical-order model copies serve only a retained record or a progress callback.
         let record_derivatives =
             options.retain_derivatives && (keeps_records(controls) || progress.is_some());
@@ -8342,6 +8609,15 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                 }
             }
             MovingAsymptotesDiagnostics {
+                feasible,
+                objective_change: next.objective - value.objective,
+                inner_iterations,
+                rho: rho.as_ref().map(|parameters| {
+                    Array2::from_shape_fn((rho_history.len(), parameters.len()), |(i, j)| {
+                        rho_history[i][j]
+                    })
+                }),
+                monotonicity_verified: conservative.then_some(monotonicity_verified),
                 free_coordinates: free.clone(),
                 matching_point: point.clone(),
                 lower_poles: Array1::from_iter(
@@ -8357,7 +8633,6 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                 constant: full_r,
             }
         });
-        let feasible = next.residuals.feasible(&calls.constraints.tolerances)?;
         let requested = if let Some(rule) = callbacks.convergence.as_deref_mut() {
             rule(&ConvergenceState {
                 iteration,
@@ -8463,6 +8738,9 @@ pub fn method_of_moving_asymptotes_with_callbacks(
     result.objective_value = result.objective_value.or(initial_objective);
     result.stationarity_threshold = evidence.as_ref().map(|evidence| evidence.threshold);
     result.stationarity_evidence = evidence;
+    if let Some(message) = correction_failure {
+        result.message = message.into();
+    }
     if let Some(failure) = approximation_failure {
         result.message = format!(
             "MMA subproblem solver did not report success: {}",

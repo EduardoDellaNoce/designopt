@@ -324,7 +324,6 @@ class MmaOptions(ImmutableArrayRecord):
     stop_callback : StopCallback | None, default=None
         Called after each iteration. A True return stops the run with STOPPED.
     globalization : {'none', 'conservative'}, default="none"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         "none" solves one subproblem per outer iteration. "conservative" checks every trial
         against the original functions and repeats the solve when a row underestimates.
         It requires positive ``raa0`` and a stationarity check. Objective and inequality
@@ -333,7 +332,6 @@ class MmaOptions(ImmutableArrayRecord):
         Between outer iterations each positive parameter falls to a tenth of its value,
         with floor ``raa0``.
     max_inner_iterations : int, default=30
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Maximum number of repeated solves per conservative outer iteration, at least zero.
         Zero checks the first trial and stops if any row underestimates.
 
@@ -554,21 +552,16 @@ class MmaIteration(ConstrainedIteration):
     constant : FloatArray | None
         Row constants r, shape (1 + n_inequalities,). None when every coordinate is fixed.
     objective_change : float
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Original objective after the step minus its value before the step.
     feasible : bool
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Whether the measured original residuals meet their column tolerances.
     inner_iterations : int
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Repeated solves after the first subproblem of this outer iteration.
     rho : FloatArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         One row of curvature parameters per solve, including the first. Columns hold the
         objective, inequalities, positive equalities, then negative equalities.
         None without conservative globalization or when every coordinate is fixed.
     monotonicity_verified : bool | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         True only for an inequality problem with an exactly feasible start. Every accepted
         step through this one must have zero artificial variables, satisfied model
         constraints and a nonincreasing model objective. False means this evidence is

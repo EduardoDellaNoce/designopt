@@ -24,7 +24,9 @@ use designopt_plotting::{
     objective_landscape,
 };
 use designopt_point::PointBounds;
-use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, conjugate_gradient};
+use designopt_point::gradient_methods::{
+    ConjugateGradientOptions, GradientCallbacks, conjugate_gradient,
+};
 use ndarray::{ArrayView1, array};
 
 /// Return the Rosenbrock function `(1 - x1)^2 + 100 (x2 - x1^2)^2` of one design; its minimum is 0 at `(1, 1)`.
@@ -64,7 +66,7 @@ fn main() -> Result<()> {
         &mut objective,
         start.view(),
         &bounds,
-        &LocalOptions::default(),
+        &ConjugateGradientOptions::default(),
         GradientCallbacks::default(),
         None,
     )?;

@@ -37,7 +37,9 @@ use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SqpOptions,
     sequential_quadratic_programming,
 };
-use designopt_point::gradient_methods::{GradientCallbacks, LocalOptions, conjugate_gradient};
+use designopt_point::gradient_methods::{
+    ConjugateGradientOptions, GradientCallbacks, LocalOptions, conjugate_gradient,
+};
 use designopt_point::population::{
     DifferentialEvolutionOptions, PopulationDetails, PopulationOptions, differential_evolution,
 };
@@ -148,7 +150,10 @@ fn main() -> Result<()> {
         &mut objective,
         start.view(),
         &bounds,
-        &local,
+        &ConjugateGradientOptions {
+            local,
+            ..Default::default()
+        },
         GradientCallbacks::default(),
         None,
     )?;

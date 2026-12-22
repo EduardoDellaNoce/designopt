@@ -263,6 +263,49 @@ fn py_inverse_update<'py>(
     Ok((matrix.into_pyarray(py), applied))
 }
 
+/// Parse the arithmetic choice for the solver or a direct update.
+pub(super) fn inverse_update_form(
+    name: &str,
+    field: &str,
+) -> PyResult<differentiation::InverseUpdateForm> {
+    use differentiation::InverseUpdateForm;
+    InverseUpdateForm::from_name(name).ok_or_else(|| {
+        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+            field,
+            name,
+            &InverseUpdateForm::ALL.map(InverseUpdateForm::as_str),
+        ))
+    })
+}
+
+/// Update a symmetric positive definite inverse Hessian with Davidon-Fletcher-Powell (DFP).
+///
+/// Pass a square matrix H, step s and gradient change y of matching dimension. The update
+/// needs `s @ y > curvature_tolerance * norm(s) * norm(y)` and positive `y @ H @ y`.
+/// Returns (matrix, True) or an unchanged copy and False on a failed guard or nonfinite result.
+/// The "product" form uses two matrix products. Tradeoff: "rank-two" reduces cubic work to
+/// quadratic work but rounding can destroy positive definiteness.
+/// Invalid sizes, form or negative or nonfinite tolerance raise ValueError.
+#[pyfunction(signature = (inverse_hessian, step, gradient_change, *, curvature_tolerance=1e-12, form="product"))]
+fn dfp_inverse_update<'py>(
+    py: Python<'py>,
+    inverse_hessian: RealArray2,
+    step: RealArray1,
+    gradient_change: RealArray1,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] curvature_tolerance: f64,
+    form: &str,
+) -> PyResult<(Bound<'py, PyArray2<f64>>, bool)> {
+    let (matrix, applied) = differentiation::dfp_inverse_update(
+        &inverse_hessian.0,
+        step.as_array(),
+        gradient_change.as_array(),
+        curvature_tolerance,
+        inverse_update_form(form, "form")?,
+    )
+    .map_err(native_error)?;
+    Ok((matrix.into_pyarray(py), applied))
+}
+
 /// Return the BFGS inverse update of `bfgs_inverse_update` and a record that explains the decision.
 ///
 /// The inputs are those of `bfgs_inverse_update`: the inverse Hessian `H`, the step `s`, the gradient change
@@ -393,14 +436,99 @@ fn py_negligible_step<'py>(
     Ok((negligible, norm, tolerance.into_pyarray(py)))
 }
 
-/// Return the Fletcher-Reeves coefficient `|current|^2 / |previous|^2` of two finite, nonempty gradients.
+/// Return the Fletcher-Reeves coefficient `(norm(g) / norm(p))^2`.
 ///
-/// The norms are scaled, without an epsilon floor, and a nonfinite ratio gives zero. With exact line
-/// searches on a quadratic, the directions are conjugate; on other objectives this guarantee does not hold.
-#[pyfunction(name = "fletcher_reeves_coefficient")]
-fn py_fletcher_reeves(current: RealArray1, previous: RealArray1) -> PyResult<f64> {
-    gradient_methods::fletcher_reeves_coefficient(current.as_array(), previous.as_array())
-        .map_err(native_error)
+/// Use projected gradients `g` (current) and `p` (previous).
+/// The direction is unused by this formula. A zero denominator or nonfinite result gives zero.
+/// Raises `ValueError` if the vectors used differ in length.
+#[pyfunction]
+fn fletcher_reeves_coefficient(
+    current_gradient: RealArray1,
+    previous_gradient: RealArray1,
+    previous_direction: RealArray1,
+) -> PyResult<f64> {
+    gradient_methods::fletcher_reeves_coefficient(
+        current_gradient.as_array(),
+        previous_gradient.as_array(),
+        previous_direction.as_array(),
+    )
+    .map_err(native_error)
+}
+
+/// Return the Polak-Ribiere-Plus coefficient `max(0, (g @ y) / (p @ p))`.
+///
+/// Use projected gradients `g` (current) and `p` (previous), with `y = g - p`.
+/// The direction is unused by this formula. A zero denominator or nonfinite result gives zero.
+/// Raises `ValueError` if the vectors used differ in length.
+#[pyfunction]
+fn polak_ribiere_plus_coefficient(
+    current_gradient: RealArray1,
+    previous_gradient: RealArray1,
+    previous_direction: RealArray1,
+) -> PyResult<f64> {
+    gradient_methods::polak_ribiere_plus_coefficient(
+        current_gradient.as_array(),
+        previous_gradient.as_array(),
+        previous_direction.as_array(),
+    )
+    .map_err(native_error)
+}
+
+/// Return the Hestenes-Stiefel coefficient `(g @ y) / (d @ y)`.
+///
+/// Use projected gradients `g` (current) and `p` (previous), with `y = g - p`.
+/// Use the previous unnormalized direction `d`. A zero denominator or nonfinite result gives zero.
+/// Raises `ValueError` if the vectors used differ in length.
+#[pyfunction]
+fn hestenes_stiefel_coefficient(
+    current_gradient: RealArray1,
+    previous_gradient: RealArray1,
+    previous_direction: RealArray1,
+) -> PyResult<f64> {
+    gradient_methods::hestenes_stiefel_coefficient(
+        current_gradient.as_array(),
+        previous_gradient.as_array(),
+        previous_direction.as_array(),
+    )
+    .map_err(native_error)
+}
+
+/// Return the Dai-Yuan coefficient `(g @ g) / (d @ y)`.
+///
+/// Use projected gradients `g` (current) and `p` (previous), with `y = g - p`.
+/// Use the previous unnormalized direction `d`. A zero denominator or nonfinite result gives zero.
+/// Raises `ValueError` if the vectors used differ in length.
+#[pyfunction]
+fn dai_yuan_coefficient(
+    current_gradient: RealArray1,
+    previous_gradient: RealArray1,
+    previous_direction: RealArray1,
+) -> PyResult<f64> {
+    gradient_methods::dai_yuan_coefficient(
+        current_gradient.as_array(),
+        previous_gradient.as_array(),
+        previous_direction.as_array(),
+    )
+    .map_err(native_error)
+}
+
+/// Return the Hager-Zhang coefficient `(y - 2*d*(y @ y)/(d @ y)) @ g / (d @ y)`.
+///
+/// Use projected gradients `g` (current) and `p` (previous), with `y = g - p`.
+/// Use the previous unnormalized direction `d`. A zero denominator or nonfinite result gives zero.
+/// Raises `ValueError` if the vectors used differ in length.
+#[pyfunction]
+fn hager_zhang_coefficient(
+    current_gradient: RealArray1,
+    previous_gradient: RealArray1,
+    previous_direction: RealArray1,
+) -> PyResult<f64> {
+    gradient_methods::hager_zhang_coefficient(
+        current_gradient.as_array(),
+        previous_gradient.as_array(),
+        previous_direction.as_array(),
+    )
+    .map_err(native_error)
 }
 
 /// Read optional stencil offsets of a numerical derivative.
@@ -439,12 +567,17 @@ pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(py_projected_norm, module)?)?;
     module.add_function(wrap_pyfunction!(py_inverse_update, module)?)?;
     module.add_function(wrap_pyfunction!(py_inverse_update_with_record, module)?)?;
+    module.add_function(wrap_pyfunction!(dfp_inverse_update, module)?)?;
     module.add_function(wrap_pyfunction!(
         py_objective_change_within_tolerance,
         module
     )?)?;
     module.add_function(wrap_pyfunction!(py_damped_update, module)?)?;
     module.add_function(wrap_pyfunction!(py_negligible_step, module)?)?;
-    module.add_function(wrap_pyfunction!(py_fletcher_reeves, module)?)?;
+    module.add_function(wrap_pyfunction!(fletcher_reeves_coefficient, module)?)?;
+    module.add_function(wrap_pyfunction!(polak_ribiere_plus_coefficient, module)?)?;
+    module.add_function(wrap_pyfunction!(hestenes_stiefel_coefficient, module)?)?;
+    module.add_function(wrap_pyfunction!(dai_yuan_coefficient, module)?)?;
+    module.add_function(wrap_pyfunction!(hager_zhang_coefficient, module)?)?;
     Ok(())
 }

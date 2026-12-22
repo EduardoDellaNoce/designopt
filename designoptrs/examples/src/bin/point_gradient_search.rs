@@ -66,8 +66,9 @@ use designopt_examples::run_results::{matrix, number, numbers};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_point::PointBounds;
 use designopt_point::gradient_methods::{
-    GradientCallbacks, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions, conjugate_gradient,
-    fletcher_reeves_coefficient, modified_newton, quasi_newton, steepest_descent,
+    ConjugateGradientOptions, GradientCallbacks, LocalOptions, ModifiedNewtonOptions,
+    QuasiNewtonOptions, conjugate_gradient, fletcher_reeves_coefficient, modified_newton,
+    quasi_newton, steepest_descent,
 };
 use ndarray::{ArrayView1, array};
 use serde_json::{Value, json};
@@ -204,7 +205,7 @@ fn main() -> Result<()> {
         retain_history: true,
         ..Default::default()
     };
-    // Quasi-Newton and modified Newton add their own fields to these shared options.
+    // Each method extends the shared options with its own controls.
     let quasi_newton_options = QuasiNewtonOptions {
         local: options.clone(),
         ..Default::default()
@@ -236,7 +237,10 @@ fn main() -> Result<()> {
         &mut objective,
         start.view(),
         &bounds,
-        &options,
+        &ConjugateGradientOptions {
+            local: options,
+            ..Default::default()
+        },
         GradientCallbacks::default(),
         Some(&mut coefficient),
     )?;

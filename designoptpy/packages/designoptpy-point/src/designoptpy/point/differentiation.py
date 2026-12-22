@@ -2079,8 +2079,6 @@ def dfp_inverse_update(
 ) -> tuple[FloatArray, bool]:
     """Apply a guarded Davidon-Fletcher-Powell update to an inverse-Hessian approximation.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     The module docstring derives the inverse secant condition. The update requires positive
     finite model curvature ``y @ H @ y``, sufficient observed curvature and a finite result.
 

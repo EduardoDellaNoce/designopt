@@ -467,8 +467,6 @@ class LocalOptions(ImmutableArrayRecord):
 class ConjugateGradientOptions(LocalOptions):
     """Control the nonlinear conjugate-gradient recurrence and the shared :class:`LocalOptions`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     beta : str, default="fletcher-reeves"
@@ -524,7 +522,6 @@ class QuasiNewtonOptions(LocalOptions):
     curvature_tolerance : float, default=1e-12
         Relative curvature threshold of the inverse update, finite and at least 0.
     update : {"bfgs", "dfp"}, default="bfgs"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Select the Broyden-Fletcher-Goldfarb-Shanno (BFGS) or Davidon-Fletcher-Powell (DFP)
         update. See :mod:`designoptpy.point.methods.quasi_newton` for the difference.
     inverse_update_form : {"product", "rank-two"}, default="product"

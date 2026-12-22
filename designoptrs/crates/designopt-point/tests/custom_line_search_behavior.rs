@@ -6,9 +6,10 @@
 use designopt_core::Result;
 use designopt_point::PointBounds;
 use designopt_point::gradient_methods::{
-    GradientCallbacks, GradientMethod, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions,
-    conjugate_gradient_with_line_search, modified_newton_with_line_search,
-    quasi_newton_with_line_search, steepest_descent_with_line_search,
+    ConjugateGradientOptions, GradientCallbacks, GradientMethod, LocalOptions,
+    ModifiedNewtonOptions, QuasiNewtonOptions, conjugate_gradient_with_line_search,
+    modified_newton_with_line_search, quasi_newton_with_line_search,
+    steepest_descent_with_line_search,
 };
 use designopt_point::line_search::LineTrials;
 use designopt_point::line_search::{GoldenSectionOptions, LineSearchPhase, golden_section_search};
@@ -70,7 +71,10 @@ fn incomplete_custom_selection_keeps_the_accepted_design() -> Result<()> {
                 &mut objective,
                 initial.view(),
                 &bounds,
-                &options,
+                &ConjugateGradientOptions {
+                    local: options.clone(),
+                    ..Default::default()
+                },
                 callbacks,
                 None,
                 &mut search,

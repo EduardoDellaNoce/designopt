@@ -26,6 +26,13 @@
 //! exact arithmetic. The inverse update ([`bfgs_inverse_update`]) skips a pair without usable
 //! curvature. The direct update ([`damped_bfgs_hessian_update`]) mixes `y` with `B s` when
 //! `s^T y < 0.2 s^T B s` (Powell damping), so the model curvature stays positive.
+//!
+//! The Davidon-Fletcher-Powell (DFP) inverse update also fits the secant pair.
+//! With `v = H y`, it forms `H_new = H - v v^T / (y^T v) + s s^T / (y^T s)`.
+//! The first two terms cancel the old response to `y`. The last term maps `y` to `s`.
+//! For symmetric positive definite `H`, the first two terms equal `P H P^T` with
+//! `P = I - v y^T / (y^T v)`. That product is positive semidefinite with null space
+//! spanned by `y`. Positive curvature makes the sum positive definite in exact arithmetic.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -1072,6 +1079,39 @@ pub fn projected_gradient_norm(
         .fold(0.0_f64, |norm, value| norm.max(value.abs())))
 }
 
+/// Select the arithmetic of an inverse Hessian update.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum InverseUpdateForm {
+    /// Project the matrix from both sides with two dense products. This costs cubic work.
+    #[default]
+    Product,
+    /// Expand the products into outer products. Tradeoff: quadratic work, but cancellation
+    /// can destroy positive definiteness through rounding.
+    RankTwo,
+}
+
+impl InverseUpdateForm {
+    /// All arithmetic choices in declaration order.
+    pub const ALL: [Self; 2] = [Self::Product, Self::RankTwo];
+
+    /// Return the shared option name.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Product => "product",
+            Self::RankTwo => "rank-two",
+        }
+    }
+
+    /// Parse a choice name or return `None` if it is unknown.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|choice| designopt_core::choice_names::choice_name_matches(name, choice.as_str()))
+    }
+}
+designopt_core::assert_choice_names!(InverseUpdateForm);
+
 /// Name why an inverse BFGS update kept the input matrix.
 ///
 /// The update checks, in order: no change, a nonfinite curvature, the curvature guard, and then
@@ -1275,6 +1315,114 @@ pub fn bfgs_inverse_update_with_record(
     }
     record.applied = true;
     Ok((updated, record))
+}
+
+/// Apply a guarded Davidon-Fletcher-Powell (DFP) inverse Hessian update.
+///
+/// `inverse` is a symmetric positive definite matrix `H`. Its dimension matches the length
+/// of the design step `s` and gradient change `y`. Both forms require finite curvature
+/// `s^T y > curvature_tolerance * |s| |y|` and finite positive model curvature `y^T H y`.
+/// Returns the symmetric matrix and `true`. Failed guards or nonfinite results return an
+/// unchanged copy and `false`.
+///
+/// # Errors
+///
+/// `InvalidInput` for mismatched dimensions or a negative or nonfinite tolerance.
+///
+/// # Examples
+///
+/// ```
+/// use designopt_point::differentiation::{InverseUpdateForm, dfp_inverse_update};
+/// use ndarray::{Array2, array};
+/// let s = array![1., 1.];
+/// let y = array![0., 1.];
+/// let (h, applied) = dfp_inverse_update(
+///     &Array2::eye(2), s.view(), y.view(), 1e-12, InverseUpdateForm::Product,
+/// )?;
+/// assert!(applied);
+/// assert_eq!(h.dot(&y), s);
+/// # Ok::<(), designopt_core::DesignOptError>(())
+/// ```
+pub fn dfp_inverse_update(
+    inverse: &Array2<f64>,
+    step: ArrayView1<'_, f64>,
+    change: ArrayView1<'_, f64>,
+    curvature_tolerance: f64,
+    form: InverseUpdateForm,
+) -> Result<(Array2<f64>, bool)> {
+    let n = step.len();
+    if change.len() != n || inverse.dim() != (n, n) {
+        return Err(DesignOptError::InvalidInput(
+            "inverse_hessian, step and gradient_change must have the same dimension".into(),
+        ));
+    }
+    if !curvature_tolerance.is_finite() || curvature_tolerance < 0.0 {
+        return Err(DesignOptError::InvalidInput(
+            "curvature_tolerance must be finite and nonnegative".into(),
+        ));
+    }
+    let curvature = change.dot(&step);
+    let scale = change.dot(&change).sqrt() * step.dot(&step).sqrt();
+    let threshold = curvature_tolerance * scale;
+    if !curvature.is_finite() || !threshold.is_finite() || curvature <= threshold {
+        return Ok((inverse.clone(), false));
+    }
+    let v = inverse.dot(&change);
+    let model_curvature = change.dot(&v);
+    if !model_curvature.is_finite() || model_curvature <= 0.0 {
+        return Ok((inverse.clone(), false));
+    }
+    // Remove the old response to y, then impose H_new y = s.
+    let mut updated = match form {
+        InverseUpdateForm::Product => {
+            let projection = Array2::<f64>::eye(n)
+                - Array2::from_shape_fn((n, n), |(i, j)| v[i] / model_curvature * change[j]);
+            projection.dot(inverse).dot(&projection.t())
+        }
+        InverseUpdateForm::RankTwo => Array2::from_shape_fn((n, n), |(i, j)| {
+            inverse[(i, j)] - v[i] / model_curvature * v[j]
+        }),
+    };
+    for ((i, j), value) in updated.indexed_iter_mut() {
+        *value += step[i] / curvature * step[j];
+    }
+    Ok(symmetric_inverse_update(inverse, updated))
+}
+
+/// Evaluate the BFGS projection explicitly when the solver requests the product form.
+pub(crate) fn bfgs_product_update(
+    inverse: &Array2<f64>,
+    step: &Array1<f64>,
+    change: &Array1<f64>,
+    curvature_tolerance: f64,
+) -> (Array2<f64>, bool) {
+    let curvature = change.dot(step);
+    let scale = change.dot(change).sqrt() * step.dot(step).sqrt();
+    let threshold = curvature_tolerance * scale;
+    if !curvature.is_finite() || !threshold.is_finite() || curvature <= threshold {
+        return (inverse.clone(), false);
+    }
+    let rho = curvature.recip();
+    let n = step.len();
+    let projection =
+        Array2::<f64>::eye(n) - Array2::from_shape_fn((n, n), |(i, j)| rho * (step[i] * change[j]));
+    let mut updated = projection.dot(inverse).dot(&projection.t());
+    for ((i, j), value) in updated.indexed_iter_mut() {
+        *value += rho * (step[i] * step[j]);
+    }
+    symmetric_inverse_update(inverse, updated)
+}
+
+/// Halve both entries before adding so a finite pair cannot overflow.
+fn symmetric_inverse_update(inverse: &Array2<f64>, updated: Array2<f64>) -> (Array2<f64>, bool) {
+    let symmetric = Array2::from_shape_fn(updated.dim(), |(i, j)| {
+        0.5 * updated[(i, j)] + 0.5 * updated[(j, i)]
+    });
+    if symmetric.iter().all(|value| value.is_finite()) {
+        (symmetric, true)
+    } else {
+        (inverse.clone(), false)
+    }
 }
 
 /// Explain a Powell-damped direct Broyden-Fletcher-Goldfarb-Shanno (BFGS) update.

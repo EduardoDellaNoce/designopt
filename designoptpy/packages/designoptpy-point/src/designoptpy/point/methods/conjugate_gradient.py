@@ -105,7 +105,6 @@ class ConjugateGradientIteration(GradientIteration):
         coefficient, a change in blocked coordinates, a Powell restart or a descent fallback.
         False on the first step.
     line_search_name : str
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Function or callable type name, also when the trial trace is disabled.
     """
 
@@ -117,8 +116,6 @@ class ConjugateGradientIteration(GradientIteration):
 
 ConjugacyCoefficientFunction = Callable[[FloatArray, FloatArray, FloatArray], float]
 """Return a coefficient for the previous direction.
-
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
 See :func:`conjugate_gradient` for the callback arguments.
 """
@@ -169,7 +166,6 @@ def fletcher_reeves_coefficient(
     previous_gradient : ArrayLike
         Previous projected gradient of the same length.
     previous_direction : ArrayLike
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Not used by this policy.
 
     Returns
@@ -199,8 +195,6 @@ def polak_ribiere_plus_coefficient(
     current_gradient: ArrayLike, previous_gradient: ArrayLike, previous_direction: ArrayLike
 ) -> float:
     """Return the Polak--Ribière+ coefficient for the previous direction.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
@@ -234,8 +228,6 @@ def hestenes_stiefel_coefficient(
 ) -> float:
     """Return the Hestenes--Stiefel coefficient for the previous direction.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Parameters
     ----------
     current_gradient : ArrayLike
@@ -267,8 +259,6 @@ def dai_yuan_coefficient(
     current_gradient: ArrayLike, previous_gradient: ArrayLike, previous_direction: ArrayLike
 ) -> float:
     """Return the Dai--Yuan coefficient for the previous direction.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
@@ -302,7 +292,6 @@ def hager_zhang_coefficient(
 ) -> float:
     """Return the Hager--Zhang coefficient for the previous direction.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
     This uses equation (1.3) of Hager and Zhang (2005), without a lower bound.
 
     Parameters
@@ -374,10 +363,8 @@ def conjugate_gradient(
     problem : OptimizationProblem
         Continuous problem with one initial design. Bounds can be finite or outward infinite.
     options : ConjugateGradientOptions | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         None uses the :class:`ConjugateGradientOptions` defaults.
     conjugacy_coefficient_function : ConjugacyCoefficientFunction | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         None selects ``options.beta``. A callback replaces the default formula. It receives
         both projected gradients (current first) and the previous unnormalized direction.
         The previous vectors are zero on the first step. Leave the input vectors unchanged.

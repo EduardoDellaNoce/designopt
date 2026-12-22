@@ -272,9 +272,23 @@ pub fn mma_subproblem(
     options: &MmaSubproblemOptions,
     solver: Option<&mut dyn MmaSubproblemSolver>,
 ) -> Result<MmaSubproblemResult> {
+    solve_with_equality_weights(problem, options, solver, None)
+}
+
+/// Solve with optional reciprocal corrections for both signs of each linearized equality.
+/// The weights are the curvature parameters divided by the free design widths.
+pub(super) fn solve_with_equality_weights(
+    problem: &MmaSubproblem,
+    options: &MmaSubproblemOptions,
+    solver: Option<&mut dyn MmaSubproblemSolver>,
+    equality_weights: Option<&Array2<f64>>,
+) -> Result<MmaSubproblemResult> {
     problem.validate()?;
     options.validate()?;
-    let model = Model::new(problem, options);
+    let mut model = Model::new(problem, options);
+    if let Some(weights) = equality_weights {
+        model.add_equality_curvature(&problem.initial_point, weights);
+    }
     let n = model.n();
     let m = model.m();
     let x = Array1::from_iter((0..n).map(|j| {
@@ -327,17 +341,16 @@ pub fn mma_subproblem(
 /// Store reciprocal and affine rows in the reduced free-coordinate system.
 ///
 /// The `m` soft rows are the `mi` reciprocal inequalities, then `me` affine rows `+g x + r`, then
-/// the `me` mirrored rows `-g x - r` of the equalities. Only the inequality rows have reciprocal
-/// coefficients, and only the equality rows have affine coefficients, so each part stores its own
-/// rows. Products with the absent zero rows are not computed.
+/// the `me` mirrored rows `-g x - r` of the equalities. The conservative option can also
+/// give the signed equality rows reciprocal coefficients.
 #[derive(Clone, Debug)]
 struct Model {
     p0: Array1<f64>,
     q0: Array1<f64>,
     r0: f64,
-    /// Upper reciprocal coefficients of the inequality rows, shape `(mi,n)`.
+    /// Upper reciprocal coefficients, shape `(mi,n)` or `(m,n)` with equality corrections.
     p: Array2<f64>,
-    /// Lower reciprocal coefficients of the inequality rows, shape `(mi,n)`.
+    /// Lower reciprocal coefficients with the same shape.
     q: Array2<f64>,
     /// Equality gradients `g`, shape `(me,n)`. Row `mi+k` uses `+g[k]` and row `mi+me+k` uses `-g[k]`.
     equality: Array2<f64>,
@@ -389,6 +402,20 @@ impl Model {
             d: options.artificial_quadratic_cost,
         }
     }
+    /// Add reciprocal terms with zero value and slope at the center.
+    fn add_equality_curvature(&mut self, center: &Array1<f64>, weights: &Array2<f64>) {
+        let mi = self.inequalities();
+        let upper = &self.upper - center;
+        let lower = center - &self.lower;
+        let positive = weights * &upper.mapv(|d| d * d);
+        let negative = weights * &lower.mapv(|d| d * d);
+        for i in 0..weights.nrows() {
+            self.r[mi + i] -= (&positive.row(i) / &upper + &negative.row(i) / &lower).sum();
+        }
+        self.p = ndarray::concatenate![Axis(0), self.p, positive];
+        self.q = ndarray::concatenate![Axis(0), self.q, negative];
+    }
+
     /// Return the number of free design coordinates.
     fn n(&self) -> usize {
         self.lower.len()
@@ -397,9 +424,9 @@ impl Model {
     fn m(&self) -> usize {
         self.r.len()
     }
-    /// Return the number of reciprocal inequality rows.
+    /// Return the number of inequality rows before the signed equality rows.
     fn inequalities(&self) -> usize {
-        self.p.nrows()
+        self.m() - 2 * self.equality.nrows()
     }
     /// Evaluate the reciprocal objective without artificial costs.
     fn objective(&self, x: &Array1<f64>) -> f64 {
@@ -414,7 +441,7 @@ impl Model {
         let reciprocal = self.p.dot(&(&self.upper - x).mapv(|v| 1.0 / v))
             + self.q.dot(&(x - &self.lower).mapv(|v| 1.0 / v));
         let affine = self.equality.dot(x);
-        for i in 0..mi {
+        for i in 0..reciprocal.len() {
             rows[i] += reciprocal[i];
         }
         for k in 0..me {
@@ -485,12 +512,14 @@ struct StateTerms {
 impl StateTerms {
     /// Compute the shared terms of `state`. The design must lie strictly between the poles.
     fn new(model: &Model, state: &State) -> Self {
-        let mi = model.inequalities();
+        let reciprocal_rows = model.p.nrows();
         let up = &model.upper - &state.x;
         let down = &state.x - &model.lower;
         let inverse_up_squared = up.mapv(|v| 1.0 / (v * v));
         let inverse_down_squared = down.mapv(|v| 1.0 / (v * v));
-        let reciprocal_lambda = state.lambda.slice_axis(Axis(0), Slice::from(..mi));
+        let reciprocal_lambda = state
+            .lambda
+            .slice_axis(Axis(0), Slice::from(..reciprocal_rows));
         let p = &model.p0 + model.p.t().dot(&reciprocal_lambda);
         let q = &model.q0 + model.q.t().dot(&reciprocal_lambda);
         let gradient = &p * &inverse_up_squared - &q * &inverse_down_squared
@@ -589,13 +618,18 @@ fn newton_change(
     let rg = &terms.approximation - &state.y + epsilon / &state.lambda;
     let multiplier_diag = &state.s / &state.lambda + dy_diag.mapv(|v| 1.0 / v);
     let jacobian = Array2::from_shape_fn((m, n), |(i, j)| {
-        if i < mi {
+        let reciprocal = if i < model.p.nrows() {
             model.p[(i, j)] * terms.inverse_up_squared[j]
                 - model.q[(i, j)] * terms.inverse_down_squared[j]
-        } else if i < mi + me {
-            model.equality[(i - mi, j)]
         } else {
-            -model.equality[(i - mi - me, j)]
+            0.0
+        };
+        if i < mi {
+            reciprocal
+        } else if i < mi + me {
+            reciprocal + model.equality[(i - mi, j)]
+        } else {
+            reciprocal - model.equality[(i - mi - me, j)]
         }
     });
     let bx = -&rx;

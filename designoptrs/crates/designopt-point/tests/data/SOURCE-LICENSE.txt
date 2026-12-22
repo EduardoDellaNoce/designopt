@@ -137,10 +137,18 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
 The following vectors use designoptpy.point at 1f9c0c7e. Each entry names
 the source functions and the native test that reads the file.
 
+- G064-dfp-inverse-update.json: dfp_inverse_update.
+  Test dfp_update_matches_reference in dfp_update.rs.
 - G065-trust-region-updates.json: OptimizationProblem.from_bounds and trust_region.
   Test quadratic_updates_match_designoptpy in trust_region_updates.rs.
+- G066-conjugate-gradient.json: conjugate_gradient with strong_wolfe_search,
+  fletcher_reeves_coefficient, polak_ribiere_plus_coefficient, dai_yuan_coefficient,
+  hestenes_stiefel_coefficient and hager_zhang_coefficient.
+  Test formulas_and_powell_restart_match_designoptpy in conjugate_gradient_restarts.rs.
 - G067-trust-region-dogleg.json: OptimizationProblem.from_bounds and trust_region.
   Test dogleg_trials_match_reference_vectors in trust_region_dogleg.rs.
+- G068-conservative-mma.json: method_of_moving_asymptotes.
+  Test conservative_mma_matches_reference in conservative_mma.rs.
 - G075-robust-loss.json: gauss_newton and levenberg_marquardt.
   Test weighted_steps_and_budget_stops_match_reference in robust_least_squares.rs.
 

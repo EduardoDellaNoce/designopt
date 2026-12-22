@@ -27,9 +27,10 @@ use crate::constrained::{
     sequential_quadratic_programming_with_callbacks,
 };
 use crate::gradient_methods::{
-    GradientCallbacks, GradientMethodHooks, GradientMethodOptions, GradientOptimizationResult,
-    LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions, conjugate_gradient,
-    gradient_method_with_constraints, modified_newton, quasi_newton, steepest_descent,
+    ConjugateGradientOptions, GradientCallbacks, GradientMethodHooks, GradientMethodOptions,
+    GradientOptimizationResult, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions,
+    conjugate_gradient, gradient_method_with_constraints, modified_newton, quasi_newton,
+    steepest_descent,
 };
 use crate::nelder_mead::{NelderMeadOptions, NelderMeadResult, nelder_mead};
 use crate::population::{
@@ -212,8 +213,8 @@ pub enum PointSolver {
     Bayesian(BayesianSolver),
     /// Projected steepest descent, `"steepest-descent"`, on the merit of its policy.
     SteepestDescent(GradientSolver<LocalOptions>),
-    /// Nonlinear conjugate gradient, `"conjugate-gradient"`, with the Fletcher-Reeves coefficient.
-    ConjugateGradient(GradientSolver<LocalOptions>),
+    /// Nonlinear conjugate gradient, `"conjugate-gradient"`, with [`ConjugateGradientOptions`].
+    ConjugateGradient(GradientSolver<ConjugateGradientOptions>),
     /// Dense inverse BFGS quasi-Newton, `"quasi-newton"`.
     QuasiNewton(GradientSolver<QuasiNewtonOptions>),
     /// Modified Newton with numerical Hessians, `"modified-newton"`.
@@ -485,7 +486,11 @@ impl PointSolver {
                 }
                 solver.options.validate()
             }
-            Self::SteepestDescent(solver) | Self::ConjugateGradient(solver) => {
+            Self::SteepestDescent(solver) => {
+                solver.options.validate()?;
+                solver.evaluation.validate()
+            }
+            Self::ConjugateGradient(solver) => {
                 solver.options.validate()?;
                 solver.evaluation.validate()
             }

@@ -224,8 +224,10 @@ fn method_hooks_must_match_the_method() {
         matches!(result, Err(DesignOptError::InvalidInput(ref message)) if message.contains("modified-newton"))
     );
     assert_eq!((objective_calls, constraint_calls), (0, 0));
-    let mut coefficient =
-        |_: ArrayView1<'_, f64>, _: ArrayView1<'_, f64>| -> Result<f64> { Ok(0.0) };
+    let mut coefficient = |_: ArrayView1<'_, f64>,
+                           _: ArrayView1<'_, f64>,
+                           _: ArrayView1<'_, f64>|
+     -> Result<f64> { Ok(0.0) };
     let (result, objective_calls, _) = run_merit(
         GradientMethodOptions::QuasiNewton(QuasiNewtonOptions::default()),
         1.0,

@@ -1,0 +1,287 @@
+{
+  "description": "DesignOptPy nonlinear conjugate_gradient coefficients and second step on x1^2/4+x2^2 with analytic gradient, [-5,5]^2, strong_wolfe_search and max_iterations=2. Compare coefficient and point components to absolute 1e-14 for rounding of dot products and norms. All other fields exact.",
+  "cases": [
+    {
+      "beta": "fletcher-reeves",
+      "current_gradient": [
+        1.0,
+        2.0
+      ],
+      "previous_gradient": [
+        3.0,
+        -1.0
+      ],
+      "previous_direction": [
+        -3.0,
+        1.0
+      ],
+      "coefficient": 0.4999999999999999
+    },
+    {
+      "beta": "fletcher-reeves",
+      "current_gradient": [
+        1.0,
+        2.0
+      ],
+      "previous_gradient": [
+        0.0,
+        0.0
+      ],
+      "previous_direction": [
+        0.0,
+        0.0
+      ],
+      "coefficient": 0.0
+    },
+    {
+      "beta": "fletcher-reeves",
+      "restart": "none",
+      "initial_design": [
+        2.0,
+        0.5
+      ],
+      "point": [
+        -0.125,
+        -0.12499999999999989
+      ],
+      "conjugacy_coefficient": 0.6249999999999999,
+      "effective_coefficient": 0.6249999999999999,
+      "restarted": false,
+      "line_search_name": "strong_wolfe_search",
+      "objective": 3,
+      "gradient": 3,
+      "status": "max_iterations"
+    },
+    {
+      "beta": "fletcher-reeves",
+      "restart": "powell",
+      "initial_design": [
+        2.0,
+        0.5
+      ],
+      "point": [
+        0.5,
+        0.5
+      ],
+      "conjugacy_coefficient": 0.6249999999999999,
+      "effective_coefficient": 0.0,
+      "restarted": true,
+      "line_search_name": "strong_wolfe_search",
+      "objective": 3,
+      "gradient": 3,
+      "status": "max_iterations"
+    },
+    {
+      "beta": "polak-ribiere-plus",
+      "current_gradient": [
+        1.0,
+        2.0
+      ],
+      "previous_gradient": [
+        3.0,
+        -1.0
+      ],
+      "previous_direction": [
+        -3.0,
+        1.0
+      ],
+      "coefficient": 0.4
+    },
+    {
+      "beta": "polak-ribiere-plus",
+      "current_gradient": [
+        1.0,
+        2.0
+      ],
+      "previous_gradient": [
+        0.0,
+        0.0
+      ],
+      "previous_direction": [
+        0.0,
+        0.0
+      ],
+      "coefficient": 0.0
+    },
+    {
+      "beta": "polak-ribiere-plus",
+      "restart": "none",
+      "initial_design": [
+        2.0,
+        0.5
+      ],
+      "point": [
+        -0.375,
+        -0.375
+      ],
+      "conjugacy_coefficient": 0.875,
+      "effective_coefficient": 0.875,
+      "restarted": false,
+      "line_search_name": "strong_wolfe_search",
+      "objective": 3,
+      "gradient": 3,
+      "status": "max_iterations"
+    },
+    {
+      "beta": "hestenes-stiefel",
+      "current_gradient": [
+        1.0,
+        2.0
+      ],
+      "previous_gradient": [
+        3.0,
+        -1.0
+      ],
+      "previous_direction": [
+        -3.0,
+        1.0
+      ],
+      "coefficient": 0.4444444444444444
+    },
+    {
+      "beta": "hestenes-stiefel",
+      "current_gradient": [
+        1.0,
+        2.0
+      ],
+      "previous_gradient": [
+        0.0,
+        0.0
+      ],
+      "previous_direction": [
+        0.0,
+        0.0
+      ],
+      "coefficient": 0.0
+    },
+    {
+      "beta": "hestenes-stiefel",
+      "restart": "none",
+      "initial_design": [
+        2.0,
+        0.5
+      ],
+      "point": [
+        -0.19999999999999996,
+        -0.19999999999999996
+      ],
+      "conjugacy_coefficient": 0.7,
+      "effective_coefficient": 0.7,
+      "restarted": false,
+      "line_search_name": "strong_wolfe_search",
+      "objective": 3,
+      "gradient": 3,
+      "status": "max_iterations"
+    },
+    {
+      "beta": "dai-yuan",
+      "current_gradient": [
+        1.0,
+        2.0
+      ],
+      "previous_gradient": [
+        3.0,
+        -1.0
+      ],
+      "previous_direction": [
+        -3.0,
+        1.0
+      ],
+      "coefficient": 0.5555555555555556
+    },
+    {
+      "beta": "dai-yuan",
+      "current_gradient": [
+        1.0,
+        2.0
+      ],
+      "previous_gradient": [
+        0.0,
+        0.0
+      ],
+      "previous_direction": [
+        0.0,
+        0.0
+      ],
+      "coefficient": 0.0
+    },
+    {
+      "beta": "dai-yuan",
+      "restart": "none",
+      "initial_design": [
+        2.0,
+        0.5
+      ],
+      "point": [
+        0.0,
+        0.0
+      ],
+      "conjugacy_coefficient": 0.5,
+      "effective_coefficient": 0.5,
+      "restarted": false,
+      "line_search_name": "strong_wolfe_search",
+      "objective": 3,
+      "gradient": 3,
+      "status": "max_iterations"
+    },
+    {
+      "beta": "hager-zhang",
+      "current_gradient": [
+        1.0,
+        2.0
+      ],
+      "previous_gradient": [
+        3.0,
+        -1.0
+      ],
+      "previous_direction": [
+        -3.0,
+        1.0
+      ],
+      "coefficient": 0.7654320987654321
+    },
+    {
+      "beta": "hager-zhang",
+      "current_gradient": [
+        1.0,
+        2.0
+      ],
+      "previous_gradient": [
+        0.0,
+        0.0
+      ],
+      "previous_direction": [
+        0.0,
+        0.0
+      ],
+      "coefficient": 0.0
+    },
+    {
+      "beta": "hager-zhang",
+      "restart": "none",
+      "initial_design": [
+        2.0,
+        0.5
+      ],
+      "point": [
+        0.48,
+        0.48
+      ],
+      "conjugacy_coefficient": 0.020000000000000018,
+      "effective_coefficient": 0.020000000000000018,
+      "restarted": false,
+      "line_search_name": "strong_wolfe_search",
+      "objective": 3,
+      "gradient": 3,
+      "status": "max_iterations"
+    },
+    {
+      "beta": "unknown",
+      "error": "beta"
+    },
+    {
+      "restart": "unknown",
+      "error": "restart"
+    }
+  ]
+}

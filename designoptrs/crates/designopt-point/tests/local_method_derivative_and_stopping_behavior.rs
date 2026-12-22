@@ -9,8 +9,8 @@ use designopt_point::differentiation::{
     finite_difference_gradient_and_hessian, finite_difference_hessian, projected_gradient_norm,
 };
 use designopt_point::gradient_methods::{
-    GradientCallbacks, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions,
-    conjugate_gradient_with_line_search, modified_newton_with_line_search,
+    ConjugateGradientOptions, GradientCallbacks, LocalOptions, ModifiedNewtonOptions,
+    QuasiNewtonOptions, conjugate_gradient_with_line_search, modified_newton_with_line_search,
 };
 use designopt_point::least_squares::{GaussNewtonOptions, LeastSquaresOptions, gauss_newton};
 use designopt_point::line_search::LineTrials;
@@ -171,7 +171,8 @@ fn conjugate_gradient_restarts_when_a_coordinate_becomes_blocked() -> Result<()>
     let bounds = PointBounds::new(array![0.0, -10.0], array![10.0, 10.0])?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0] + x[1].powi(2));
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![1.0, 2.0 * x[1]]);
-    let mut coefficient = |_: ArrayView1<'_, f64>, _: ArrayView1<'_, f64>| Ok(2.0);
+    let mut coefficient =
+        |_: ArrayView1<'_, f64>, _: ArrayView1<'_, f64>, _: ArrayView1<'_, f64>| Ok(2.0);
     let mut searches = 0;
     let mut search =
         |_scalar: &mut dyn LineTrials, _x: ArrayView1<'_, f64>, d: ArrayView1<'_, f64>, _: f64| {
@@ -191,8 +192,11 @@ fn conjugate_gradient_restarts_when_a_coordinate_becomes_blocked() -> Result<()>
         &mut objective,
         array![1.0, 1.0].view(),
         &bounds,
-        &LocalOptions {
-            objective_tolerance: 0.0,
+        &ConjugateGradientOptions {
+            local: LocalOptions {
+                objective_tolerance: 0.0,
+                ..Default::default()
+            },
             ..Default::default()
         },
         GradientCallbacks {
