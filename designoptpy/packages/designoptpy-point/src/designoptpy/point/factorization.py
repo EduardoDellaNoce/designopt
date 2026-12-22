@@ -102,15 +102,28 @@ class BunchKaufmanFactorization(ImmutableArrayRecord):
         try:
             result = self._solve_permuted(permuted)
         except FloatingPointError:
-            # A tiny intermediate can be amplified by a later pivot. Retry small
-            # right-hand sides with an exact power-of-two scale per column.
-            _, exponents = np.frexp(np.max(np.abs(permuted), axis=0))
-            shifts = np.maximum(0, -exponents)
-            if not np.any(shifts):
+            # Each right-hand side can require a different retry scale.
+            if values.ndim == 2:
+                return np.column_stack([self.solve(column) for column in values.T])
+            # Normalize tiny columns. In a mixed column, lift subnormals by
+            # one significand if the largest entry leaves enough exponent range.
+            _, exponent = np.frexp(np.max(np.abs(permuted)))
+            limits = np.finfo(float)
+            bits = limits.nmant + 1
+            shift = max(-int(exponent), min(bits, limits.maxexp - int(exponent)))
+            if shift <= 0:
                 raise
-            scaled = self._solve_permuted(np.ldexp(permuted, shifts))
+            try:
+                scaled = self._solve_permuted(np.ldexp(permuted, shift))
+            except FloatingPointError:
+                # A subnormal pivot can overflow the normalized solve. Leave
+                # enough exponent range to divide by the smallest subnormal.
+                shift -= bits
+                if shift <= 0:
+                    raise
+                scaled = self._solve_permuted(np.ldexp(permuted, shift))
             with np.errstate(under="ignore"):
-                result = np.ldexp(scaled, -shifts)
+                result = np.ldexp(scaled, -shift)
             if np.any((result == 0) & (scaled != 0)):
                 raise FloatingPointError("The solution is below the float64 range.") from None
         solution = np.empty_like(result)
@@ -132,13 +145,11 @@ class BunchKaufmanFactorization(ImmutableArrayRecord):
                 else:
                     work[k : k + 1] = _solve_scalar(diagonal[k, k], work[k : k + 1])
                     k += 1
-            return _substitute(self.lower.T[::-1, ::-1], work[::-1])[::-1]
+            return _substitute(self.lower.T[::-1, ::-1], work[::-1], backward=True)[::-1]
 
 
-def _substitute(lower: FloatArray, rhs: FloatArray) -> FloatArray:
+def _substitute(lower: FloatArray, rhs: FloatArray, *, backward: bool = False) -> FloatArray:
     """Solve a lower triangular system with checked column updates."""
-    # A library triangular solve can silently round a product to zero. A later
-    # division by a small diagonal entry can make that product significant.
     work = rhs.copy().reshape(len(rhs), -1)
     for k in range(len(rhs)):
         if lower[k, k] != 1.0:
@@ -147,11 +158,15 @@ def _substitute(lower: FloatArray, rhs: FloatArray) -> FloatArray:
         try:
             update = column * work[k]
         except FloatingPointError:
-            # A rounded subnormal can still carry the required correction.
             with np.errstate(under="ignore"):
                 update = column * work[k]
             if np.any((update == 0) & (column != 0) & (work[k] != 0)):
                 raise
+            # A later pivot can amplify the rounding error. Check only terms
+            # that affect the subtraction. Back substitution has no pivots left.
+            if not backward:
+                tail = work[k + 1 :]
+                np.multiply(column, work[k], out=update, where=tail - update != tail)
         work[k + 1 :] -= update
     return work.reshape(rhs.shape)
 

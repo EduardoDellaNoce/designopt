@@ -94,6 +94,39 @@ def test_forward_solve_keeps_a_product_amplified_by_the_next_pivot() -> None:
     assert solution[1] == pytest.approx(1e-100, rel=1e-14, abs=0)
 
 
+@pytest.mark.parametrize("scale", [np.finfo(float).tiny, 16 * np.finfo(float).smallest_subnormal])
+@pytest.mark.parametrize("first", [3, 65])
+def test_forward_solve_retains_the_remainder_of_a_rounded_product(scale: float, first: int) -> None:
+    """A rounded subnormal product can erase or change the second solution."""
+    unit = np.finfo(float).smallest_subnormal
+    matrix = scale * np.array([[1.0, 0.25], [0.25, 1.0]])
+    solution = bunch_kaufman(matrix).solve([first * unit, unit])
+    expected = (unit / scale) * np.array([(16 * first - 4) / 15, (16 - 4 * first) / 15])
+    np.testing.assert_allclose(solution, expected, rtol=1e-14, atol=0)
+
+
+def test_forward_solve_ignores_rounding_that_cannot_change_an_ordinary_component() -> None:
+    """A negligible subnormal product must not prevent a mixed-scale solve."""
+    unit = np.finfo(float).smallest_subnormal
+    factors = bunch_kaufman([[1.0, 0.25], [0.25, 1.0]])
+    np.testing.assert_allclose(factors.solve([3 * unit, 1.0]), [-4 / 15, 16 / 15], rtol=1e-14)
+
+
+def test_ordinary_component_leaves_room_to_scale_a_subnormal_remainder() -> None:
+    """An independent ordinary component must not block a needed upward scale."""
+    unit = np.finfo(float).smallest_subnormal
+    factors = bunch_kaufman([[1.0, 0.25, 0.0], [0.25, 1.0, 0.0], [0.0, 0.0, 1.0]])
+    solution = factors.solve([65 * unit, unit, 1.0])
+    np.testing.assert_array_equal(solution, [69 * unit, -16 * unit, 1.0])
+
+
+def test_forward_solve_uses_the_full_scale_for_a_subnormal_multiplier() -> None:
+    """A fixed scale limit can lose the only contribution to the second solution."""
+    factors = bunch_kaufman([[2.0**1023, 2.0**-20], [2.0**-20, 0.0]])
+    unit = np.finfo(float).smallest_subnormal
+    np.testing.assert_array_equal(factors.solve([3 * unit, 0.0]), [0, 3 * 2.0**-1054])
+
+
 def test_zero_pivot_preserves_inertia_but_prevents_a_unique_solve() -> None:
     """Distinguish a zero after elimination from a small nonzero eigenvalue."""
     factors = bunch_kaufman(np.array([[1, 1, 0], [1, 1, 0], [0, 0, -1e-200]]))

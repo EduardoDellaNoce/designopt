@@ -104,30 +104,39 @@ impl BunchKaufmanFactorization {
             ));
         }
         let mut work = rhs.select(Axis(0), &self.permutation);
-        if let Err(error) = self.solve_permuted(&mut work) {
-            // A tiny intermediate can be amplified by a later pivot. Retry small
-            // right-hand sides with an exact power-of-two scale per column.
-            let shifts: Vec<_> = rhs
-                .columns()
-                .into_iter()
-                .map(|column| {
-                    let largest = column.iter().map(|x| x.abs()).fold(0.0, f64::max);
-                    (-libm::frexp(largest).1).max(0)
-                })
-                .collect();
-            if shifts.iter().all(|&shift| shift == 0) {
-                return Err(error);
-            }
-            for ((i, j), value) in work.indexed_iter_mut() {
-                *value = libm::ldexp(rhs[[self.permutation[i], j]], shifts[j]);
-            }
-            self.solve_permuted(&mut work)?;
-            for ((_, j), value) in work.indexed_iter_mut() {
-                let original = libm::ldexp(*value, -shifts[j]);
-                if original == 0.0 && *value != 0.0 {
-                    return Err(range_error("solution"));
+        for (j, mut column) in work.columns_mut().into_iter().enumerate() {
+            if let Err(error) = self.solve_permuted(column.view_mut()) {
+                // Normalize tiny columns. In a mixed column, lift subnormals by
+                // one significand if the largest entry leaves enough exponent range.
+                let largest = rhs.column(j).iter().map(|x| x.abs()).fold(0.0, f64::max);
+                let exponent = libm::frexp(largest).1;
+                let bits = f64::MANTISSA_DIGITS as i32;
+                let mut shift = (-exponent).max(bits.min(f64::MAX_EXP - exponent));
+                if shift <= 0 {
+                    return Err(error);
                 }
-                *value = original;
+                let mut retry = |shift| {
+                    for (i, value) in column.iter_mut().enumerate() {
+                        *value = libm::ldexp(rhs[[self.permutation[i], j]], shift);
+                    }
+                    self.solve_permuted(column.view_mut())
+                };
+                if let Err(error) = retry(shift) {
+                    // A subnormal pivot can overflow the normalized solve. Leave
+                    // enough exponent range to divide by the smallest subnormal.
+                    shift -= bits;
+                    if shift <= 0 {
+                        return Err(error);
+                    }
+                    retry(shift)?;
+                }
+                for value in &mut column {
+                    let original = libm::ldexp(*value, -shift);
+                    if original == 0.0 && *value != 0.0 {
+                        return Err(range_error("solution"));
+                    }
+                    *value = original;
+                }
             }
         }
         let mut solution = Array2::zeros(rhs.dim());
@@ -137,42 +146,54 @@ impl BunchKaufmanFactorization {
         Ok(solution)
     }
 
-    fn solve_permuted(&self, work: &mut Array2<f64>) -> Result<()> {
+    fn solve_permuted(&self, mut column: ArrayViewMut1<'_, f64>) -> Result<()> {
         let n = self.permutation.len();
         let diagonal = &self.block_diagonal;
         // Reverse both axes to use forward substitution on the transpose.
         let mut reverse = self.lower.t();
         reverse.invert_axis(Axis(0));
         reverse.invert_axis(Axis(1));
-        for mut column in work.columns_mut() {
-            // Forward substitution with L, then solve each independent block of D.
-            substitute(self.lower.view(), column.view_mut())?;
-            let mut k = 0;
-            while k < n {
-                if k + 1 < n && diagonal[[k + 1, k]] != 0.0 {
-                    let (x, y) = solve_pair(diagonal, k, column[k], column[k + 1])?;
-                    column[k] = x;
-                    column[k + 1] = y;
-                    k += 2;
-                } else {
-                    column[k] = solve_scalar(diagonal[[k, k]], column[k])?;
-                    k += 1;
-                }
+        // Forward substitution with L, then solve each independent block of D.
+        substitute(self.lower.view(), column.view_mut(), false)?;
+        let mut k = 0;
+        while k < n {
+            if k + 1 < n && diagonal[[k + 1, k]] != 0.0 {
+                let (x, y) = solve_pair(diagonal, k, column[k], column[k + 1])?;
+                column[k] = x;
+                column[k + 1] = y;
+                k += 2;
+            } else {
+                column[k] = solve_scalar(diagonal[[k, k]], column[k])?;
+                k += 1;
             }
-            column.invert_axis(Axis(0));
-            substitute(reverse, column)?;
         }
+        column.invert_axis(Axis(0));
+        substitute(reverse, column, true)?;
         Ok(())
     }
 }
 
-/// Keep subnormal products but reject any nonzero term that vanishes before a later division.
-fn substitute(lower: ArrayView2<'_, f64>, mut rhs: ArrayViewMut1<'_, f64>) -> Result<()> {
+/// Only the backward solve can keep rounded products without a later pivot amplifying the error.
+fn substitute(
+    lower: ArrayView2<'_, f64>,
+    mut rhs: ArrayViewMut1<'_, f64>,
+    backward: bool,
+) -> Result<()> {
     for i in 0..rhs.len() {
         for j in 0..i {
-            let product = lower[[i, j]] * rhs[j];
-            if product == 0.0 && lower[[i, j]] != 0.0 && rhs[j] != 0.0 {
+            let a = lower[[i, j]];
+            let b = rhs[j];
+            let product = a * b;
+            if product == 0.0 && a != 0.0 && b != 0.0 {
                 return Err(range_error("triangular update"));
+            }
+            if !backward && product.is_subnormal() && rhs[i] - product != rhs[i] {
+                // Scale the smaller factor so the rounding error itself cannot underflow.
+                let (small, large) = if a.abs() < b.abs() { (a, b) } else { (b, a) };
+                let scale = 2.0_f64.powi(128);
+                if (small * scale).mul_add(large, -(product * scale)) != 0.0 {
+                    return Err(range_error("triangular update"));
+                }
             }
             rhs[i] -= product;
         }
@@ -421,9 +442,9 @@ pub fn trust_region_secular_equation(
             x == 0.0 && original != 0.0
         }
     });
-    let norm = if lost || substitute(lower_cholesky, scaled.view_mut()).is_err() {
+    let norm = if lost || substitute(lower_cholesky, scaled.view_mut(), false).is_err() {
         scaled.assign(&step);
-        substitute(lower_cholesky, scaled.view_mut())?;
+        substitute(lower_cholesky, scaled.view_mut(), false)?;
         scaled.iter().copied().fold(0.0, f64::hypot) / length
     } else {
         scaled.iter().copied().fold(0.0, f64::hypot)
