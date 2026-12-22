@@ -31,6 +31,7 @@ from designoptpy.point.differentiation import (
     BfgsInverseUpdateRecord,
     BfgsUpdateRecord,
     DerivativePolicy,
+    HessianVectorFunction,
     bfgs_inverse_update,
     bfgs_inverse_update_with_record,
     damped_bfgs_hessian_update,
@@ -38,6 +39,7 @@ from designoptpy.point.differentiation import (
     finite_difference_gradient_and_hessian,
     finite_difference_hessian,
     finite_difference_jacobian,
+    hessian_vector_product,
     is_negligible_step,
 )
 from designoptpy.point.evaluation import (
@@ -314,6 +316,7 @@ __all__ = [
     "GradientFunction",
     "GradientOptimizationResult",
     "HessianFunction",
+    "HessianVectorFunction",
     "HypervolumeOptions",
     "InfeasibilityCandidate",
     "InfeasibilityCertificate",
@@ -410,6 +413,7 @@ __all__ = [
     "gauss_newton",
     "genetic_algorithm",
     "golden_section_search",
+    "hessian_vector_product",
     "heuristic_crossover",
     "inverse_barrier",
     "inverse_fitness",

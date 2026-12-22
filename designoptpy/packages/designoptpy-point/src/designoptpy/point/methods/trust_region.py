@@ -9,13 +9,19 @@ trial minimizes the model approximately inside the trust radius, a Euclidean bou
 length, and then evaluates the objective there. The reduction ratio, the actual reduction
 divided by the model reduction, decides two things. A ratio above the acceptance threshold
 accepts the trial. A poor ratio shrinks the radius, and a good ratio at the boundary grows it.
-A rejected trial keeps the design, its gradient, and its Hessian, so the next trial costs one
-objective row. Unlike the shifted step of modified Newton, the method uses negative curvature
+A rejected trial keeps the design, its gradient, and any stored Hessian. The next trial
+reuses them. Unlike the shifted step of modified Newton, the method uses negative curvature
 of B: a direction of negative curvature leads to the boundary.
 
 Steihaug conjugate gradient (CG) solves ``B p = -g`` approximately. It stops on a small
 residual, on negative curvature, at the trust boundary, or after one iteration per free
-coordinate (the dimension limit).
+coordinate (the dimension limit). Each iteration needs only the product of B with a direction.
+In matrix-free mode, CG accumulates B p alongside p and reuses the first product for the
+Cauchy step. This avoids quadratic storage. Differences of gradients approximate these
+products and can change the curvature test and the accepted steps.
+Rounding or placing a coordinate on its bound can change the displacement. The solver
+then evaluates the product for the actual step. Gradient differences stay on the free
+coordinates, so the model treats motion of a held coordinate to its bound as linear.
 
 Bounds:
 
@@ -50,6 +56,7 @@ True
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 import numpy as np
 
@@ -62,9 +69,11 @@ from designoptpy.point.differentiation import (
     DEFAULT_GRADIENT_STEP,
     DEFAULT_HESSIAN_STEP,
     FirstDerivativeStencil,
+    HessianVectorFunction,
     _evaluation_batch_size,
     _positive_coordinate_control,
     _relative_points,
+    hessian_vector_product,
 )
 from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designoptpy.point.methods._gradient import (
@@ -127,6 +136,12 @@ class TrustRegionOptions(ImmutableArrayRecord):
         rounding errors, so iterates, counts, and statuses can change. It requires
         ``gradient_function`` and no ``hessian_function`` (else :func:`trust_region` raises
         ValueError), and it raises ValueError with ``hessian_relative_points``.
+    hessian_vector_difference : {"one-sided", "central"} | None, default=None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        None keeps the dense Hessian unless a product callback is supplied. A scheme uses
+        :func:`~designoptpy.point.hessian_vector_product` with ``gradient_function`` instead.
+        Tradeoff: one or two gradient probes per CG iteration save matrix storage but
+        introduce differencing errors. The choice can change iterates and termination.
     typical_x : float | FloatArray, default=1.0
         Typical coordinate magnitude of the relative step scale ``max(|x_i|, typical_x[i])``,
         positive and finite, one scalar or one value per design variable.
@@ -197,6 +212,9 @@ class TrustRegionOptions(ImmutableArrayRecord):
     hessian_step: float | FloatArray = DEFAULT_HESSIAN_STEP
     two_probe_mixed_derivatives: bool = False
     hessian_from_gradient: bool = False
+    hessian_vector_difference: Literal["one-sided", "central"] | None = field(
+        default=None, kw_only=True
+    )
     typical_x: float | FloatArray = 1.0
     use_relative_step_size: bool = True
     first_derivative_stencil: FirstDerivativeStencil = "three-point"
@@ -271,6 +289,16 @@ class TrustRegionOptions(ImmutableArrayRecord):
         for name in ("two_probe_mixed_derivatives", "hessian_from_gradient"):
             if self.hessian_relative_points is not None and getattr(self, name):
                 raise ValueError(f"hessian_relative_points conflicts with {name}=True.")
+        if self.hessian_vector_difference is not None:
+            object.__setattr__(
+                self,
+                "hessian_vector_difference",
+                parse_choice(
+                    self.hessian_vector_difference,
+                    ("one-sided", "central"),
+                    name="hessian_vector_difference",
+                ),
+            )
         if self.stop_callback is not None and not callable(self.stop_callback):
             raise TypeError("stop_callback must be callable when supplied.")
         ImmutableArrayRecord.__post_init__(self)
@@ -289,7 +317,7 @@ class TrustRegionIteration(GradientIteration):
     ----------
     hessian : FloatArray
         Symmetric Hessian at ``starting_point``, shape (n_variables, n_variables). Shape (0, 0)
-        when ``retain_derivatives`` is False.
+        when ``retain_derivatives`` is False or the solve is matrix-free.
     trial_point : FloatArray
         Evaluated trial design. Held and reached coordinates lie exactly on their bounds.
     trial_objective_value : float
@@ -357,6 +385,7 @@ def trust_region(
     options: TrustRegionOptions | None = None,
     gradient_function: GradientFunction | None = None,
     hessian_function: HessianFunction | None = None,
+    hessian_vector_function: HessianVectorFunction | None = None,
 ) -> TrustRegionResult:
     """Minimize a bounded problem with Newton trust-region trials.
 
@@ -374,27 +403,53 @@ def trust_region(
         Optional gradient callback (:data:`GradientFunction`). None uses bound-aware finite
         differences.
     hessian_function : HessianFunction | None
-        Optional Hessian callback (:data:`HessianFunction`). None uses finite differences, or
-        differences of ``gradient_function`` with ``options.hessian_from_gradient``.
+        Optional dense Hessian callback (:data:`HessianFunction`). A dense solve without it
+        differences the objective or, with ``options.hessian_from_gradient``, the gradient.
+    hessian_vector_function : HessianVectorFunction | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Product ``(point, vector) -> Hessian(point) @ vector`` for the evaluator scalar.
+        Supply a symmetric linear operator. The solver cannot check symmetry without
+        forming the matrix. None permits ``options.hessian_vector_difference`` or a dense solve.
 
     Returns
     -------
     TrustRegionResult
         Final design, status, counts, and the retained :class:`TrustRegionIteration` records.
         ``counts.subproblems`` counts the CG solves, one per trial. ``counts.hessian`` counts
-        the computed Hessians: the first one and one per accepted step that the run continues
-        after. ``projected_gradient_norm`` is None after an accepted trial that the stop
-        callback ended before the new gradient. When the budget denies the initial evaluation,
+        the dense Hessians. ``projected_gradient_norm`` is None when the stop callback ends an
+        accepted trial before the new gradient. When the budget denies the initial evaluation,
         the result holds the initial design with a NaN objective.
 
     Raises
     ------
-    ValueError
+    TypeError, ValueError
         A derivative callback returns an invalid value (see :data:`GradientFunction` and
         :data:`HessianFunction`), or ``options.hessian_from_gradient`` is set without
-        ``gradient_function`` or together with ``hessian_function``.
+        ``gradient_function`` or together with ``hessian_function``. Matrix-free products
+        conflict with dense Hessian controls. Gradient differences need a gradient callback
+        and a feasible probe along each CG direction.
     """
     options = TrustRegionOptions() if options is None else options
+    difference = options.hessian_vector_difference
+    if hessian_vector_function is not None and not callable(hessian_vector_function):
+        raise TypeError("hessian_vector_function must be callable.")
+    matrix_free = hessian_vector_function is not None or difference is not None
+    if difference is not None and (
+        gradient_function is None or hessian_vector_function is not None
+    ):
+        raise ValueError(
+            "hessian_vector_difference requires gradient_function and no hessian_vector_function."
+        )
+    if matrix_free and (
+        hessian_function is not None
+        or options.hessian_from_gradient
+        or options.hessian_relative_points is not None
+        or options.two_probe_mixed_derivatives
+    ):
+        raise ValueError(
+            "Matrix-free products conflict with hessian_function, hessian_from_gradient, "
+            "hessian_relative_points and two_probe_mixed_derivatives."
+        )
     if options.hessian_from_gradient and (
         gradient_function is None or hessian_function is not None
     ):
@@ -409,6 +464,8 @@ def trust_region(
     radius = options.initial_radius
     history: list[TrustRegionIteration] = []
     gradient_count = hessian_count = cg_solves = 0
+    product_count = 0
+
     completed_iterations = 0
     status = OptimizationStatus.MAX_ITERATIONS
     message = "Maximum iterations reached."
@@ -424,6 +481,54 @@ def trust_region(
     hessian: FloatArray | None = None
     lower, upper = problem.bounds.lower, problem.bounds.upper
 
+    def current_gradient() -> tuple[FloatArray, DerivativeResult | None]:
+        """Keep the base gradient independent of buffers reused by product probes."""
+        nonlocal gradient_count
+        count_call = matrix_free and gradient_function is not None
+        if count_call:
+            gradient_count += 1
+        values, record = _gradient(
+            evaluator.scalar,
+            current,
+            options.gradient_step,
+            gradient_function,
+            problem.bounds,
+            value_at_point=current_value,
+            typical_x=options.typical_x,
+            objective_rows=evaluator.values,
+            stencil=options.first_derivative_stencil,
+            relative_points=options.gradient_relative_points,
+            use_relative_step_size=options.use_relative_step_size,
+            evaluation_batch_size=options.evaluation_batch_size,
+            retain_record=options.retain_derivative_records,
+        )
+        if count_call:
+            return values.copy(), record
+        gradient_count += 1
+        return values, record
+
+    def probe_gradient(point: FloatArray) -> FloatArray:
+        """Count each call even if the budget interrupts a central difference."""
+        nonlocal gradient_count
+        assert gradient_function is not None
+        gradient_count += 1
+        return gradient_function(evaluator.scalar, point)
+
+    def matrix_free_product(vector: FloatArray) -> FloatArray:
+        """Apply the Hessian at the current design and count each completed product."""
+        nonlocal product_count
+        product = hessian_vector_product(
+            current,
+            vector,
+            hessian_vector_function=hessian_vector_function,
+            gradient=probe_gradient if difference is not None else None,
+            gradient_at_point=gradient if difference is not None else None,
+            bounds=problem.bounds,
+            difference=difference or "one-sided",
+        )
+        product_count += int(np.any(vector))
+        return product
+
     try:
         current_value, current_record = _evaluate_design(evaluator, current, True)
         initial_value = current_value
@@ -431,22 +536,7 @@ def trust_region(
             # Differentiate at the initial design. Later trials use the gradient of the last
             # accepted design.
             if gradient is None:
-                gradient, gradient_record = _gradient(
-                    evaluator.scalar,
-                    current,
-                    options.gradient_step,
-                    gradient_function,
-                    problem.bounds,
-                    value_at_point=current_value,
-                    typical_x=options.typical_x,
-                    objective_rows=evaluator.values,
-                    stencil=options.first_derivative_stencil,
-                    relative_points=options.gradient_relative_points,
-                    use_relative_step_size=options.use_relative_step_size,
-                    evaluation_batch_size=options.evaluation_batch_size,
-                    retain_record=options.retain_derivative_records,
-                )
-                gradient_count += 1
+                gradient, gradient_record = current_gradient()
                 # Converge at first-order stationarity: a small projected gradient.
                 projected, _ = _projected_gradient(gradient, current, problem.bounds)
                 stationarity = float(np.linalg.norm(projected, ord=np.inf))
@@ -475,7 +565,7 @@ def trust_region(
                 )
                 gradient_count += gradient_calls
                 hessian_count += 1
-            if hessian is None:
+            if hessian is None and not matrix_free:
                 if hessian_function is None:
                     _, hessian, hessian_record = _objective_hessian(
                         evaluator.scalar,
@@ -546,9 +636,17 @@ def trust_region(
             residual_target = options.cg_tolerance * np.sqrt(residual_squared)
             cg_stop_reason = "dimension_limit"
             cg_iterations = 0
+            # In matrix-free mode the first CG direction is the Cauchy direction.
+            displacement_product = np.zeros_like(current) if matrix_free else None
+            first_product: FloatArray | None = None
             for cg_iteration in range(1, int(np.count_nonzero(free)) + 1):
                 cg_iterations = cg_iteration
-                hessian_direction = hessian @ direction
+                if hessian is not None:
+                    hessian_direction = hessian @ direction
+                else:
+                    hessian_direction = matrix_free_product(direction)
+                    if cg_iteration == 1:
+                        first_product = hessian_direction
                 hessian_direction[~free] = 0.0
                 curvature = float(direction @ hessian_direction)
                 direction_squared = float(direction @ direction)
@@ -559,16 +657,16 @@ def trust_region(
                     0.0, radius**2 - float(displacement @ displacement)
                 )
                 boundary_length = (-cross + np.sqrt(discriminant)) / direction_squared
-                if curvature <= 0.0:
-                    displacement = displacement + boundary_length * direction
-                    cg_stop_reason = "negative_curvature"
-                    break
-                step_length = residual_squared / curvature
-                if step_length >= boundary_length:
-                    displacement = displacement + boundary_length * direction
-                    cg_stop_reason = "trust_boundary"
-                    break
+                step_length = boundary_length if curvature <= 0.0 else residual_squared / curvature
+                reached_boundary = step_length >= boundary_length
+                if reached_boundary:
+                    step_length = boundary_length
                 displacement = displacement + step_length * direction
+                if displacement_product is not None:
+                    displacement_product += step_length * hessian_direction
+                if reached_boundary:
+                    cg_stop_reason = "negative_curvature" if curvature <= 0.0 else "trust_boundary"
+                    break
                 residual = residual + step_length * hessian_direction
                 next_residual_squared = float(residual @ residual)
                 if np.sqrt(next_residual_squared) <= residual_target:
@@ -587,31 +685,50 @@ def trust_region(
                 radius / cauchy_norm,
                 float(problem.bounds.maximum_step(current, cauchy_direction)[0]),
             )
-            cauchy_curvature = float(cauchy_direction @ hessian @ cauchy_direction)
+            if hessian is not None:
+                cauchy_curvature = float(cauchy_direction @ hessian @ cauchy_direction)
+                displacement_product = displacement @ hessian
+            else:
+                assert first_product is not None and displacement_product is not None
+                cauchy_curvature = float(cauchy_direction @ first_product)
+                displacement_product *= box_fraction
             if cauchy_curvature > 0.0:
                 cauchy_length = min(
                     cauchy_length,
                     float(projected_gradient @ projected_gradient) / cauchy_curvature,
                 )
             cauchy_step = cauchy_length * cauchy_direction
+            if hessian is not None:
+                cauchy_product = cauchy_step @ hessian
+            else:
+                assert first_product is not None
+                cauchy_product = cauchy_length * first_product
             predicted_reduction = -float(
-                gradient @ displacement + displacement @ hessian @ displacement / 2
+                gradient @ displacement + displacement_product @ displacement / 2
             )
-            cauchy_reduction = -float(
-                gradient @ cauchy_step + cauchy_step @ hessian @ cauchy_step / 2
-            )
+            cauchy_reduction = -float(gradient @ cauchy_step + cauchy_product @ cauchy_step / 2)
             used_cauchy_step = cauchy_reduction > predicted_reduction
             if used_cauchy_step:
                 displacement = cauchy_step
+                displacement_product = cauchy_product
             # Clip the trial to the box and place reached coordinates exactly on their bounds
             # Held coordinates move onto their bounds too, so the next stationarity test
             # finds them blocked.
             trial_point = _bounded_step_point(current, 1.0, displacement, problem.bounds)
             trial_point[held_lower] = lower[held_lower]
             trial_point[held_upper] = upper[held_upper]
-            displacement = trial_point - current
+            actual_step = trial_point - current
+            if hessian is not None:
+                displacement_product = actual_step @ hessian
+            elif not np.array_equal(actual_step, displacement):
+                if difference is None:
+                    displacement_product = matrix_free_product(actual_step)
+                else:
+                    displacement_product = matrix_free_product(np.where(free, actual_step, 0.0))
+                    displacement_product[~free] = 0.0
+            displacement = actual_step
             predicted_reduction = -float(
-                gradient @ displacement + displacement @ hessian @ displacement / 2
+                gradient @ displacement + displacement_product @ displacement / 2
             )
             trial_value, trial_record = _evaluate_design(evaluator, trial_point, True)
             actual_reduction = current_value - trial_value
@@ -636,7 +753,9 @@ def trust_region(
                 search_direction=displacement if options.retain_derivatives else np.empty(0),
                 step_size=1.0 if accepted else 0.0,
                 gradient_record=gradient_record,
-                hessian=hessian if options.retain_derivatives else np.empty((0, 0)),
+                hessian=hessian
+                if options.retain_derivatives and hessian is not None
+                else np.empty((0, 0)),
                 hessian_record=hessian_record,
                 trial_point=trial_point,
                 trial_objective_value=trial_value,
@@ -665,22 +784,7 @@ def trust_region(
             if accepted:
                 # The design moved, so its gradient and Hessian must be computed again.
                 hessian = None
-                gradient, gradient_record = _gradient(
-                    evaluator.scalar,
-                    current,
-                    options.gradient_step,
-                    gradient_function,
-                    problem.bounds,
-                    value_at_point=current_value,
-                    typical_x=options.typical_x,
-                    objective_rows=evaluator.values,
-                    stencil=options.first_derivative_stencil,
-                    relative_points=options.gradient_relative_points,
-                    use_relative_step_size=options.use_relative_step_size,
-                    evaluation_batch_size=options.evaluation_batch_size,
-                    retain_record=options.retain_derivative_records,
-                )
-                gradient_count += 1
+                gradient, gradient_record = current_gradient()
                 projected, _ = _projected_gradient(gradient, current, problem.bounds)
                 stationarity = float(np.linalg.norm(projected, ord=np.inf))
                 final_norm = stationarity
@@ -712,6 +816,7 @@ def trust_region(
             constraints=evaluator.constraint_evaluations,
             gradient=gradient_count,
             hessian=hessian_count,
+            hessian_vector_products=product_count,
             subproblems=cg_solves,
         ),
         initial_point=initial_point,

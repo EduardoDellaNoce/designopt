@@ -825,6 +825,9 @@ def _run_sequential_workflow(
         counts=EvaluationCounts(
             gradient=_sum_available_counts(search.counts.gradient, refinement.counts.gradient),
             hessian=_sum_available_counts(search.counts.hessian, refinement.counts.hessian),
+            hessian_vector_products=(
+                search.counts.hessian_vector_products + refinement.counts.hessian_vector_products
+            ),
             subproblems=search.counts.subproblems + refinement.counts.subproblems,
         ),
         initial_point=search.initial_point.copy(),

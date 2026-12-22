@@ -57,6 +57,12 @@ in two cases:
 
 A derivative that is not finite raises ValueError that names its entry.
 
+Hessian-vector products. The derivative of the gradient along a vector v is H v,
+where H is the Hessian. Differencing gradients along v estimates this product without
+forming H. Near bounds, a common step must fit every moving coordinate. Clipping each
+coordinate separately would differentiate along a different direction. At a corner
+neither v nor -v may enter the box. An analytic product can still give the curvature.
+
 Quasi-Newton updates. A quasi-Newton method approximates the Hessian, or its inverse, and
 updates the approximation from the step s and the gradient change y of each iteration. The
 Broyden-Fletcher-Goldfarb-Shanno (BFGS) update satisfies the secant condition
@@ -120,6 +126,14 @@ It balances the errors of the two-point first difference; the relative error is 
 
 FirstDerivativeStencil = Literal["three-point", "two-point"]
 """First-derivative stencil of the gradient and Jacobian functions."""
+
+HessianVectorFunction = Callable[[FloatArray, FloatArray], FloatArray]
+"""Analytic product ``(point, vector) -> Hessian(point) @ vector`` of the solver scalar.
+
+Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+The inputs are copies of shape (n_variables,). Return a finite vector of that shape.
+"""
 
 InverseUpdateForm = Literal["product", "rank-two"]
 """Arithmetic form of :func:`bfgs_inverse_update`: ``"product"`` or ``"rank-two"``."""
@@ -1588,6 +1602,129 @@ def _second_order_sweep(
         evaluations=len(evaluated_rows),
     )
     return gradient, hessian, record
+
+
+def hessian_vector_product(
+    point: ArrayLike,
+    vector: ArrayLike,
+    *,
+    hessian_vector_function: HessianVectorFunction | None = None,
+    gradient: Callable[[FloatArray], FloatArray] | None = None,
+    gradient_at_point: ArrayLike | None = None,
+    bounds: Bounds | None = None,
+    difference: Literal["one-sided", "central"] = "one-sided",
+) -> FloatArray:
+    """Apply the Hessian to a vector without forming the matrix.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Parameters
+    ----------
+    point, vector : ArrayLike
+        Finite vectors of shape (n_variables,). Set held components of ``vector`` to zero
+        when solving on free coordinates.
+    hessian_vector_function : HessianVectorFunction | None
+        Analytic product. Supply exactly one of this callback and ``gradient``.
+    gradient : Callable[[FloatArray], FloatArray] | None
+        Gradient of the scalar function at one design. Return one finite value per variable.
+    gradient_at_point : ArrayLike | None
+        Known ``gradient(point)``, shape (n_variables,). Saves one call in a one-sided difference.
+    bounds : Bounds | None
+        Domain of the gradients. None allows all finite points.
+    difference : {"one-sided", "central"}
+        The default estimates ``(g(x + h v) - g(x)) / h`` with
+        ``h = sqrt(eps) * (1 + norm(x)) / norm(v)``. The step can reverse or shrink to fit
+        the box. Tradeoff: a central difference reduces truncation error with two probes.
+        It falls back to one side if the full step does not fit on both sides.
+
+    Returns
+    -------
+    FloatArray
+        Product of shape (n_variables,). A zero vector gives zero without a callback.
+
+    Raises
+    ------
+    TypeError, ValueError
+        Invalid inputs or callback output, a nonfinite product, or no usable probe along
+        either direction. In the last case supply ``hessian_vector_function``.
+    """
+    x = as_float_array(point, name="point", ndim=1)
+    v = as_float_array(vector, name="vector", ndim=1)
+    if not x.size or v.shape != x.shape or not np.all(np.isfinite(x) & np.isfinite(v)):
+        raise ValueError("point and vector must be finite vectors of the same positive size.")
+    _validate_domain(x, bounds)
+    scheme = parse_choice(difference, ("one-sided", "central"), name="difference")
+    if (hessian_vector_function is None) == (gradient is None):
+        raise ValueError("Supply exactly one of hessian_vector_function and gradient.")
+    if hessian_vector_function is not None and not callable(hessian_vector_function):
+        raise TypeError("hessian_vector_function must be callable.")
+    if gradient is not None and not callable(gradient):
+        raise TypeError("gradient must be callable.")
+    if hessian_vector_function is not None and (
+        gradient_at_point is not None or scheme == "central"
+    ):
+        raise ValueError("gradient_at_point and central differences require gradient.")
+    base = None
+    if gradient_at_point is not None:
+        base = as_float_array(gradient_at_point, name="gradient_at_point", ndim=1)
+        if base.shape != x.shape or not np.all(np.isfinite(base)):
+            raise ValueError("gradient_at_point must be a finite vector matching point.")
+        base = base.copy()
+
+    scale = float(np.max(np.abs(v)))
+    if scale == 0.0:
+        return np.zeros_like(v)
+    if hessian_vector_function is not None:
+        product = as_float_array(
+            hessian_vector_function(x.copy(), v.copy()), name="hessian_vector_function", ndim=1
+        )
+        if product.shape != x.shape or not np.all(np.isfinite(product)):
+            raise ValueError("hessian_vector_function must return a finite vector matching point.")
+        return product.copy()
+
+    assert gradient is not None
+    # Scale v before taking its norm so very small and large directions remain usable.
+    direction = v / scale
+    # The unscaled norm can overflow even when the probe fits in the box.
+    scaled_norm = float(np.hypot.reduce(TWO_POINT_GRADIENT_STEP * x))
+    step = (TWO_POINT_GRADIENT_STEP + scaled_norm) / float(np.linalg.norm(direction))
+    forward = backward = step
+    if bounds is not None:
+        with np.errstate(over="ignore"):
+            forward = min(step, float(bounds.maximum_step(x, direction)[0]))
+            backward = min(step, float(bounds.maximum_step(x, -direction)[0]))
+    central = scheme == "central" and forward == backward == step
+    length, opposite = (forward, -backward) if forward >= backward else (-backward, forward)
+
+    def probe(distance: float) -> FloatArray | None:
+        """Reject a rounded offset that no longer represents the requested direction."""
+        with np.errstate(over="ignore", invalid="ignore"):
+            offset = distance * direction
+            trial = x + offset
+            if bounds is not None:
+                trial = np.clip(trial, bounds.lower, bounds.upper)
+            error = np.max(np.abs((trial - x) - offset))
+        if distance == 0.0 or not np.isfinite(error) or error > 1e-6 * abs(distance):
+            return None
+        return trial
+
+    first = probe(length)
+    # Rounding at a bound can spoil only one of the two directions.
+    second = probe(opposite) if central or first is None else None
+    if first is None:
+        if second is None:
+            raise ValueError("No usable gradient stencil. Supply hessian_vector_function.")
+        first, length, second = second, opposite, None
+    if second is not None:
+        base = _finite_vector(gradient(second), x.size).copy()
+    elif base is None:
+        base = _finite_vector(gradient(x.copy()), x.size).copy()
+    other = _finite_vector(gradient(first), x.size)
+    with np.errstate(over="ignore", invalid="ignore"):
+        product = (other - base) / (2 * length if second is not None else length) * scale
+    if not np.all(np.isfinite(product)):
+        raise ValueError("The Hessian-vector product is not finite.")
+    return product
 
 
 def _require_finite_gradient(gradient: FloatArray) -> None:

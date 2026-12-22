@@ -325,6 +325,10 @@ class EvaluationCounts(ImmutableArrayRecord):
         Subproblems that the method reports.
     objective_batches, constraint_batches : int | None
         Callback calls of each counter; None when the route does not report them.
+    hessian_vector_products : int
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Completed matrix-free products. A zero direction costs no evaluation. Products with
+        a stored Hessian do not count. Gradient probes also contribute to ``gradient``.
     """
 
     objective: int = 0
@@ -334,6 +338,7 @@ class EvaluationCounts(ImmutableArrayRecord):
     subproblems: int = 0
     objective_batches: int | None = None
     constraint_batches: int | None = None
+    hessian_vector_products: int = 0
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
