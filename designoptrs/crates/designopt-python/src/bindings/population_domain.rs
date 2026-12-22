@@ -963,26 +963,13 @@ fn pareto_candidate_to_python<'py>(
     py: Python<'py>,
     candidate: &FeasibleParetoCandidate,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("point", candidate.point.to_owned().into_pyarray(py))?;
-    item.set_item(
-        "objectives",
-        candidate
-            .objectives
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item("objective_skipped", candidate.objective_skipped)?;
+    let item = super::point_records::record(py, candidate, &["residuals"])?;
     item.set_item(
         "residuals",
         PyConstraintResiduals {
             inner: candidate.residuals.clone(),
         },
     )?;
-    item.set_item("domain_feasible", candidate.domain_feasible)?;
-    item.set_item("physically_feasible", candidate.physically_feasible)?;
-    item.set_item("raw_violation", candidate.raw_violation)?;
-    item.set_item("violation", candidate.violation)?;
     Ok(item)
 }
 
@@ -1003,40 +990,20 @@ fn pareto_iteration_to_python<'py>(
     py: Python<'py>,
     record: &FeasibleParetoIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("iteration", record.iteration)?;
-    item.set_item("counts", counts_to_python(py, &record.counts)?)?;
-    item.set_item("invalid_objectives", record.invalid_objectives)?;
-    item.set_item("front_change", record.front_change)?;
-    item.set_item("stall_iterations", record.stall_iterations)?;
-    item.set_item("hypervolume", record.hypervolume)?;
-    item.set_item(
-        "archive",
-        record
-            .archive
-            .as_ref()
-            .map(|values| pareto_candidates_to_python(py, values))
-            .transpose()?,
-    )?;
-    item.set_item(
-        "population",
-        record
-            .population
-            .as_ref()
-            .map(|values| pareto_candidates_to_python(py, values))
-            .transpose()?,
-    )?;
-    item.set_item(
-        "offspring",
-        record
-            .offspring
-            .as_ref()
-            .map(|values| pareto_candidates_to_python(py, values))
-            .transpose()?,
-    )?;
-    item.set_item("selection_ranks", &record.selection_ranks)?;
-    item.set_item("selection_crowding", &record.selection_crowding)?;
-    item.set_item("elapsed_seconds", record.elapsed_seconds)?;
+    let item = super::point_records::record(py, record, &["archive", "population", "offspring"])?;
+    for (name, candidates) in [
+        ("archive", &record.archive),
+        ("population", &record.population),
+        ("offspring", &record.offspring),
+    ] {
+        item.set_item(
+            name,
+            candidates
+                .as_ref()
+                .map(|values| pareto_candidates_to_python(py, values))
+                .transpose()?,
+        )?;
+    }
     Ok(item)
 }
 

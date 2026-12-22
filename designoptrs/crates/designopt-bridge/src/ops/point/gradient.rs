@@ -15,49 +15,8 @@ option_record!(LocalOptions, "local gradient" { max_iterations, max_evaluations,
     retain_line_search, history_stride, history_limit,
     objective_relative_tolerance, gradient_relative_points, use_relative_step_size, evaluation_batch_size, retain_derivative_records });
 value_name!(GradientMethod);
-value_record!(GradientIteration {
-    iteration,
-    starting_point,
-    point,
-    objective_value,
-    gradient,
-    search_direction,
-    step_size,
-    line_search,
-    step_accepted,
-    descent_fallback,
-    conjugacy_coefficient,
-    effective_coefficient,
-    restarted,
-    inverse_hessian,
-    hessian,
-    gradient_record,
-    hessian_record,
-    curvature,
-    update_applied,
-    hessian_shift,
-    projected_gradient_norm,
-    counts,
-    elapsed_seconds
-});
-value_record!(GradientOptimizationResult {
-    method,
-    point,
-    objective_value,
-    initial_point,
-    initial_objective_value,
-    status,
-    solver_status,
-    success,
-    feasible,
-    constraint_violation,
-    message,
-    n_iterations,
-    counts,
-    projected_gradient_norm,
-    elapsed_seconds,
-    history
-});
+evidence_record!(GradientIteration, line_search);
+evidence_record!(GradientOptimizationResult, history);
 
 /// Canonical names of the local gradient methods, matched under the choice-name rule of
 /// `designopt_core::choice_names`.

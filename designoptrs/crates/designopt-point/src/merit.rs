@@ -243,7 +243,7 @@ pub fn inverse_barrier(residuals: &Array1<f64>) -> Result<Array1<f64>> {
 /// `penalty_constant == 0`, every inequality penalty term when the barrier replaces the inequality
 /// penalty, every barrier term otherwise, an inactive `-inf` inequality, and every term of a
 /// rejected design. So the terms show which constraint drives a penalty or barrier total.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ObjectiveEvaluation {
     /// Evaluated design.
     pub point: Array1<f64>,

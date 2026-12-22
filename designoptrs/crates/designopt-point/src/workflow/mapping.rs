@@ -259,7 +259,7 @@ pub struct PerformanceScorers<'a> {
 }
 
 /// Keep one uncached mapping call: the full designs and their two measure groups.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ResponseRecord {
     /// Full design rows, fixed coordinates restored.
     pub designs: Array2<f64>,

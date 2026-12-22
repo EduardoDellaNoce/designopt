@@ -121,7 +121,7 @@ pub enum NonfiniteModelPolicy {
 /// Store physical residuals for one design, with one entry per constraint.
 ///
 /// `NonfiniteModelPolicy` decides the meaning of an infinite residual. NaN is always a callback error.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct ConstraintResiduals {
     /// Inequality residuals, feasible when no greater than their nonnegative tolerances.
     pub inequality: Array1<f64>,
@@ -195,7 +195,7 @@ impl ConstraintResiduals {
 pub const DEFAULT_CONSTRAINT_TOLERANCE: f64 = 1e-6;
 
 /// Give every physical residual its own finite, nonnegative absolute tolerance.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ConstraintTolerances {
     /// Allowed positive inequality residuals. Empty means no inequalities.
     pub inequality: Array1<f64>,
@@ -507,7 +507,7 @@ where
 }
 
 /// Describe a custom bounded inner optimizer endpoint. Its status is not physical convergence evidence.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct CustomInnerResult {
     /// Finite candidate with one coordinate per physical box dimension.
     pub point: Array1<f64>,
@@ -1283,7 +1283,7 @@ impl StationarityOptions {
 /// residual in `inequality_jacobian`, one row per equality residual in `equality_jacobian`, one column per design
 /// coordinate. A fixed coordinate (equal bounds) has zero entries, because no feasible motion exists in it.
 /// An inactive negative-infinite inequality has a zero row.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ConstraintLinearization {
     /// Design where the derivatives were taken.
     pub point: Array1<f64>,
@@ -2026,7 +2026,7 @@ pub struct ConstrainedIteration {
 /// Outer iteration 1 compares with positive infinity, so it never grows the penalty.
 /// The update of the multipliers is the method of multipliers. The penalty grows only when this measure
 /// shows insufficient progress, so an accurate multiplier estimate can converge without an ill-conditioned penalty.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct AugmentedLagrangianDiagnostics {
     /// Accepted design at the start of this subproblem: the previous outer endpoint, or the initial design.
     pub starting_point: Array1<f64>,
@@ -3134,29 +3134,6 @@ fn convergence_status(
 /// linearization, only when this is true or a progress callback observes the record.
 fn keeps_records(options: &ConstrainedOptions) -> bool {
     options.retain_history && options.history_limit != Some(0)
-}
-
-/// Keep first, stride-aligned, and latest outer records, then enforce the optional recent-record cap.
-fn retain_record(
-    history: &mut VecDeque<ConstrainedIteration>,
-    record: ConstrainedIteration,
-    options: &ConstrainedOptions,
-) {
-    if history
-        .back()
-        .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
-    {
-        history.pop_back();
-    }
-    history.push_back(record);
-    // Each call adds one record after an optional removal, so at most one record exceeds the
-    // limit. A deque drops it in constant time, without moving the kept records.
-    if options
-        .history_limit
-        .is_some_and(|limit| history.len() > limit)
-    {
-        history.pop_front();
-    }
 }
 
 /// Validate a finite design inside bounds that can include outward infinities.
@@ -4320,7 +4297,13 @@ pub fn penalty_barrier_with_callbacks(
             n_iterations = iteration;
             let stopped = progress.as_mut().is_some_and(|p| p(&record));
             if keeps_records(controls) {
-                retain_record(&mut history, record, controls);
+                crate::results::retain_record(
+                    &mut history,
+                    record,
+                    controls.history_stride,
+                    controls.history_limit,
+                    |r| r.iteration,
+                );
             }
             if stopped || inner_status == OptimizationStatus::Stopped {
                 status = OptimizationStatus::Stopped;
@@ -4633,7 +4616,13 @@ fn augmented_lagrangian_impl(
         n_iterations = iteration;
         let stopped = progress.as_mut().is_some_and(|p| p(&record));
         if keeps_records(controls) {
-            retain_record(&mut history, record, controls);
+            crate::results::retain_record(
+                &mut history,
+                record,
+                controls.history_stride,
+                controls.history_limit,
+                |r| r.iteration,
+            );
         }
         if stopped || inner_status == OptimizationStatus::Stopped {
             status = OptimizationStatus::Stopped;
@@ -5519,7 +5508,7 @@ impl SqpOptions {
 }
 
 /// Describe one completed SLP merit trial and its move-box adaptation.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct SlpDiagnostics {
     /// Next move allowance after ratio adaptation.
     pub move_limit: f64,
@@ -6725,7 +6714,13 @@ fn slp_impl(
         n_iterations = iteration;
         let stopped = progress.as_mut().is_some_and(|p| p(&record));
         if keeps_records(controls) {
-            retain_record(&mut history, record, controls);
+            crate::results::retain_record(
+                &mut history,
+                record,
+                controls.history_stride,
+                controls.history_limit,
+                |r| r.iteration,
+            );
         }
         if stopped {
             status = OptimizationStatus::Stopped;
@@ -7608,7 +7603,13 @@ fn sqp_impl(
         n_iterations = iteration;
         let stopped = progress.as_mut().is_some_and(|p| p(&record));
         if keeps_records(controls) {
-            retain_record(&mut history, record, controls);
+            crate::results::retain_record(
+                &mut history,
+                record,
+                controls.history_stride,
+                controls.history_limit,
+                |r| r.iteration,
+            );
         }
         if stopped {
             status = OptimizationStatus::Stopped;
@@ -7942,7 +7943,7 @@ impl MovingAsymptotesOptions {
 }
 
 /// Retain the value/gradient-matched reciprocal model in physical coordinate order.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct MovingAsymptotesDiagnostics {
     /// Physical coordinate indices included in the reciprocal model.
     pub free_coordinates: Vec<usize>,
@@ -8108,7 +8109,13 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             n_iterations = iteration;
             let stopped = progress.as_mut().is_some_and(|p| p(&record));
             if keeps_records(controls) {
-                retain_record(&mut history, record, controls);
+                crate::results::retain_record(
+                    &mut history,
+                    record,
+                    controls.history_stride,
+                    controls.history_limit,
+                    |r| r.iteration,
+                );
             }
             status = if stopped {
                 OptimizationStatus::Stopped
@@ -8389,7 +8396,13 @@ pub fn method_of_moving_asymptotes_with_callbacks(
         n_iterations = iteration;
         let stopped = progress.as_mut().is_some_and(|p| p(&record));
         if keeps_records(controls) {
-            retain_record(&mut history, record, controls);
+            crate::results::retain_record(
+                &mut history,
+                record,
+                controls.history_stride,
+                controls.history_limit,
+                |r| r.iteration,
+            );
         }
         if stopped {
             status = OptimizationStatus::Stopped;

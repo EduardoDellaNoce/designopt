@@ -637,7 +637,13 @@ pub(crate) fn limited_memory_bfgs_counted(
         let requested_stop =
             !search.budget_exhausted && progress.as_mut().is_some_and(|callback| callback(&record));
         if options.retain_history {
-            retain_record(&mut history, record, options);
+            crate::results::retain_record(
+                &mut history,
+                record,
+                options.history_stride,
+                options.history_limit,
+                |r| r.iteration,
+            );
         }
         if search.budget_exhausted {
             status = OptimizationStatus::MaxEvaluations;
@@ -809,29 +815,6 @@ fn armijo_search(
         outcome.value = scalar;
     }
     Ok(outcome)
-}
-
-/// Retain first, stride-aligned, and latest records, then apply the recent-record cap.
-///
-/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
-fn retain_record(
-    history: &mut VecDeque<LimitedMemoryBfgsIteration>,
-    record: LimitedMemoryBfgsIteration,
-    options: &LimitedMemoryBfgsOptions,
-) {
-    if history
-        .back()
-        .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
-    {
-        history.pop_back();
-    }
-    history.push_back(record);
-    if options
-        .history_limit
-        .is_some_and(|limit| history.len() > limit)
-    {
-        history.pop_front();
-    }
 }
 
 /// Describe each ordinary termination without implying unproved convergence or general feasibility.

@@ -7,6 +7,29 @@ use crate::line_search::LineSearchPhase;
 use designopt_core::{DesignOptError, Result, StencilDerivativeResult};
 use ndarray::{Array1, ArrayView1};
 
+/// Keep the first, stride-aligned and latest iterations, subject to the newest-record cap.
+///
+/// A record between strides stays only until its successor arrives. A deque drops
+/// that temporary record or the oldest record in constant time.
+pub(crate) fn retain_record<T>(
+    history: &mut std::collections::VecDeque<T>,
+    record: T,
+    stride: usize,
+    limit: Option<usize>,
+    iteration: impl FnOnce(&T) -> usize,
+) {
+    if let Some(last) = history.back() {
+        let index = iteration(last);
+        if index != 1 && !index.is_multiple_of(stride) {
+            history.pop_back();
+        }
+    }
+    history.push_back(record);
+    if limit.is_some_and(|cap| history.len() > cap) {
+        history.pop_front();
+    }
+}
+
 /// Reason a point solver stopped.
 ///
 /// Each variant states the meaning of its status for every solver that returns it. A solver
@@ -93,6 +116,16 @@ impl OptimizationStatus {
     }
 }
 
+impl serde::Serialize for OptimizationStatus {
+    /// Keep the same diagnostic name in native and external records.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// Work counters of one solver call.
 ///
 /// A row is one design sent to a callback; a batch is one callback invocation. Finite-difference
@@ -156,12 +189,22 @@ impl EvaluationCounts {
     }
 }
 
+impl serde::Serialize for EvaluationCounts {
+    /// Include the computed total and preserve unavailable analytic counters.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_map(self.named_counts())
+    }
+}
+
 /// Feasibility evidence of the exact observation that a solver accepted.
 ///
 /// A callback with state or noise can give different observations at equal coordinates. Keep
 /// the witness with the accepted candidate. Do not replace it with a later callback result.
 /// The witness stores the feasibility decision only; the solver result keeps the residuals.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ObservationWitness {
     /// Finite design coordinates of this observation.
     pub point: Array1<f64>,
@@ -331,7 +374,7 @@ pub fn qualify_result(
 ///
 /// A pair with positive curvature (`step · gradient_change > 0`) keeps the inverse-Hessian
 /// approximation positive definite.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct CurvaturePair {
     /// Accepted displacement, `x_new - x`, with one entry per design variable.
     pub step: Array1<f64>,
@@ -342,7 +385,7 @@ pub struct CurvaturePair {
 /// One evaluated line-search trial, or one proposal that was not evaluated.
 ///
 /// A record is not necessarily the selected step.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct LineSearchIteration {
     /// Iteration number within the phase. Zero marks an initial value or a final proposal.
     pub iteration: usize,
@@ -362,7 +405,7 @@ pub struct LineSearchIteration {
 ///
 /// Limited-memory BFGS completes a search with the Armijo sufficient-decrease test. A custom
 /// search defines its own completion test.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct LineSearchResult {
     /// Selected multiplier, or zero when the search selects no movement.
     pub step_size: f64,
@@ -377,7 +420,7 @@ pub struct LineSearchResult {
 /// Diagnostic record of one attempted projected limited-memory BFGS step.
 ///
 /// The arrays are owned copies, so later steps do not change a retained record.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct LimitedMemoryBfgsIteration {
     /// One-based attempted optimization step number.
     pub iteration: usize,
@@ -481,7 +524,7 @@ pub struct ConvergenceState<'a> {
 /// The first solver checks only the supplied box. The second also checks the residuals of its
 /// constraints, and its `objective_value` is the minimized merit. Stationarity is local
 /// first-order evidence; it does not certify a global minimum.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct OptimizationResult {
     /// Finite retained design inside the supplied box.
     pub point: Array1<f64>,
@@ -504,6 +547,13 @@ pub struct OptimizationResult {
     /// `limited_memory_bfgs` reports box feasibility. `limited_memory_bfgs_with_constraints` reports the
     /// box and the residual tolerances of the returned design.
     pub feasible: Option<bool>,
+    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
+    /// residual units, or `None` when `feasible` is `None`.
+    ///
+    /// `limited_memory_bfgs` returns designs inside the box and checks no constraint, so it reports
+    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `limited_memory_bfgs_with_constraints` reports
+    /// the violation of the residuals that decided feasibility.
+    pub constraint_violation: Option<f64>,
     /// Human-readable termination evidence.
     pub message: String,
     /// Attempted searches, including an unsuccessful or budget-interrupted attempt.
@@ -512,13 +562,6 @@ pub struct OptimizationResult {
     pub counts: EvaluationCounts,
     /// Final stationarity measure; absent when no final gradient is available.
     pub projected_gradient_norm: Option<f64>,
-    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
-    /// residual units, or `None` when `feasible` is `None`.
-    ///
-    /// `limited_memory_bfgs` returns designs inside the box and checks no constraint, so it reports
-    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `limited_memory_bfgs_with_constraints` reports
-    /// the violation of the residuals that decided feasibility.
-    pub constraint_violation: Option<f64>,
     /// Total wall-clock seconds, including callback time.
     pub elapsed_seconds: f64,
     /// Selected records. Empty when

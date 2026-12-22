@@ -190,7 +190,7 @@ use crate::coefficients::{
 };
 
 /// Inclusive variable bounds of a program. An endpoint can be infinite in the outward direction.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ProgramBounds {
     /// Inclusive lower endpoints. Negative infinity means no lower bound.
     pub lower: Array1<f64>,
@@ -258,7 +258,7 @@ impl ProgramBounds {
 }
 
 /// Finite affine constraints `Ax <= b` and `Ex = d`, one constraint per matrix row.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct LinearConstraints {
     /// Matrix A of inequalities `Ax <= b`.
     pub inequality_matrix: Array2<f64>,
@@ -602,7 +602,7 @@ impl ActiveSetOptions {
 ///
 /// The [module docs](self#certificates) define the conditions. Each residual is dimensionless,
 /// scaled by the magnitudes of its defining terms.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct KktEvidence {
     /// Largest relative equality, inequality, or bound violation. Simplex scales it with the
     /// bound widths; the quadratic solver uses a unit floor in the scale.
@@ -622,7 +622,7 @@ pub struct KktEvidence {
 }
 
 /// Diagnostic record of one simplex pivot or one active-set iteration, in caller coordinates.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ProgramIteration {
     /// One-based count of completed pivots or active-set iterations.
     pub iteration: usize,
@@ -658,7 +658,7 @@ pub struct ProgramIteration {
 /// The certificate has no bound multipliers, because this minimum already uses the bounds. A bound added to the row cannot raise it.
 /// The solver evaluates both results with the caller coefficients and right-hand sides, not with the scaled tableau.
 /// A coordinate without a finite bound in the descending direction of `g[j]` needs an exactly zero `g[j]`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct InfeasibilityCertificate {
     /// Nonnegative multipliers for caller inequality rows.
     pub inequality_multipliers: Array1<f64>,
@@ -680,7 +680,7 @@ pub struct InfeasibilityCertificate {
 /// of `2^-20`, and sets each entry of magnitude at most `2^-30` of the largest one to zero. It is therefore close to
 /// a positive multiple of the unrounded multipliers, but in general not exactly one, and its contradiction is in
 /// those rescaled units.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct InfeasibilityCandidate {
     /// Separation `rhs' y` of the scaled Phase-I rows for the unrounded dual `y`, in native tableau units.
     /// A proof needs a separation above the optimality tolerance.
@@ -4480,7 +4480,7 @@ impl Default for CallbackProgramOptions {
 }
 
 /// Sampled validation evidence of a recovered program.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ProgramValidationEvidence {
     /// True only when every sampled check passed.
     pub passed: bool,
@@ -4524,7 +4524,7 @@ pub struct CallbackProgramResult<P> {
 }
 
 /// Constraint callback residuals at the returned design of a callback program.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct CallbackProgramQualification {
     /// Inequality residuals, in recovery output order. Negative infinity is satisfied.
     pub inequality: Array1<f64>,

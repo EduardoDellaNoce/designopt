@@ -286,11 +286,21 @@ impl LineSearchPhase {
     }
 }
 
+impl serde::Serialize for LineSearchPhase {
+    /// Keep the same diagnostic name in native and external records.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// Return a selected scalar line step with interval or sufficient-decrease evidence.
 ///
 /// `converged` describes the line search, not stationarity or global optimization.
 /// A budget-interrupted internal search returns its best evaluated point with `converged=false`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ScalarLineSearchResult {
     /// Selected multiplier in the nonnegative admissible interval.
     pub step_size: f64,

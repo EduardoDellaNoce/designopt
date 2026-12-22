@@ -39,7 +39,7 @@ pub struct ConstrainedPatternSearchOptions {
 }
 
 /// Retain one actual objective/residual pair, or one ruling-out objective, for an evaluated physical design.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ConstrainedPollEvaluation {
     /// Actual finite bounded callback design.
     pub point: Array1<f64>,
@@ -59,7 +59,7 @@ pub struct ConstrainedPollEvaluation {
 }
 
 /// Explain one feasibility-first poll independently of retained history.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ConstrainedPatternSearchIteration {
     /// One-based attempted coordinate poll.
     pub iteration: usize,
@@ -102,7 +102,7 @@ pub type ConstrainedPatternSearchProgressCallback<'a> =
     dyn FnMut(&ConstrainedPatternSearchIteration) -> bool + 'a;
 
 /// Return actual retained physical evidence and geometric termination, without stationarity claims.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct ConstrainedPatternSearchResult {
     /// Retained finite design inside the supplied box.
     pub point: Array1<f64>,
@@ -118,11 +118,6 @@ pub struct ConstrainedPatternSearchResult {
     pub final_constraints: Option<ConstraintResiduals>,
     /// Actual violation beyond physical tolerances, or None without a complete observation.
     pub violation: Option<f64>,
-    /// Largest raw residual excess (tolerance zero) of the retained residuals:
-    /// `final_constraints.violation()`, or None without a complete observation. Unlike
-    /// `violation`, it applies no tolerance, so a feasible design can report a small positive value
-    /// up to its tolerance.
-    pub constraint_violation: Option<f64>,
     /// Geometric convergence, callback stop, work limit, or unsupported mesh arithmetic.
     pub status: OptimizationStatus,
     /// Algorithm termination before accepted-witness, rejection, and shared-budget qualification.
@@ -131,6 +126,11 @@ pub struct ConstrainedPatternSearchResult {
     pub success: bool,
     /// Accepted constraint/domain verdict, independent of objective rejection. None means no complete initial observation.
     pub feasible: Option<bool>,
+    /// Largest raw residual excess (tolerance zero) of the retained residuals:
+    /// `final_constraints.violation()`, or None without a complete observation. Unlike
+    /// `violation`, it applies no tolerance, so a feasible design can report a small positive value
+    /// up to its tolerance.
+    pub constraint_violation: Option<f64>,
     /// Human-readable termination and physical-evidence limits.
     pub message: String,
     /// Attempted coordinate polls, including a budget-interrupted poll.
@@ -633,22 +633,13 @@ pub fn pattern_search_with_constraints(
         observation = Some(selected);
         let stop = progress.as_mut().is_some_and(|callback| callback(&record));
         if search.retain_history {
-            // A double-ended queue drops the oldest record under the cap in constant time.
-            if history
-                .back()
-                .is_some_and(|last: &ConstrainedPatternSearchIteration| {
-                    last.iteration != 1 && !last.iteration.is_multiple_of(search.history_stride)
-                })
-            {
-                history.pop_back();
-            }
-            history.push_back(record);
-            if search
-                .history_limit
-                .is_some_and(|limit| history.len() > limit)
-            {
-                history.pop_front();
-            }
+            crate::results::retain_record(
+                &mut history,
+                record,
+                search.history_stride,
+                search.history_limit,
+                |r| r.iteration,
+            );
         }
         if budget {
             status = OptimizationStatus::MaxEvaluations;

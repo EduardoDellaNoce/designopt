@@ -203,8 +203,18 @@ impl NelderMeadOperation {
     }
 }
 
+impl serde::Serialize for NelderMeadOperation {
+    /// Keep the same diagnostic name in native and external records.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// Store an evaluated physical trial, including rejected reflection, expansion, and contraction points.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct NelderMeadTrial {
     /// Finite bounded physical design sent to the objective.
     pub point: Array1<f64>,
@@ -219,7 +229,7 @@ pub struct NelderMeadTrial {
 }
 
 /// Explain a geometric simplex update independently of history thinning.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct NelderMeadIteration {
     /// One-based recorded simplex update number.
     pub iteration: usize,
@@ -227,6 +237,10 @@ pub struct NelderMeadIteration {
     pub point: Array1<f64>,
     /// Finite scalar at the retained best vertex.
     pub objective_value: f64,
+    /// Decomposition record of the retained best vertex (`point`) when
+    /// `NelderMeadOptions::retain_evaluations` is true, else `None`. `record.objective` equals
+    /// `objective_value`, with the residual-rejection exception of `NelderMeadTrial::evaluation`.
+    pub evaluation: Option<ObjectiveEvaluation>,
     /// Optional physical simplex before this update, with one vertex per row.
     pub starting_simplex: Option<Array2<f64>>,
     /// Optional physical simplex after this update, with one vertex per row.
@@ -235,10 +249,6 @@ pub struct NelderMeadIteration {
     pub simplex_objectives: Option<Array1<f64>>,
     /// Optional evaluated proposals, in actual objective-call order.
     pub trial_evaluations: Vec<NelderMeadTrial>,
-    /// Decomposition record of the retained best vertex (`point`) when
-    /// `NelderMeadOptions::retain_evaluations` is true, else `None`. `record.objective` equals
-    /// `objective_value`, with the residual-rejection exception of `NelderMeadTrial::evaluation`.
-    pub evaluation: Option<ObjectiveEvaluation>,
     /// Reflection, expansion, contraction, shrink, or coordinate repair performed.
     pub operation: NelderMeadOperation,
     /// Largest normalized Euclidean distance from the current best vertex.
@@ -258,7 +268,7 @@ pub type NelderMeadProgressCallback<'a> = dyn FnMut(&NelderMeadIteration) -> boo
 ///
 /// `Converged` requires both normalized vertex spread and objective spread tolerances.
 /// This geometric criterion does not certify gradient stationarity or a global minimum.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct NelderMeadResult {
     /// Best completely observed vertex, or the start when no complete observation fits.
     pub point: Array1<f64>,
@@ -727,7 +737,13 @@ pub fn nelder_mead(
             };
             let requested_stop = progress.as_mut().is_some_and(|callback| callback(&record));
             if options.retain_history {
-                retain_record(&mut history, record, options);
+                crate::results::retain_record(
+                    &mut history,
+                    record,
+                    options.history_stride,
+                    options.history_limit,
+                    |r| r.iteration,
+                );
             }
             if requested_stop {
                 status = OptimizationStatus::Stopped;
@@ -997,27 +1013,4 @@ fn simplex_rank(vertices: &[Vertex]) -> usize {
 /// Copy physical simplex vertices into a sample-major matrix, including an empty initialization.
 fn physical_simplex(vertices: &[Vertex], dimension: usize) -> Array2<f64> {
     Array2::from_shape_fn((vertices.len(), dimension), |(i, j)| vertices[i].point[j])
-}
-
-/// Keep first, stride-aligned, and latest simplex records, then apply the recent-record cap.
-///
-/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
-fn retain_record(
-    history: &mut VecDeque<NelderMeadIteration>,
-    record: NelderMeadIteration,
-    options: &NelderMeadOptions,
-) {
-    if history
-        .back()
-        .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
-    {
-        history.pop_back();
-    }
-    history.push_back(record);
-    if options
-        .history_limit
-        .is_some_and(|limit| history.len() > limit)
-    {
-        history.pop_front();
-    }
 }

@@ -321,21 +321,7 @@ fn objective_log_to_python<'py>(
     py: Python<'py>,
     log: &ObjectiveLog,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    let inputs = PyList::empty(py);
-    for rows in &log.inputs {
-        inputs.append(rows.to_owned().into_pyarray(py))?;
-    }
-    let values = PyList::empty(py);
-    for row_values in &log.values {
-        values.append(row_values.to_owned().into_pyarray(py))?;
-    }
-    item.set_item("inputs", inputs)?;
-    item.set_item("values", values)?;
-    item.set_item("number_of_calls", log.number_of_calls)?;
-    item.set_item("number_of_evaluations", log.number_of_evaluations)?;
-    item.set_item("truncated", log.truncated)?;
-    Ok(item)
+    super::point_records::record(py, log, &[])
 }
 
 /// Copy the constraint calls of a solve log: one design matrix and one residual list per retained
@@ -344,11 +330,7 @@ fn constraint_log_to_python<'py>(
     py: Python<'py>,
     log: &ConstraintLog,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    let inputs = PyList::empty(py);
-    for rows in &log.inputs {
-        inputs.append(rows.to_owned().into_pyarray(py))?;
-    }
+    let item = super::point_records::record(py, log, &["values"])?;
     let values = PyList::empty(py);
     for records in &log.values {
         let call = PyList::empty(py);
@@ -359,11 +341,7 @@ fn constraint_log_to_python<'py>(
         }
         values.append(call)?;
     }
-    item.set_item("inputs", inputs)?;
     item.set_item("values", values)?;
-    item.set_item("number_of_calls", log.number_of_calls)?;
-    item.set_item("number_of_evaluations", log.number_of_evaluations)?;
-    item.set_item("truncated", log.truncated)?;
     Ok(item)
 }
 
@@ -836,17 +814,7 @@ fn response_to_python<'py>(
     py: Python<'py>,
     record: &ResponseRecord,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("designs", record.designs.to_owned().into_pyarray(py))?;
-    item.set_item(
-        "performance",
-        record.performance.to_owned().into_pyarray(py),
-    )?;
-    item.set_item(
-        "physical_feasibility",
-        record.physical_feasibility.to_owned().into_pyarray(py),
-    )?;
-    Ok(item)
+    super::point_records::record(py, record, &[])
 }
 
 /// Copy the retained mapping records in call order.

@@ -25,20 +25,8 @@ use ndarray::{Array1, Array2, ArrayView2};
 use std::rc::Rc;
 
 value_name!(ReturnedPhase, ResponseRetention);
-value_record!(ObjectiveLog {
-    inputs,
-    values,
-    number_of_calls,
-    number_of_evaluations,
-    truncated
-});
-value_record!(ConstraintLog {
-    inputs,
-    values,
-    number_of_calls,
-    number_of_evaluations,
-    truncated
-});
+evidence_record!(ObjectiveLog);
+evidence_record!(ConstraintLog, values);
 impl ToValue for SolverDetails {
     /// Copy the native record of the solver as `{kind, result}`.
     ///
@@ -92,11 +80,7 @@ value_record!(SolveResult {
     feasibility_result,
     details
 });
-value_record!(ResponseRecord {
-    designs,
-    performance,
-    physical_feasibility
-});
+evidence_record!(ResponseRecord);
 value_record!(MappedOptimizationResult {
     design,
     objective,

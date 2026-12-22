@@ -9,14 +9,7 @@ option_record!(ConstrainedPatternSearchOptions, "constrained pattern-search" {
     search,
     skip_ruled_out_constraints
 });
-value_record!(ConstrainedPollEvaluation {
-    point,
-    objective_value,
-    constraints,
-    violation,
-    feasible,
-    accepted
-});
+evidence_record!(ConstrainedPollEvaluation, constraints);
 value_record!(ConstrainedPatternSearchIteration {
     iteration,
     starting_point,
@@ -34,27 +27,12 @@ value_record!(ConstrainedPatternSearchIteration {
     counts,
     elapsed_seconds
 });
-value_record!(ConstrainedPatternSearchResult {
-    point,
-    objective_value,
-    initial_point,
-    initial_objective_value,
+evidence_record!(
+    ConstrainedPatternSearchResult,
     initial_constraints,
     final_constraints,
-    violation,
-    status,
-    solver_status,
-    success,
-    feasible,
-    constraint_violation,
-    message,
-    n_iterations,
-    counts,
-    rejected_evaluations,
-    final_mesh_size,
-    elapsed_seconds,
     history
-});
+);
 
 /// Poll original scalar/residual pairs with one native row budget and retained witnesses.
 fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {

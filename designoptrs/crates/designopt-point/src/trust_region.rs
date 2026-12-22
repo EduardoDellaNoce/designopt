@@ -233,8 +233,18 @@ impl CgStopReason {
     }
 }
 
+impl serde::Serialize for CgStopReason {
+    /// Keep the same diagnostic name in native and external records.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// Store one model proposal separately from the retained design after acceptance or rejection.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct TrustRegionIteration {
     /// One-based attempted model trial.
     pub iteration: usize,
@@ -300,7 +310,7 @@ pub struct TrustRegionIteration {
 pub type TrustRegionProgressCallback<'a> = dyn FnMut(&TrustRegionIteration) -> bool + 'a;
 
 /// Return a bounded local endpoint with stable first-order and model-agreement evidence.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct TrustRegionResult {
     /// Finite retained design inside the box.
     pub point: Array1<f64>,
@@ -330,6 +340,13 @@ pub struct TrustRegionResult {
     /// `trust_region` reports inclusive box feasibility and checks no general constraint.
     /// `trust_region_with_constraints` reports the box and the residual tolerances.
     pub feasible: Option<bool>,
+    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
+    /// residual units, or `None` when `feasible` is `None`.
+    ///
+    /// `trust_region` returns designs inside the box and checks no constraint, so it reports
+    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `trust_region_with_constraints` reports the
+    /// violation of the residuals that decided feasibility.
+    pub constraint_violation: Option<f64>,
     /// Human-readable termination evidence.
     pub message: String,
     /// Completed evaluated model trials. Budget-denied trial proposals are excluded.
@@ -340,13 +357,6 @@ pub struct TrustRegionResult {
     pub projected_gradient_norm: Option<f64>,
     /// Radius after the last model-agreement test.
     pub final_radius: f64,
-    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
-    /// residual units, or `None` when `feasible` is `None`.
-    ///
-    /// `trust_region` returns designs inside the box and checks no constraint, so it reports
-    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `trust_region_with_constraints` reports the
-    /// violation of the residuals that decided feasibility.
-    pub constraint_violation: Option<f64>,
     /// Total wall-clock seconds, including user callbacks.
     pub elapsed_seconds: f64,
     /// Optional selected trial/model records.
@@ -754,7 +764,13 @@ fn trust_region_counted(
         };
         let requested_stop = progress.as_mut().is_some_and(|callback| callback(&record));
         if options.retain_history {
-            retain_record(&mut history, record, options);
+            crate::results::retain_record(
+                &mut history,
+                record,
+                options.history_stride,
+                options.history_limit,
+                |r| r.iteration,
+            );
         }
         current = next_point;
         value = Some(next_value);
@@ -1006,27 +1022,4 @@ fn boundary_length(step: &Array1<f64>, direction: &Array1<f64>, radius: f64) -> 
 /// Return predicted scalar decrease of a finite displacement in its quadratic Taylor model.
 fn model_reduction(gradient: &Array1<f64>, hessian: &Array2<f64>, step: &Array1<f64>) -> f64 {
     -gradient.dot(step) - 0.5 * step.dot(&hessian.dot(step))
-}
-
-/// Keep first, stride-aligned, and latest model records, then apply the recent-record cap.
-///
-/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
-fn retain_record(
-    history: &mut VecDeque<TrustRegionIteration>,
-    record: TrustRegionIteration,
-    options: &TrustRegionOptions,
-) {
-    if history
-        .back()
-        .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
-    {
-        history.pop_back();
-    }
-    history.push_back(record);
-    if options
-        .history_limit
-        .is_some_and(|limit| history.len() > limit)
-    {
-        history.pop_front();
-    }
 }

@@ -14,13 +14,7 @@ option_record!(ActiveSetOptions, "active-set" { max_iterations, feasibility_max_
     feasibility_tolerance, optimality_tolerance, rank_tolerance, tangent_basis, retain_history,
     lagrange_tolerance });
 named_enum!(TangentBasis { "gram-schmidt" => GramSchmidt, "householder" => Householder });
-value_record!(InfeasibilityCandidate {
-    separation,
-    inequality_multipliers,
-    equality_multipliers,
-    contradiction,
-    stationarity_residual
-});
+evidence_record!(InfeasibilityCandidate);
 read_record!(InfeasibilityCandidate {
     separation,
     inequality_multipliers,
@@ -47,20 +41,8 @@ value_record!(ActiveSetOptions {
     lagrange_tolerance,
     retain_history
 });
-value_record!(LinearConstraints {
-    inequality_matrix,
-    inequality_rhs,
-    equality_matrix,
-    equality_rhs
-});
-value_record!(KktEvidence {
-    primal_residual,
-    stationarity_residual,
-    dual_residual,
-    complementarity_residual,
-    dual_lower_bound,
-    duality_gap
-});
+evidence_record!(LinearConstraints);
+evidence_record!(KktEvidence);
 read_record!(KktEvidence {
     primal_residual,
     stationarity_residual,
@@ -69,16 +51,7 @@ read_record!(KktEvidence {
     dual_lower_bound,
     duality_gap
 });
-value_record!(ProgramIteration {
-    iteration,
-    phase,
-    point,
-    objective_value,
-    active_inequalities,
-    basis,
-    step_size,
-    tableau
-});
+evidence_record!(ProgramIteration);
 impl FromValue for ProgramIteration {
     /// Read the listed keys of a host pivot record exactly as `read_record!` does.
     ///
@@ -101,11 +74,7 @@ impl FromValue for ProgramIteration {
         })
     }
 }
-value_record!(InfeasibilityCertificate {
-    inequality_multipliers,
-    equality_multipliers,
-    contradiction
-});
+evidence_record!(InfeasibilityCertificate);
 read_record!(InfeasibilityCertificate {
     inequality_multipliers,
     equality_multipliers,

@@ -28,46 +28,8 @@ value_record!(LimitedMemoryBfgsOptions {
     history_stride,
     history_limit
 });
-value_record!(LimitedMemoryBfgsIteration {
-    iteration,
-    starting_point,
-    point,
-    objective_value,
-    gradient,
-    gradient_record,
-    search_direction,
-    step_size,
-    line_search,
-    memory,
-    initial_inverse_scale,
-    memory_reset,
-    descent_fallback,
-    discarded_search_direction,
-    discarded_line_search,
-    curvature,
-    update_applied,
-    next_memory_size,
-    projected_gradient_norm,
-    counts,
-    elapsed_seconds
-});
-value_record!(OptimizationResult {
-    point,
-    objective_value,
-    initial_point,
-    initial_objective_value,
-    status,
-    solver_status,
-    success,
-    feasible,
-    constraint_violation,
-    message,
-    n_iterations,
-    counts,
-    projected_gradient_norm,
-    elapsed_seconds,
-    history
-});
+evidence_record!(LimitedMemoryBfgsIteration);
+evidence_record!(OptimizationResult);
 
 /// Return native defaults, including unavailable budgets and scalar/vector derivative controls.
 fn defaults(_: &Args, _: &mut CallContext) -> BridgeResult<Value> {

@@ -15,17 +15,7 @@ use ndarray::{Array1, Array2, ArrayView1};
 
 option_record!(MmaSubproblemOptions, "MMA subproblem" { artificial_linear_cost,
     artificial_quadratic_cost, tolerance, max_iterations });
-value_record!(MmaSubproblemResult {
-    point,
-    artificial_variables,
-    objective_value,
-    success,
-    message,
-    iterations,
-    residual_norm,
-    barrier_parameter,
-    multipliers
-});
+evidence_record!(MmaSubproblemResult);
 
 /// Reject unknown or method-inapplicable hooks before any objective or constraint work.
 pub(super) fn validate(method: &str, value: Option<&Value>) -> BridgeResult<()> {

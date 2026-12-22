@@ -15,7 +15,7 @@ macro_rules! population_result_record {
         }
     };
 }
-value_record!(ScalarPopulation { points, objectives });
+evidence_record!(ScalarPopulation);
 value_record!(PopulationIteration {
     iteration,
     point,
@@ -44,22 +44,8 @@ population_result_record!(PopulationResult {
     history,
     initial_rng_state
 });
-value_record!(MultiobjectivePopulation { points, objectives });
-value_record!(ParetoIteration {
-    iteration,
-    evaluations,
-    invalid_evaluations,
-    front_change,
-    stall_iterations,
-    hypervolume,
-    pareto_designs,
-    pareto_objectives,
-    population,
-    offspring,
-    selection_ranks,
-    selection_crowding,
-    elapsed_seconds
-});
+evidence_record!(MultiobjectivePopulation);
+evidence_record!(ParetoIteration);
 population_result_record!(ParetoResult {
     solver_status,
     counts,
@@ -141,30 +127,8 @@ population_result_record!(FeasiblePopulationResult {
     final_evaluation,
     initial_rng_state
 });
-value_record!(FeasibleParetoCandidate {
-    point,
-    objectives,
-    objective_skipped,
-    residuals,
-    domain_feasible,
-    physically_feasible,
-    raw_violation,
-    violation
-});
-value_record!(FeasibleParetoIteration {
-    iteration,
-    counts,
-    invalid_objectives,
-    front_change,
-    stall_iterations,
-    hypervolume,
-    archive,
-    population,
-    offspring,
-    selection_ranks,
-    selection_crowding,
-    elapsed_seconds
-});
+evidence_record!(FeasibleParetoCandidate, residuals);
+evidence_record!(FeasibleParetoIteration, archive, population, offspring);
 population_result_record!(FeasibleParetoResult {
     planned_initial_population,
     qualification_available,
@@ -198,10 +162,7 @@ population_result_record!(FeasibleParetoResult {
 });
 value_name!(PopulationStop, FeasiblePopulationStop);
 
-value_record!(designopt_point::constrained::ConstraintTolerances {
-    inequality,
-    equality
-});
+evidence_record!(designopt_point::constrained::ConstraintTolerances);
 
 impl ToValue for PopulationDetails {
     /// Copy every variant's actual retained fields, including observation reuse and coordinate decisions.

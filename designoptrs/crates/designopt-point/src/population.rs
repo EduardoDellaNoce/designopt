@@ -296,7 +296,7 @@ impl PopulationStop {
 }
 
 /// Evaluated design rows of a scalar population.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ScalarPopulation {
     /// Finite designs inside the box, one design per row.
     pub points: Array2<f64>,
@@ -4182,9 +4182,13 @@ impl<'options> PhysicalPopulationRun<'options> {
         let stop = progress.as_mut().is_some_and(|callback| callback(&record));
         self.counts = self.ledger.counts();
         if self.options.history.retain {
-            retain_record(&mut self.history, record, &self.options.history, |x| {
-                x.iteration
-            });
+            crate::results::retain_record(
+                &mut self.history,
+                record,
+                self.options.history.stride,
+                self.options.history.limit,
+                |r| r.iteration,
+            );
         }
         stop
     }
@@ -6079,7 +6083,7 @@ where
 }
 
 /// Evaluated design rows of a Pareto population, with their objective vectors.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct MultiobjectivePopulation {
     /// Finite designs inside the box, one design per row.
     pub points: Array2<f64>,
@@ -6201,7 +6205,7 @@ impl ParetoSearchOptions {
 }
 
 /// Record of one completed Pareto generation.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
 pub struct ParetoIteration {
     /// One-based count of completed generations.
     pub iteration: usize,
@@ -6549,7 +6553,13 @@ pub fn pareto_search(
                 };
                 stopped = progress.as_mut().is_some_and(|callback| callback(&record));
                 if options.history.retain {
-                    retain_record(&mut history, record, &options.history, |x| x.iteration);
+                    crate::results::retain_record(
+                        &mut history,
+                        record,
+                        options.history.stride,
+                        options.history.limit,
+                        |r| r.iteration,
+                    );
                 }
             }
             // A reached target is success, so it takes precedence over a requested stop.
@@ -7143,7 +7153,7 @@ impl<'model, 'constraint> ParetoProblem<'model, 'constraint> {
 }
 
 /// One evaluated design of the domain Pareto search, with its physical feasibility evidence.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct FeasibleParetoCandidate {
     /// Finite projected design.
     pub point: Array1<f64>,
@@ -7166,7 +7176,7 @@ pub struct FeasibleParetoCandidate {
 }
 
 /// Record of one completed generation of the domain Pareto search.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct FeasibleParetoIteration {
     /// One-based count of completed generations.
     pub iteration: usize,
@@ -7556,7 +7566,13 @@ pub fn pareto_search_with_callbacks(
                     };
                     stopped = progress.as_mut().is_some_and(|callback| callback(&record));
                     if options.history.retain {
-                        retain_record(&mut history, record, &options.history, |x| x.iteration);
+                        crate::results::retain_record(
+                            &mut history,
+                            record,
+                            options.history.stride,
+                            options.history.limit,
+                            |r| r.iteration,
+                        );
                     }
                 }
                 // A reached target is the success criterion, so it takes precedence over a requested stop.
@@ -8394,9 +8410,13 @@ impl<'a> ScalarRun<'a> {
         };
         let stop = progress.as_mut().is_some_and(|callback| callback(&record));
         if self.options.history.retain {
-            retain_record(&mut self.history, record, &self.options.history, |x| {
-                x.iteration
-            });
+            crate::results::retain_record(
+                &mut self.history,
+                record,
+                self.options.history.stride,
+                self.options.history.limit,
+                |r| r.iteration,
+            );
         }
         stop
     }
@@ -8644,27 +8664,6 @@ fn validate_history(options: &PopulationHistoryOptions) -> Result<()> {
         return input_error("history stride and any history limit must be positive");
     }
     Ok(())
-}
-
-/// Retain the first, stride-aligned, and latest records, subject to the optional newest-record cap.
-fn retain_record<T>(
-    history: &mut VecDeque<T>,
-    record: T,
-    options: &PopulationHistoryOptions,
-    index: impl Fn(&T) -> usize,
-) {
-    if history
-        .back()
-        .is_some_and(|x| index(x) != 1 && !index(x).is_multiple_of(options.stride))
-    {
-        history.pop_back();
-    }
-    history.push_back(record);
-    // Each call adds one record after an optional removal, so at most one record exceeds the
-    // limit. A deque drops it in constant time, without moving the kept records.
-    if options.limit.is_some_and(|limit| history.len() > limit) {
-        history.pop_front();
-    }
 }
 
 /// Test absolute population range only when all observations are finite and tolerance is enabled.

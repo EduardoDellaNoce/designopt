@@ -8,141 +8,19 @@ use designopt_point::nelder_mead::*;
 use designopt_point::trust_region::*;
 use designopt_point::{Gradient, Objective, ObjectiveGradient};
 use ndarray::{Array1, Array2, ArrayView1};
-value_record!(TrustRegionIteration {
-    iteration,
-    starting_point,
-    point,
-    objective_value,
-    gradient,
-    hessian,
-    gradient_record,
-    hessian_record,
-    trial_point,
-    trial_objective_value,
-    search_direction,
-    trust_radius,
-    next_trust_radius,
-    predicted_reduction,
-    actual_reduction,
-    reduction_ratio,
-    step_accepted,
-    cg_iterations,
-    cg_stop_reason,
-    used_cauchy_step,
-    projected_gradient_norm,
-    counts,
-    elapsed_seconds
-});
-value_record!(TrustRegionResult {
-    point,
-    objective_value,
-    initial_point,
-    initial_objective_value,
-    status,
-    solver_status,
-    success,
-    feasible,
-    constraint_violation,
-    message,
-    n_iterations,
-    counts,
-    projected_gradient_norm,
-    final_radius,
-    elapsed_seconds,
-    history
-});
-value_record!(LeastSquaresTrial {
-    point,
-    objective_value,
-    step_size
-});
-value_record!(LeastSquaresIteration {
-    iteration,
-    starting_point,
-    point,
-    objective_value,
-    residuals,
-    jacobian,
-    jacobian_record,
-    gradient,
-    search_direction,
-    step_size,
-    step_accepted,
-    descent_fallback,
-    jacobian_rank,
-    damping,
-    next_damping,
-    predicted_reduction,
-    actual_reduction,
-    agreement_ratio,
-    trials,
-    counts,
-    elapsed_seconds
-});
-value_record!(LeastSquaresResult {
-    point,
-    final_residuals,
-    objective_value,
-    initial_point,
-    initial_objective_value,
-    status,
-    solver_status,
-    feasible,
-    success,
-    message,
-    n_iterations,
-    counts,
-    gradient_norm,
-    jacobian_rank,
-    final_damping,
-    elapsed_seconds,
-    history
-});
-value_record!(NelderMeadTrial {
-    point,
-    objective_value,
-    evaluation
-});
-value_record!(NelderMeadIteration {
-    iteration,
-    point,
-    objective_value,
-    evaluation,
-    starting_simplex,
-    simplex,
-    simplex_objectives,
-    trial_evaluations,
-    operation,
-    simplex_diameter,
-    objective_spread,
-    counts,
-    elapsed_seconds
-});
-value_record!(NelderMeadResult {
-    point,
-    objective_value,
-    initial_point,
-    initial_objective_value,
+evidence_record!(TrustRegionIteration);
+evidence_record!(TrustRegionResult);
+evidence_record!(LeastSquaresTrial);
+evidence_record!(LeastSquaresIteration);
+evidence_record!(LeastSquaresResult);
+evidence_record!(NelderMeadTrial, evaluation);
+evidence_record!(NelderMeadIteration, evaluation, trial_evaluations);
+evidence_record!(
+    NelderMeadResult,
     final_constraints,
-    status,
-    solver_status,
-    success,
-    feasible,
-    constraint_violation,
-    message,
-    n_iterations,
-    counts,
-    free_coordinates,
-    simplex_diameter,
-    objective_spread,
-    simplex,
-    simplex_objectives,
-    initial_simplex,
-    initial_simplex_objectives,
     initial_simplex_evaluations,
-    elapsed_seconds,
     history
-});
+);
 value_name!(CgStopReason, NelderMeadOperation);
 
 option_record!(LeastSquaresOptions, "LeastSquaresOptions" { max_iterations, max_evaluations,

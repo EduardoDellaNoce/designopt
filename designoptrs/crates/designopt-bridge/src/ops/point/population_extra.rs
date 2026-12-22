@@ -82,10 +82,7 @@ impl FromValue for HypervolumeTarget {
         })
     }
 }
-value_record!(HypervolumeTarget {
-    reference_point,
-    target
-});
+evidence_record!(HypervolumeTarget);
 
 /// Adapt native covariance sampling without changing its distribution or repair defaults.
 fn covariance(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {

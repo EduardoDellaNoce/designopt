@@ -186,10 +186,7 @@ fn population_to_python<'py>(
     py: Python<'py>,
     population: &ScalarPopulation,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("points", population.points.to_owned().into_pyarray(py))?;
-    item.set_item("objectives", &population.objectives)?;
-    Ok(item)
+    super::point_records::record(py, population, &[])
 }
 
 /// Copy the mutation, personal-memory, age, or distribution record, tagged with its variant.

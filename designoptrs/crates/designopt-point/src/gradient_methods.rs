@@ -549,8 +549,18 @@ impl GradientMethod {
     }
 }
 
+impl serde::Serialize for GradientMethod {
+    /// Keep the same diagnostic name in native and external records.
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// Store the starting model, selected line endpoint, safeguards, and actual work for one local step.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct GradientIteration {
     /// One-based attempted line search.
     pub iteration: usize,
@@ -612,7 +622,7 @@ pub struct GradientIteration {
 /// while that test still failed. The plain entry points check the supplied inclusive box only.
 /// `gradient_method_with_constraints` also checks the residuals of its constraints, and its
 /// `objective_value` is the minimized merit.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct GradientOptimizationResult {
     /// Direction method used by this run.
     pub method: GradientMethod,
@@ -638,6 +648,14 @@ pub struct GradientOptimizationResult {
     /// The plain entry points report inclusive box feasibility. `gradient_method_with_constraints`
     /// reports the box and the residual tolerances, and `None` when the budget denied the evidence.
     pub feasible: Option<bool>,
+    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
+    /// residual units, or `None` when `feasible` is `None`.
+    ///
+    /// The plain entry points return designs inside the box and check no constraint, so they report
+    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `gradient_method_with_constraints` reports the
+    /// violation of the residuals that decided feasibility. With one shared tolerance `t`, a feasible
+    /// design has `constraint_violation <= t`.
+    pub constraint_violation: Option<f64>,
     /// Human-readable numerical termination evidence.
     pub message: String,
     /// Completed iterations, including a completed rejected search. Budget-interrupted searches are excluded.
@@ -647,14 +665,6 @@ pub struct GradientOptimizationResult {
     pub counts: EvaluationCounts,
     /// Final stationarity norm when a gradient is available at the retained point.
     pub projected_gradient_norm: Option<f64>,
-    /// Largest raw constraint excess (tolerance zero) of the evidence that decided `feasible`, in
-    /// residual units, or `None` when `feasible` is `None`.
-    ///
-    /// The plain entry points return designs inside the box and check no constraint, so they report
-    /// `Some(0.0)` whenever `feasible` is `Some(true)`. `gradient_method_with_constraints` reports the
-    /// violation of the residuals that decided feasibility. With one shared tolerance `t`, a feasible
-    /// design has `constraint_violation <= t`.
-    pub constraint_violation: Option<f64>,
     /// Total wall-clock seconds, including user callback time.
     pub elapsed_seconds: f64,
     /// Optional selected iteration records.
@@ -1580,7 +1590,13 @@ fn local_solve_counted(
             .as_mut()
             .is_some_and(|callback| callback(&record));
         if options.retain_history {
-            retain_record(&mut history, record, options);
+            crate::results::retain_record(
+                &mut history,
+                record,
+                options.history_stride,
+                options.history_limit,
+                |r| r.iteration,
+            );
         }
         previous_point = Some(current);
         previous_gradient = Some(gradient);
@@ -1668,29 +1684,6 @@ fn shifted_newton_direction(
     Err(DesignOptError::Numerical(
         "no finite identity shift makes the free Hessian positive definite".into(),
     ))
-}
-
-/// Keep first, stride-aligned, and latest local records, then apply the recent-record cap.
-///
-/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
-fn retain_record(
-    history: &mut VecDeque<GradientIteration>,
-    record: GradientIteration,
-    options: &LocalOptions,
-) {
-    if history
-        .back()
-        .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
-    {
-        history.pop_back();
-    }
-    history.push_back(record);
-    if options
-        .history_limit
-        .is_some_and(|limit| history.len() > limit)
-    {
-        history.pop_front();
-    }
 }
 
 /// Return the adapted first line trial, or None to keep the configured first trial.

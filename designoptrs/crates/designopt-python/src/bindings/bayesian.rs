@@ -467,14 +467,7 @@ fn optimizer_output_to_python<'py>(
     py: Python<'py>,
     output: &AcquisitionOptimizerOutput,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("design", output.design.to_owned().into_pyarray(py))?;
-    item.set_item("negative_acquisition", output.negative_acquisition)?;
-    item.set_item("converged", output.converged)?;
-    item.set_item("termination", output.termination.as_deref())?;
-    item.set_item("iterations", output.iterations)?;
-    item.set_item("acquisition_evaluations", output.acquisition_evaluations)?;
-    Ok(item)
+    super::point_records::record(py, output, &[])
 }
 
 /// Copy one retained iteration record; models become Python objects through the registry.

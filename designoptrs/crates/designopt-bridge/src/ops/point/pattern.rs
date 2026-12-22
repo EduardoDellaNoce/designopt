@@ -23,11 +23,7 @@ value_record!(PatternSearchOptions {
     history_stride,
     history_limit
 });
-value_record!(PollEvaluation {
-    point,
-    objective_value,
-    accepted
-});
+evidence_record!(PollEvaluation);
 value_record!(PatternSearchIteration {
     iteration,
     starting_point,
@@ -42,22 +38,7 @@ value_record!(PatternSearchIteration {
     counts,
     elapsed_seconds
 });
-value_record!(PatternSearchResult {
-    point,
-    objective_value,
-    initial_point,
-    initial_objective_value,
-    status,
-    solver_status,
-    success,
-    feasible,
-    message,
-    n_iterations,
-    counts,
-    final_mesh_size,
-    elapsed_seconds,
-    history
-});
+evidence_record!(PatternSearchResult, history);
 
 /// Return native mesh, polling, budget, and history defaults.
 fn defaults(_: &Args, _: &mut CallContext) -> BridgeResult<Value> {

@@ -138,7 +138,7 @@ impl PatternSearchOptions {
 }
 
 /// Store one evaluated coordinate-poll candidate and its acceptance decision.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct PollEvaluation {
     /// Finite evaluated candidate inside the box.
     pub point: Array1<f64>,
@@ -149,7 +149,7 @@ pub struct PollEvaluation {
 }
 
 /// Explain an attempted coordinate poll independently of history retention.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct PatternSearchIteration {
     /// One-based attempted poll number.
     pub iteration: usize,
@@ -187,7 +187,7 @@ pub type PatternSearchProgressCallback<'a> = dyn FnMut(&PatternSearchIteration) 
 /// `Converged` means a complete unsuccessful poll reduced the mesh to tolerance,
 /// or every variable was fixed. Mesh convergence does not certify gradient stationarity.
 /// The feasibility flag covers the supplied box only. General constraints are not evaluated.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct PatternSearchResult {
     /// Finite retained design inside the supplied box.
     pub point: Array1<f64>,
@@ -443,7 +443,13 @@ pub(crate) fn pattern_search_counted(
         }
         let requested_stop = progress.as_mut().is_some_and(|callback| callback(&record));
         if options.retain_history {
-            retain_record(&mut history, record, options);
+            crate::results::retain_record(
+                &mut history,
+                record,
+                options.history_stride,
+                options.history_limit,
+                |r| r.iteration,
+            );
         }
         if budget_exhausted {
             status = OptimizationStatus::MaxEvaluations;
@@ -576,29 +582,6 @@ fn complete_poll_values(
 /// Return the exact bit pattern of a design, the key of reused poll values.
 fn design_key(point: &Array1<f64>) -> Vec<u64> {
     point.iter().map(|value| value.to_bits()).collect()
-}
-
-/// Keep first, stride-aligned, and latest poll records, then apply the recent-record cap.
-///
-/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
-fn retain_record(
-    history: &mut VecDeque<PatternSearchIteration>,
-    record: PatternSearchIteration,
-    options: &PatternSearchOptions,
-) {
-    if history
-        .back()
-        .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
-    {
-        history.pop_back();
-    }
-    history.push_back(record);
-    if options
-        .history_limit
-        .is_some_and(|limit| history.len() > limit)
-    {
-        history.pop_front();
-    }
 }
 
 #[cfg(test)]

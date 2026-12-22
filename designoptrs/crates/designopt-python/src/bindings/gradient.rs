@@ -1,6 +1,7 @@
 //! Local gradient methods inside bounds, with their line searches.
 
-use super::{RealArray1, RealArray2, callback_failure, counts_to_python, native_error};
+use super::point_records;
+use super::{RealArray1, RealArray2, callback_failure, native_error};
 use designopt_core::Result;
 use designopt_point::constrained::ConstraintCallback;
 use designopt_point::gradient_methods::{
@@ -245,16 +246,8 @@ pub(super) fn line_to_python<'py>(
     item.set_item("converged", result.converged)?;
     item.set_item("budget_exhausted", result.budget_exhausted)?;
     item.set_item("n_evaluations", result.n_evaluations)?;
-    let trial = |record: &designopt_point::LineSearchIteration| -> PyResult<_> {
-        let trial = PyDict::new(py);
-        trial.set_item("iteration", record.iteration)?;
-        trial.set_item("phase", record.phase.as_str())?;
-        trial.set_item("step_size", record.step_size)?;
-        trial.set_item("point", record.point.to_owned().into_pyarray(py))?;
-        trial.set_item("objective_value", record.objective_value)?;
-        trial.set_item("working_interval", record.working_interval)?;
-        Ok(trial)
-    };
+    let trial =
+        |record: &designopt_point::LineSearchIteration| point_records::line_trial(py, record);
     let history = PyList::empty(py);
     for record in &result.history {
         history.append(trial(record)?)?;
@@ -280,29 +273,7 @@ fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &GradientIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("iteration", record.iteration)?;
-    item.set_item(
-        "starting_point",
-        record.starting_point.to_owned().into_pyarray(py),
-    )?;
-    item.set_item("point", record.point.to_owned().into_pyarray(py))?;
-    item.set_item("objective_value", record.objective_value)?;
-    item.set_item(
-        "gradient",
-        record
-            .gradient
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item(
-        "search_direction",
-        record
-            .search_direction
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item("step_size", record.step_size)?;
+    let item = point_records::record(py, record, &["line_search"])?;
     item.set_item(
         "line_search",
         record
@@ -311,40 +282,7 @@ fn iteration_to_python<'py>(
             .map(|line| line_to_python(py, line))
             .transpose()?,
     )?;
-    item.set_item("step_accepted", record.step_accepted)?;
-    item.set_item("descent_fallback", record.descent_fallback)?;
-    item.set_item("conjugacy_coefficient", record.conjugacy_coefficient)?;
-    item.set_item("effective_coefficient", record.effective_coefficient)?;
-    item.set_item("restarted", record.restarted)?;
-    item.set_item(
-        "inverse_hessian",
-        record
-            .inverse_hessian
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item(
-        "hessian",
-        record
-            .hessian
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item("curvature", record.curvature)?;
-    item.set_item("update_applied", record.update_applied)?;
-    item.set_item("hessian_shift", record.hessian_shift)?;
-    item.set_item("projected_gradient_norm", record.projected_gradient_norm)?;
-    item.set_item(
-        "gradient_record",
-        super::point_records::derivative_record(py, record.gradient_record.as_ref())?,
-    )?;
-    item.set_item(
-        "hessian_record",
-        super::point_records::derivative_record(py, record.hessian_record.as_ref())?,
-    )?;
-    item.set_item("counts", counts_to_python(py, &record.counts)?)?;
-    item.set_item("elapsed_seconds", record.elapsed_seconds)?;
-    Ok(item)
+    point_records::move_before(item, &["gradient_record", "hessian_record"], "counts")
 }
 
 /// Copy a local method result and its stationarity status.
@@ -352,36 +290,7 @@ pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: GradientOptimizationResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item(
-        "method",
-        match result.method {
-            GradientMethod::SteepestDescent => "steepest-descent",
-            GradientMethod::ConjugateGradient => "conjugate-gradient",
-            GradientMethod::QuasiNewton => "quasi-newton",
-            GradientMethod::ModifiedNewton => "modified-newton",
-        },
-    )?;
-    item.set_item("point", result.point.into_pyarray(py))?;
-    item.set_item("objective_value", result.objective_value)?;
-    item.set_item("initial_point", result.initial_point.into_pyarray(py))?;
-    item.set_item("initial_objective_value", result.initial_objective_value)?;
-    item.set_item("status", result.status.as_str())?;
-    item.set_item("solver_status", result.solver_status.as_str())?;
-    item.set_item("success", result.success)?;
-    item.set_item("feasible", result.feasible)?;
-    item.set_item("constraint_violation", result.constraint_violation)?;
-    item.set_item("message", result.message)?;
-    item.set_item("n_iterations", result.n_iterations)?;
-    item.set_item("counts", counts_to_python(py, &result.counts)?)?;
-    item.set_item("projected_gradient_norm", result.projected_gradient_norm)?;
-    item.set_item("elapsed_seconds", result.elapsed_seconds)?;
-    let history = PyList::empty(py);
-    for record in &result.history {
-        history.append(iteration_to_python(py, record)?)?;
-    }
-    item.set_item("history", history)?;
-    Ok(item)
+    point_records::with_history(py, &result, &result.history, iteration_to_python)
 }
 
 /// The local gradient method names, matched under the rule of `designopt_core::choice_names`.

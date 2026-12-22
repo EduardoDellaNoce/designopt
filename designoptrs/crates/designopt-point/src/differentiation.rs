@@ -1109,7 +1109,7 @@ pub fn bfgs_inverse_update_with_record(
 }
 
 /// Explain a Powell-damped direct Broyden-Fletcher-Goldfarb-Shanno (BFGS) update.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct BfgsUpdateRecord {
     /// True when the step is zero or the model curvature is not positive.
     pub skipped: bool,

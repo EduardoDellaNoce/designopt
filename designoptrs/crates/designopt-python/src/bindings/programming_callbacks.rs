@@ -302,10 +302,7 @@ fn counts_to_python<'py>(
     py: Python<'py>,
     counts: &CoefficientEvaluationCounts,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("rows", counts.rows)?;
-    item.set_item("batches", counts.batches)?;
-    Ok(item)
+    super::point_records::record(py, counts, &[])
 }
 
 /// Copy the optional probe rows, grouped values, and per-call metadata.
@@ -313,11 +310,7 @@ fn evaluation_to_python<'py>(
     py: Python<'py>,
     evidence: &CoefficientEvaluation,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("points", evidence.points.to_owned().into_pyarray(py))?;
-    item.set_item("values", arrays_to_python(py, &evidence.values)?)?;
-    item.set_item("batch_metadata", &evidence.batch_metadata)?;
-    Ok(item)
+    super::point_records::record(py, evidence, &[])
 }
 
 /// Copy the probe geometry, the actual work, and the optional evaluated rows.
@@ -362,31 +355,7 @@ fn validation_to_python<'py>(
     py: Python<'py>,
     evidence: &CoefficientValidationEvidence,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("passed", evidence.passed)?;
-    item.set_item("tolerance", evidence.tolerance)?;
-    item.set_item("maximum_level_error", evidence.maximum_level_error)?;
-    item.set_item("maximum_variation_error", evidence.maximum_variation_error)?;
-    item.set_item("counts", counts_to_python(py, &evidence.counts)?)?;
-    item.set_item(
-        "evaluation",
-        evidence
-            .evaluation
-            .as_ref()
-            .map(|value| evaluation_to_python(py, value))
-            .transpose()?,
-    )?;
-    item.set_item(
-        "predictions",
-        evidence
-            .predictions
-            .as_ref()
-            .map(|values| arrays_to_python(py, values))
-            .transpose()?,
-    )?;
-    item.set_item("message", &evidence.message)?;
-    item.set_item("elapsed_seconds", evidence.elapsed_seconds)?;
-    Ok(item)
+    super::point_records::record(py, evidence, &[])
 }
 
 /// Copy the objective and constraint validations as separate callback routes.
@@ -394,18 +363,7 @@ fn program_validation_to_python<'py>(
     py: Python<'py>,
     evidence: &ProgramValidationEvidence,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("passed", evidence.passed)?;
-    item.set_item("objective", validation_to_python(py, &evidence.objective)?)?;
-    item.set_item(
-        "constraints",
-        evidence
-            .constraints
-            .as_ref()
-            .map(|value| validation_to_python(py, value))
-            .transpose()?,
-    )?;
-    Ok(item)
+    super::point_records::record(py, evidence, &[])
 }
 
 /// Copy a recovered program and its route-specific records.

@@ -248,7 +248,7 @@ pub fn probability_of_improvement(
 /// solver clips `design` to the bounds and scores the clipped candidate again, so
 /// [`BayesianIteration::predicted_improvement`](super::BayesianIteration::predicted_improvement)
 /// can differ from `-negative_acquisition` when the optimizer left the bounds.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct AcquisitionOptimizerOutput {
     /// The optimizer's design before clipping; the solver requires one finite value per variable.
     pub design: Array1<f64>,

@@ -140,7 +140,7 @@ impl MmaSubproblemOptions {
 }
 
 /// Keep actual subproblem evidence of the built-in solver or a custom solver.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct MmaSubproblemResult {
     /// Free physical design coordinates.
     pub point: Array1<f64>,

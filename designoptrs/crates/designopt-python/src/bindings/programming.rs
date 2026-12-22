@@ -44,24 +44,7 @@ fn constraints_to_python<'py>(
     py: Python<'py>,
     constraints: &LinearConstraints,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item(
-        "inequality_matrix",
-        constraints.inequality_matrix.to_owned().into_pyarray(py),
-    )?;
-    item.set_item(
-        "inequality_rhs",
-        constraints.inequality_rhs.to_owned().into_pyarray(py),
-    )?;
-    item.set_item(
-        "equality_matrix",
-        constraints.equality_matrix.to_owned().into_pyarray(py),
-    )?;
-    item.set_item(
-        "equality_rhs",
-        constraints.equality_rhs.to_owned().into_pyarray(py),
-    )?;
-    Ok(item)
+    super::point_records::record(py, constraints, &[])
 }
 
 /// A linear program: minimize `linear @ x + constant` subject to affine rows and bounds.

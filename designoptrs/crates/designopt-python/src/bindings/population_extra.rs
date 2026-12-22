@@ -461,18 +461,7 @@ fn multi_population_to_python<'py>(
     py: Python<'py>,
     population: &MultiobjectivePopulation,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("points", population.points.to_owned().into_pyarray(py))?;
-    let objectives = PyList::empty(py);
-    for value in &population.objectives {
-        objectives.append(
-            value
-                .as_ref()
-                .map(|array| array.to_owned().into_pyarray(py)),
-        )?;
-    }
-    item.set_item("objectives", objectives)?;
-    Ok(item)
+    super::point_records::record(py, population, &[])
 }
 
 /// Copy the archive changes, the optional survivors, and the rank and crowding record of a
@@ -481,47 +470,7 @@ fn pareto_iteration_to_python<'py>(
     py: Python<'py>,
     record: &ParetoIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("iteration", record.iteration)?;
-    item.set_item("evaluations", record.evaluations)?;
-    item.set_item("invalid_evaluations", record.invalid_evaluations)?;
-    item.set_item("front_change", record.front_change)?;
-    item.set_item("stall_iterations", record.stall_iterations)?;
-    item.set_item("hypervolume", record.hypervolume)?;
-    item.set_item(
-        "pareto_designs",
-        record
-            .pareto_designs
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item(
-        "pareto_objectives",
-        record
-            .pareto_objectives
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item(
-        "population",
-        record
-            .population
-            .as_ref()
-            .map(|value| multi_population_to_python(py, value))
-            .transpose()?,
-    )?;
-    item.set_item(
-        "offspring",
-        record
-            .offspring
-            .as_ref()
-            .map(|value| multi_population_to_python(py, value))
-            .transpose()?,
-    )?;
-    item.set_item("selection_ranks", &record.selection_ranks)?;
-    item.set_item("selection_crowding", &record.selection_crowding)?;
-    item.set_item("elapsed_seconds", record.elapsed_seconds)?;
-    Ok(item)
+    super::point_records::record(py, record, &[])
 }
 
 /// Approximate the Pareto front in a box with dominance ranks and crowding selection.

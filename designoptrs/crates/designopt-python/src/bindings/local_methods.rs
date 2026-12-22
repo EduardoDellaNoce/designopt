@@ -1,6 +1,7 @@
 //! Nonlinear least squares, trust-region, and bounded Nelder-Mead local methods.
 
 use super::constrained::PyConstraintResiduals;
+use super::point_records;
 use super::{RealArray1, RealArray2, callback_failure, counts_to_python, native_error};
 use designopt_point::constrained::NonlinearConstraints;
 use designopt_point::least_squares::*;
@@ -686,98 +687,19 @@ pub(super) fn simplex_options(
     Ok(options)
 }
 
-/// Copy a least squares trial record; an unavailable value stays None.
-fn least_trial<'py>(py: Python<'py>, value: &LeastSquaresTrial) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("point", value.point.to_owned().into_pyarray(py))?;
-    item.set_item("objective_value", value.objective_value)?;
-    item.set_item("step_size", value.step_size)?;
-    Ok(item)
-}
-
 /// Copy a least squares iteration record; an unavailable value stays None.
 fn least_iteration<'py>(
     py: Python<'py>,
     value: &LeastSquaresIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("iteration", value.iteration)?;
-    item.set_item(
-        "starting_point",
-        value.starting_point.to_owned().into_pyarray(py),
-    )?;
-    item.set_item("point", value.point.to_owned().into_pyarray(py))?;
-    item.set_item("objective_value", value.objective_value)?;
-    item.set_item("residuals", value.residuals.to_owned().into_pyarray(py))?;
-    item.set_item(
-        "jacobian",
-        value
-            .jacobian
-            .as_ref()
-            .map(|jacobian| jacobian.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item("gradient", value.gradient.to_owned().into_pyarray(py))?;
-    item.set_item(
-        "search_direction",
-        value.search_direction.to_owned().into_pyarray(py),
-    )?;
-    item.set_item("step_size", value.step_size)?;
-    item.set_item("step_accepted", value.step_accepted)?;
-    item.set_item("descent_fallback", value.descent_fallback)?;
-    item.set_item("jacobian_rank", value.jacobian_rank)?;
-    item.set_item("damping", value.damping)?;
-    item.set_item("next_damping", value.next_damping)?;
-    item.set_item("predicted_reduction", value.predicted_reduction)?;
-    item.set_item("actual_reduction", value.actual_reduction)?;
-    item.set_item("agreement_ratio", value.agreement_ratio)?;
-    let trials = PyList::empty(py);
-    for record in &value.trials {
-        trials.append(least_trial(py, record)?)?;
-    }
-    item.set_item("trials", trials)?;
-    item.set_item(
-        "jacobian_record",
-        super::point_records::derivative_record(py, value.jacobian_record.as_ref())?,
-    )?;
-    item.set_item("counts", counts_to_python(py, &value.counts)?)?;
-    item.set_item("elapsed_seconds", value.elapsed_seconds)?;
-    Ok(item)
+    let item = point_records::record(py, value, &[])?;
+    point_records::move_before(item, &["jacobian_record"], "counts")
 }
 
 /// Copy a least squares result; an unavailable value stays None.
 fn least_result<'py>(py: Python<'py>, value: &LeastSquaresResult) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("point", value.point.to_owned().into_pyarray(py))?;
-    item.set_item(
-        "final_residuals",
-        value
-            .final_residuals
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item("objective_value", value.objective_value)?;
-    item.set_item(
-        "initial_point",
-        value.initial_point.to_owned().into_pyarray(py),
-    )?;
-    item.set_item("initial_objective_value", value.initial_objective_value)?;
-    item.set_item("status", value.status.as_str())?;
-    item.set_item("solver_status", value.solver_status.as_str())?;
-    item.set_item("success", value.success)?;
-    item.set_item("feasible", value.feasible)?;
-    item.set_item("message", &value.message)?;
-    item.set_item("n_iterations", value.n_iterations)?;
-    item.set_item("counts", counts_to_python(py, &value.counts)?)?;
-    item.set_item("gradient_norm", value.gradient_norm)?;
-    item.set_item("jacobian_rank", value.jacobian_rank)?;
-    item.set_item("final_damping", value.final_damping)?;
-    item.set_item("elapsed_seconds", value.elapsed_seconds)?;
-    let history = PyList::empty(py);
-    for record in &value.history {
-        history.append(least_iteration(py, record)?)?;
-    }
-    item.set_item("history", history)?;
-    Ok(item)
+    let item = point_records::with_history(py, value, &value.history, least_iteration)?;
+    point_records::move_before(item, &["success"], "feasible")
 }
 
 /// Copy a trust-region iteration record; an unavailable value stays None.
@@ -785,55 +707,8 @@ fn trust_iteration<'py>(
     py: Python<'py>,
     value: &TrustRegionIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("iteration", value.iteration)?;
-    item.set_item(
-        "starting_point",
-        value.starting_point.to_owned().into_pyarray(py),
-    )?;
-    item.set_item("point", value.point.to_owned().into_pyarray(py))?;
-    item.set_item("objective_value", value.objective_value)?;
-    item.set_item(
-        "gradient",
-        value
-            .gradient
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item(
-        "hessian",
-        value
-            .hessian
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item("trial_point", value.trial_point.to_owned().into_pyarray(py))?;
-    item.set_item("trial_objective_value", value.trial_objective_value)?;
-    item.set_item(
-        "search_direction",
-        value.search_direction.to_owned().into_pyarray(py),
-    )?;
-    item.set_item("trust_radius", value.trust_radius)?;
-    item.set_item("next_trust_radius", value.next_trust_radius)?;
-    item.set_item("predicted_reduction", value.predicted_reduction)?;
-    item.set_item("actual_reduction", value.actual_reduction)?;
-    item.set_item("reduction_ratio", value.reduction_ratio)?;
-    item.set_item("step_accepted", value.step_accepted)?;
-    item.set_item("cg_iterations", value.cg_iterations)?;
-    item.set_item("cg_stop_reason", value.cg_stop_reason.as_str())?;
-    item.set_item("used_cauchy_step", value.used_cauchy_step)?;
-    item.set_item("projected_gradient_norm", value.projected_gradient_norm)?;
-    item.set_item(
-        "gradient_record",
-        super::point_records::derivative_record(py, value.gradient_record.as_ref())?,
-    )?;
-    item.set_item(
-        "hessian_record",
-        super::point_records::derivative_record(py, value.hessian_record.as_ref())?,
-    )?;
-    item.set_item("counts", counts_to_python(py, &value.counts)?)?;
-    item.set_item("elapsed_seconds", value.elapsed_seconds)?;
-    Ok(item)
+    let item = point_records::record(py, value, &[])?;
+    point_records::move_before(item, &["gradient_record", "hessian_record"], "counts")
 }
 
 /// Copy a trust-region result; an unavailable value stays None.
@@ -841,41 +716,16 @@ pub(super) fn trust_result<'py>(
     py: Python<'py>,
     value: &TrustRegionResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("point", value.point.to_owned().into_pyarray(py))?;
-    item.set_item("objective_value", value.objective_value)?;
-    item.set_item(
-        "initial_point",
-        value.initial_point.to_owned().into_pyarray(py),
-    )?;
-    item.set_item("initial_objective_value", value.initial_objective_value)?;
-    item.set_item("status", value.status.as_str())?;
-    item.set_item("solver_status", value.solver_status.as_str())?;
-    item.set_item("success", value.success)?;
-    item.set_item("feasible", value.feasible)?;
-    item.set_item("message", &value.message)?;
-    item.set_item("n_iterations", value.n_iterations)?;
-    item.set_item("counts", counts_to_python(py, &value.counts)?)?;
-    item.set_item("projected_gradient_norm", value.projected_gradient_norm)?;
-    item.set_item("constraint_violation", value.constraint_violation)?;
-    item.set_item("final_radius", value.final_radius)?;
-    item.set_item("elapsed_seconds", value.elapsed_seconds)?;
-    let history = PyList::empty(py);
-    for record in &value.history {
-        history.append(trust_iteration(py, record)?)?;
-    }
-    item.set_item("history", history)?;
-    Ok(item)
+    let item = point_records::with_history(py, value, &value.history, trust_iteration)?;
+    point_records::move_before(item, &["constraint_violation"], "final_radius")
 }
 
 /// Copy a Nelder-Mead trial record; an unavailable value stays None.
 fn simplex_trial<'py>(py: Python<'py>, value: &NelderMeadTrial) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("point", value.point.to_owned().into_pyarray(py))?;
-    item.set_item("objective_value", value.objective_value)?;
+    let item = point_records::record(py, value, &["evaluation"])?;
     item.set_item(
         "evaluation",
-        super::point_records::optional_evaluation(py, value.evaluation.as_ref())?,
+        point_records::optional_evaluation(py, value.evaluation.as_ref())?,
     )?;
     Ok(item)
 }
@@ -885,31 +735,7 @@ fn simplex_iteration<'py>(
     py: Python<'py>,
     value: &NelderMeadIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let item = PyDict::new(py);
-    item.set_item("iteration", value.iteration)?;
-    item.set_item("point", value.point.to_owned().into_pyarray(py))?;
-    item.set_item("objective_value", value.objective_value)?;
-    item.set_item(
-        "starting_simplex",
-        value
-            .starting_simplex
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item(
-        "simplex",
-        value
-            .simplex
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
-    item.set_item(
-        "simplex_objectives",
-        value
-            .simplex_objectives
-            .as_ref()
-            .map(|array| array.to_owned().into_pyarray(py)),
-    )?;
+    let item = point_records::record(py, value, &["evaluation", "trial_evaluations"])?;
     let trial_evaluations = PyList::empty(py);
     for record in &value.trial_evaluations {
         trial_evaluations.append(simplex_trial(py, record)?)?;
@@ -917,14 +743,9 @@ fn simplex_iteration<'py>(
     item.set_item("trial_evaluations", trial_evaluations)?;
     item.set_item(
         "evaluation",
-        super::point_records::optional_evaluation(py, value.evaluation.as_ref())?,
+        point_records::optional_evaluation(py, value.evaluation.as_ref())?,
     )?;
-    item.set_item("operation", value.operation.as_str())?;
-    item.set_item("simplex_diameter", value.simplex_diameter)?;
-    item.set_item("objective_spread", value.objective_spread)?;
-    item.set_item("counts", counts_to_python(py, &value.counts)?)?;
-    item.set_item("elapsed_seconds", value.elapsed_seconds)?;
-    Ok(item)
+    point_records::move_before(item, &["evaluation"], "operation")
 }
 
 /// Copy a Nelder-Mead result; an unavailable value stays None.

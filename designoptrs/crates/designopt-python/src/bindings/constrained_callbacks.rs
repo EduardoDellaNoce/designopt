@@ -1065,26 +1065,7 @@ pub(super) fn mma_result_to_python<'py>(
     py: Python<'py>,
     result: &MmaSubproblemResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let data = PyDict::new(py);
-    data.set_item("point", result.point.clone().into_pyarray(py))?;
-    data.set_item(
-        "artificial_variables",
-        result.artificial_variables.clone().into_pyarray(py),
-    )?;
-    data.set_item("objective_value", result.objective_value)?;
-    data.set_item("success", result.success)?;
-    data.set_item("message", &result.message)?;
-    data.set_item("iterations", result.iterations)?;
-    data.set_item("residual_norm", result.residual_norm)?;
-    data.set_item("barrier_parameter", result.barrier_parameter)?;
-    data.set_item(
-        "multipliers",
-        result
-            .multipliers
-            .as_ref()
-            .map(|a| a.clone().into_pyarray(py)),
-    )?;
-    Ok(data)
+    super::point_records::record(py, result, &[])
 }
 
 /// Read the MMA subproblem options: positive artificial costs, the final tolerance, and the iteration limit

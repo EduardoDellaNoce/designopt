@@ -11,12 +11,7 @@ use designopt_point::differentiation::CoordinateControl;
 use designopt_point::gradient_methods::QuasiNewtonOptions;
 use ndarray::{Array1, ArrayView1};
 use std::rc::Rc;
-value_record!(CustomInnerResult {
-    point,
-    status,
-    n_iterations,
-    message
-});
+evidence_record!(CustomInnerResult);
 value_record!(ConstrainedIteration {
     stationarity_threshold,
     duality_gap,
@@ -89,15 +84,7 @@ value_record!(FeasibleStartResult {
     inner_results,
     elapsed_seconds
 });
-value_record!(SlpDiagnostics {
-    move_limit,
-    penalty_weight,
-    merit_value,
-    predicted_merit_reduction,
-    actual_merit_reduction,
-    rejected_trials,
-    step
-});
+evidence_record!(SlpDiagnostics);
 value_record!(SqpDiagnostics {
     starting_point,
     search_direction,
@@ -109,18 +96,8 @@ value_record!(SqpDiagnostics {
     equality_weights,
     curvature_matrix
 });
-value_record!(AugmentedLagrangianDiagnostics {
-    starting_point,
-    starting_inequality_multipliers,
-    starting_equality_multipliers,
-    progress_measure
-});
-value_record!(ConstraintLinearization {
-    point,
-    objective_gradient,
-    inequality_jacobian,
-    equality_jacobian
-});
+evidence_record!(AugmentedLagrangianDiagnostics);
+evidence_record!(ConstraintLinearization);
 value_record!(StationarityEvidence {
     stationary,
     measure,
@@ -135,29 +112,9 @@ value_record!(StationarityEvidence {
     gradient_evaluations,
     jacobian_evaluations
 });
-value_record!(MovingAsymptotesDiagnostics {
-    free_coordinates,
-    matching_point,
-    lower_poles,
-    upper_poles,
-    move_lower,
-    move_upper,
-    positive_coefficients,
-    negative_coefficients,
-    constant
-});
-value_record!(designopt_point::ObservationWitness {
-    point,
-    objective_value,
-    feasible,
-    constraint_violation
-});
-value_record!(designopt_point::BfgsUpdateRecord {
-    skipped,
-    damping,
-    curvature,
-    model_curvature
-});
+evidence_record!(MovingAsymptotesDiagnostics);
+evidence_record!(designopt_point::ObservationWitness);
+evidence_record!(designopt_point::BfgsUpdateRecord);
 
 read_record!(CustomInnerResult {
     point,

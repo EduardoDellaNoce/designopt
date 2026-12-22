@@ -356,7 +356,7 @@ impl LevenbergMarquardtOptions {
 }
 
 /// Store one evaluated nonlinear residual trial, including a rejected trial.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct LeastSquaresTrial {
     /// Trial design in original coordinates.
     pub point: Array1<f64>,
@@ -367,7 +367,7 @@ pub struct LeastSquaresTrial {
 }
 
 /// Store the linearized model and acceptance evidence of one attempted residual step.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct LeastSquaresIteration {
     /// One-based completed iteration, including a completed rejected search.
     pub iteration: usize,
@@ -423,7 +423,7 @@ pub type LeastSquaresProgressCallback<'a> = dyn FnMut(&LeastSquaresIteration) ->
 ///
 /// Success certifies only first-order stationarity within `gradient_tolerance`.
 /// A stationary residual objective can have nonzero residuals or be a nonminimum stationary point.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize)]
 pub struct LeastSquaresResult {
     /// Finite retained design inside the optional bounds.
     pub point: Array1<f64>,
@@ -1198,8 +1198,16 @@ fn solve(
         let stopped = record
             .as_ref()
             .is_some_and(|record| progress.as_mut().is_some_and(|callback| callback(record)));
-        if let Some(record) = record {
-            retain_history(&mut history, record, options);
+        if let Some(record) = record
+            && options.retain_history
+        {
+            crate::results::retain_record(
+                &mut history,
+                record,
+                options.history_stride,
+                options.history_limit,
+                |r| r.iteration,
+            );
         }
         if stopped {
             result.status = OptimizationStatus::Stopped;
@@ -1246,30 +1254,4 @@ fn solve(
         result.status == OptimizationStatus::Converged && result.feasible == Some(true);
     result.elapsed_seconds = started.elapsed().as_secs_f64();
     Ok(result)
-}
-
-/// Keep first, stride-aligned, and latest records, then apply the optional recent-record cap.
-///
-/// The working history is a double-ended queue, so the cap drops the oldest record in constant time.
-fn retain_history(
-    history: &mut VecDeque<LeastSquaresIteration>,
-    record: LeastSquaresIteration,
-    options: &LeastSquaresOptions,
-) {
-    if !options.retain_history {
-        return;
-    }
-    if history
-        .back()
-        .is_some_and(|last| last.iteration != 1 && last.iteration % options.history_stride != 0)
-    {
-        history.pop_back();
-    }
-    history.push_back(record);
-    if options
-        .history_limit
-        .is_some_and(|limit| history.len() > limit)
-    {
-        history.pop_front();
-    }
 }

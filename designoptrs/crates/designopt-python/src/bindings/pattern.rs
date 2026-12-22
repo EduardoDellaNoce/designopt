@@ -1,13 +1,13 @@
 //! Derivative-free pattern search by coordinate polling.
 
+use super::point_records;
 use super::{PyDesignBox, RealArray1, callback_failure, native_error};
 use designopt_point::{
     PatternSearchIteration, PatternSearchOptions, PatternSearchResult, pattern_search,
 };
-use numpy::IntoPyArray;
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyDict, PyList};
+use pyo3::types::PyDict;
 use std::cell::RefCell;
 
 /// Read the pattern search options over the defaults; an unknown key raises `ValueError`.
@@ -91,32 +91,9 @@ fn iteration_to_python<'py>(
     py: Python<'py>,
     record: &PatternSearchIteration,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let dictionary = PyDict::new(py);
-    dictionary.set_item("iteration", record.iteration)?;
-    dictionary.set_item(
-        "starting_point",
-        record.starting_point.to_owned().into_pyarray(py),
-    )?;
-    dictionary.set_item("point", record.point.to_owned().into_pyarray(py))?;
-    dictionary.set_item("objective_value", record.objective_value)?;
-    dictionary.set_item("mesh_size", record.mesh_size)?;
-    dictionary.set_item("next_mesh_size", record.next_mesh_size)?;
-    dictionary.set_item("poll_complete", record.poll_complete)?;
-    dictionary.set_item("n_poll_evaluations", record.n_poll_evaluations)?;
-    dictionary.set_item("accepted", record.accepted)?;
-    let evaluations = PyList::empty(py);
-    for trial in &record.poll_evaluations {
-        let item = PyDict::new(py);
-        item.set_item("point", trial.point.to_owned().into_pyarray(py))?;
-        item.set_item("objective_value", trial.objective_value)?;
-        item.set_item("accepted", trial.accepted)?;
-        evaluations.append(item)?;
-    }
-    dictionary.set_item("poll_evaluations", evaluations)?;
-    let counts = super::counts_to_python(py, &record.counts)?;
-    dictionary.set_item("counts", counts)?;
-    dictionary.set_item("elapsed_seconds", record.elapsed_seconds)?;
-    Ok(dictionary)
+    let item = point_records::record(py, record, &[])?;
+    item.del_item("n_reused_values")?;
+    point_records::move_before(item, &["accepted"], "poll_evaluations")
 }
 
 /// Copy a pattern search result: the best design, the status, and the optional history.
@@ -124,30 +101,7 @@ pub(super) fn result_to_python<'py>(
     py: Python<'py>,
     result: &PatternSearchResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let dictionary = PyDict::new(py);
-    dictionary.set_item("point", result.point.to_owned().into_pyarray(py))?;
-    dictionary.set_item("objective_value", result.objective_value)?;
-    dictionary.set_item(
-        "initial_point",
-        result.initial_point.to_owned().into_pyarray(py),
-    )?;
-    dictionary.set_item("initial_objective_value", result.initial_objective_value)?;
-    dictionary.set_item("status", result.status.as_str())?;
-    dictionary.set_item("solver_status", result.solver_status.as_str())?;
-    dictionary.set_item("success", result.success)?;
-    dictionary.set_item("feasible", result.feasible)?;
-    dictionary.set_item("message", &result.message)?;
-    dictionary.set_item("n_iterations", result.n_iterations)?;
-    let counts = super::counts_to_python(py, &result.counts)?;
-    dictionary.set_item("counts", counts)?;
-    dictionary.set_item("final_mesh_size", result.final_mesh_size)?;
-    dictionary.set_item("elapsed_seconds", result.elapsed_seconds)?;
-    let history = PyList::empty(py);
-    for record in &result.history {
-        history.append(iteration_to_python(py, record)?)?;
-    }
-    dictionary.set_item("history", history)?;
-    Ok(dictionary)
+    point_records::with_history(py, result, &result.history, iteration_to_python)
 }
 
 /// Minimize `objective` inside a finite box without derivatives, by pattern search.
