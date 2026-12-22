@@ -21,6 +21,7 @@ mod auxiliary_integration;
 mod batch;
 mod bayesian;
 mod bayesian_learning;
+mod benchmarks;
 mod boundary_band;
 mod callback_surrogate;
 mod classifier;
@@ -605,6 +606,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     population_domain::register(module)?;
     workflow::register(module)?;
     bayesian::register(module)?;
+    benchmarks::register(module)?;
     xray::register(module)?;
     xray_session::register(module)?;
     xray_jobs::register(module)?;

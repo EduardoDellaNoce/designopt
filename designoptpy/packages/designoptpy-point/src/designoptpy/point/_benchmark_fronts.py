@@ -28,8 +28,6 @@ from designoptpy.point.problem import as_points
 def zdt(points: FloatArray, *, number: int = 1) -> FloatArray:
     """Evaluate a Zitzler-Deb-Thiele (ZDT) two-objective problem.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Zitzler, Deb and Thiele (2000), *Comparison of Multiobjective Evolutionary
     Algorithms*, defines the problems and fronts. Zero distance variables give
     the front candidates for the continuous problems. ZDT5 needs all ones in
@@ -109,8 +107,6 @@ def _sphere(position: FloatArray) -> FloatArray:
 def dtlz(points: FloatArray, *, number: int = 2, objectives: int = 3) -> FloatArray:
     """Evaluate a Deb-Thiele-Laumanns-Zitzler (DTLZ) problem.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Deb et al. (2002), *Scalable Multi-Objective Optimization Test Problems*,
     defines the seven functions. The first M-1 coordinates set the position.
     The distance term is smallest at 0.5 in the other coordinates for DTLZ1
@@ -177,8 +173,6 @@ def wfg(
 ) -> FloatArray:
     """Evaluate Walking Fish Group (WFG) problem 4 or 5.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Huband et al. (2006), *A Review of Multiobjective Test Problems and a
     Scalable Test Problem Toolkit*, defines a multimodal shift for WFG4 and
     a deceptive shift for WFG5. Both reach the same scaled sphere when each
@@ -240,8 +234,6 @@ def wfg(
 
 def pareto_reference_front(name: str, parameters: FloatArray) -> FloatArray:
     """Map normalized positions to closed-form reference objectives.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     The formulas follow :func:`zdt`, :func:`dtlz` and :func:`wfg`. DTLZ5 and DTLZ6
     return only the zero-cost curve. For more than three objectives the front

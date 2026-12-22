@@ -1,0 +1,9 @@
+{
+  "description": "maros_meszaros reference minima and quadratic objectives and residuals at a separate test point. Compare floats to 1e-12 relative plus 1e-12 absolute near cancellation. Compare names, indices, ordering and invalid inputs exactly.",
+  "cases": [
+    {"name": "HS21", "points": [1.0, 2.0], "value": -99.96, "active_set": ["lower1"], "design": [2, 0], "objective": -95.99, "inequality": [2.0], "equality": []},
+    {"name": "HS35", "points": [1.0, 2.0, 3.0], "value": 0.1111111111111111, "active_set": ["g1"], "design": [1.3333333333333333, 0.7777777777777778, 0.4444444444444444], "objective": 6.0, "inequality": [6.0], "equality": []},
+    {"name": "HS51", "points": [1.0, 2.0, 3.0, 4.0, 5.0], "value": 0, "active_set": [], "design": [1, 1, 1, 1, 1], "objective": 35.0, "inequality": [], "equality": [3.0, -3.0, -3.0]},
+    {"name": "HS13", "error": "ValueError"}
+  ]
+}

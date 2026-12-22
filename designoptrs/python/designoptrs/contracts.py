@@ -231,6 +231,20 @@ class EvaluationCounts(TypedDict):
     analytic_constraint_jacobian: int | None
     total: int
 
+_ProblemT = TypeVar("_ProblemT")
+
+class ReferenceMinimum(TypedDict, Generic[_ProblemT]):
+    """One native solver problem and a reference minimum.
+
+    The active set lists tight bounds and inequalities, numbered from one.
+    "lower1" and "upper1" refer to variable one. "g1" refers to the first
+    inequality, with linear inequalities first. Equalities are always active.
+    """
+    problem: _ProblemT
+    design: FloatArray
+    value: float
+    active_set: tuple[str, ...]
+
 class CurvaturePair(TypedDict):
     """Store a design displacement and its full scalar gradient change."""
     step: FloatArray

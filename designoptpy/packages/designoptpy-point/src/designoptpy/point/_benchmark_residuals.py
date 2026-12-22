@@ -343,8 +343,6 @@ def _residuals(number: int, x: FloatArray) -> FloatArray:
 def more_garbow_hillstrom(number: int) -> ReferenceMinimum[LeastSquaresProblem]:
     """Return one of the 35 Moré-Garbow-Hillstrom problems at a fixed size.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Each start, residual and target sum of squares follows the corresponding number in
     Moré, Garbow and Hillstrom (1981), section 3, doi:10.1145/355934.355936.
     DesignOptPy uses half the paper's sum of squares. A numerical design approximates

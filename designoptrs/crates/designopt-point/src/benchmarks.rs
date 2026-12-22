@@ -1,10 +1,13 @@
 //! Mathematical optimization benchmarks and a registry of named benchmark studies.
 //!
-//! Each benchmark function takes a matrix of finite designs, one per row, and returns one value
-//! per row (or one row of response columns for the vector benchmarks). The formulas accept
-//! coordinates outside their usual search boxes; no function clips its input. A search box stated
-//! in a function doc only qualifies the reference minimum. The reference minima are published or
-//! attained values, rounded as shown; they are not solver certificates.
+//! Function benchmarks take a matrix of finite designs and return one scalar or vector per row.
+//! No function clips its input. The [`zdt`], [`dtlz`] and [`wfg`] families check their input domains.
+//! Use [`pareto_reference_front`] for the corresponding objective tradeoffs.
+//!
+//! Solver suites pair a problem with one [`ReferenceMinimum`]. Use [`more_garbow_hillstrom`] for
+//! residuals, [`hock_schittkowski`] for constrained problems and [`maros_meszaros`] for quadratic
+//! programs. A reference minimum is a published or attained value, rounded as shown.
+//! A solver still has to verify its own termination conditions.
 //!
 //! [`BENCHMARK_REGISTRY`] holds named studies ([`BenchmarkDefinition`]): a function, its search
 //! bounds, desired response limits, and the role of each coordinate. [`get_benchmark`] finds a
@@ -40,6 +43,17 @@ use std::sync::LazyLock;
 
 use designopt_core::{DesignOptError, Result};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis};
+
+mod fronts;
+mod problems;
+mod residuals;
+
+pub use fronts::{dtlz, pareto_reference_front, wfg, zdt};
+pub use problems::{
+    ReferenceMinimum, ScalarBenchmark, hock_schittkowski, lovasz_theta_cycle, maros_meszaros,
+    minimum_enclosing_ball, mixed_integer_linear, mixed_integer_nonlinear,
+};
+pub use residuals::{ResidualBenchmark, more_garbow_hillstrom};
 
 /// Evaluate the sphere function sum(x_i^2) for rows with at least one coordinate.
 ///

@@ -31,8 +31,6 @@ from designoptpy.point.program_models import QuadraticProgram
 class ReferenceMinimum[T]:
     """One reference design and minimum for a solver problem.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     problem : T
@@ -55,8 +53,6 @@ class ReferenceMinimum[T]:
 
 def hock_schittkowski(number: int) -> ReferenceMinimum[OptimizationProblem]:
     """Return a constrained problem with a published solution and its active set.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Source for each numbered problem and value is Hock and Schittkowski,
     *Test Examples for Nonlinear Programming Codes* (1981), chapter IV,
@@ -306,8 +302,6 @@ def hock_schittkowski(number: int) -> ReferenceMinimum[OptimizationProblem]:
 def maros_meszaros(name: str) -> ReferenceMinimum[QuadraticProgram]:
     """Return a small convex quadratic program from the Maros-Mészáros collection.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     The coefficients come from the corresponding HS21, HS35 and HS51 files in
     https://github.com/ralna/maros-meszaros. Each quadratic matrix is half the
     Hessian in the file. The reference values include the constant offsets and
@@ -372,8 +366,6 @@ def maros_meszaros(name: str) -> ReferenceMinimum[QuadraticProgram]:
 def mixed_integer_linear() -> ReferenceMinimum[OptimizationProblem]:
     """Return a two-variable mixed-integer linear program.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     For integer x in {0, 1, 2}, the largest feasible y is 4, 3 or 1.5.
     The objective -1.25 x - y therefore takes its minimum at (1, 3).
 
@@ -396,8 +388,6 @@ def mixed_integer_linear() -> ReferenceMinimum[OptimizationProblem]:
 def mixed_integer_nonlinear() -> ReferenceMinimum[OptimizationProblem]:
     """Return a two-variable mixed-integer nonlinear program.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     For integer x in {0, 1, 2}, the largest feasible y on the quarter disk is
     2, sqrt(3) or 0. The cost -x - y is smallest at (1, sqrt(3)).
 
@@ -419,8 +409,6 @@ def mixed_integer_nonlinear() -> ReferenceMinimum[OptimizationProblem]:
 
 def minimum_enclosing_ball() -> ReferenceMinimum[OptimizationProblem]:
     """Return a second-order cone problem in center and radius coordinates.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     The center (x, y) and radius r must satisfy ||(x, y) - p|| <= r for each
     point p. The points (0, 0) and (4, 0) force r >= 2. Their midpoint with
@@ -446,8 +434,6 @@ def minimum_enclosing_ball() -> ReferenceMinimum[OptimizationProblem]:
 
 def lovasz_theta_cycle() -> ReferenceMinimum[OptimizationProblem]:
     """Return the negative Lovász theta number of the five-cycle as a minimum.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     For a positive semidefinite matrix X with trace one and zeros on edges,
     maximize the sum of its entries. Lovász (1979), *On the Shannon capacity

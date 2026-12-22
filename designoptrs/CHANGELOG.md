@@ -6,6 +6,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 - The sampling lesson shows how cell counts change when Halton and Sobol samples double.
 - `halton_sample` and `sobol_sample` generate repeatable blocks. Scrambling is off by default. Existing samplers are unchanged.
+- `benchmarks` adds reference minima, active sets and Pareto fronts for testing optimization methods.
 - The plotting crate and Python wheel keep font credits beside the font licenses. Each `NOTICE` has three lines.
 - The static checks validate local Markdown links, images and heading fragments.
 - The pre-commit hook runs Ruff when the Python bindings or their configuration change.

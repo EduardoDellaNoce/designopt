@@ -1,0 +1,30 @@
+{
+  "description": "hock_schittkowski, mixed_integer_linear, mixed_integer_nonlinear, minimum_enclosing_ball and lovasz_theta_cycle at their starts and reference designs. Compare floats to 1e-12 relative plus 1e-12 absolute near cancellation. Compare names, indices, ordering and invalid inputs exactly.",
+  "cases": [
+    {"number": 1, "initial_design": [-2.0, 1.0], "value": 0, "active_set": [], "design": [1, 1], "objective": 909.0, "inequality": [], "equality": []},
+    {"number": 3, "initial_design": [10.0, 1.0], "value": 0, "active_set": ["lower2"], "design": [0, 0], "objective": 1.00081, "inequality": [], "equality": []},
+    {"number": 4, "initial_design": [1.125, 0.125], "value": 2.6666666666666665, "active_set": ["lower1", "lower2"], "design": [1, 0], "objective": 3.3235677083333335, "inequality": [], "equality": []},
+    {"number": 5, "initial_design": [0.0, 0.0], "value": -1.9132229549810362, "active_set": [], "design": [-0.5471975511965976, -1.5471975511965976], "objective": 1.0, "inequality": [], "equality": []},
+    {"number": 6, "initial_design": [-1.2, 1.0], "value": 0, "active_set": [], "design": [1, 1], "objective": 4.840000000000001, "inequality": [], "equality": [-4.3999999999999995]},
+    {"number": 7, "initial_design": [2.0, 2.0], "value": -1.7320508075688772, "active_set": [], "design": [0, 1.7320508075688772], "objective": -0.3905620875658997, "inequality": [], "equality": [25.0]},
+    {"number": 8, "initial_design": [2.0, 1.0], "value": -1, "active_set": [], "design": [4.601594917683295, 1.9558436066187048], "objective": -1.0, "inequality": [], "equality": [-20.0, -7.0]},
+    {"number": 9, "initial_design": [0.0, 0.0], "value": -0.5, "active_set": [], "design": [-3, -4], "objective": 0.0, "inequality": [], "equality": [0.0]},
+    {"number": 10, "initial_design": [-10.0, 10.0], "value": -1, "active_set": ["g1"], "design": [0, 1], "objective": -20.0, "inequality": [599.0], "equality": []},
+    {"number": 12, "initial_design": [0.0, 0.0], "value": -30, "active_set": ["g1"], "design": [2, 3], "objective": 0.0, "inequality": [-25.0], "equality": []},
+    {"number": 14, "initial_design": [2.0, 2.0], "value": 1.393464980689302, "active_set": ["g1"], "design": [0.8228756555322954, 0.9114378277661477], "objective": 1.0, "inequality": [4.0], "equality": [-1.0]},
+    {"number": 15, "initial_design": [-2.0, 1.0], "value": 306.5, "active_set": ["upper1", "g1"], "design": [0.5, 2], "objective": 909.0, "inequality": [3.0, 1.0], "equality": []},
+    {"number": 18, "initial_design": [2.0, 2.0], "value": 5, "active_set": ["g1"], "design": [15.811388300841896, 1.5811388300841898], "objective": 4.04, "inequality": [21.0, 17.0], "equality": []},
+    {"number": 22, "initial_design": [2.0, 2.0], "value": 1, "active_set": ["g1", "g2"], "design": [1, 1], "objective": 1.0, "inequality": [2.0, 2.0], "equality": []},
+    {"number": 24, "initial_design": [1.0, 0.5], "value": -1, "active_set": ["g1", "g3"], "design": [3, 1.7320508075688772], "objective": -0.013364589564574671, "inequality": [-0.07735026918962584, -1.8660254037844386, -4.133974596215562], "equality": []},
+    {"number": 26, "initial_design": [-2.6, 2.0, 2.0], "value": 0, "active_set": [], "design": [1, 1, 1], "objective": 21.159999999999997, "inequality": [], "equality": [0.0]},
+    {"number": 28, "initial_design": [-4.0, 1.0, 1.0], "value": 0, "active_set": [], "design": [0.5, -0.5, 0.5], "objective": 13.0, "inequality": [], "equality": [0.0]},
+    {"number": 29, "initial_design": [1.0, 1.0, 1.0], "value": -22.627416997969522, "active_set": ["g1"], "design": [4, 2.8284271247461903, 2], "objective": -1.0, "inequality": [-41.0], "equality": []},
+    {"number": 30, "initial_design": [1.0, 1.0, 1.0], "value": 1, "active_set": ["lower1", "g1"], "design": [1, 0, 0], "objective": 3.0, "inequality": [-1.0], "equality": []},
+    {"number": 37, "initial_design": [10.0, 10.0, 10.0], "value": -3456, "active_set": ["g1"], "design": [24, 12, 12], "objective": -1000.0, "inequality": [-22.0, -50.0], "equality": []},
+    {"name": "mixed_integer_linear", "initial_design": [0.0, 0.0], "value": -4.25, "active_set": ["g1"], "design": [1, 3], "objective": -0.0, "inequality": [-9.0], "equality": []},
+    {"name": "mixed_integer_nonlinear", "initial_design": [0.0, 0.0], "value": -2.732050807568877, "active_set": ["g1"], "design": [1, 1.7320508075688772], "objective": -0.0, "inequality": [-4.0], "equality": []},
+    {"name": "minimum_enclosing_ball", "initial_design": [1.0, 1.0, 4.0], "value": 2, "active_set": ["g1", "g2"], "design": [2, 0, 2], "objective": 4.0, "inequality": [-2.585786437626905, -0.8377223398316205, -3.0], "equality": []},
+    {"name": "lovasz_theta_cycle", "initial_design": [0.2, 0.0, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.2, 0.0, 0.2], "value": -2.23606797749979, "active_set": ["g1"], "design": [0.2, 0.0, 0.12360679774997899, 0.12360679774997899, 0.0, 0.2, 0.0, 0.12360679774997899, 0.12360679774997899, 0.2, 0.0, 0.12360679774997899, 0.2, 0.0, 0.2], "objective": -1.0, "inequality": [-0.2], "equality": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]},
+    {"number": 2, "error": "ValueError"}
+  ]
+}

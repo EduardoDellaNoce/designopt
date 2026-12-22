@@ -99,6 +99,26 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
   bayesian_modeled_feasibility.rs reads it (relative 1e-12; kinds, points,
   counts, and the status exact).
 
+- issue-59-residuals.json: more_garbow_hillstrom at standard starts from
+  Moré, Garbow and Hillstrom (1981), section 3, doi:10.1145/355934.355936.
+  The test residuals_reproduce_starts_and_published_minima reads it.
+- issue-59-constrained.json: hock_schittkowski from Hock and Schittkowski
+  (1981), chapter IV, doi:10.1007/978-3-642-48320-2_4, with the HS30
+  inequality as in CUTEst. mixed_integer_linear, mixed_integer_nonlinear
+  and minimum_enclosing_ball are hand-built. lovasz_theta_cycle uses
+  Lovász (1979), On the Shannon capacity of a graph. The test
+  constrained_problems_reproduce_values_and_tight_rows reads it.
+- issue-59-quadratic.json: maros_meszaros for HS21, HS35 and HS51.
+  The coefficient sources are https://github.com/ralna/maros-meszaros
+  and Hock and Schittkowski (1981). The test
+  quadratic_programs_reproduce_costs_and_constraints reads it.
+- issue-59-fronts.json: zdt, dtlz, wfg and pareto_reference_front from
+  Zitzler, Deb and Thiele (2000), Deb et al. (2002), Huband et al. (2006)
+  and Ishibuchi et al. (2016). The test
+  objective_rows_and_fronts_reproduce_reference_values reads it.
+  All four issue-59 files come from designoptpy.point.benchmarks at c8de2f6e.
+  Their tests are in benchmark_reference_values.rs.
+
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in
 agreement without the Python source tree.

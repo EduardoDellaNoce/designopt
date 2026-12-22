@@ -45,6 +45,8 @@ prints each step from its progress callback, and prints the status, counts, and 
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-point --example bounded_quadratic
 ```
 
+Use `benchmarks` to check a solver against known minima, active constraints or Pareto fronts.
+
 ## Choose a solver
 
 | Method | Entry point | When to use it |

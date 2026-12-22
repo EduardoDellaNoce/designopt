@@ -194,6 +194,111 @@ def compute_xray_projections(domain: XRayDomain, evaluator: None=None, *, seed: 
     """Compute the two-variable projections of an X-Ray domain on the calling thread."""
     ...
 
+from .contracts import ReferenceMinimum
+
+@final
+class ResidualBenchmark:
+    """A residual problem with a single-point callback for optimize_least_squares."""
+
+    @property
+    def name(self) -> str:
+        """Problem name."""
+        ...
+
+    @property
+    def initial_design(self) -> FloatArray:
+        """Starting point as a new vector."""
+        ...
+
+    def residual(self, point: ArrayLike) -> FloatArray:
+        """Return the residual vector at one point."""
+        ...
+
+    def objective(self, point: ArrayLike) -> float:
+        """Return half the squared residual norm at one point."""
+        ...
+
+@final
+class ScalarBenchmark:
+    """A scalar test problem for point solvers."""
+
+    @property
+    def name(self) -> str:
+        """Problem name."""
+        ...
+
+    @property
+    def initial_design(self) -> FloatArray:
+        """Starting point as a new vector."""
+        ...
+
+    @property
+    def bounds(self) -> PointBounds:
+        """Variable intervals, with outward infinities for unbounded variables."""
+        ...
+
+    @property
+    def integer_variables(self) -> list[int]:
+        """Zero-based indices of the integer variables."""
+        ...
+
+    @property
+    def linear_constraints(self) -> LinearConstraintsOptions:
+        """Affine matrices and right sides. Missing families have zero rows."""
+        ...
+
+    def objective(self, point: ArrayLike) -> float:
+        """Return the scalar cost at one point."""
+        ...
+
+    def evaluate_constraints(self, point: ArrayLike) -> ConstraintResiduals:
+        """Return ConstraintResiduals at one point. Linear rows precede nonlinear rows."""
+        ...
+
+def more_garbow_hillstrom(number: int) -> ReferenceMinimum[ResidualBenchmark]:
+    """Return a reference minimum for Moré-Garbow-Hillstrom problem 1 to 35."""
+    ...
+
+def hock_schittkowski(number: int) -> ReferenceMinimum[ScalarBenchmark]:
+    """Return a constrained problem, reference design, value and active set."""
+    ...
+
+def maros_meszaros(name: str) -> ReferenceMinimum[QuadraticProgram]:
+    """Return a quadratic program and its reference minimum, including the objective offset."""
+    ...
+
+def mixed_integer_linear() -> ReferenceMinimum[ScalarBenchmark]:
+    """Return a linear capacity problem and its minimum over three integer choices."""
+    ...
+
+def mixed_integer_nonlinear() -> ReferenceMinimum[ScalarBenchmark]:
+    """Return a quarter disk problem and its minimum over three integer choices."""
+    ...
+
+def minimum_enclosing_ball() -> ReferenceMinimum[ScalarBenchmark]:
+    """Return a three-point enclosing disk problem and its minimum radius."""
+    ...
+
+def lovasz_theta_cycle() -> ReferenceMinimum[ScalarBenchmark]:
+    """Return the five-cycle semidefinite problem and its negative theta minimum."""
+    ...
+
+def zdt(points: ArrayLike, *, number: int=1) -> FloatArray:
+    """Return two objectives per row for Zitzler-Deb-Thiele problem 1 to 6."""
+    ...
+
+def dtlz(points: ArrayLike, *, number: int=2, objectives: int=3) -> FloatArray:
+    """Return objectives for each design of Deb-Thiele-Laumanns-Zitzler problem 1 to 7."""
+    ...
+
+def wfg(points: ArrayLike, *, number: int=4, objectives: int=3, position_variables: int | None=None) -> FloatArray:
+    """Return objectives for each design of Walking Fish Group problem 4 or 5."""
+    ...
+
+def pareto_reference_front(name: str, parameters: ArrayLike) -> FloatArray:
+    """Map position rows to ZDT1-6, DTLZ1-7, WFG4 or WFG5 reference objectives."""
+    ...
+
 @final
 class PointBounds:
     """A closed box domain of point optimization whose endpoints can be infinite outward."""
