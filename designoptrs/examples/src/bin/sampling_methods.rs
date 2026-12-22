@@ -1,7 +1,7 @@
-//! Compare random, Latin-hypercube, hit-and-run, and full-factorial samples on three regions.
+//! Compare region samplers and extend Halton and Sobol sequences on the unit square.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin sampling_methods`.
-//! A plain run saves `Console Output.txt`, `sampling_box.svg`, `sampling_outside_circle.svg`, and
-//! `sampling_corner.svg` in a new run folder below `RESULTS`, then opens the figure index.
+//! A plain run saves `Console Output.txt`, `sampling_box.svg`, `sampling_outside_circle.svg`,
+//! `sampling_corner.svg`, and `sampling_sequences.svg` in a run folder below `RESULTS`. It opens the figure index.
 //! Add `--no-show` to keep the viewer closed, or `--no-save` to write no file.
 //!
 //! Options: `--seed N` (default 4) seeds the one `ChaCha8Rng` of the run; `--number-samples N` (default 64) is
@@ -18,13 +18,18 @@
 //! - `corner`: the points of `[0, 6]^2` with `x1 >= 2` and `x2 >= 2`, but not both `x1 >= 2.1` and `x2 >= 2.1`,
 //!   an L-shaped strip of width 0.1.
 //!
-//! One generator draws every sample, region by region, in the method order random, Latin hypercube, hit-and-run.
+//! One generator draws the random samples, region by region, in the order random, Latin hypercube, hit-and-run.
 //! The full factorial grid needs no random draw and is made for the box only, because a grid cannot follow a
 //! region criterion. Every sampler uses its library defaults for the other settings: rejection batches of
 //! `number_samples` proposals, and a hit-and-run chain with max-distance thinning.
 //!
 //! The run prints for each region and method the row count and the smallest distance between two returned rows,
-//! and the level count of the full factorial grid. Each figure shows the samples of one region and its boundary.
+//! and the level count of the full factorial grid. Each region figure shows its samples and boundary.
+//!
+//! The sequence figure adds a second block of `number_samples` points without moving the first block.
+//! Its headings give the range of counts over the displayed cells before and after the extension.
+//! The first 64 Sobol points fill each cell of an eight-by-eight grid once. The next 64 fill each cell
+//! once more. This balance depends on the grid and block size. Neither sequence draws random numbers here.
 //!
 //! Theory: full factorial levels give every combination of equally spaced coordinate values. A Latin hypercube
 //! divides each coordinate into `number_samples` equal intervals (strata) and puts one value in each stratum
@@ -41,15 +46,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::ffi::OsString;
+use std::fmt::Write;
 use std::str::FromStr;
 
 use designopt_core::{
     BoxRegionCriterion, BoxRegionSamplingOptions, BoxSamplingMethod, DesignBox, DesignOptError,
-    HitAndRunOptions, LatinHypercubeOptions, Result, sample_box_region, sample_full_factorial,
-    sample_hit_and_run,
+    HitAndRunOptions, LatinHypercubeOptions, LowDiscrepancyOptions, Result, halton_sample,
+    sample_box_region, sample_full_factorial, sample_hit_and_run, sobol_sample,
 };
 use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
-use designopt_plotting::style::{FigureColumn, FigureShape, NEUTRAL_COLOR, item_color};
+use designopt_plotting::style::{
+    FONT_FAMILY, FigureColumn, FigureShape, NEUTRAL_COLOR, item_color,
+};
 use designopt_plotting::{
     AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
 };
@@ -161,7 +169,7 @@ fn parse_arguments(
             "--help" | "-h" => {
                 // The help text prints before a run starts, so no run folder records it.
                 println!(
-                    "Compare four sampling methods on three regions.\n\n\
+                    "Compare region samplers and extend Halton and Sobol sequences.\n\n\
                      --seed N                Seed of the ChaCha8Rng generator (default 4)\n\
                      --number-samples N      Rows per method and region, a positive perfect square (default 64)\n\
                      --burn-in-steps N       Discarded initial transitions of each chain, at least 0 (default 100)\n\
@@ -374,8 +382,142 @@ fn main() -> Result<()> {
             let stem = region.name.replace('-', "_");
             out.write_svg(&format!("sampling_{stem}.svg"), &region_svg(region)?)?;
         }
+        out.write_svg("sampling_sequences.svg", &sequence_svg(n, &mut rng)?)?;
     }
     out.finish()
+}
+
+/// Add one block to the counts of the displayed cells and return the range, including empty cells.
+fn occupancy(rows: &Array2<f64>, edges: &[f64], counts: &mut [usize]) -> String {
+    // At an interior boundary, use the cell on its right or above it.
+    let bin = |value| edges.partition_point(|&edge| edge <= value);
+    for row in rows.rows() {
+        counts[bin(row[1]) * (edges.len() + 1) + bin(row[0])] += 1;
+    }
+    let low = counts.iter().min().unwrap();
+    let high = counts.iter().max().unwrap();
+    if low == high {
+        format!("{low} each")
+    } else {
+        format!("{low} to {high}")
+    }
+}
+
+/// Compare the first two blocks of `count` points on a common grid. Propagate sampling errors.
+///
+/// The grid lines mark the exact cell boundaries. Drawing them here avoids a second grid at
+/// automatic tick positions and lets markers on the axes extend beyond the frame.
+fn sequence_svg(count: usize, rng: &mut ChaCha8Rng) -> Result<SvgPlot> {
+    let unit = DesignBox::new(array![0., 0.], array![1., 1.])?;
+    let first = LowDiscrepancyOptions::default();
+    let next = LowDiscrepancyOptions {
+        start_index: count as u64,
+        ..first
+    };
+    let total = 2 * count;
+    let side = count.isqrt();
+    // Keep individual cells visible even when the design is dense.
+    let divisions = side.min(16);
+    let step = 1.0 / divisions as f64;
+    let edges: Vec<_> = (1..divisions).map(|i| i as f64 * step).collect();
+    let radius = (29.0 / side as f64).clamp(2.6, 4.8);
+    let hex = |[r, g, b]: [u8; 3]| format!("#{r:02x}{g:02x}{b:02x}");
+    let stroke = if divisions > 12 { 1.15 } else { 1.35 } / radius;
+    let grid_width = if divisions > 12 { 0.75 } else { 1.0 };
+    let mut lesson = "Sobol balance depends on the block size and the grid.";
+    let blue = hex(item_color(0));
+    let purple = hex(item_color(3));
+    let title = format!("Doubling from {count} to {total} points ({divisions} × {divisions} grid)");
+    let mut svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="640" height="484" viewBox="0 0 640 484">
+<title>{title}</title><desc>Circles stay fixed. Open triangles extend each sequence.</desc>
+<rect width="640" height="484" fill="white"/>
+<g font-family="{FONT_FAMILY}" text-anchor="middle" font-size="14">
+<text x="320" y="24" font-size="17">{title}</text>"##
+    );
+
+    for (name, left, initial, added) in [
+        (
+            "Halton",
+            50,
+            halton_sample(&unit, count, rng, &first)?,
+            halton_sample(&unit, count, rng, &next)?,
+        ),
+        (
+            "Sobol",
+            354,
+            sobol_sample(&unit, count, rng, &first)?,
+            sobol_sample(&unit, count, rng, &next)?,
+        ),
+    ] {
+        let mut counts = vec![0; divisions * divisions];
+        let before = occupancy(&initial, &edges, &mut counts);
+        let after = occupancy(&added, &edges, &mut counts);
+        if name == "Sobol" {
+            if count.is_power_of_two() {
+                lesson =
+                    "This power-of-two block puts the same number of Sobol points in each cell.";
+            } else if counts.iter().any(|&value| value != counts[0]) {
+                lesson = "This block size is not a power of two. Sobol counts vary across cells.";
+            }
+        }
+        // Coordinates within a panel start at the upper left corner of the unit square.
+        write!(
+            svg,
+            r##"<g transform="translate({left} 90)">
+<text x="132" y="-38" font-size="16">{name} points per cell</text>
+<text x="132" y="-16" font-size="15">Before {before}  |  After {after}</text>
+<g stroke="#8795a6" stroke-width="{grid_width}" fill="none">"##
+        )
+        .unwrap();
+        for edge in &edges {
+            let at = edge * 264.0;
+            write!(svg, r#"<path d="M{at:.3} 0v264 M0 {at:.3}h264"/>"#).unwrap();
+        }
+        svg.push_str(r#"</g><rect width="264" height="264" fill="none" stroke="black"/>
+<text y="284">0</text><text x="132" y="284">0.5</text><text x="264" y="284">1</text>
+<text x="132" y="305" font-size="16"><tspan font-style="italic">x</tspan><tspan dy="3" font-size="12">1</tspan></text>"#);
+        if name == "Halton" {
+            svg.push_str(r#"<g text-anchor="end">
+<text x="-10" y="269">0</text><text x="-10" y="137">0.5</text><text x="-10" y="5">1</text></g>
+<text x="-10" y="-17" font-size="16"><tspan font-style="italic">x</tspan><tspan dy="3" font-size="12">2</tspan></text>"#);
+        }
+        for row in initial.rows() {
+            let (x, y) = (264.0 * row[0], 264.0 * (1.0 - row[1]));
+            write!(
+                svg,
+                r#"<circle cx="{x:.3}" cy="{y:.3}" r="{radius:.2}" fill="{blue}"/>"#
+            )
+            .unwrap();
+        }
+        for row in added.rows() {
+            let (x, y) = (264.0 * row[0], 264.0 * (1.0 - row[1]));
+            write!(
+                svg,
+                r#"<path transform="translate({x:.3} {y:.3}) scale({radius:.2})"
+d="M0 -1.3L1.12 0.65H-1.12Z" stroke="{purple}" stroke-width="{stroke:.3}" fill="none"/>"#
+            )
+            .unwrap();
+        }
+        svg.push_str("</g>");
+    }
+    write!(
+        svg,
+        r##"<g text-anchor="start" font-size="15">
+<circle cx="181" cy="417" r="{radius:.2}" fill="{blue}"/><text x="194" y="422">First {count} (fixed)</text>
+<path transform="translate(330 417) scale({radius:.2})" d="M0 -1.3L1.12 0.65H-1.12Z" stroke="{purple}" stroke-width="{stroke:.3}" fill="none"/>
+<text x="343" y="422">Next {count} ({total} total)</text></g>
+<text x="320" y="447" font-size="15">{lesson}</text>
+<text x="320" y="468" fill="#273240">A point on a line belongs to the cell above or to the right. At crossings, use the upper-right cell.</text>
+</g></svg>"##
+    )
+    .unwrap();
+    Ok(SvgPlot {
+        svg,
+        plotted: 2 * total,
+        skipped: 0,
+        hidden_back_faces: 0,
+    })
 }
 
 /// Draw the samples of every method and the region boundary of one region.
@@ -451,3 +593,7 @@ fn region_svg(region: &RegionSamples) -> Result<SvgPlot> {
         },
     )
 }
+
+#[cfg(test)]
+#[path = "../../tests/private/sampling_sequences.rs"]
+mod tests;

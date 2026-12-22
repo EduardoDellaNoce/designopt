@@ -156,7 +156,7 @@ After the tutorials, continue with the topic that you need.
 | [convex_hull_membership](src/bin/convex_hull_membership.rs) | Compare the facet-normal and the linear-programming membership tests of a convex hull. |
 | [ellipse_classification](src/bin/ellipse_classification.rs) | Classify Latin-hypercube samples against a rotated ellipse and ellipsoid. |
 | [bounding_box_samples](src/bin/bounding_box_samples.rs) | Fit strict and relaxed bounding boxes and mark the boundary samples. |
-| [sampling_methods](src/bin/sampling_methods.rs) | Compare random, Latin-hypercube, hit-and-run, and full-factorial samples. |
+| [sampling_methods](src/bin/sampling_methods.rs) | Compare random, Latin-hypercube, hit-and-run, and full-factorial samples. Extend Halton and Sobol sequences and compare points per cell. |
 | [runge_kutta_oscillator](src/bin/runge_kutta_oscillator.rs) | Integrate a mass-spring oscillator with Runge-Kutta methods. |
 | [signal_filtering](src/bin/signal_filtering.rs) | Smooth, filter, and differentiate a noisy signal, also chunk by chunk. |
 | [coefficient_extraction](src/bin/coefficient_extraction.rs) | Recover the coefficients of known polynomials from probes. |
