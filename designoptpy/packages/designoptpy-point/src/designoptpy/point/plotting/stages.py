@@ -7,13 +7,14 @@
 ``stage`` option. Each view projects the recorded evidence of one generation onto pairs of
 design coordinates. It draws saved decisions, so it never reruns a random operator.
 
-Differential evolution. Mutation builds a donor vector for each target member from three other
-members, the donor members r1, r2, and r3: the base member x_r1 plus the scaled difference
-F (x_r2 - x_r3). Binomial crossover then takes each coordinate of the trial vector
-from the donor or from the target. A projected trial therefore shares with the donor the
-displayed coordinates that came from it, and the others with the target. Survivor selection
-keeps either the target or its trial. The four panels show donor selection, donor vectors,
-recombination, and survivor selection.
+Differential evolution. The selection polygon joins the random members used for a donor.
+Adaptive records show the pairs in the random differences instead.
+In the mutation panel, dashed lines show the differences. The arrow runs from the base to the
+projected donor. Binomial crossover takes each trial coordinate from the donor or the target.
+The current-to-rand strategy takes the entire donor. Survivor selection keeps either the
+target or its trial. For strategy adaptation (SaDE), the title gives the highlighted strategy.
+With retained controls, it also gives the mutation factor F and either the crossover probability
+CR or the attraction factor K. See :mod:`designoptpy.point.methods.differential_evolution`.
 
 Genetic algorithm. Selection picks couples of parents. A couple that crosses over makes two
 children, which take the rows of two members in the candidate set; the other members stay
@@ -139,6 +140,19 @@ _STAGE_NAMES: Mapping[str, str] = {
     "genetic_algorithm": "Genetic algorithm",
     "particle_swarm": "Particle swarm",
 }
+
+# Entries follow DifferentialEvolutionIteration.strategy_indices. A SaDE record holds five
+# random indices per row, even when its strategy uses only the first three or four.
+_SADE_STRATEGIES = (
+    ("DE/rand/1/bin", 3, r"$v=p_{r1}+F(p_{r2}-p_{r3})$"),
+    (
+        "DE/rand-to-best/2/bin",
+        4,
+        r"$v=p_{t}+F[(p_{b}-p_{t})+(p_{r1}-p_{r2})+(p_{r3}-p_{r4})]$",
+    ),
+    ("DE/rand/2/bin", 5, r"$v=p_{r1}+F[(p_{r2}-p_{r3})+(p_{r4}-p_{r5})]$"),
+    ("DE/current-to-rand/1", 3, r"$v=p_{t}+K(p_{r1}-p_{t})+F(p_{r2}-p_{r3})$"),
+)
 
 MAX_STAGE_PAIR_ROWS = 3
 """Largest number of coordinate pairs, one row of four panels each, in a staged figure."""
@@ -345,7 +359,7 @@ def _set_stage_title(
     size: float | None = None,
     *,
     fit_height: bool = False,
-) -> None:
+) -> Text:
     """Write the figure title of a stage figure, broken into lines that fit its width.
 
     Each line breaks after its semicolons, or at spaces, to fit the figure width less a margin,
@@ -366,6 +380,11 @@ def _set_stage_title(
         True sets the figure height from its height without the title plus the height of this
         title (see :func:`_stage_height`). Only a static figure fits its height, once its title
         is final: the frames of an animation keep one size.
+
+    Returns
+    -------
+    Text
+        The wrapped title, ready for measurement.
     """
     title_size = _style_size("figure.titlesize") if size is None else size
     title = figure.suptitle(" ", fontsize=title_size)
@@ -385,6 +404,7 @@ def _set_stage_title(
         untitled, limited = _UNTITLED_HEIGHTS[figure]
         needed = untitled + _title_height(lines, title_size)
         figure.set_figheight(_stage_height(figure.get_figwidth(), needed, limited))
+    return title
 
 
 def _entry_labels(
@@ -473,7 +493,7 @@ def _place_panel_labels(
     for axis in axes:
         notes = _panel_labels(axis)
         if notes:
-            failed += _place_labels(notes, _panel_obstacles(axis), distances, narrow)
+            failed += _place_labels(notes, _panel_obstacles(axis, narrow), distances, narrow)
     return failed
 
 
@@ -536,6 +556,10 @@ def _move_crowded_names(figure: Figure, column: FigureColumn) -> None:
                 return []
             pairs = []
             for name in _split_names(" ".join(note.get_text().split())):
+                # A detached list of random row names cannot identify the endpoints
+                # of the highlighted differences. Keep their best local placement.
+                if note.axes in _ADAPTIVE_MEMBERS and _ring_role(name) == "member":
+                    return []
                 style = _ROLE_STYLES[_ring_role(name)]
                 entry = next((text for shape, text in entries if shape == style), None)
                 if entry is None:
@@ -547,7 +571,7 @@ def _move_crowded_names(figure: Figure, column: FigureColumn) -> None:
         # entry names all of them ("candidates 1, 2 of ...") and not one of two equal symbols.
         crowded = {
             entry
-            for note in _place_labels(notes, _panel_obstacles(axis), distances, narrow)
+            for note in _place_labels(notes, _panel_obstacles(axis, narrow), distances, narrow)
             for entry, _ in entries_of(note)
         }
         moved: dict[Text, list[str]] = {}
@@ -596,6 +620,8 @@ def _named_entry(entry: str, name: str) -> str:
     and ``"candidates of the highlighted couple"`` and ``"candidate 2"`` give ``"candidate 2 of
     the highlighted couple"``. An entry without such a word takes the names in parentheses.
     """
+    if name == entry:
+        return entry
     word, _, numbers = name.partition(" ")
     words = entry.split(" ")
     if numbers:
@@ -614,6 +640,9 @@ def _split_names(text: str) -> list[str]:
     """
     names = []
     for part in re.split(r", (?=[A-Za-z])", text):
+        if re.fullmatch(r"r\d+|best|target(?: \d+)?", part):
+            names.append(part)
+            continue
         word, _, numbers = part.partition(" ")
         role = _singular(word)
         if role not in ("member", "candidate", "child", "parent") or not numbers:
@@ -834,7 +863,7 @@ HIGHLIGHT_GID = "stage-highlight"
 """Identifier of the rings and squares of a highlighted decision."""
 
 HIGHLIGHT_NAMES = 4
-"""Largest number of named rings of a highlighted decision in one panel."""
+"""Default number of named rings of a highlighted decision in one panel."""
 
 _CANDIDATES: WeakSet[PathCollection] = WeakSet()
 """Genetic-algorithm candidate marker sets that the zoom of one stage leaves out.
@@ -882,7 +911,7 @@ def _ring_role(name: str) -> str:
         population member.
     """
     word = name.split(" ")[0]
-    if word.isdigit() or (word[:1] == "r" and word[1:].isdigit()):
+    if word == "best" or word.isdigit() or (word[:1] == "r" and word[1:].isdigit()):
         return "member"
     return word if word in _ROLE_STYLES else "target"
 
@@ -979,6 +1008,9 @@ def _role_symbol(axis: Axes, role: str, size: float, line_scale: float = 1.0) ->
 _RING_SYMBOL_ROLES: WeakKeyDictionary[Artist, str] = WeakKeyDictionary()
 """Ring role of each legend symbol of :func:`_role_symbol`, so a ring name can join its entry."""
 
+_ADAPTIVE_MEMBERS: WeakSet[Axes] = WeakSet()
+"""Panels where the numbered equation terms must stay next to the corresponding members."""
+
 
 SQUARE_AREA_RATIO = 0.7
 """Area of a highlight square as a fraction of the ring area. The square keeps a clear band
@@ -986,7 +1018,7 @@ around the marker inside it, so the class of the followed design stays readable.
 
 
 def _highlight_artists(
-    axis: Axes, size: float, line_scale: float = 1.0
+    axis: Axes, size: float, line_scale: float = 1.0, *, name_count: int = HIGHLIGHT_NAMES
 ) -> tuple[LineCollection, PathCollection, PathCollection, tuple[Annotation, ...]]:
     """Create the empty line and ring artists that trace one highlighted decision in a panel.
 
@@ -999,12 +1031,14 @@ def _highlight_artists(
     line_scale : float
         Factor on the widths of the lines (1.4 points), ring edges (1.3 points), and white ring
         halos (3.5 points).
+    name_count : int
+        Number of label slots for the largest highlighted group in this panel.
 
     Returns
     -------
     tuple[LineCollection, PathCollection, PathCollection, tuple[Annotation, ...]]
         Dark connector lines, dark open circles, smaller dark open squares (see
-        :data:`SQUARE_AREA_RATIO`), and :data:`HIGHLIGHT_NAMES` hidden name notes, all empty
+        :data:`SQUARE_AREA_RATIO`), and the hidden name notes, all empty
         and drawn above the population.
     """
     lines = LineCollection(
@@ -1044,7 +1078,12 @@ def _highlight_artists(
     )
     squares.set_visible(False)
     # Names take a white text halo, not an opaque box, so they do not cut markers.
-    names = tuple(_panel_note(axis, boxed=False) for _ in range(HIGHLIGHT_NAMES))
+    names = tuple(_panel_note(axis, boxed=False) for _ in range(name_count))
+    if axis in _ADAPTIVE_MEMBERS:
+        # Narrow panels use smaller rings. End each leader at the visible outline.
+        for note in names:
+            if note.arrow_patch is not None:
+                note.arrow_patch.shrinkB = 0.5 * (np.sqrt(3.2 * size) + 1.3 * line_scale)
     return lines, rings, squares, names
 
 
@@ -1100,9 +1139,27 @@ def _show_highlight(
         axis.transData.transform(shown[:, [first, second]]) if shown.size else np.empty((0, 2))
     )
 
+    if axis in _ADAPTIVE_MEMBERS and "trial" in names and segments:
+        # Stop the target-to-trial link at the two outlines. A line through the
+        # center of an open marker would obscure the survivor decision.
+        target, trial = ring_centers[0], ring_centers[-1]
+        delta = trial - target
+        length = float(np.hypot(*delta))
+        if length > 2 * ring_radius:
+            offset = delta * (ring_radius / length)
+            lines.set_segments(
+                [axis.transData.inverted().transform([target + offset, trial - offset])]
+            )
+        else:
+            lines.set_segments([])
+
     def overlap(one: int, other: int) -> bool:
-        """Return whether two rings overlap on the page: centers closer than one diameter."""
-        return bool(np.hypot(*(ring_centers[one] - ring_centers[other])) < 2.0 * ring_radius)
+        """Return whether two highlighted designs need one shared label."""
+        # Separate nearby members when their centers can still take distinct leaders.
+        distance = np.hypot(*(ring_centers[one] - ring_centers[other]))
+        if axis in _ADAPTIVE_MEMBERS and roles[one] == roles[other] == "member":
+            return bool(distance < ring_radius)
+        return bool(distance < 2.0 * ring_radius)
 
     # Rings that overlap on the page share one note, so names do not overprint and two leaders
     # do not end at one spot: equal names count ("candidate (times 2)"), different names are
@@ -1123,13 +1180,19 @@ def _show_highlight(
             if len(unique) == 1 and len(group_names) > 1
             else _join_names(unique)
         )
+        if (
+            axis in _ADAPTIVE_MEMBERS
+            and unique == ["donor", "trial"]
+            and np.array_equal(shown[members[0]], shown[members[1]])
+        ):
+            text = "trial"
         if "donor" in group_names and "r1" in names[: shown.shape[0]]:
-            # A donor ring on its base member x_r1 hides the step arrow, so the note gives the
-            # step from x_r1 to the donor vector in the two panel coordinates.
-            donor, base = names.index("donor"), names.index("r1")
+            # Only strategies with a target base include it in the donor panel.
+            donor = names.index("donor")
+            base = names.index("target") if "target" in names else names.index("r1")
             if overlap(donor, base):
                 step = shown[donor, [first, second]] - shown[base, [first, second]]
-                text = f"r1, donor: step ({_signed(step[0])}, {_signed(step[1])})"
+                text = f"{text}: step ({_signed(step[0])}, {_signed(step[1])})"
         labels.append((text, members[0]))
     for slot, note in enumerate(notes):
         if slot >= len(labels):
@@ -1230,7 +1293,7 @@ def _marker_circles(axis: Axes, collection: PathCollection) -> np.ndarray:
     return np.column_stack((axis.transData.transform(offsets), radii))
 
 
-def _panel_obstacles(axis: Axes) -> _Obstacles:
+def _panel_obstacles(axis: Axes, narrow: bool) -> _Obstacles:
     """Collect the obstacles of the labels of a stage panel from its visible artists."""
     marks, rings = [np.empty((0, 3))], [np.empty((0, 3))]
     lines, soft = [np.empty((0, 2))], [np.empty((0, 2))]
@@ -1261,7 +1324,9 @@ def _panel_obstacles(axis: Axes) -> _Obstacles:
             corners = patch.get_patch_transform().transform(
                 np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0], [0.0, 0.0]])
             )
-            lines.append(_line_samples(axis.transData.transform(corners)))
+            (soft if narrow and axis in _ADAPTIVE_MEMBERS else lines).append(
+                _line_samples(axis.transData.transform(corners))
+            )
     return _Obstacles(
         np.vstack(marks), np.vstack(rings), np.vstack(lines), np.vstack(soft), np.vstack(links)
     )
@@ -1296,8 +1361,10 @@ def _text_variants(text: str, narrow: bool) -> list[str]:
 def _label_candidates(
     point: np.ndarray, sizes: Sequence[tuple[float, float]], distances: np.ndarray, area: Bbox
 ) -> np.ndarray:
-    """Return candidate text boxes of one label, shape (n, 6): x0, y0, x1, y1, text form, grid.
+    """Return candidate text boxes of one label, shape (n, 6): x0, y0, x1, y1, text form, priority.
 
+    Priority zero marks nearby positions. One marks the grid. Adaptive panels use two
+    for positions that could suggest a different ring.
     Around the point, at each distance: right, left, above, below, the four diagonals, and four
     places above or below beside the vertical through the point. Then a grid over the whole
     area, one text height apart, for a crowded panel whose only free room is farther away.
@@ -1541,7 +1608,9 @@ def _place_labels(
     (:data:`LABEL_INSET` from each edge), keeps :data:`LABEL_GAP` from every other label, and
     covers no marker, ring, highlight link, arrow, or bounds outline; and when its leader, beyond
     the marks of its own point, crosses no marker, ring, highlight link, label, or leader. Free
-    positions rank by leader length; covered grey connectors and extra text lines add to it.
+    positions rank by leader length. Covered grey connectors and extra text lines add to it.
+    Adaptive donor labels can cover grey connectors to stay near their equation terms.
+    Narrow adaptive panels also allow a one-point inset and text over the bounds.
     The labels are placed one by one. When a label finds no free position, it moves to the front
     and the placement starts again, so the most constrained label chooses first.
     """
@@ -1554,7 +1623,7 @@ def _place_labels(
         return []
     axes.apply_aspect()
     scale = figure.dpi / 72.0
-    inset = LABEL_INSET * scale
+    inset = (1.0 if narrow and axes in _ADAPTIVE_MEMBERS else LABEL_INSET) * scale
     clearance = LEADER_CLEARANCE * scale
     box = axes.get_window_extent(renderer)
     area = Bbox.from_extents(box.x0 + inset, box.y0 + inset, box.x1 - inset, box.y1 - inset)
@@ -1576,7 +1645,8 @@ def _place_labels(
         marks=near_area(obstacles.marks, 2.0),
         rings=near_area(obstacles.rings, 2.0),
         lines=near_area(obstacles.lines, 2.0),
-        soft=near_area(obstacles.soft, 2.0),
+        # Short leaders help identify which endpoints enter the donor equation.
+        soft=obstacles.soft[:0] if axes in _ADAPTIVE_MEMBERS else near_area(obstacles.soft, 2.0),
     )
     labels = []
     for note in notes:
@@ -1590,6 +1660,20 @@ def _place_labels(
             sizes.append((extent.width, extent.height))
         point = axes.transData.transform(np.asarray(note.xy, dtype=np.float64))
         candidates = _label_candidates(point, sizes, steps, area)
+        if axes in _ADAPTIVE_MEMBERS:
+            # Keep horizontal labels beside members close to the top or bottom edge.
+            edge = inset if _ring_role(texts[0]) == "member" else LABEL_INSET * scale
+            dy = np.maximum(0, box.y0 + edge - candidates[:, 1]) - np.maximum(
+                0, candidates[:, 3] - (box.y1 - edge)
+            )
+            candidates[:, [1, 3]] += dy[:, None]
+            # Prefer a name beside its own ring over one beside a different ring.
+            centers = (candidates[:, :2] + candidates[:, 2:4]) / 2
+            own = np.hypot(*(centers - point).T)
+            for ring in obstacles.rings:
+                if np.any(ring[:2] != point):
+                    nearer = np.hypot(*(centers - ring[:2]).T) < own + scale
+                    candidates[nearer, 5] = 2.0
         labels.append((note, texts, point, candidates, float(note.get_fontsize()) * scale))
 
     def attempt(order: list[int]) -> tuple[int, float, list[tuple[int, int]], list[int]]:
@@ -1604,6 +1688,8 @@ def _place_labels(
             # The positions near the point come first; the grid over the panel only when none
             # of them is free.
             near = np.flatnonzero(candidates[:, 5] == 0.0)
+            if not near.size:
+                near = np.arange(len(candidates))
             conflicts, score = _label_costs(
                 candidates[near], point, extra, area, placed, leaders, pixels, clearance
             )
@@ -1613,9 +1699,13 @@ def _place_labels(
                 conflicts, score = _label_costs(
                     candidates, point, extra, area, placed, leaders, pixels, clearance
                 )
+                # If only the grid has room, prefer a label closer to its own ring.
+                score += np.where(candidates[:, 5] == 2.0, area.width + area.height, 0.0)
                 costs = conflicts * 1.0e6 + score
                 best = int(np.argmin(costs))
-            if np.min(conflicts) > 0.0:
+            # A label nearer another ring can identify the wrong outcome.
+            # When available, the legend can carry that name instead.
+            if np.min(conflicts) > 0.0 or candidates[best, 5] == 2.0:
                 failed.append(index)
             total += float(np.min(costs))
             chosen.append((index, best))
@@ -1639,7 +1729,7 @@ def _place_labels(
         if (current[0], current[1]) < (best_result[0], best_result[1]):
             best_result = current
     for index, best in best_result[2]:
-        note, texts, point, candidates, _ = labels[index]
+        note, texts, point, candidates, pixels = labels[index]
         x0, y0, x1, _, form, _ = candidates[best]
         # Text left of the point aligns right, text across the point centers, so the lines of
         # a multi-line label justify toward the point.
@@ -1653,6 +1743,23 @@ def _place_labels(
         note.set_horizontalalignment(cast(Literal["left", "right", "center"], horizontal))
         note.set_verticalalignment("bottom")
         note.set_position(((anchor - point[0]) / scale, (y0 - point[1]) / scale))
+        if axes in _ADAPTIVE_MEMBERS and note.get_gid() == NAME_GID and note.arrow_patch:
+            # Matplotlib draws an untrimmed leader if it cannot shorten it at the ring.
+            # An adjacent label needs no leader through the outcome marker.
+            end = _leader_ends(candidates[best : best + 1], point, clearance)[0]
+            # Keep short leaders for equation terms among several similar rings.
+            center = 0.5 * (candidates[best, :2] + candidates[best, 2:4])
+            reach = np.hypot(*(center - point)) + 0.5 * pixels
+            # A donor and a trial can share a center. Only a different point competes.
+            crowded = any(
+                np.any(ring[:2] != point) and np.hypot(*(ring[:2] - center)) < reach
+                for ring in obstacles.rings
+            )
+            note.arrow_patch.shrinkA = 0.0 if crowded else 1.0
+            minimum = 1.0 if narrow or crowded else 2.0
+            note.arrow_patch.set_visible(
+                np.hypot(*(end - point)) > (note.arrow_patch.shrinkB + minimum) * scale
+            )
     return [labels[index][0] for index in best_result[3]]
 
 
@@ -2274,6 +2381,7 @@ def _stage_panels(
     names: tuple[str, ...],
     styles: ProgressStyleOptions,
     *,
+    animate: bool,
     show_contour: bool,
     landscape: _LandscapeSettings,
     include_legend: bool,
@@ -2309,6 +2417,8 @@ def _stage_panels(
         ``"particle_swarm"``.
     names : tuple[str, ...]
         One axis label per design variable.
+    animate : bool
+        True reserves space for the titles of all adaptive trials.
     styles : ProgressStyleOptions
         Marker, line, arrow, and contour styles.
     show_contour : bool
@@ -2418,9 +2528,13 @@ def _stage_panels(
             number_rows, number_columns = len(pairs), 4
         axis_pairs = tuple(pairs[index // 4] for index in range(4 * len(pairs)))
     panel_titles = _STAGE_TITLES[stage]
-    if not full_width or number_columns > 2:
+    sade = (
+        isinstance(frames[0], DifferentialEvolutionIteration)
+        and frames[0].strategy_indices is not None
+    )
+    if not full_width or number_columns > 2 or sade:
         # A narrow panel (one column, or a row of four) has a donor-panel heading without the
-        # donor rule, which is wider than the panel; the footnote states the rule.
+        # donor rule, which is wider than the panel. SaDE changes the rule between targets.
         panel_titles = tuple(_short_title(title) for title in panel_titles)
     figure, axes = _create_stage_axes(
         result,
@@ -2451,6 +2565,7 @@ def _stage_panels(
             include_legend,
             caption,
             layout,
+            animate=animate,
         )
     elif stage == "genetic_algorithm":
         update = _genetic_algorithm_stage_update(
@@ -2953,6 +3068,60 @@ def _set_stage_offsets(
     return _set_marker_offsets(artist, selected.reshape(-1, selected.shape[-1])[:, [first, second]])
 
 
+def _adaptive_de_title(
+    caption: str,
+    record: DifferentialEvolutionIteration,
+    target: int,
+    strategy: int,
+    narrow: bool,
+) -> str:
+    """Describe the highlighted trial using its recorded controls and crossover mask."""
+    controls = record.adaptation
+    sade = record.strategy_indices is not None
+    method = "SaDE" if sade else "jDE"
+    if not narrow:
+        method = f"{caption} ({method})"
+    elif "," in caption:
+        method += caption[caption.index(",") :]
+    name, count, rule = _SADE_STRATEGIES[strategy]
+    outcome = "accepted" if record.accepted[target] else "rejected"
+    title = [
+        f"{method}, iteration {record.iteration}, {len(record.population)} members",
+        f"Target t = {target + 1}   {name}   trial {outcome}",
+    ]
+    rows = record.donor_indices[target, :count]
+    sources = "   ".join(f"r{i} = {row + 1}" for i, row in enumerate(rows, 1))
+    if strategy == 1 and record.starting_best_index is not None:
+        sources += f"   best b = {record.starting_best_index + 1}"
+    title.append(sources)
+    if controls is not None:
+        parameters = [f"F = {controls.mutation_factors[target]:.3g}"]
+        if strategy != 3:
+            parameters.append(f"CR = {controls.crossover_probabilities[target]:.3g}")
+        elif controls.attraction_factors is not None:
+            parameters.append(f"K = {controls.attraction_factors[target]:.3g}")
+        if controls.strategy_probabilities is not None:
+            probability = controls.strategy_probabilities[strategy]
+            parameters.insert(0, f"Strategy probability = {probability:.3g}")
+        elif not sade:
+            parameters.append(
+                "F and CR kept for the next iteration"
+                if record.accepted[target]
+                else "Trial controls discarded"
+            )
+        title.append("   ".join(parameters))
+    title.append(rule)
+    mask = record.recombination_mask[target]
+    if strategy == 3:
+        title.append("Trial = donor (no crossover)")
+    elif mask.size == 2:
+        sources_by_axis = ["donor" if value else "target" for value in mask]
+        title.append(rf"Trial $x_1$ from {sources_by_axis[0]}, $x_2$ from {sources_by_axis[1]}")
+    else:
+        title.append(f"The donor supplies {np.count_nonzero(mask)} of {mask.size} coordinates.")
+    return "\n".join(title)
+
+
 def _differential_evolution_stage_update(
     result: PopulationOptimizationResult,
     frames: Sequence[DifferentialEvolutionIteration],
@@ -2963,6 +3132,8 @@ def _differential_evolution_stage_update(
     include_legend: bool,
     caption: str,
     layout: ColumnLayout = COLUMN_LAYOUTS["full"],
+    *,
+    animate: bool,
 ) -> FrameUpdate:
     """Create the artists of the differential-evolution stage panels and their frame callback.
 
@@ -2989,6 +3160,8 @@ def _differential_evolution_stage_update(
     layout : ColumnLayout
         Print width. Marker areas scale with the square of its marker scale, line widths with its
         line scale, and the distances of the names with its text scale.
+    animate : bool
+        True fits the fixed animation layout to the tallest adaptive trial title.
 
     Returns
     -------
@@ -3069,7 +3242,36 @@ def _differential_evolution_stage_update(
         "linestyle": "-",
         "zorder": 2.0,
     }
+    sade = frames[0].strategy_indices is not None
+    first_controls = frames[0].adaptation
+    adaptive = sade or (
+        first_controls is not None and first_controls.member_mutation_factors is not None
+    )
+    # The animation freezes its layout after the first draw. Measure titles alone
+    # because later controls and equations can wrap onto more lines.
+    layout_title = None
+    if adaptive and animate:
+        tallest = 0.0
+        renderer = getattr(figure.canvas, "get_renderer", lambda: None)()
+        for item in frames:
+            row = int(np.argmax(item.accepted))
+            method = 0 if item.strategy_indices is None else int(item.strategy_indices[row])
+            text = _adaptive_de_title(caption, item, row, method, narrow_notes)
+            artist = _set_stage_title(figure, text, title_size)
+            height = (
+                artist.get_window_extent(renderer).height
+                if renderer is not None
+                else _title_height(artist.get_text().count("\n") + 1, title_size)
+            )
+            if height > tallest:
+                tallest = height
+                layout_title = text
+
+    # Leave space for leaders between two nearby members in a single-column figure.
+    ring_size = size * 0.7 if adaptive and narrow_notes else size
     titles = _STAGE_TITLES["differential_evolution"]
+    if adaptive:
+        titles = tuple(_short_title(title) for title in titles)
     # Survivor entries whose legend text states a count, in the order of _count_survivors.
     counted = ("target replaced", "trial rejected", "target kept", "trial accepted")
     panels: list[dict[str, Any]] = []
@@ -3077,18 +3279,26 @@ def _differential_evolution_stage_update(
         selection_axis, donor_axis, recombination_axis, survivor_axis = axes[
             4 * index : 4 * index + 4
         ]
+        if adaptive:
+            _ADAPTIVE_MEMBERS.update(
+                (selection_axis, donor_axis, recombination_axis, survivor_axis)
+            )
         panel: dict[str, Any] = {
             "selection_lines": _stage_line_collection(selection_axis, styles, line_defaults),
             "selection_population": _stage_scatter(
                 selection_axis, "population member", current_options
             ),
             "selection_donors": _stage_scatter(
-                selection_axis, "selected donor member", selected_donor_options
+                selection_axis,
+                "sampled member" if adaptive else "selected donor member",
+                selected_donor_options,
             ),
             "donor_lines": _stage_line_collection(donor_axis, styles, line_defaults),
             "donor_population": _stage_scatter(donor_axis, "population member", current_options),
             "donor_selected": _stage_scatter(
-                donor_axis, "selected donor member", selected_donor_options
+                donor_axis,
+                "sampled member" if adaptive else "selected donor member",
+                selected_donor_options,
             ),
             "donor_vectors": _stage_scatter(donor_axis, "donor vector", donor_options),
             "recombination_lines": _stage_line_collection(
@@ -3121,10 +3331,18 @@ def _differential_evolution_stage_update(
         for stage_index, stage_axis in enumerate(
             (selection_axis, donor_axis, recombination_axis, survivor_axis)
         ):
-            panel[f"highlight_{stage_index}"] = _highlight_artists(stage_axis, size, lines_scale)
-        # The donor rule of the highlighted target: a black arrow for the step from the base
-        # member x_r1 to the projected donor, and a thin dashed line for the difference from
-        # x_r3 to x_r2, so the base member and the difference pair read apart.
+            # Rand-to-best can show target, best, four random members and donor together.
+            panel[f"highlight_{stage_index}"] = _highlight_artists(
+                stage_axis,
+                ring_size,
+                lines_scale,
+                name_count=7 if sade and stage_index < 2 else HIGHLIGHT_NAMES,
+            )
+            if adaptive and narrow_notes and stage_index >= 2:
+                # The white stroke would fill the narrow gap between the outcome
+                # marker and the ring, or hide the link to the adjacent trial.
+                panel[f"highlight_{stage_index}"][1].set_path_effects([])
+        # The arrow shows the projected step. Dashed lines show the unscaled differences.
         panel["donor_step"] = _highlight_step(donor_axis)
         difference_lines = panel["highlight_1"][0]
         difference_lines.set_linestyle(_DASHED)
@@ -3138,9 +3356,9 @@ def _differential_evolution_stage_update(
         if include_legend and index == 0:
             connector = _connector_symbol(_artist_options(line_defaults, styles.stage_line))
             extra = (
-                ("donor members, joined",),
-                (r"base member $x_{r1}$ to its donor vector",),
-                ("target to its trial vector",),
+                ("random pairs" if adaptive else "donor members, joined",),
+                ("base to donor" if adaptive else r"base member $x_{r1}$ to its donor vector",),
+                ("crossover link" if adaptive else "target to its trial vector",),
                 (),
             )
             entries = [
@@ -3155,9 +3373,40 @@ def _differential_evolution_stage_update(
                 )
             ]
             # Each panel names the roles of its highlighted rings.
-            for (handles, labels), roles in zip(
-                entries,
-                (
+            panel_roles: tuple[tuple[tuple[str, str], ...], ...]
+            if adaptive:
+                # The legend covers the highlighted trials across all displayed frames.
+                highlighted = {
+                    int(frame.strategy_indices[np.argmax(frame.accepted)])
+                    if frame.strategy_indices is not None
+                    else 0
+                    for frame in frames
+                }
+                target_base = (("target", "target base"),) if highlighted & {1, 3} else ()
+                crossover = (("links", "highlighted crossover"),) if highlighted != {3} else ()
+                panel_roles = (
+                    (
+                        ("target", "target"),
+                        ("member", "donor members"),
+                        ("links", "selected random pairs"),
+                    ),
+                    (
+                        *target_base,
+                        ("member", "donor members"),
+                        ("donor", "donor"),
+                        ("step", "projected step"),
+                        ("difference", "unscaled differences"),
+                    ),
+                    (
+                        ("target", "target"),
+                        ("donor", "donor"),
+                        ("trial", "trial"),
+                        *crossover,
+                    ),
+                    (("target", "target"), ("trial", "trial"), ("links", "target to trial")),
+                )
+            else:
+                panel_roles = (
                     (
                         ("target", "highlighted target"),
                         ("member", "donor members of the target"),
@@ -3165,14 +3414,19 @@ def _differential_evolution_stage_update(
                     ),
                     (
                         ("donor", "donor vector of the target"),
-                        ("step", r"step of the target: $x_{r1}$ to its donor vector"),
-                        ("difference", r"difference $x_{r3}$ to $x_{r2}$"),
+                        (
+                            "step",
+                            r"step of the target: $x_{r1}$ to its donor vector",
+                        ),
+                        (
+                            "difference",
+                            r"difference $x_{r3}$ to $x_{r2}$",
+                        ),
                     ),
                     (("target", "highlighted target"), ("trial", "trial vector of the target")),
                     (("target", "highlighted target"), ("trial", "trial vector of the target")),
-                ),
-                strict=True,
-            ):
+                )
+            for (handles, labels), roles in zip(entries, panel_roles, strict=True):
                 for role, text in roles:
                     if role == "links":
                         handles.append(_highlight_symbol(linewidth=1.4 * lines_scale))
@@ -3181,7 +3435,9 @@ def _differential_evolution_stage_update(
                     elif role == "difference":
                         handles.append(_highlight_symbol(_DASHED, 0.9 * lines_scale))
                     else:
-                        handles.append(_role_symbol(selection_axis, role, 3.2 * size, lines_scale))
+                        handles.append(
+                            _role_symbol(selection_axis, role, 3.2 * ring_size, lines_scale)
+                        )
                     labels.append(text)
             # The first stage legend names unavailable objective values of the background.
             for symbol in _unavailable_symbols((selection_axis,)):
@@ -3203,8 +3459,19 @@ def _differential_evolution_stage_update(
     sample_note = _connector_note(_connector_sample(targets).size, targets, "targets")
     if sample_note:
         _add_footnote(figure, sample_note)
-    _add_footnote(figure, DONOR_NOTE)
-    _add_footnote(figure, RECOMBINATION_NOTE)
+    if adaptive:
+        _add_footnote(
+            figure,
+            r"$p_i$ is member $i$. The donor is $v$ projected onto the domain.",
+        )
+        if sade:
+            _add_footnote(
+                figure,
+                "Only current-to-rand skips binomial crossover.",
+            )
+    else:
+        _add_footnote(figure, DONOR_NOTE)
+        _add_footnote(figure, RECOMBINATION_NOTE)
 
     def update(frame: int) -> tuple[Artist, ...]:
         """Fill every panel from the donor indices, trials, and acceptance mask of one record."""
@@ -3218,57 +3485,89 @@ def _differential_evolution_stage_update(
         donors = np.asarray(record.donor_vectors, dtype=np.float64)
         trials = np.asarray(record.trial_vectors, dtype=np.float64)
         accepted = np.asarray(record.accepted, dtype=bool).reshape(-1)
-        is_donor = np.zeros(current.shape[0], dtype=bool)
-        is_donor[np.unique(donor_indices)] = True
-        # Connectors of all panels, with P sampled targets, k donor indices per target, and n
-        # coordinates:
-        # - selection: a closed polygon through the k members that build the donor of each
-        #   target, shape (P, k + 1, n);
-        # - donor: a line from the base member x_r1 (the first donor index) to the donor vector
-        #   of its target, shape (P, 2, n);
-        # - recombination: a line from each target to its trial vector, shape (P, 2, n).
-        # Large populations draw the connectors of an evenly spaced sample of targets only.
+        # A difference pair joins random members. The best member is selected by rank.
         sample = _connector_sample(donor_indices.shape[0])
-        sampled_indices = donor_indices[sample]
-        selection_segments = current[np.column_stack((sampled_indices, sampled_indices[:, :1]))]
-        donor_segments = np.stack((current[sampled_indices[:, 0]], donors[sample]), axis=1)
-        recombination_segments = np.stack((current[sample], trials[sample]), axis=1)
-        selected_members = current[is_donor]
-        # One target traced through all stages: the first target whose trial was accepted
-        # (otherwise the first target), its donor members r1, r2, r3, donor, trial, and
-        # survivor. The donor panel draws the difference x_r3 to x_r2 as a line; the step from
-        # x_r1 to the donor is the arrow.
+        strategies = record.strategy_indices
+        counts = np.full(len(current), donor_indices.shape[1])
+        bases = donor_indices[:, 0].copy()
+        crossover_rows = sample
+        if strategies is not None:
+            counts = np.array([count for _, count, _ in _SADE_STRATEGIES])[strategies]
+            from_target = (strategies == 1) | (strategies == 3)
+            bases[from_target] = np.flatnonzero(from_target)
+            crossover_rows = sample[strategies[sample] != 3]
+        active = np.arange(donor_indices.shape[1]) < counts[:, None]
+        selected_members = current[np.unique(donor_indices[active])]
+        if adaptive:
+            # Four random members form two pairs. Three or five start with an unpaired row.
+            selection_segments = [
+                current[donor_indices[i, j : j + 2]]
+                for i in sample
+                for j in range(0 if counts[i] == 4 else 1, counts[i], 2)
+            ]
+        else:
+            selection_segments = [
+                current[np.append(donor_indices[i], donor_indices[i, 0])] for i in sample
+            ]
+        donor_segments = np.stack((current[bases[sample]], donors[sample]), axis=1)
+        recombination_segments = np.stack((current[crossover_rows], trials[crossover_rows]), axis=1)
+
+        # Trace the first accepted trial, or the first target if all trials were rejected.
         winners = np.flatnonzero(accepted)
         target = int(winners[0]) if winners.size else 0
-        members = current[donor_indices[target]]
+        strategy = 0 if strategies is None else int(strategies[target])
+        indices = donor_indices[target, : counts[target]]
+        members = current[indices]
+        member_names = [f"r{position + 1}" for position in range(len(indices))]
+        x = current[target]
+        selection_points = np.vstack((x, members))
+        # The adaptive heading already identifies the target row.
+        target_name = "target" if adaptive and narrow_notes else f"target {target + 1}"
+        selection_names = [target_name, *member_names]
+        donor_points = members
+        donor_names = member_names
+        if strategy == 1:
+            if record.starting_best_index is None:
+                raise ValueError("DE/rand-to-best/2/bin requires starting_best_index.")
+            best = current[record.starting_best_index]
+            selection_points = np.vstack((selection_points, best))
+            selection_names.append("best")
+            donor_points = np.vstack((x, members, best))
+            donor_names = ["target", *member_names, "best"]
+            differences = [np.vstack((x, best)), members[[1, 0]], members[[3, 2]]]
+        else:
+            differences = [members[[2, 1]]]
+            if strategy == 2:
+                differences.append(members[[4, 3]])
+            elif strategy == 3:
+                donor_points = np.vstack((x, members))
+                donor_names = ["target", *member_names]
+                differences.insert(0, np.vstack((x, members[0])))
+        comparison = np.vstack((x, trials[target]))
+        if adaptive:
+            selected_links = differences[1:] if strategy in (1, 3) else differences
+            crossover_points = np.vstack((x, donors[target], trials[target]))
+            crossover_names = ["target", "donor", "trial"]
+        else:
+            selected_links = [np.vstack((members, members[:1]))]
+            crossover_points = comparison
+            crossover_names = ["target", "trial"]
         highlight: tuple[tuple[list[np.ndarray], np.ndarray], ...] = (
-            ([np.vstack((members, members[:1]))], np.vstack((current[target], members))),
-            (
-                [np.vstack((members[2], members[1]))] if members.shape[0] >= 3 else [],
-                np.vstack((members, donors[target : target + 1])),
-            ),
-            (
-                [np.vstack((current[target], trials[target]))],
-                np.vstack((current[target], trials[target])),
-            ),
-            (
-                [np.vstack((current[target], trials[target]))],
-                np.vstack((current[target], trials[target])),
-            ),
+            (selected_links, selection_points),
+            (differences, np.vstack((donor_points, donors[target]))),
+            ([] if strategy == 3 else [comparison], crossover_points),
+            ([comparison], comparison),
         )
-        # Every ring says what it marks: the target, its donor members by donor index (the
-        # title gives their member numbers), the donor, the trial.
-        member_names = [f"r{position + 1}" for position in range(donor_indices.shape[1])]
         names = (
-            [f"target {target + 1}", *member_names],
-            [*member_names, "donor"],
-            ["target", "trial"],
+            selection_names,
+            [*donor_names, "donor"],
+            crossover_names,
             ["target", "trial"],
         )
         updated: list[Artist] = []
         for panel, (first, second) in zip(panels, pairs, strict=True):
             columns = [first, second]
-            panel["selection_lines"].set_segments(selection_segments[:, :, columns])
+            panel["selection_lines"].set_segments([path[:, columns] for path in selection_segments])
             panel["donor_lines"].set_segments(donor_segments[:, :, columns])
             _set_stage_offsets(panel["selection_population"], current, first, second)
             _set_stage_offsets(panel["selection_donors"], selected_members, first, second)
@@ -3277,9 +3576,9 @@ def _differential_evolution_stage_update(
             _set_stage_offsets(panel["donor_vectors"], donors, first, second)
             _set_step(
                 panel["donor_step"],
-                members[0, [first, second]],
+                current[bases[target], columns],
                 donors[target, [first, second]],
-                3.2 * size,
+                3.2 * ring_size,
             )
             panel["recombination_lines"].set_segments(recombination_segments[:, :, columns])
             _set_stage_offsets(panel["recombination_targets"], current, first, second)
@@ -3301,6 +3600,17 @@ def _differential_evolution_stage_update(
                     second,
                     names[stage_index],
                 )
+                if (
+                    adaptive
+                    and narrow_notes
+                    and stage_index >= 2
+                    and include_legend
+                    and len(pairs) == 1
+                ):
+                    # Each symbol in these panels has a unique legend entry. At one
+                    # column, a second label can obscure the adjacent survivor mark.
+                    for note in panel[f"highlight_{stage_index}"][3]:
+                        note.set_visible(False)
             _show_stack(
                 panel["selection_stack"],
                 [("members", current)],
@@ -3328,16 +3638,28 @@ def _differential_evolution_stage_update(
             updated.extend(flat)
         # Counts in the survivor legend tell the decision also where markers stack.
         _count_survivors(axes[3], counted, accepted)
-        _set_stage_title(
-            figure,
-            f"{caption}, iteration {record.iteration}, population size {record.population.shape[0]}"
-            + f"\nhighlighted: target {target + 1}; donor members "
-            + ", ".join(member_names)
-            + " = "
-            + ", ".join(str(int(index) + 1) for index in donor_indices[target])
-            + f"; trial {'accepted' if accepted[target] else 'rejected'}",
-            title_size,
-        )
+        controls = record.adaptation
+        title = f"{caption}, iteration {record.iteration}, population size {len(current)}"
+        outcome = "accepted" if accepted[target] else "rejected"
+        numbers = ", ".join(str(int(index) + 1) for index in indices)
+        if layout_title is not None and figure.get_constrained_layout():
+            # The controller redraws the requested frame as soon as it fixes the axes.
+            title = layout_title
+        elif adaptive:
+            title = _adaptive_de_title(caption, record, target, strategy, narrow_notes)
+        elif controls is None:
+            title += (
+                f"\nhighlighted: target {target + 1}; donor members "
+                + ", ".join(member_names)
+                + f" = {numbers}; trial {outcome}"
+            )
+        else:
+            name, _, _ = _SADE_STRATEGIES[strategy]
+            title += f"\nTarget {target + 1}   {name}   trial {outcome}"
+            title += f"\nr1 to r{len(indices)} = {numbers}"
+            title += f"   F = {controls.mutation_factors[target]:.3g}"
+            title += f"   CR = {controls.crossover_probabilities[target]:.3g}"
+        _set_stage_title(figure, title, title_size)
         return tuple(updated)
 
     return update
