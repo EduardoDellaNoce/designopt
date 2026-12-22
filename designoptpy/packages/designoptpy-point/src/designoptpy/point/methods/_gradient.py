@@ -1106,7 +1106,8 @@ def _rejection_message(search: LineSearchResult) -> str:
 
 def _budget_message(error: EvaluationBudgetExceededError) -> str:
     """Return the MAX_EVALUATIONS message that names the denied callback kind and its rows."""
+    unit = "row" if error.requested_rows == 1 else "rows"
     return (
-        f"Evaluation budget denied a {error.callback_kind} batch of {error.requested_rows} rows; "
-        "the result keeps the last accepted design."
+        f"The evaluation budget denied the {error.callback_kind} batch "
+        f"({error.requested_rows} {unit}). The result keeps the last accepted design."
     )

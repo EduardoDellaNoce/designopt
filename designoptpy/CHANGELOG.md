@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Solver budget messages now distinguish one denied row from a batch of several rows.
+
 - Optimization examples now close unretained figures even when you interrupt the display.
 
 - The Powell lesson distinguishes the direction test from the accepted line minimum.
