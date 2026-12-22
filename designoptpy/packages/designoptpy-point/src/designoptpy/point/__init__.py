@@ -99,6 +99,7 @@ from designoptpy.point.methods._gradient import (
     MeritLineSearch,
     objective_change_within_tolerance,
 )
+from designoptpy.point.methods._local_run import LocalRunRecord
 from designoptpy.point.methods.active_set import (
     ActiveSetOptions,
     QuadraticOptimalityCertificate,
@@ -482,6 +483,7 @@ __all__ = [
     "LinearProgram",
     "LinearProgrammingResult",
     "LocalOptions",
+    "LocalRunRecord",
     "MappedOptimizationResult",
     "MappedParetoResult",
     "MeritLineSearch",

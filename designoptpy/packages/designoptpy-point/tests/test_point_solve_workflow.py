@@ -391,6 +391,12 @@ def test_solver_descriptions_drive_a_bounded_solve() -> None:
     description = describe_solver("Pattern_Search")
     assert description.name == "pattern-search"
     assert description.problem_family == "scalar"
+    assert description.local
+    assert not describe_solver("sampling").local
+    with pytest.raises(ValueError, match="scalar"):
+        replace(description, problem_family="multiobjective")
+    with pytest.raises(TypeError, match="local"):
+        replace(description, local=1)
     assert description.options_type is not None
     function, options_type = description.load()
     assert callable(function)

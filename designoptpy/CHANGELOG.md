@@ -4,6 +4,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added `SolverSpec.local` to identify scalar solvers that can start a local search from one design.
 - Extended `OPTIMAL` to verified global gap certificates within tolerance.
 - Extended `EVALUATIONS_COMPLETED` to fixed schedules that finish before a budget limit.
 - Solver budget messages now distinguish one denied row from a batch of several rows.

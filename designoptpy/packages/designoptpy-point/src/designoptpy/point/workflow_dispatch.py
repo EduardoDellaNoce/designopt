@@ -152,13 +152,18 @@ class SolverSpec:
         Input and result family. Use "scalar" or "multiobjective" for an optimization problem.
         The "residual", "equation", "composite" and "stochastic" families each require a
         matching problem type. The spec stores the canonical spelling.
+    local : bool, default=False
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        A bundled scalar solver with this flag can run a local search from one supplied design.
+        Its own bounds and constraint requirements still apply.
 
     Raises
     ------
     ValueError
         ``function`` or ``options_type`` is not a dotted path, or ``problem_family`` is unknown.
+        A local solver must use the scalar family.
     TypeError
-        ``problem_family`` is not text, or ``integers`` is not a boolean.
+        ``problem_family`` is not text, or ``integers`` or ``local`` is not a boolean.
     """
 
     name: str
@@ -166,6 +171,7 @@ class SolverSpec:
     options_type: str | None
     integers: bool = False
     problem_family: _ProblemFamily = "scalar"
+    local: bool = False
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""
@@ -180,6 +186,10 @@ class SolverSpec:
         )
         if not isinstance(self.integers, bool):
             raise TypeError("integers must be a boolean.")
+        if not isinstance(self.local, bool):
+            raise TypeError("local must be a boolean.")
+        if self.local and self.problem_family != "scalar":
+            raise ValueError("A local solver must use the scalar problem family.")
 
     def load(self) -> tuple[Callable[..., SolverResult], type[object] | None]:
         """Import and return the solver callable and its options class.
@@ -215,81 +225,97 @@ _SOLVERS = (
         "trust-region",
         "designoptpy.point.methods.trust_region.trust_region",
         "designoptpy.point.methods.trust_region.TrustRegionOptions",
+        local=True,
     ),
     SolverSpec(
         "limited-memory-bfgs",
         "designoptpy.point.methods.limited_memory_bfgs.limited_memory_bfgs",
         "designoptpy.point.methods.limited_memory_bfgs.LimitedMemoryBFGSOptions",
+        local=True,
     ),
     SolverSpec(
         "truncated-newton",
         "designoptpy.point.methods.truncated_newton.truncated_newton",
         "designoptpy.point.methods.truncated_newton.TruncatedNewtonOptions",
+        local=True,
     ),
     SolverSpec(
         "spectral-projected-gradient",
         "designoptpy.point.methods.spectral_projected_gradient.spectral_projected_gradient",
         "designoptpy.point.methods.spectral_projected_gradient.SpectralProjectedGradientOptions",
+        local=True,
     ),
     SolverSpec(
         "feasible-directions",
         "designoptpy.point.methods.feasible_directions.feasible_directions",
         "designoptpy.point.methods.feasible_directions.FeasibleDirectionsOptions",
+        local=True,
     ),
     SolverSpec(
         "gradient-projection",
         "designoptpy.point.methods.gradient_projection.gradient_projection",
         "designoptpy.point.methods.gradient_projection.GradientProjectionOptions",
+        local=True,
     ),
     SolverSpec(
         "powell-conjugate-directions",
         "designoptpy.point.methods.powell_conjugate_directions.powell_conjugate_directions",
         "designoptpy.point.methods.powell_conjugate_directions.PowellConjugateDirectionsOptions",
+        local=True,
     ),
     SolverSpec(
         "implicit-filtering",
         "designoptpy.point.methods.implicit_filtering.implicit_filtering",
         "designoptpy.point.methods.implicit_filtering.ImplicitFilteringOptions",
+        local=True,
     ),
     SolverSpec(
         "subplex",
         "designoptpy.point.methods.subplex.subplex",
         "designoptpy.point.methods.subplex.SubplexOptions",
+        local=True,
     ),
     SolverSpec(
         "augmented-lagrangian",
         "designoptpy.point.methods.augmented_lagrangian.augmented_lagrangian",
         "designoptpy.point.methods.augmented_lagrangian.AugmentedLagrangianOptions",
+        local=True,
     ),
     SolverSpec(
         "nelder-mead",
         "designoptpy.point.methods.nelder_mead.nelder_mead",
         "designoptpy.point.methods.nelder_mead.NelderMeadOptions",
+        local=True,
     ),
     SolverSpec(
         "covariance-matrix-adaptation",
         "designoptpy.point.methods.covariance_matrix_adaptation.covariance_matrix_adaptation",
         "designoptpy.point.methods.covariance_matrix_adaptation.CovarianceMatrixAdaptationOptions",
+        local=True,
     ),
     SolverSpec(
         "steepest-descent",
         "designoptpy.point.methods.steepest_descent.steepest_descent",
         "designoptpy.point.options.LocalOptions",
+        local=True,
     ),
     SolverSpec(
         "conjugate-gradient",
         "designoptpy.point.methods.conjugate_gradient.conjugate_gradient",
         "designoptpy.point.options.ConjugateGradientOptions",
+        local=True,
     ),
     SolverSpec(
         "quasi-newton",
         "designoptpy.point.methods.quasi_newton.quasi_newton",
         "designoptpy.point.options.QuasiNewtonOptions",
+        local=True,
     ),
     SolverSpec(
         "modified-newton",
         "designoptpy.point.methods.modified_newton.modified_newton",
         "designoptpy.point.options.ModifiedNewtonOptions",
+        local=True,
     ),
     SolverSpec(
         "genetic-algorithm",
@@ -324,21 +350,25 @@ _SOLVERS = (
         "slp",
         "designoptpy.point.methods.sequential_linear_programming.sequential_linear_programming",
         "designoptpy.point.methods.sequential_linear_programming.SlpOptions",
+        local=True,
     ),
     SolverSpec(
         "sqp",
         "designoptpy.point.methods.sequential_quadratic_programming.sequential_quadratic_programming",
         "designoptpy.point.methods.sequential_quadratic_programming.SqpOptions",
+        local=True,
     ),
     SolverSpec(
         "mma",
         "designoptpy.point.methods.method_of_moving_asymptotes.method_of_moving_asymptotes",
         "designoptpy.point.methods.method_of_moving_asymptotes.MmaOptions",
+        local=True,
     ),
     SolverSpec(
         "pattern-search",
         "designoptpy.point.methods.pattern_search.pattern_search",
         "designoptpy.point.methods.pattern_search.PatternSearchOptions",
+        local=True,
     ),
     SolverSpec(
         "pareto-search",
@@ -351,6 +381,7 @@ _SOLVERS = (
         "scipy-minimize",
         "designoptpy.point.adapters.scipy_minimize",
         "designoptpy.point.adapters.ScipyMinimizeOptions",
+        local=True,
     ),
     SolverSpec(
         "scipy-differential-evolution",
