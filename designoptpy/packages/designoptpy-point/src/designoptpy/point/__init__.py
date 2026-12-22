@@ -63,14 +63,19 @@ from designoptpy.point.least_squares import (
     LeastSquaresResult,
 )
 from designoptpy.point.line_search import (
+    ApproximateWolfeOptions,
     BacktrackingOptions,
     GoldenSectionOptions,
+    StrongWolfeOptions,
+    approximate_wolfe_search,
     backtracking_search,
     golden_section_search,
+    strong_wolfe_search,
 )
 from designoptpy.point.methods._gradient import (
     GradientFunction,
     LineSearch,
+    MeritLineSearch,
     objective_change_within_tolerance,
 )
 from designoptpy.point.methods.active_set import (
@@ -276,6 +281,7 @@ from designoptpy.point.workflow_wrappers import backed_off_bounds, nonlinear_con
 __all__ = [
     "AcquisitionOptimizerOutput",
     "ActiveSetOptions",
+    "ApproximateWolfeOptions",
     "AugmentedLagrangianIteration",
     "AugmentedLagrangianOptions",
     "AugmentedLagrangianResult",
@@ -337,6 +343,7 @@ __all__ = [
     "LocalOptions",
     "MappedOptimizationResult",
     "MappedParetoResult",
+    "MeritLineSearch",
     "MmaIteration",
     "MmaOptions",
     "MmaSubproblemResult",
@@ -382,11 +389,13 @@ __all__ = [
     "SqpResult",
     "StationarityEvidence",
     "StationarityOptions",
+    "StrongWolfeOptions",
     "SurrogateModel",
     "TrustRegionIteration",
     "TrustRegionOptions",
     "TrustRegionResult",
     "absolute_move_limits",
+    "approximate_wolfe_search",
     "arithmetic_crossover",
     "augmented_lagrangian",
     "backed_off_bounds",
@@ -463,6 +472,7 @@ __all__ = [
     "squared_equality_penalty",
     "squared_inequality_penalty",
     "steepest_descent",
+    "strong_wolfe_search",
     "trust_region",
     "typed_program_to_problem",
     "uniform_mutation",

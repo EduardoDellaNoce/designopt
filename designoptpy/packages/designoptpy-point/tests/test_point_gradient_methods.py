@@ -63,6 +63,8 @@ def _quarter_step(
     *,
     starting_value: float,
     directional_derivative: float,
+    trial_gradient: Callable[[FloatArray], FloatArray],
+    bounds: Bounds,
 ) -> LineSearchResult:
     """Accept the multiplier 0.25, capped by maximum_step, without evaluating anything."""
     return LineSearchResult(step_size=min(0.25, maximum_step), iterations=(), converged=True)
@@ -292,6 +294,8 @@ def test_conjugate_gradient_exact_line_search_reaches_a_quadratic_minimum_in_two
         *,
         starting_value: float,
         directional_derivative: float,
+        trial_gradient: Callable[[FloatArray], FloatArray],
+        bounds: Bounds,
     ) -> LineSearchResult:
         """Return the exact quadratic minimizer -(g.d) / (d.H.d), capped by maximum_step."""
         alpha = float(-(curvature @ start) @ direction / (direction @ curvature @ direction))
@@ -853,6 +857,8 @@ def test_compact_local_retention_preserves_endpoint_work_and_actual_iterations()
         *,
         starting_value: float,
         directional_derivative: float,
+        trial_gradient: Callable[[FloatArray], FloatArray],
+        bounds: Bounds,
     ) -> LineSearchResult:
         """Accept the small multiplier 0.05 so both runs use all five iterations."""
         return LineSearchResult(step_size=min(0.05, maximum), iterations=(), converged=True)
@@ -905,6 +911,8 @@ def test_custom_line_search_receives_the_known_start_value_and_slope() -> None:
         *,
         starting_value: float,
         directional_derivative: float,
+        trial_gradient: Callable[[FloatArray], FloatArray],
+        bounds: Bounds,
     ) -> LineSearchResult:
         """Record the solver's start value and slope, then run Armijo backtracking."""
         exact_value = 0.5 * (point[0] ** 2 + 4.0 * point[1] ** 2)

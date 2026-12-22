@@ -113,7 +113,7 @@ from designoptpy.point.line_search import (
 )
 from designoptpy.point.methods._gradient import (
     GradientFunction,
-    LineSearch,
+    MeritLineSearch,
     _budget_message,
     _gradient,
     _objective_hessian,
@@ -446,7 +446,7 @@ def sequential_quadratic_programming(
     | None = None,
     jacobian_function: JacobianFunction | None = None,
     quadratic_solver: QuadraticSubproblemSolver | None = None,
-    line_search_function: LineSearch | None = None,
+    line_search_function: MeritLineSearch | None = None,
     convergence_function: ConvergenceFunction | None = None,
 ) -> SqpResult:
     """Minimize a constrained objective with SQP and an l1 merit line search.
@@ -477,7 +477,7 @@ def sequential_quadratic_programming(
         QP solver ``(quadratic_program, initial_step) -> QuadraticProgrammingResult``. The program
         is in step coordinates and ``initial_step`` is zero. The result holds the step in
         ``point`` and the multiplier estimates. None uses :func:`solve_quadratic_program`.
-    line_search_function : LineSearch | None
+    line_search_function : MeritLineSearch | None
         Custom merit search ``(merit, point, direction, maximum_step, *, starting_value,
         directional_derivative) -> LineSearchResult``. It receives the merit at the current design
         and its one-sided directional derivative, so it needs no evaluation for them. It must

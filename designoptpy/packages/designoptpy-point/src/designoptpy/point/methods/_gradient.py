@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 import numpy as np
 from numpy.typing import ArrayLike
@@ -38,14 +38,41 @@ from designoptpy.point.results import (
     ObjectiveEvaluation,
 )
 
+if TYPE_CHECKING:
+    from designoptpy.point.methods.limited_memory_bfgs import LimitedMemoryBFGSOptions
+    from designoptpy.point.options import LocalOptions
+
+
+class MeritLineSearch(Protocol):
+    """Search the nonsmooth merit of sequential quadratic programming.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    At a kink the one-sided slope exists even when the merit has no gradient.
+    """
+
+    def __call__(
+        self,
+        scalar: Callable[[FloatArray], float],
+        point: FloatArray,
+        direction: FloatArray,
+        maximum_step: float,
+        /,
+        *,
+        starting_value: float,
+        directional_derivative: float,
+    ) -> LineSearchResult:
+        """Return a merit step as specified by ``sequential_quadratic_programming``."""
+        ...
+
 
 class LineSearch(Protocol):
-    """Line-search callback of the local methods with a line search.
+    """Line-search callback of the smooth gradient methods.
 
-    The solver passes the two values that it already holds at ``point``, so a search can skip
-    those evaluations. For example ``functools.partial(backtracking_search,
-    bounds=problem.bounds)`` plugs in directly and evaluates only its trials. The four
-    positional inputs can have any names.
+    The solver supplies the start value, slope, bounds and a counted gradient callback.
+    Pass ``line_search=strong_wolfe_search`` or ``line_search=approximate_wolfe_search``
+    directly. For tighter curvature with conjugate gradients use
+    ``functools.partial(strong_wolfe_search, options=StrongWolfeOptions(curvature_fraction=0.1))``.
 
     Return a finite ``step_size`` in ``[0, maximum_step]``. ``converged=True`` accepts the step.
     ``converged=False`` rejects it, whatever ``step_size`` holds: steepest descent, conjugate
@@ -64,6 +91,8 @@ class LineSearch(Protocol):
         *,
         starting_value: float,
         directional_derivative: float,
+        trial_gradient: Callable[[FloatArray], FloatArray],
+        bounds: Bounds,
     ) -> LineSearchResult:
         """Search along ``direction`` from ``point`` and return the selected step.
 
@@ -80,10 +109,13 @@ class LineSearch(Protocol):
         starting_value : float
             ``scalar(point)``, already evaluated by the solver.
         directional_derivative : float
-            Slope of ``scalar`` along ``direction`` at ``point``: ``gradient @ direction`` for
-            the unconstrained methods, and the one-sided slope of the L1 merit for sequential
-            quadratic programming (SQP). A value of at least 0 means that the solver found no
-            first-order descent along the line.
+            Slope ``gradient @ direction`` at the start. Descent requires a negative slope.
+        trial_gradient : Callable[[FloatArray], FloatArray]
+            Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+            Counted gradient of ``scalar`` at one trial design, shape (n_variables,).
+        bounds : Bounds
+            Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+            Clip trial designs to this box before calling the scalar or gradient.
 
         Returns
         -------
@@ -918,6 +950,57 @@ def _evaluate_design(
     return evaluator.scalar(point), None
 
 
+class _LineGradients:
+    """Count solver and trial gradients and reuse the last trial at the accepted point."""
+
+    def __init__(
+        self,
+        evaluator: ObjectiveEvaluator,
+        bounds: Bounds,
+        options: LocalOptions | LimitedMemoryBFGSOptions,
+        gradient_function: GradientFunction | None,
+    ) -> None:
+        """Start the gradient count for one solver call."""
+        self.evaluator = evaluator
+        self.bounds = bounds
+        self.options = options
+        self.gradient_function = gradient_function
+        self.calls = 0
+        self.last: tuple[FloatArray, float, FloatArray, DerivativeResult | None] | None = None
+
+    def evaluate(
+        self, point: FloatArray, value: float | None
+    ) -> tuple[FloatArray, DerivativeResult | None]:
+        """Evaluate the same derivative with the same settings inside and outside the search."""
+        options = self.options
+        result = _gradient(
+            self.evaluator.scalar,
+            point,
+            options.gradient_step,
+            self.gradient_function,
+            self.bounds,
+            value_at_point=value,
+            typical_x=options.typical_x,
+            objective_rows=self.evaluator.values,
+            stencil=options.first_derivative_stencil,
+            relative_points=options.gradient_relative_points,
+            use_relative_step_size=options.use_relative_step_size,
+            evaluation_batch_size=options.evaluation_batch_size,
+            retain_record=options.retain_derivative_records,
+        )
+        self.calls += 1
+        return result
+
+    def at_iterate(
+        self, point: FloatArray, value: float
+    ) -> tuple[FloatArray, DerivativeResult | None]:
+        """Consume the last trial gradient only at its matching observation."""
+        last, self.last = self.last, None
+        if last is not None and value == last[1] and np.array_equal(last[0], point):
+            return last[2], last[3]
+        return self.evaluate(point, value)
+
+
 class _TrialRecorder:
     """Evaluate line-search trials and keep the last one for reuse at the accepted design.
 
@@ -936,20 +1019,26 @@ class _TrialRecorder:
         Evaluator of the solver scalar.
     retain_record : bool
         True keeps the decomposition of each trial, for the record of the accepted design.
+    gradients : _LineGradients
+        Counts gradient calls for the full solve, including failed searches.
     """
 
-    __slots__ = ("_evaluator", "_last", "_retain_record")
+    __slots__ = ("_evaluator", "_gradients", "_last", "_retain_record")
 
-    def __init__(self, evaluator: ObjectiveEvaluator, retain_record: bool) -> None:
+    def __init__(
+        self, evaluator: ObjectiveEvaluator, retain_record: bool, gradients: _LineGradients
+    ) -> None:
         """Start with no kept trial; the class docstring describes the parameters."""
         self._evaluator = evaluator
         self._retain_record = retain_record
+        self._gradients = gradients
         self._last: tuple[FloatArray, float, Callable[[int], ObjectiveEvaluation] | None] | None = (
             None
         )
 
     def __call__(self, point: FloatArray) -> float:
         """Evaluate one trial design vector, keep a copy, and return its scalar merit."""
+        self._gradients.last = None
         design = np.array(point, dtype=np.float64, copy=True).reshape(-1)
         if self._retain_record:
             # The full decomposition runs now; only the record object waits for value_at.
@@ -958,6 +1047,15 @@ class _TrialRecorder:
         else:
             self._last = (design, self._evaluator.scalar(design), None)
         return self._last[1]
+
+    def gradient(self, point: FloatArray) -> FloatArray:
+        """Use the last trial as the stencil base when it matches the requested point."""
+        last = self._last
+        value = last[1] if last is not None and np.array_equal(last[0], point) else None
+        gradient, record = self._gradients.evaluate(point, value)
+        if value is not None:
+            self._gradients.last = (point.copy(), value, gradient.copy(), record)
+        return gradient
 
     def value_at(self, point: FloatArray) -> tuple[float, ObjectiveEvaluation | None]:
         """Return the kept trial at exactly ``point``, or evaluate ``point``.
@@ -985,6 +1083,8 @@ def _rejection_message(search: LineSearchResult) -> str:
     A rejected trial at step zero shows that no evaluated step lowers the objective. A positive
     rejected trial shows only that this search failed, not that no lower value exists nearby.
     """
+    if search.wolfe_options is not None:
+        return "Line search found no step meeting its Wolfe or bound endpoint test."
     trial = search.last_rejected_trial
     if trial is not None and trial.step_size == 0.0:
         return "Line search found no descent: no evaluated step lowers the objective."

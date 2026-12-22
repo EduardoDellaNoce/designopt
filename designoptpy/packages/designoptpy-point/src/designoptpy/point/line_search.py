@@ -17,15 +17,30 @@ Armijo backtracking shortens a trial step until it gives sufficient decrease: th
 decrease must be at least a fraction of the decrease that the directional derivative
 predicts. This local test does not prove that the step minimizes the line.
 
-Both searches accept a step only with evidence of decrease at that step itself.
-Golden-section search requires a value strictly lower than at the start, and backtracking
-requires the Armijo decrease. A rejected search returns step zero, so the caller keeps its
-design. Neither search certifies a global minimum.
+Wolfe searches assume a differentiable line with negative starting slope. A step t meets
+the Wolfe conditions when the change in value is at most ``c1 * t * slope(0)`` (Armijo)
+and ``slope(t) >= c2 * slope(0)`` (curvature). Curvature rules out steps that are too
+short and gives a positive secant curvature for a quasi-Newton update.
+
+Moré and Thuente (1994, sections 3 and 4) require strong curvature,
+``abs(slope(t)) <= c2 * abs(slope(0))``. They first bracket a minimum of the difference
+between the line and its Armijo limit. Once a sufficient decrease has a nonnegative slope,
+they use the line itself. Safeguarded cubic and quadratic interpolation refine the interval.
+
+Hager and Zhang (2005, section 4) bracket opposite slopes and try a pair of secant steps.
+Near a minimum, rounding can hide sufficient decrease. Their approximate Wolfe test allows
+a small increase and replaces Armijo by ``slope(t) <= (2*c1 - 1) * slope(0)``. This upper
+limit is equivalent to Armijo on a quadratic line.
+
+A bound can cut off the line before curvature holds. Both Wolfe searches also accept an
+Armijo step to the first box boundary. A user step cap alone gives no such exception.
+A rejected search returns step zero, so the caller keeps its design. No search certifies
+a global minimum.
 :class:`~designoptpy.point.results.LineSearchResult` defines the result fields.
 
 A unit first trial suits Newton and quasi-Newton directions: they reach the minimum of their
 quadratic model at step one, so a unit trial keeps their fast local convergence (Nocedal and
-Wright, Numerical Optimization, section 3.5). With ``bounds``, both searches limit the step by
+Wright, Numerical Optimization, section 3.5). With ``bounds``, the searches limit the step by
 the box and clip each trial design to it. The rounded ``x + t * d`` at the step limit can land
 one unit in the last place outside a bound, and clipping removes this, so no evaluated design
 leaves the callback domain.
@@ -41,17 +56,24 @@ Examples
 >>> result = golden_section_search(lambda x: float((x[0] - 0.3) ** 2), [0.0], [1.0], 1.0)
 >>> round(result.step_size, 6), result.converged
 (0.3, True)
+>>> from designoptpy.point import strong_wolfe_search
+>>> result = strong_wolfe_search(
+...     lambda x: float(x @ x), [1.0], [-1.0], np.inf, trial_gradient=lambda x: 2*x)
+>>> result.step_size, result.acceptance_condition
+(1.0, 'strong-wolfe')
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array
+from designoptpy.core.validation import validate_integer
 from designoptpy.point.differentiation import finite_difference_gradient
 from designoptpy.point.evaluation import ObjectiveEvaluator
 from designoptpy.point.problem import Bounds, _as_real_scalar, _normalize_real_fields
@@ -208,7 +230,7 @@ class _SearchObjective:
     ``LineSearchResult.n_evaluations``. With an :class:`ObjectiveEvaluator`, the wrapper evaluates
     each design with :meth:`ObjectiveEvaluator.evaluate_deferred` and keeps only the record builder
     of the latest call. A record builder is a function that builds the record of one row on request.
-    Both searches evaluate their accepted trial last, so the kept builder gives the record of the
+    All searches evaluate their accepted trial last, so the kept builder gives the record of the
     accepted design, and the records of the rejected trials are never built.
 
     Parameters
@@ -756,6 +778,7 @@ def backtracking_search(
     maximum_step: float,
     *,
     directional_derivative: float | None = None,
+    trial_gradient: Callable[[FloatArray], FloatArray] | None = None,
     starting_value: float | None = None,
     bounds: Bounds | None = None,
     options: BacktrackingOptions | None = None,
@@ -784,6 +807,9 @@ def backtracking_search(
     directional_derivative : float | None
         Finite ``gradient @ direction`` at ``starting_point`` when the caller already has it. None
         estimates the gradient by finite differences, reusing the start value.
+    trial_gradient : Callable[[FloatArray], FloatArray] | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Not used by this policy. The smooth line-search protocol supplies it.
     starting_value : float | None
         ``objective(starting_point)`` when the caller already has it. It must equal that value.
         None evaluates the objective at the start.
@@ -900,3 +926,608 @@ def backtracking_search(
         accepted_evaluation=search_objective.evaluation_at(last_trial.point) if converged else None,
         n_evaluations=search_objective.calls,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class StrongWolfeOptions:
+    """Controls for :func:`strong_wolfe_search`.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Attributes
+    ----------
+    sufficient_decrease_fraction : float, default=1e-4
+        Armijo fraction c1 in (0, curvature_fraction).
+    curvature_fraction : float, default=0.9
+        Curvature fraction c2 in (c1, 1). The default suits quasi-Newton steps.
+        Use 0.1 for a tighter slope limit with conjugate gradients.
+    initial_step : float, default=1.0
+        First step before clipping to the search interval. Finite and positive.
+    max_iterations : int, default=40
+        Maximum number of trials after the start, at least 1.
+    retain_history : bool, default=True
+        Keep the full trace. False keeps only the decision and its final trial.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has the wrong type or lies outside its domain.
+    """
+
+    sufficient_decrease_fraction: float = 1e-4
+    curvature_fraction: float = 0.9
+    initial_step: float = 1.0
+    max_iterations: int = 40
+    retain_history: bool = True
+
+    def __post_init__(self) -> None:
+        """Check the common Wolfe controls."""
+        _validate_wolfe_options(self)
+
+
+@dataclass(frozen=True, slots=True)
+class ApproximateWolfeOptions:
+    """Controls for :func:`approximate_wolfe_search`.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Attributes
+    ----------
+    sufficient_decrease_fraction : float, default=1e-4
+        Armijo fraction c1 in (0, 0.5) and below c2.
+    curvature_fraction : float, default=0.9
+        Curvature fraction c2 in (c1, 1).
+    initial_step : float, default=1.0
+        First step before clipping to the search interval. Finite and positive.
+    max_iterations : int, default=40
+        Maximum number of trials after the start, at least 1.
+    retain_history : bool, default=True
+        Keep the full trace. False keeps only the decision and its final trial.
+    relative_value_tolerance : float, default=1e-6
+        Finite nonnegative allowance for rounding. The approximate test permits an
+        increase of at most this fraction of the absolute starting value.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A field has the wrong type or lies outside its domain.
+    """
+
+    sufficient_decrease_fraction: float = 1e-4
+    curvature_fraction: float = 0.9
+    initial_step: float = 1.0
+    max_iterations: int = 40
+    retain_history: bool = True
+    relative_value_tolerance: float = 1e-6
+
+    def __post_init__(self) -> None:
+        """Check the slope limits and the relative value allowance."""
+        _validate_wolfe_options(self)
+        if self.sufficient_decrease_fraction >= 0.5:
+            raise ValueError("sufficient_decrease_fraction must be below 0.5.")
+        if self.relative_value_tolerance < 0 or not np.isfinite(self.relative_value_tolerance):
+            raise ValueError("relative_value_tolerance must be finite and nonnegative.")
+
+
+def _validate_wolfe_options(options: StrongWolfeOptions | ApproximateWolfeOptions) -> None:
+    """Check that the curvature condition can hold together with sufficient decrease."""
+    _normalize_real_fields(options)
+    validate_integer(options.max_iterations, "max_iterations", minimum=1)
+    if not 0 < options.sufficient_decrease_fraction < options.curvature_fraction < 1:
+        raise ValueError("Expected 0 < sufficient_decrease_fraction < curvature_fraction < 1.")
+    if not np.isfinite(options.initial_step) or options.initial_step <= 0:
+        raise ValueError("initial_step must be finite and positive.")
+    if not isinstance(options.retain_history, bool):
+        raise TypeError("retain_history must be a boolean.")
+
+
+@dataclass(frozen=True, slots=True)
+class _Sample:
+    """Line value and slope at one step. A nonfinite value has no slope."""
+
+    step: float
+    value: float
+    slope: float
+
+
+class _WolfeSearch:
+    """Evaluate the line and keep the evidence for one Wolfe search."""
+
+    def __init__(
+        self,
+        objective: Callable[[FloatArray], float] | ObjectiveEvaluator,
+        starting_point: ArrayLike,
+        direction: ArrayLike,
+        maximum_step: float,
+        trial_gradient: Callable[[FloatArray], FloatArray],
+        directional_derivative: float | None,
+        starting_value: float | None,
+        bounds: Bounds | None,
+        options: StrongWolfeOptions | ApproximateWolfeOptions,
+    ) -> None:
+        """Validate the line and evaluate missing start data."""
+        self.options = options
+        self.objective = _SearchObjective(objective)
+        self.gradient = trial_gradient
+        self.gradient_calls = 0
+        self.x = as_float_array(starting_point, name="starting_point").reshape(-1).copy()
+        self.d = as_float_array(direction, name="direction").reshape(-1).copy()
+        if (
+            self.x.size == 0
+            or self.x.size != self.d.size
+            or not np.all(np.isfinite(self.x))
+            or not np.all(np.isfinite(self.d))
+        ):
+            raise ValueError(
+                "starting_point and direction must have equal, finite, nonempty dimensions."
+            )
+        if not callable(trial_gradient):
+            raise TypeError("trial_gradient must be callable.")
+        if isinstance(maximum_step, (bool, np.bool_)):
+            raise TypeError("maximum_step must be a real scalar.")
+        self.maximum = _as_real_scalar(maximum_step, name="maximum_step")
+        if np.isnan(self.maximum) or self.maximum < 0:
+            raise ValueError("maximum_step must be nonnegative.")
+        self.bounds = bounds
+        self.bound_step = float("inf")
+        if bounds is not None:
+            if bounds.dimension != self.x.size or not bounds.contains(self.x)[0]:
+                raise ValueError("bounds must match and contain starting_point.")
+            self.bound_step = float(bounds.maximum_step(self.x, self.d)[0])
+            self.maximum = min(self.maximum, self.bound_step)
+        if directional_derivative is not None:
+            if isinstance(directional_derivative, (bool, np.bool_)):
+                raise TypeError("directional_derivative must be a real scalar.")
+            directional_derivative = _as_real_scalar(
+                directional_derivative, name="directional_derivative"
+            )
+            if not np.isfinite(directional_derivative):
+                raise ValueError("directional_derivative must be finite.")
+        initial = (
+            _as_real_scalar(self.objective(self.x.copy()), name="objective")
+            if starting_value is None
+            else _as_real_scalar(starting_value, name="starting_value")
+        )
+        self._start_calls = self.objective.calls
+        if not np.isfinite(initial):
+            raise ValueError("A Wolfe search requires a finite starting_value.")
+        slope = self._slope(self.x) if directional_derivative is None else directional_derivative
+        self.start = _Sample(0.0, initial, slope)
+        self.armijo_slope = options.sufficient_decrease_fraction * slope
+        self.allowance = 0.0
+        if isinstance(options, ApproximateWolfeOptions):
+            self.allowance = options.relative_value_tolerance * abs(initial)
+            if not np.isfinite(self.allowance):
+                raise ValueError("relative_value_tolerance gives a nonfinite value allowance.")
+        self.condition: (
+            Literal["strong-wolfe", "wolfe", "approximate-wolfe", "bound-endpoint"] | None
+        ) = None
+        self.last: LineSearchIteration | None = None
+        self.records: list[LineSearchIteration] = []
+        if options.retain_history:
+            self.records.append(
+                LineSearchIteration(
+                    iteration=0,
+                    search_type="start",
+                    step_size=0.0,
+                    point=self.x,
+                    objective=initial,
+                    directional_derivative=slope,
+                    working_interval=(0.0, self.maximum),
+                )
+            )
+
+    def _slope(self, point: FloatArray) -> float:
+        """Validate the gradient before projecting it onto the search direction."""
+        gradient = as_float_array(self.gradient(point.copy()), name="trial_gradient").reshape(-1)
+        self.gradient_calls += 1
+        if gradient.size != self.x.size or not np.all(np.isfinite(gradient)):
+            raise ValueError("trial_gradient must return one finite value per variable.")
+        with np.errstate(over="ignore", invalid="ignore"):
+            slope = float(gradient @ self.d)
+        if not np.isfinite(slope):
+            raise ValueError("The directional derivative must be finite.")
+        return slope
+
+    def sufficient_decrease(self, step: float, value: float) -> bool:
+        """Check Armijo without rounding the required decrease into the starting value."""
+        if value >= self.start.value:
+            return False
+        change = value - self.start.value
+        if np.isfinite(change):
+            return change <= step * self.armijo_slope
+        # Two finite values of opposite sign can overflow when subtracted.
+        # Halving both sides keeps the change finite, so two infinities cannot tie.
+        return value / 2 - self.start.value / 2 <= (step / 2) * self.armijo_slope
+
+    def probe(self, step: float, left: float, right: float, phase: str) -> _Sample | None:
+        """Return a rejected sample for refinement. Stop on acceptance or exhausted trials."""
+        if (
+            self.objective.calls >= self.options.max_iterations + self._start_calls
+            or not 0 < step <= self.maximum
+            or not np.isfinite(step)
+        ):
+            return None
+        with np.errstate(over="ignore", invalid="ignore"):
+            point = self.x + step * self.d
+        if not np.all(np.isfinite(point)):
+            return None
+        if self.bounds is not None:
+            point = self.bounds.clip(point)[0]
+        if np.array_equal(self.x, point):
+            return None
+        value = _as_real_scalar(self.objective(point.copy()), name="objective")
+        slope = self._slope(point) if np.isfinite(value) else None
+        self.last = LineSearchIteration(
+            iteration=self.objective.calls - self._start_calls,
+            search_type=phase,
+            step_size=step,
+            point=point,
+            objective=value,
+            directional_derivative=slope,
+            working_interval=(left, right),
+        )
+        if self.options.retain_history:
+            self.records.append(self.last)
+        if slope is None:
+            return _Sample(step, float("inf"), float("nan"))
+
+        decrease = self.sufficient_decrease(step, value)
+        lower = self.options.curvature_fraction * self.start.slope
+        if isinstance(self.options, StrongWolfeOptions):
+            if decrease and abs(slope) <= -lower:
+                self.condition = "strong-wolfe"
+        elif slope >= lower:
+            if decrease:
+                self.condition = "wolfe"
+            elif (
+                value - self.start.value <= self.allowance
+                and slope <= (2 * self.options.sufficient_decrease_fraction - 1) * self.start.slope
+            ):
+                self.condition = "approximate-wolfe"
+        if self.condition is None and step == self.bound_step and decrease:
+            self.condition = "bound-endpoint"
+        return _Sample(step, value, slope) if self.condition is None else None
+
+    def result(self) -> LineSearchResult:
+        """Keep the deciding trial and its evidence even without the full history."""
+        accepted = self.last if self.condition is not None else None
+        return LineSearchResult(
+            step_size=accepted.step_size if accepted else 0.0,
+            iterations=tuple(self.records),
+            converged=accepted is not None,
+            accepted_trial=accepted,
+            accepted_evaluation=self.objective.evaluation_at(accepted.point) if accepted else None,
+            last_rejected_trial=None if accepted else self.last,
+            acceptance_condition=self.condition,
+            n_evaluations=self.objective.calls,
+            n_gradient_evaluations=self.gradient_calls,
+            wolfe_options=self.options,
+        )
+
+
+def _secant(a: _Sample, b: _Sample) -> float:
+    """Find a zero of the line through two slopes. NaN requests a safeguard."""
+    scale = max(abs(a.slope), abs(b.slope))
+    if not np.isfinite(scale) or scale == 0:
+        return float("nan")
+    first = a.slope / scale
+    difference = b.slope / scale - first
+    return a.step - (b.step - a.step) * (first / difference) if difference else float("nan")
+
+
+def _cubic_minimum(a: _Sample, b: _Sample) -> float:
+    """Minimize the cubic that matches both values and slopes. NaN requests a safeguard."""
+    width = b.step - a.step
+    mean = (b.value - a.value) / width
+    scale = max(abs(mean), abs(a.slope), abs(b.slope))
+    if not np.isfinite(scale) or scale == 0:
+        return float("nan")
+    # Use u = (step - a.step) / width. In these coordinates the derivative
+    # divided by scale is A*u**2 + 2*B*u + C.
+    first, last, mean = a.slope / scale, b.slope / scale, mean / scale
+    quadratic = 3 * (first + last - 2 * mean)
+    linear = 3 * mean - 2 * first - last
+    discriminant = linear * linear - quadratic * first
+    if discriminant <= 0:
+        return float("nan")
+    # The second derivative in the original step coordinate must be positive.
+    root = float(np.copysign(np.sqrt(discriminant), width))
+    if abs(linear + root) > abs(linear - root):
+        u = -first / (linear + root)
+    elif quadratic != 0:
+        u = (root - linear) / quadratic
+    else:
+        return float("nan")
+    return a.step + width * u
+
+
+def _more_thuente(search: _WolfeSearch) -> None:
+    """Bracket and refine with the four interpolation cases of Moré and Thuente."""
+    best = search.start
+    other: _Sample | None = None
+    step = min(search.options.initial_step, search.maximum)
+    auxiliary = True
+    previous_width = older_width = float("inf")
+    while True:
+        left, right = (
+            (best.step, search.maximum)
+            if other is None
+            else (min(best.step, other.step), max(best.step, other.step))
+        )
+        trial = search.probe(step, left, right, "bracketing" if other is None else "interpolation")
+        if trial is None:
+            return
+
+        # Switch from the auxiliary line to the original line only once.
+        if trial.slope >= 0 and search.sufficient_decrease(step, trial.value):
+            auxiliary = False
+        offset = search.armijo_slope if auxiliary else 0.0
+        a = _Sample(best.step, best.value - best.step * offset, best.slope - offset)
+        t = _Sample(step, trial.value - step * offset, trial.slope - offset)
+        width = step - a.step
+        cubic = _cubic_minimum(a, t)
+        secant = _secant(a, t)
+        if t.value > a.value or not np.isfinite(t.value):
+            # Higher value. The quadratic matches both values and the slope at a.
+            curvature = (t.value - a.value) / width - a.slope
+            vertex = a.step - 0.5 * width * (a.slope / curvature) if curvature else float("nan")
+            proposal = (
+                cubic if abs(cubic - a.step) < abs(vertex - a.step) else 0.5 * (cubic + vertex)
+            )
+            other = trial
+        elif (t.slope < 0) != (a.slope < 0):
+            # Opposite slopes bracket a minimum. Prefer the larger move from t.
+            proposal = cubic if abs(cubic - step) >= abs(secant - step) else secant
+            other, best = best, trial
+        else:
+            # Descending toward the other endpoint or still expanding the interval.
+            if abs(t.slope) < abs(a.slope):
+                proposal = secant
+                # Extrapolate farther while searching for a bracket. Once we
+                # have one, prefer the closer candidate inside the interval.
+                if (cubic > step) == (width > 0) and np.isfinite(cubic):
+                    closer = abs(cubic - step) < abs(secant - step)
+                    if closer == (other is not None):
+                        proposal = cubic
+                if other is not None:
+                    limit = step + 0.66 * (other.step - step)
+                    proposal = min(proposal, limit) if width > 0 else max(proposal, limit)
+            elif other is not None:
+                b = _Sample(other.step, other.value - other.step * offset, other.slope - offset)
+                proposal = _cubic_minimum(t, b)
+            else:
+                proposal = step + 4 * width
+            best = trial
+
+        if other is None:
+            if step == search.maximum:
+                return
+            # Safeguard extrapolation when the interpolant is nearly linear.
+            upper = min(search.maximum, step + 4 * width)
+            proposal = (
+                min(upper, max(step + 0.1 * width, proposal)) if np.isfinite(proposal) else upper
+            )
+            if proposal <= step:
+                return
+        else:
+            left, right = min(best.step, other.step), max(best.step, other.step)
+            span = right - left
+            if not left < proposal < right or span >= 0.66 * older_width:
+                proposal = left + 0.5 * span
+            if not left < proposal < right:
+                return
+            older_width, previous_width = previous_width, span
+        step = proposal
+
+
+def _hager_zhang(search: _WolfeSearch) -> None:
+    """Bracket opposite slopes and refine with the double secant update of Hager and Zhang."""
+    left = search.start
+    step = min(search.options.initial_step, search.maximum)
+
+    def update(
+        a: _Sample, b: _Sample | None, trial: _Sample
+    ) -> tuple[_Sample, _Sample | None] | None:
+        """Restore opposite slopes when a high value still has negative slope."""
+        while True:
+            if trial.slope >= 0:
+                return a, trial
+            if trial.value - search.start.value <= search.allowance:
+                if b is not None and not b.slope >= 0:
+                    a = trial
+                else:
+                    return trial, b
+            else:
+                b = trial
+            midpoint = a.step + 0.5 * (b.step - a.step)
+            if not a.step < midpoint < b.step:
+                return None
+            sample = search.probe(midpoint, a.step, b.step, "bisection")
+            if sample is None:
+                return None
+            trial = sample
+
+    while True:
+        trial = search.probe(step, left.step, search.maximum, "bracketing")
+        if trial is None:
+            return
+        interval = update(left, None, trial)
+        if interval is None:
+            return
+        left, right = interval
+        if right is not None:
+            break
+        if step == search.maximum:
+            return
+        step = min(5 * step, search.maximum)
+
+    while True:
+        old_width = right.step - left.step
+        proposal = _secant(left, right)
+        for phase in ("secant", "second_secant"):
+            if not left.step < proposal < right.step:
+                break
+            trial = search.probe(proposal, left.step, right.step, phase)
+            if trial is None:
+                return
+            interval = update(left, right, trial)
+            if interval is None:
+                return
+            old_left, old_right = left, right
+            left, right = interval
+            assert right is not None
+            # Extrapolate from the endpoint replaced by the first secant.
+            if trial is left:
+                proposal = _secant(old_left, left)
+            elif trial is right:
+                proposal = _secant(old_right, right)
+            else:
+                break
+
+        if right.step - left.step > 0.66 * old_width:
+            midpoint = left.step + 0.5 * (right.step - left.step)
+            if not left.step < midpoint < right.step:
+                return
+            trial = search.probe(midpoint, left.step, right.step, "bisection")
+            if trial is None:
+                return
+            interval = update(left, right, trial)
+            if interval is None:
+                return
+            left, right = interval
+            assert right is not None
+
+
+def strong_wolfe_search(
+    objective: Callable[[FloatArray], float] | ObjectiveEvaluator,
+    starting_point: ArrayLike,
+    direction: ArrayLike,
+    maximum_step: float,
+    *,
+    trial_gradient: Callable[[FloatArray], FloatArray],
+    directional_derivative: float | None = None,
+    starting_value: float | None = None,
+    bounds: Bounds | None = None,
+    options: StrongWolfeOptions | None = None,
+) -> LineSearchResult:
+    """Find a strong Wolfe step by Moré-Thuente interpolation.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], float] | ObjectiveEvaluator
+        Differentiable scalar of one design vector, or a problem evaluator for its merit.
+    starting_point : ArrayLike
+        Finite start design inside the box. Its value must be finite.
+    direction : ArrayLike
+        Finite direction with one entry per variable.
+    maximum_step : float
+        Nonnegative upper limit. Infinity permits an unbounded ray.
+    trial_gradient : Callable[[FloatArray], FloatArray]
+        Gradient of the same scalar at one design. Return one finite value per variable.
+    directional_derivative : float | None
+        Finite starting slope. None evaluates the gradient at the start.
+    starting_value : float | None
+        Known starting value. None calls the objective at the start.
+    bounds : Bounds | None
+        Box for clipping and endpoint acceptance. None disables both.
+    options : StrongWolfeOptions | None
+        None uses :class:`StrongWolfeOptions` defaults.
+
+    Returns
+    -------
+    LineSearchResult
+        Decision, trials and counts. A zero-length line or a nonnegative starting slope
+        rejects the search without a trial.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A parameter has the wrong type or violates its domain, or a slope is nonfinite.
+    """
+    options = StrongWolfeOptions() if options is None else options
+    if not isinstance(options, StrongWolfeOptions):
+        raise TypeError("options must be StrongWolfeOptions.")
+    search = _WolfeSearch(
+        objective,
+        starting_point,
+        direction,
+        maximum_step,
+        trial_gradient,
+        directional_derivative,
+        starting_value,
+        bounds,
+        options,
+    )
+    if search.maximum > 0 and search.start.slope < 0 and np.any(search.d):
+        _more_thuente(search)
+    return search.result()
+
+
+def approximate_wolfe_search(
+    objective: Callable[[FloatArray], float] | ObjectiveEvaluator,
+    starting_point: ArrayLike,
+    direction: ArrayLike,
+    maximum_step: float,
+    *,
+    trial_gradient: Callable[[FloatArray], FloatArray],
+    directional_derivative: float | None = None,
+    starting_value: float | None = None,
+    bounds: Bounds | None = None,
+    options: ApproximateWolfeOptions | None = None,
+) -> LineSearchResult:
+    """Find a Wolfe or approximate Wolfe step by the Hager-Zhang double secant method.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    Parameters
+    ----------
+    objective : Callable[[FloatArray], float] | ObjectiveEvaluator
+        Differentiable scalar of one design vector, or a problem evaluator for its merit.
+    starting_point : ArrayLike
+        Finite start design inside the box. Its value must be finite.
+    direction : ArrayLike
+        Finite direction with one entry per variable.
+    maximum_step : float
+        Nonnegative upper limit. Infinity permits an unbounded ray.
+    trial_gradient : Callable[[FloatArray], FloatArray]
+        Gradient of the same scalar at one design. Return one finite value per variable.
+    directional_derivative : float | None
+        Finite starting slope. None evaluates the gradient at the start.
+    starting_value : float | None
+        Known starting value. None calls the objective at the start.
+    bounds : Bounds | None
+        Box for clipping and endpoint acceptance. None disables both.
+    options : ApproximateWolfeOptions | None
+        None uses :class:`ApproximateWolfeOptions` defaults.
+
+    Returns
+    -------
+    LineSearchResult
+        Decision, trials and counts. A zero-length line or a nonnegative starting slope
+        rejects the search without a trial.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A parameter has the wrong type or violates its domain, or a slope is nonfinite.
+    """
+    options = ApproximateWolfeOptions() if options is None else options
+    if not isinstance(options, ApproximateWolfeOptions):
+        raise TypeError("options must be ApproximateWolfeOptions.")
+    search = _WolfeSearch(
+        objective,
+        starting_point,
+        direction,
+        maximum_step,
+        trial_gradient,
+        directional_derivative,
+        starting_value,
+        bounds,
+        options,
+    )
+    if search.maximum > 0 and search.start.slope < 0 and np.any(search.d):
+        _hager_zhang(search)
+    return search.result()

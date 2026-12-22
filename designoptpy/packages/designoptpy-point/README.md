@@ -150,6 +150,7 @@ The cap includes derivatives, start repair, and the final feasibility check.
 | Mapped workflows | `optimize_quantities_of_interest`, `optimize_performance_score`, `optimize_quantities_of_interest_pareto` | Optimize quantities derived from a bottom-up requirement mapping. Objectives and constraints share one cached model response. |
 | Finite differences | `finite_difference_gradient`, `finite_difference_jacobian`, `finite_difference_hessian` | The bound-aware stencils of every gradient-based solver. [`differentiation.py`](src/designoptpy/point/differentiation.py) explains the step choice. |
 | Matrix-free curvature | `hessian_vector_product` | Apply a Hessian to one direction with a callback or with gradient probes inside the bounds. |
+| Line searches | [`strong_wolfe_search`, `approximate_wolfe_search`](src/designoptpy/point/line_search.py) | Use the slope at each trial to decide when to stop. The result distinguishes Wolfe acceptance from sufficient decrease at a bound. |
 | Constrained stationarity | `verify_constrained_stationarity` | Test first-order stationarity of any design, with its active constraints and bounds. |
 | Benchmarks | [`designoptpy.point.benchmarks`](src/designoptpy/point/benchmarks.py) | Test functions with bounds, output limits, and variable partitions. |
 

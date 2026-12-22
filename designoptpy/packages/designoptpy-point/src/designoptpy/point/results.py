@@ -119,6 +119,7 @@ if TYPE_CHECKING:
     from scipy.optimize import OptimizeResult
 
     from designoptpy.point.evaluation import EvaluationOptions
+    from designoptpy.point.line_search import ApproximateWolfeOptions, StrongWolfeOptions
     from designoptpy.point.options import FeasibleStartOptions
 
 
@@ -485,6 +486,9 @@ class LineSearchIteration(ImmutableArrayRecord):
         Scalar at the trial design; None when unavailable.
     working_interval : tuple[float, float]
         Step interval of the search at this trial.
+    directional_derivative : float | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Slope along the search direction. None when the trial has no measured slope.
     """
 
     iteration: int
@@ -493,6 +497,7 @@ class LineSearchIteration(ImmutableArrayRecord):
     point: FloatArray
     objective: float | None
     working_interval: tuple[float, float]
+    directional_derivative: float | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -517,14 +522,13 @@ class LineSearchResult(ImmutableArrayRecord):
         Whether the search accepted ``step_size``. When False, the local gradient methods keep
         their current design and stop with NO_FEASIBLE_STEP.
     accepted_trial : LineSearchIteration | None
-        The accepted trial: the ``"quadratic_interpolation"`` record of golden-section search,
-        or the accepted backtracking trial. None after a rejection, and for a custom search that
-        does not set it.
+        Last trial of a successful built-in search. None after a rejection or when omitted by
+        a custom search.
     last_rejected_trial : LineSearchIteration | None
         Last trial of a rejected search: the ``"quadratic_interpolation"`` record of
         golden-section search; the start record of a zero-length golden-section line (one
         ``"zero_length"`` record at step zero, the only admissible point); or the last
-        backtracking trial. None after an acceptance, or when no trial ran (for example
+        backtracking or Wolfe trial. None after an acceptance, or when no trial ran (for example
         backtracking along a non-descent direction). A rejected trial at ``step_size == 0``
         shows that no evaluated step lowered the objective; a positive one shows only that this
         search failed. When a rejected search leaves it None with a nonempty trace, construction
@@ -536,6 +540,21 @@ class LineSearchResult(ImmutableArrayRecord):
         Objective calls of the search: the start when ``starting_value`` was not supplied, every
         trial, and the finite-difference probes of backtracking without a
         ``directional_derivative``. None for a custom search that does not set it.
+        Excludes calls inside a supplied gradient callback.
+    n_gradient_evaluations : int | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Gradient calls by a Wolfe search, including the start when its slope was unknown.
+        None for searches that do not report this count.
+    wolfe_options : StrongWolfeOptions | ApproximateWolfeOptions | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Controls for reconstructing the Wolfe tests. None for other searches.
+    acceptance_condition : str | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        The first passing test of a Wolfe search. ``"strong-wolfe"`` requires sufficient
+        decrease and a small absolute slope. ``"wolfe"`` requires sufficient decrease and
+        a lower bound on the slope. ``"approximate-wolfe"`` uses the relaxed value limit
+        and both slope limits. ``"bound-endpoint"`` requires sufficient decrease at the
+        first box boundary. None for rejection or a search outside the Wolfe family.
     """
 
     step_size: float
@@ -545,6 +564,11 @@ class LineSearchResult(ImmutableArrayRecord):
     last_rejected_trial: LineSearchIteration | None = None
     accepted_evaluation: ObjectiveEvaluation | None = None
     n_evaluations: int | None = None
+    n_gradient_evaluations: int | None = None
+    wolfe_options: StrongWolfeOptions | ApproximateWolfeOptions | None = None
+    acceptance_condition: (
+        Literal["strong-wolfe", "wolfe", "approximate-wolfe", "bound-endpoint"] | None
+    ) = None
 
     def __post_init__(self) -> None:
         """Fill ``last_rejected_trial`` from the trace, then freeze the fields."""

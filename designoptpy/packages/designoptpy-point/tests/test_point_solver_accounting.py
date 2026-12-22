@@ -1022,6 +1022,8 @@ def _short_step(
     *,
     starting_value: float,
     directional_derivative: float,
+    trial_gradient: Callable[[FloatArray], FloatArray],
+    bounds: Bounds,
 ) -> LineSearchResult:
     """Accept a fixed step of at most 0.05, so steepest descent does not converge early."""
     return LineSearchResult(step_size=min(0.05, maximum), iterations=(), converged=True)
