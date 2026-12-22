@@ -4,6 +4,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `TrustRegionOptions(subproblem="gltr")` uses Lanczos steps and reports convergence in the explored subspace.
 - `trust_region_reflective` keeps free variables inside the bounds and solves the scaled model by singular value decomposition by default.
 - `dogbox` fits residuals using a rectangular trust region. Both new nonlinear least-squares methods default to ordinary squared loss.
 - `nonnegative_least_squares` and `bounded_least_squares` check the optimality conditions of a linear fit.

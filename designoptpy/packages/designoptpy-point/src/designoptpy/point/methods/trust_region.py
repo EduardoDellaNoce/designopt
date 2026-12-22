@@ -47,6 +47,13 @@ the shortest solution may lie inside. In the hard case a smallest-eigenvalue
 direction completes the step. The certificate concerns the model on the free
 coordinates only. The outer solver still tests first-order stationarity.
 
+The generalized Lanczos trust-region (GLTR) method builds an orthonormal basis
+for the Krylov subspace spanned by g, B g, B² g, and so on. Each new vector
+needs one Hessian-vector product. Moré-Sorensen solves the resulting tridiagonal
+model after each expansion, even beyond the first boundary hit. If B maps
+the subspace into itself, no new direction remains. This breakdown can miss
+negative curvature orthogonal to the subspace even with a zero residual.
+
 Bounds:
 
 - A coordinate is held when its negative gradient points out of the box and it lies at its
@@ -85,6 +92,10 @@ True
 >>> trial = trust_region(problem, options=options).history[0]
 >>> trial.ball_optimal and trial.lambda_ > 0
 True
+>>> trial = trust_region(problem, options=TrustRegionOptions(subproblem="gltr"),
+...                      hessian_vector_function=lambda x, v: 2 * v).history[0]
+>>> trial.subspace_converged, trial.ball_optimal
+(True, None)
 """
 
 from __future__ import annotations
@@ -113,6 +124,7 @@ from designoptpy.point.differentiation import (
 )
 from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designoptpy.point.factorization import bunch_kaufman
+from designoptpy.point.methods._gltr import _gltr_step, _LanczosSolution
 from designoptpy.point.methods._gradient import (
     GradientFunction,
     _bounded_step_point,
@@ -183,7 +195,7 @@ class TrustRegionOptions(ImmutableArrayRecord):
     hessian_vector_difference : {"one-sided", "central"} | None, default=None
         None keeps the dense Hessian unless a product callback is supplied. A scheme uses
         :func:`~designoptpy.point.hessian_vector_product` with ``gradient_function`` instead.
-        Tradeoff: one or two gradient probes per CG iteration save matrix storage but
+        Tradeoff: one or two gradient probes per product save Hessian storage but
         introduce differencing errors. The choice can change iterates and termination.
     typical_x : float | FloatArray, default=1.0
         Typical coordinate magnitude of the relative step scale ``max(|x_i|, typical_x[i])``,
@@ -220,16 +232,22 @@ class TrustRegionOptions(ImmutableArrayRecord):
         update is fixed (Nocedal and Wright, Algorithm 4.1): a ratio below 0.25 shrinks the
         radius to a quarter; a ratio above 0.75 doubles it, up to ``maximum_radius``, when the
         step reaches at least 0.9 times the radius.
-    subproblem : {"steihaug-cg", "dogleg", "more-sorensen"}, default="steihaug-cg"
+    subproblem : {"steihaug-cg", "dogleg", "more-sorensen", "gltr"}, default="steihaug-cg"
         Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         ``"more-sorensen"`` checks optimality on the trust ball.
         Tradeoff: dogleg factors the dense model to reach the Newton point directly.
         Moré-Sorensen also computes eigenvectors when the Newton test fails.
         Both can cost more than Steihaug conjugate gradient (CG) and change termination.
         Both exclude ``hessian_vector_difference`` and ``hessian_vector_function``.
+        ``"gltr"`` accepts dense models or products. It can improve on the first boundary
+        step but stores each Lanczos vector and product and factors each reduced model.
     cg_tolerance : float, default=0.1
         CG stops when the residual norm falls to ``cg_tolerance`` times its initial value, in
         (0, 1).
+    gltr_tolerance : float, default=1e-6
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Relative tolerance for the shifted residual in GLTR, in (0, 1).
+        Tradeoff: a larger tolerance can save products but miss useful curvature.
     retain_derivatives : bool, default=True
         True keeps the gradient, the trial step, and the Hessian in each record. False stores
         empty arrays, so the history no longer grows with ``n_variables**2`` per trial. Results,
@@ -276,10 +294,11 @@ class TrustRegionOptions(ImmutableArrayRecord):
     maximum_radius: float = 100.0
     minimum_radius: float = 1e-12
     acceptance_threshold: float = 0.1
-    subproblem: Literal["steihaug-cg", "dogleg", "more-sorensen"] = field(
+    subproblem: Literal["steihaug-cg", "dogleg", "more-sorensen", "gltr"] = field(
         default="steihaug-cg", kw_only=True
     )
     cg_tolerance: float = 0.1
+    gltr_tolerance: float = field(default=1e-6, kw_only=True)
     retain_derivatives: bool = True
     retain_derivative_records: bool = False
     history_stride: int = 1
@@ -308,6 +327,8 @@ class TrustRegionOptions(ImmutableArrayRecord):
             raise ValueError("acceptance_threshold must lie strictly between zero and 0.25.")
         if not 0.0 < self.cg_tolerance < 1.0:
             raise ValueError("cg_tolerance must lie strictly between zero and one.")
+        if not 0.0 < self.gltr_tolerance < 1.0:
+            raise ValueError("gltr_tolerance must lie strictly between zero and one.")
         if not isinstance(self.evaluation, EvaluationOptions):
             raise TypeError("evaluation must be EvaluationOptions.")
         for name in (
@@ -360,7 +381,9 @@ class TrustRegionOptions(ImmutableArrayRecord):
             self,
             "subproblem",
             parse_choice(
-                self.subproblem, ("steihaug-cg", "dogleg", "more-sorensen"), name="subproblem"
+                self.subproblem,
+                ("steihaug-cg", "dogleg", "more-sorensen", "gltr"),
+                name="subproblem",
             ),
         )
         if (
@@ -426,6 +449,20 @@ class TrustRegionIteration(GradientIteration):
     cg_stop_reason : str
         ``"residual_tolerance"``, ``"negative_curvature"``, ``"trust_boundary"``, or
         ``"dimension_limit"``. Other methods report ``"not_run"``.
+    gltr_iterations : int
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Number of Lanczos vectors generated. Zero for other methods.
+    gltr_stop_reason : str
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        ``"dimension_limit"`` at the free dimension, ``"breakdown"`` when no independent
+        direction remains, or ``"residual_tolerance"`` for earlier convergence.
+        Other methods report ``"not_run"``.
+    subspace_converged : bool | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        True when the GLTR step before box truncation and Cauchy comparison satisfies
+        ``||g + B p + λ p|| <= gltr_tolerance * ||g||`` on the free coordinates.
+        This test uses the stored products and the reduced shift λ. It cannot certify
+        optimality over the full ball. None for other methods.
     lambda_ : float | None
         Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Nonnegative Moré-Sorensen shift λ before box truncation. None for other methods.
@@ -472,6 +509,9 @@ class TrustRegionIteration(GradientIteration):
     hessian_update_skipped: bool | None = None
     hessian_inertia: tuple[int, int, int] | None = None
     subproblem_fallback: bool = False
+    gltr_iterations: int = 0
+    gltr_stop_reason: str = "not_run"
+    subspace_converged: bool | None = None
     lambda_: float | None = None
     hard_case: bool | None = None
     secular_iterations: int = 0
@@ -509,7 +549,7 @@ def trust_region(
     The module docstring explains the method and its limits. Status meanings are on
     :class:`~designoptpy.point.OptimizationStatus`. NO_FEASIBLE_STEP here means that the radius
     fell below ``minimum_radius``, or that only motion within rounding of active bounds remains.
-    NUMERICAL_ERROR includes failure to verify the Moré-Sorensen solution before truncation.
+    NUMERICAL_ERROR includes a failed Lanczos calculation or an unverified Moré-Sorensen step.
 
     Parameters
     ----------
@@ -545,7 +585,7 @@ def trust_region(
         :data:`HessianFunction`), or ``options.hessian_from_gradient`` is set without
         ``gradient_function`` or together with ``hessian_function``. Matrix-free products
         conflict with dogleg, Moré-Sorensen and dense Hessian controls. Gradient differences need a
-        gradient callback and a feasible probe along each CG direction. Quasi-Newton updates
+        gradient callback and a feasible probe along each product direction. Quasi-Newton updates
         conflict with either Hessian callback.
     FloatingPointError
         A quasi-Newton update, dogleg calculation or dense Cauchy step exceeds the
@@ -768,6 +808,7 @@ def trust_region(
             first_product: FloatArray | None = None
             cauchy_direction = -projected_gradient
             ball: _BallSolution | None = None
+            lanczos: _LanczosSolution | None = None
             if options.subproblem in ("dogleg", "more-sorensen"):
                 assert hessian is not None
                 # A unit direction keeps the line minimizer in units of step length.
@@ -795,6 +836,24 @@ def trust_region(
                         cauchy_length,
                         radius,
                     )
+            elif options.subproblem == "gltr":
+                try:
+                    lanczos = _gltr_step(
+                        projected_gradient,
+                        free,
+                        hessian.__matmul__ if hessian is not None else matrix_free_product,
+                        radius,
+                        options.gltr_tolerance,
+                    )
+                except FloatingPointError as error:
+                    status = OptimizationStatus.NUMERICAL_ERROR
+                    message = f"GLTR subproblem failed. {error}"
+                    break
+                displacement = lanczos.step
+                displacement_product = lanczos.product
+                cauchy_direction = lanczos.cauchy_direction
+                first_product = lanczos.first_product
+                cauchy_length = lanczos.cauchy_length
             else:
                 residual = projected_gradient
                 direction = -residual
@@ -975,6 +1034,9 @@ def trust_region(
                 step_accepted=accepted,
                 cg_iterations=cg_iterations,
                 cg_stop_reason=cg_stop_reason,
+                gltr_iterations=lanczos.iterations if lanczos is not None else 0,
+                gltr_stop_reason=lanczos.stop_reason if lanczos is not None else "not_run",
+                subspace_converged=lanczos.subspace_converged if lanczos is not None else None,
                 subproblem_fallback=subproblem_fallback,
                 used_cauchy_step=used_cauchy_step,
                 lambda_=ball.lambda_ if ball is not None else None,
