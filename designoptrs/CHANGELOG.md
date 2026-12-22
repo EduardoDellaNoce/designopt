@@ -4,6 +4,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added examples that compare reflection, a rectangular dogleg and refitting after a coefficient reaches a bound.
 - Added examples of derivative-free searches, momentum restarts, batch losses and evidence for equation solvers.
 - Added examples of negative curvature, spectral acceptance, Lanczos subspaces and constrained search directions and models.
 - Added square equation problems. A stationary non-root now reports `residual_stationary` with `success=false`.

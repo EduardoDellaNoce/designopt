@@ -126,6 +126,9 @@ After the tutorials, continue with the topic that you need.
 | [stochastic_gradient](src/bin/stochastic_gradient.rs) | Compare the mean batch loss during an epoch with the full loss at its end. |
 | [powell_hybrid](src/bin/powell_hybrid.rs) | Distinguish a root from a stationary residual that remains above tolerance. |
 | [broyden](src/bin/broyden.rs) | Compare predictions after updating the Jacobian or its inverse. |
+| [trust_region_reflective](src/bin/trust_region_reflective.rs) | Trace a step to a bound and follow its reflection into the box. |
+| [dogbox](src/bin/dogbox.rs) | Follow a rectangular dogleg from first contact to the evaluated endpoint. |
+| [linear_least_squares](src/bin/linear_least_squares.rs) | Compare clipping a coefficient with refitting the free coefficient. |
 | [point_constrained_search](src/bin/point_constrained_search.rs) | Compare SLP, SQP, penalty, augmented Lagrangian, and barrier searches. |
 | [point_population_search](src/bin/point_population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. |
 | [programming_solver_demos](src/bin/programming_solver_demos.rs) | Solve LP, QP, SLP, SQP, and MMA programs with hand-derived solutions. |
