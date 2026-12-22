@@ -32,7 +32,9 @@ from designoptpy.point.methods.differential_evolution import (
     DifferentialEvolutionOptions,
     differential_evolution,
 )
+from designoptpy.point.methods.feasible_directions import feasible_directions
 from designoptpy.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
+from designoptpy.point.methods.gradient_projection import gradient_projection
 from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
@@ -333,6 +335,8 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         modified_newton,
         limited_memory_bfgs,
         trust_region,
+        feasible_directions,
+        gradient_projection,
         truncated_newton,
         spectral_projected_gradient,
         differential_evolution,
@@ -348,6 +352,8 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         "modified_newton",
         "limited_memory_bfgs",
         "trust_region",
+        "feasible_directions",
+        "gradient_projection",
         "truncated_newton",
         "spectral_projected_gradient",
         "differential_evolution",

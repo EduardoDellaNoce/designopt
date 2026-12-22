@@ -5,7 +5,7 @@
 
 MMA (Svanberg, 1987 and 2007) is a local gradient method. Each iteration replaces the objective
 and each inequality constraint by a separable convex approximation and solves the resulting
-subproblem. Separable means that each term uses one coordinate. The approximation is built from
+subproblem. Separable means that each term uses one coordinate. The default approximation uses
 the reciprocal terms ``1 / (U - x)`` and ``1 / (x - L)``. The asymptotes L and U are coordinate
 values where such a term becomes singular. They move between iterations: closer to the design
 when a coordinate oscillates, which adds curvature and damps the motion, and farther away when
@@ -19,7 +19,7 @@ Algorithm
    distance by ``asymptote_update`` when the motion of the coordinate changed sign, and relax it
    by ``(1 / asymptote_update)**asymptote_relaxation_exponent`` otherwise. Then the method clips
    each distance to ``asymptote_distance_bounds`` design widths.
-3. The method approximates the objective and each inequality by
+3. The reciprocal model approximates the objective and each inequality by
    ``r + sum(p / (U - x) + q / (x - L))`` with the coefficients of Svanberg (2007), for each
    coordinate j::
 
@@ -61,7 +61,7 @@ then applies the stopping rule at the unchanged design, without derivatives or a
 
 Interior-point subproblem solver
 --------------------------------
-The default solver applies Newton's method to the perturbed Karush-Kuhn-Tucker (KKT) conditions
+The reciprocal solver applies Newton's method to the perturbed Karush-Kuhn-Tucker (KKT) conditions
 of the subproblem. These conditions are stationarity of the Lagrangian, primal feasibility, and
 complementarity. In perturbed complementarity, each multiplier times its slack equals the barrier
 parameter epsilon instead of zero. The solver starts at ``epsilon = 1`` from an interior point.
@@ -134,7 +134,8 @@ Globally convergent MMA (GCMMA) checks each approximation at the trial design z 
 The model must bound the corresponding function from above there, including the objective.
 The test uses the unrelaxed rows, before subtracting y. Each row has its own curvature
 parameter rho_i in place of raa0. Each signed equality starts as a linearization and can also
-acquire curvature. An increase in rho_i raises the approximation by that increase times
+acquire curvature. Increasing rho_i raises the model by the increase times D(z).
+For the reciprocal model,
 
 ``D(z) = sum((U - L) * (z - x)**2 / ((U - z) * (z - L) * w))``.
 
@@ -150,6 +151,29 @@ feasibility and a nonincreasing objective (Svanberg, 2002, doi:10.1137/S10526234
 The native barrier solver normally returns strictly positive y, even at an inactive constraint.
 The measured changes and the evidence for this implication are separate in :class:`MmaIteration`.
 The method seeks a stationary point. It gives no global optimality certificate.
+
+Conservative convex separable quadratic approximations (CCSAQ)
+--------------------------------------------------------------
+The quadratic option replaces step 3 and the reciprocal terms in the conservative correction.
+For step s from x to z, let sigma be half the distance between the two asymptotes.
+The model for each row, including signed equalities, is
+
+``f_i(x) + grad_i @ s + rho_i * D(z)``, with ``D(z) = sum((s / sigma)**2) / 2``.
+
+The quadratic term matches zero value and slope at the center. Smaller sigma penalizes
+movement more strongly. The same move bounds and upper-bound tests apply.
+
+The dual problem maximizes the minimum Lagrangian over nonnegative constraint multipliers.
+For fixed multipliers lambda, the scaled curvature is ``R = rho_0 + lambda @ rho_constraints``.
+It is positive because the objective has positive curvature. With combined gradient
+``g = grad_0 + lambda @ constraint_gradients``, the unique minimizers are
+``clip(x - sigma**2 * g / R, alpha, beta)`` and ``y = max(0, (lambda - c) / d)``.
+
+Each relaxed constraint value gives one dual derivative. All multipliers share the same
+design, so the derivatives are coupled. Projected Newton steps use the curvature of this
+dual function where the minimizing coordinates can move. Clipping can leave flat directions.
+Diagonal regularization and backtracking keep the search usable across changes of active bounds.
+The native solver checks the original subproblem KKT conditions at the returned design.
 
 Examples
 --------
@@ -170,6 +194,10 @@ True
 >>> options = MmaOptions(globalization="conservative", max_iterations=1)
 >>> step = method_of_moving_asymptotes(problem, options=options).history[0]
 >>> step.feasible and step.objective_change < 0
+True
+>>> options = MmaOptions(globalization="conservative", approximation="quadratic")
+>>> result = method_of_moving_asymptotes(problem, options=options)
+>>> bool(abs(result.point[0] - 0.5) < 1e-4)
 True
 """
 
@@ -307,10 +335,11 @@ class MmaOptions(ImmutableArrayRecord):
     artificial_quadratic_cost : float, default=1.0
         Quadratic cost d of each artificial variable, finite and positive.
     subproblem_tolerance : float, default=1e-7
-        Final barrier parameter of the interior-point subproblem solver, finite and positive.
+        Final barrier parameter for the reciprocal model or largest allowed absolute KKT
+        residual for the quadratic model. Finite and positive.
         Its residual tests are absolute, so they assume values of order 1 to 100 as well.
     subproblem_max_iterations : int, default=200
-        Largest number of Newton steps per barrier parameter, at least 1.
+        Largest number of Newton steps per barrier parameter or per quadratic solve, at least 1.
     newton_system : {'full', 'schur'}, default="full"
         Linear system of each interior-point Newton step. ``'full'`` solves the
         (n + m)-square reduced system with an LU factorization, ``O((n + m)**3)`` work per step
@@ -334,6 +363,11 @@ class MmaOptions(ImmutableArrayRecord):
     max_inner_iterations : int, default=30
         Maximum number of repeated solves per conservative outer iteration, at least zero.
         Zero checks the first trial and stops if any row underestimates.
+    approximation : {'mma', 'quadratic'}, default="mma"
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        "mma" uses reciprocal terms. "quadratic" requires ``globalization="conservative"``.
+        Its native solver uses a coupled dual Newton step. The ``newton_system`` choice
+        applies only to the reciprocal interior-point solver.
 
     Raises
     ------
@@ -365,6 +399,7 @@ class MmaOptions(ImmutableArrayRecord):
     stop_callback: StopCallback | None = None
     globalization: Literal["none", "conservative"] = "none"
     max_inner_iterations: int = 30
+    approximation: Literal["mma", "quadratic"] = "mma"
 
     def __post_init__(self) -> None:
         """Validate the fields; the class docstring states their domains."""
@@ -437,6 +472,15 @@ class MmaOptions(ImmutableArrayRecord):
             "globalization",
             parse_choice(self.globalization, ("none", "conservative"), name="globalization"),
         )
+        if not isinstance(self.approximation, str):
+            raise TypeError("approximation must be 'mma' or 'quadratic'.")
+        object.__setattr__(
+            self,
+            "approximation",
+            parse_choice(self.approximation, ("mma", "quadratic"), name="approximation"),
+        )
+        if self.approximation == "quadratic" and self.globalization != "conservative":
+            raise ValueError("approximation='quadratic' requires globalization='conservative'.")
         if self.globalization == "conservative":
             if self.raa0 == 0.0:
                 raise ValueError("Conservative globalization requires positive raa0.")
@@ -483,17 +527,19 @@ class MmaSubproblemResult(ImmutableArrayRecord):
     objective_value : float
         Subproblem objective ``f0_approx(x) + sum(c * y + d * y**2 / 2)`` at the solution.
     success : bool | None
-        True when the solver converged. The native solver converges when the largest KKT
-        residual is at most 0.9 times the final barrier parameter. A custom solver can report
-        None: no evidence.
+        True when the solver converged. The largest KKT residual must be at most
+        0.9 times the final barrier parameter for the native reciprocal solver.
+        The native quadratic solver uses ``subproblem_tolerance`` directly.
+        None means a custom solver supplied no evidence.
     message : str
         Short description of the termination.
     iterations : int | None
         Newton steps of the native solver; None for a custom solver.
     residual_norm : float | None
-        Largest absolute KKT residual at the final barrier parameter; None for a custom solver.
+        Largest absolute KKT residual, with the final barrier perturbation for the reciprocal
+        solver. None for a custom solver.
     barrier_parameter : float | None
-        Final barrier parameter epsilon; None for a custom solver.
+        Final barrier parameter epsilon. None for a quadratic model or custom solver.
     multipliers : FloatArray | None
         Constraint multipliers lambda of the native solver; None for a custom solver.
     """
@@ -545,12 +591,13 @@ class MmaIteration(ConstrainedIteration):
     positive_coefficients : FloatArray | None
         Coefficients p, shape (1 + n_inequalities, n_variables): the objective row, then one
         row per inequality residual. Equality corrections are recorded in ``rho`` instead. Fixed
-        coordinates have zero columns. None when every coordinate is fixed or
+        coordinates have zero columns. None for a quadratic model, when every coordinate is fixed or
         ``MmaOptions.retain_derivatives`` is False.
     negative_coefficients : FloatArray | None
         Coefficients q, with the layout of ``positive_coefficients``.
     constant : FloatArray | None
-        Row constants r, shape (1 + n_inequalities,). None when every coordinate is fixed.
+        Row constants r, shape (1 + n_inequalities,). The quadratic model uses values at
+        the center. None when every coordinate is fixed.
     objective_change : float
         Original objective after the step minus its value before the step.
     feasible : bool
@@ -615,7 +662,7 @@ def method_of_moving_asymptotes(
         per row and one variable per column. An absent family has shape (0, n_variables). None
         uses finite differences inside the bounds.
     subproblem_solver : MmaSubproblemSolver | None
-        Replacement of the interior-point subproblem solver; see :data:`MmaSubproblemSolver`.
+        Replacement of the native subproblem solver. See :data:`MmaSubproblemSolver`.
         None uses the native solver.
     convergence_function : ConvergenceFunction | None
         ``(state) -> bool`` stopping rule that replaces the objective-change rule. ``state`` is a
@@ -834,7 +881,11 @@ def method_of_moving_asymptotes(
                 and np.all(lower[free] < upper[free])
             ):
                 status = OptimizationStatus.NO_REPRESENTABLE_PROGRESS
-                message = "A rounded asymptote or move bound leaves no reciprocal subproblem."
+                message = (
+                    "A rounded asymptote or move bound leaves no reciprocal subproblem."
+                    if options.approximation == "mma"
+                    else "A rounded asymptote or move bound leaves no quadratic subproblem."
+                )
                 break
 
             # 3-4. All inner solves share the same center, derivatives and asymptotes.
@@ -871,6 +922,12 @@ def method_of_moving_asymptotes(
                         "The MMA subproblem solver did not report success: " + subproblem.message
                     )
                     break
+                if isinstance(model, _QuadraticModel) and not np.isfinite(
+                    subproblem.objective_value
+                ):
+                    status = OptimizationStatus.NUMERICAL_ERROR
+                    message = "The quadratic subproblem objective is nonfinite."
+                    break
 
                 # 6. Evaluate the original functions before accepting the trial.
                 candidate = current.copy()
@@ -893,9 +950,12 @@ def method_of_moving_asymptotes(
                         -next_constraints.equality[0],
                     )
                 )
-                predicted = _centered_predictions(
-                    model, center, trial, values, derivatives, current_constraints.equality[0]
-                )
+                if isinstance(model, _QuadraticModel):
+                    predicted = model.predictions(trial)
+                else:
+                    predicted = _centered_predictions(
+                        model, center, trial, values, derivatives, current_constraints.equality[0]
+                    )
                 if not (np.all(np.isfinite(predicted)) and np.all(np.isfinite(actual))):
                     status = OptimizationStatus.NUMERICAL_ERROR
                     message = "The conservative test requires finite model and trial values."
@@ -926,7 +986,7 @@ def method_of_moving_asymptotes(
             positive_coefficients: FloatArray | None = None
             negative_coefficients: FloatArray | None = None
             linearization: ConstraintLinearization | None = None
-            if options.retain_derivatives:
+            if options.retain_derivatives and isinstance(model, _MmaModel):
                 positive_coefficients = np.zeros((1 + inequality_count, current.size))
                 negative_coefficients = np.zeros((1 + inequality_count, current.size))
                 positive_coefficients[:, free] = np.vstack(
@@ -935,6 +995,7 @@ def method_of_moving_asymptotes(
                 negative_coefficients[:, free] = np.vstack(
                     (model.objective_negative, model.negative[:inequality_count])
                 )
+            if options.retain_derivatives:
                 linearization = ConstraintLinearization(
                     point=current,
                     objective_gradient=objective_gradient,
@@ -963,7 +1024,9 @@ def method_of_moving_asymptotes(
                 linearization=linearization,
                 positive_coefficients=positive_coefficients,
                 negative_coefficients=negative_coefficients,
-                constant=np.concatenate(
+                constant=values
+                if isinstance(model, _QuadraticModel)
+                else np.concatenate(
                     ([model.objective_constant], model.constant[:inequality_count])
                 ),
             )
@@ -1120,6 +1183,25 @@ def _assemble_model(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _QuadraticModel:
+    """Centered quadratic rows in objective, inequality and signed equality order."""
+
+    center: FloatArray
+    sigma: FloatArray
+    values: FloatArray
+    derivatives: FloatArray
+    rho: FloatArray
+    linear_cost: FloatArray
+    quadratic_cost: FloatArray
+
+    def predictions(self, points: FloatArray) -> FloatArray:
+        """Evaluate every row at one free design or a batch of free designs."""
+        step = points - self.center
+        distance = 0.5 * np.sum((step / self.sigma) ** 2, axis=-1, keepdims=True)
+        return self.values + (step @ self.derivatives.T + distance * self.rho)
+
+
 def _mma_model(
     point: FloatArray,
     values: FloatArray,
@@ -1131,7 +1213,7 @@ def _mma_model(
     width: FloatArray,
     options: MmaOptions,
     rho: FloatArray | None,
-) -> _MmaModel:
+) -> _MmaModel | _QuadraticModel:
     """Build the MMA approximations of step 3 (module docstring) in the free coordinates.
 
     The code writes the coefficients as ``p = (U - x)**2 * (max(df, 0) + common)`` and
@@ -1162,11 +1244,22 @@ def _mma_model(
 
     Returns
     -------
-    _MmaModel
+    _MmaModel | _QuadraticModel
         Subproblem model in the free coordinates.
     """
     upper_distance = upper_asymptote - point
     lower_distance = point - lower_asymptote
+    if options.approximation == "quadratic" and rho is not None:
+        constraint_count = rho.size - 1
+        return _QuadraticModel(
+            center=point,
+            sigma=0.5 * upper_distance + 0.5 * lower_distance,
+            values=np.concatenate((values, equality_values, -equality_values)),
+            derivatives=np.vstack((derivatives, equality_gradients, -equality_gradients)),
+            rho=rho.copy(),
+            linear_cost=np.full(constraint_count, options.artificial_linear_cost),
+            quadratic_cost=np.full(constraint_count, options.artificial_quadratic_cost),
+        )
     derivative_plus = np.maximum(derivatives, 0.0)
     derivative_minus = np.maximum(-derivatives, 0.0)
     curvature = options.raa0 if rho is None else rho[: values.size, None]
@@ -1246,7 +1339,7 @@ def _increase_curvature(
     predicted: FloatArray,
     trial: FloatArray,
     center: FloatArray,
-    model: _MmaModel,
+    model: _MmaModel | _QuadraticModel,
     width: FloatArray,
     floor: float,
 ) -> bool:
@@ -1258,8 +1351,8 @@ def _increase_curvature(
         Curvature parameters and finite values in objective, inequality and signed equality order.
     trial, center : FloatArray
         Free coordinates at the trial design and the linearization point.
-    model : _MmaModel
-        Source of the asymptotes.
+    model : _MmaModel | _QuadraticModel
+        Source of the distance metric for this approximation.
     width : FloatArray
         Positive design widths of the free coordinates.
     floor : float
@@ -1270,14 +1363,17 @@ def _increase_curvature(
     bool
         False if the trial admits no representable correction.
     """
-    lower, upper = model.lower_asymptote, model.upper_asymptote
     failed = actual > predicted
     with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-        distance = np.sum(
-            ((upper - lower) / width)
-            * ((trial - center) / (upper - trial))
-            * ((trial - center) / (trial - lower))
-        )
+        if isinstance(model, _QuadraticModel):
+            distance = 0.5 * np.sum(((trial - center) / model.sigma) ** 2)
+        else:
+            lower, upper = model.lower_asymptote, model.upper_asymptote
+            distance = np.sum(
+                ((upper - lower) / width)
+                * ((trial - center) / (upper - trial))
+                * ((trial - center) / (trial - lower))
+            )
         if not np.isfinite(distance) or distance <= 0.0:
             return False
         delta = (actual[failed] - predicted[failed]) / distance
@@ -1639,8 +1735,147 @@ def _interior_point_subproblem(
     )
 
 
+@np.errstate(over="ignore", invalid="ignore", divide="ignore")
+def _quadratic_subproblem(
+    model: _QuadraticModel, alpha: FloatArray, beta: FloatArray, options: MmaOptions
+) -> MmaSubproblemResult:
+    """Maximize the quadratic subproblem dual by projected Newton steps.
+
+    Parameters
+    ----------
+    model : _QuadraticModel
+        Objective and relaxed constraint rows in the free coordinates.
+    alpha, beta : FloatArray
+        Lower and upper move bounds, one per free coordinate.
+    options : MmaOptions
+        Residual tolerance and iteration limit.
+
+    Returns
+    -------
+    MmaSubproblemResult
+        The last primal and dual variables and their checked residual.
+    """
+    sigma = model.sigma
+    rho = model.rho
+    c, d = model.linear_cost, model.quadratic_cost
+
+    def minimize_lagrangian(
+        lam: FloatArray,
+    ) -> tuple[FloatArray, FloatArray, FloatArray, float, float]:
+        """Return the minimizing design and relaxation, dual gradient, cost and dual value."""
+        curvature = rho[0] + lam @ rho[1:]
+        gradient = model.derivatives[0] + lam @ model.derivatives[1:]
+        scaled_step = -(sigma * gradient) / curvature
+        x = np.clip(model.center + sigma * scaled_step, alpha, beta)
+        y = np.maximum(0.0, (lam - c) / d)
+        rows = model.predictions(x)
+        residual = rows[1:] - y
+        cost = float(rows[0] + (c + 0.5 * d * y) @ y)
+        dual = float(cost + lam @ residual)
+        if not (np.isfinite(curvature) and np.all(np.isfinite(scaled_step))):
+            dual = np.nan
+        return x, y, residual, cost, dual
+
+    lam = np.zeros_like(c)
+    x, y, residual, cost, dual = minimize_lagrangian(lam)
+    converged = False
+    message = "quadratic dual iteration limit reached"
+    for iteration in range(options.subproblem_max_iterations + 1):
+        # Check stationarity at the rounded primal variables, including active bounds.
+        curvature = rho[0] + lam @ rho[1:]
+        scaled = (x - model.center) / sigma
+        grad_x = model.derivatives[0] + lam @ model.derivatives[1:] + curvature * scaled / sigma
+        error_x = grad_x.copy()
+        error_x[x == alpha] = np.minimum(0.0, grad_x[x == alpha])
+        error_x[x == beta] = np.maximum(0.0, grad_x[x == beta])
+        grad_y = c + d * y - lam
+        error_y = np.where(y == 0, np.minimum(0.0, grad_y), grad_y)
+        errors = np.concatenate((error_x, error_y, np.maximum(residual, 0.0), lam * residual))
+        norm = float(np.max(np.abs(errors)))
+        if not (np.isfinite(dual) and np.isfinite(norm) and np.all(np.isfinite(grad_x))):
+            message = "nonfinite quadratic dual value or KKT residual"
+            break
+        if norm <= options.subproblem_tolerance:
+            converged = True
+            message = "quadratic subproblem KKT tolerance satisfied"
+            break
+        if iteration == options.subproblem_max_iterations:
+            break
+
+        # A multiplier at zero can grow only when its constraint is violated.
+        active = (lam > 0) | (residual > 0)
+        free = (x > alpha) & (x < beta)
+        # Negative dual Hessian from the model Jacobian in scaled coordinates.
+        # A clipped design coordinate has zero derivative with respect to lambda.
+        jacobian = model.derivatives[1:][active] * sigma + rho[1:][active, None] * scaled
+        moving = jacobian[:, free]
+        system = (moving @ moving.T) / curvature
+        diagonal = np.diag_indices_from(system)
+        system[diagonal] += (lam[active] >= c[active]) / d[active]
+        if not np.all(np.isfinite(system)) or not np.any(active):
+            message = "no finite quadratic dual Newton system"
+            break
+        # Regularize flat directions, including duplicate constraint rows.
+        system[diagonal] += np.sqrt(np.finfo(float).eps) * max(1.0, float(system.max()))
+        try:
+            direction = np.zeros_like(lam)
+            direction[active] = np.linalg.solve(system, residual[active])
+        except np.linalg.LinAlgError:
+            message = "quadratic dual Newton system could not be solved"
+            break
+
+        # Project onto the nonnegative orthant and require sufficient dual ascent.
+        direction[lam == 0] = np.maximum(0.0, direction[lam == 0])
+        if residual @ direction <= 0.0:
+            direction = np.where(active, residual, 0.0)
+        # Stop at the first new bound. Clipping each component independently would
+        # discard the cancellation between nearly dependent constraint rows.
+        decreasing = direction < 0
+        hits = np.full_like(lam, np.inf)
+        hits[decreasing] = -lam[decreasing] / direction[decreasing]
+        length = float(np.min(hits, initial=1.0))
+        accepted = False
+        for _ in range(60):
+            trial = np.maximum(0.0, lam + length * direction)
+            trial[hits == length] = 0.0
+            gain = float(residual @ (trial - lam))
+            if gain <= 0.0:
+                break
+            candidate = minimize_lagrangian(trial)
+            trial_x, trial_y, trial_residual, _, trial_dual = candidate
+            # Expand the quadratic Lagrangian about (x, y). This gives the dual
+            # change without subtracting two nearly equal objective values.
+            dx, dy = trial_x - x, trial_y - y
+            change = (
+                trial_residual @ (trial - lam)
+                + grad_x @ dx
+                + 0.5 * curvature * np.sum((dx / sigma) ** 2)
+                + (grad_y + 0.5 * d * dy) @ dy
+            )
+            if np.isfinite(trial_dual) and np.isfinite(change) and change >= 1e-4 * gain:
+                lam = trial
+                x, y, residual, cost, dual = candidate
+                accepted = True
+                break
+            length *= 0.5
+        if not accepted:
+            message = "quadratic dual line search failed"
+            break
+
+    return MmaSubproblemResult(
+        point=x,
+        artificial_variables=y,
+        objective_value=cost,
+        success=converged,
+        message=message,
+        iterations=iteration,
+        residual_norm=norm,
+        multipliers=lam,
+    )
+
+
 def _callback_subproblem(
-    model: _MmaModel,
+    model: _MmaModel | _QuadraticModel,
     design: FloatArray,
     alpha: FloatArray,
     beta: FloatArray,
@@ -1650,7 +1885,7 @@ def _callback_subproblem(
 
     Parameters
     ----------
-    model : _MmaModel
+    model : _MmaModel | _QuadraticModel
         Subproblem model.
     design : FloatArray
         Current design in the subproblem coordinates, shape (n,).
@@ -1672,9 +1907,14 @@ def _callback_subproblem(
         The returned w does not hold ``n + m`` finite values inside the bounds.
     """
     dimension = alpha.size
-    rows = model.constant.size
+    rows = model.linear_cost.size
     start_design = np.clip(design, alpha, beta)
-    start_artificial = np.maximum(0.0, _approximation(model, start_design))
+    start_residuals = (
+        model.predictions(start_design)[1:]
+        if isinstance(model, _QuadraticModel)
+        else _approximation(model, start_design)
+    )
+    start_artificial = np.maximum(0.0, start_residuals)
 
     def objective(points: FloatArray) -> FloatArray:
         """Return ``f0_approx(x) + sum(c * y + d * y**2 / 2)`` for each row ``w = [x, y]``.
@@ -1693,6 +1933,13 @@ def _callback_subproblem(
         variables = np.atleast_2d(as_float_array(points, name="w"))
         x = variables[:, :dimension]
         y = variables[:, dimension:]
+        if isinstance(model, _QuadraticModel):
+            with np.errstate(over="ignore", invalid="ignore"):
+                return (
+                    model.predictions(x)[:, 0]
+                    + y @ model.linear_cost
+                    + (y**2) @ model.quadratic_cost / 2.0
+                )
         return (
             model.objective_constant
             + (1.0 / (model.upper_asymptote - x)) @ model.objective_positive
@@ -1719,6 +1966,8 @@ def _callback_subproblem(
         variables = np.atleast_2d(as_float_array(points, name="w"))
         x = variables[:, :dimension]
         y = variables[:, dimension:]
+        if isinstance(model, _QuadraticModel):
+            return model.predictions(x)[:, 1:] - y
         return (
             model.constant
             + (1.0 / (model.upper_asymptote - x)) @ model.positive.T
@@ -1748,18 +1997,18 @@ def _callback_subproblem(
 
 
 def _solve_mma_subproblem(
-    model: _MmaModel,
+    model: _MmaModel | _QuadraticModel,
     design: FloatArray,
     alpha: FloatArray,
     beta: FloatArray,
     options: MmaOptions,
     solver: MmaSubproblemSolver | None,
 ) -> MmaSubproblemResult:
-    """Solve one MMA subproblem with the native interior-point method or a custom solver.
+    """Solve one MMA subproblem with the native method or a custom solver.
 
     Parameters
     ----------
-    model : _MmaModel
+    model : _MmaModel | _QuadraticModel
         Subproblem model.
     design : FloatArray
         Current design in the subproblem coordinates, shape (n,); the start of a custom solver.
@@ -1769,7 +2018,7 @@ def _solve_mma_subproblem(
         Source of ``subproblem_tolerance``, ``subproblem_max_iterations``, and
         ``newton_system``.
     solver : MmaSubproblemSolver | None
-        Custom solver, or None for the native interior-point method.
+        Custom solver, or None for the native method.
 
     Returns
     -------
@@ -1777,6 +2026,8 @@ def _solve_mma_subproblem(
         Solution and solver evidence.
     """
     if solver is None:
+        if isinstance(model, _QuadraticModel):
+            return _quadratic_subproblem(model, alpha, beta, options)
         return _interior_point_subproblem(
             model,
             alpha,
@@ -1803,7 +2054,7 @@ def mma_subproblem(
     options: MmaOptions | None = None,
     subproblem_solver: MmaSubproblemSolver | None = None,
 ) -> MmaSubproblemResult:
-    """Solve one MMA subproblem from its coefficients.
+    """Solve one reciprocal MMA subproblem from its coefficients.
 
     The subproblem is step 5 of the module docstring: row zero of the coefficients is the
     objective, and the later rows are inequalities. Equalities are linearized about
@@ -1835,7 +2086,7 @@ def mma_subproblem(
         Equality gradients at ``initial_design``, shape (n_equalities, n).
     options : MmaOptions | None
         Source of the artificial costs and the subproblem solver settings. None uses
-        ``MmaOptions()``. ``raa0`` is not used, because the caller supplies the coefficients.
+        ``MmaOptions()``. The supplied coefficients require ``approximation="mma"``.
     subproblem_solver : MmaSubproblemSolver | None
         Replacement of the interior-point solver, as in :func:`method_of_moving_asymptotes`.
 
@@ -1851,10 +2102,10 @@ def mma_subproblem(
         ``options`` is not an :class:`MmaOptions` or None, or a custom solver reports a success
         flag that is not a bool or None.
     ValueError
-        The shapes do not agree, an asymptote, a coefficient, an equality value, or an equality
-        gradient is not finite, a coefficient p or q is negative, a bound interval is empty, the
-        bounds do not lie strictly inside the asymptotes, or a custom solver returns an invalid
-        design.
+        The approximation is quadratic, the shapes do not agree, an asymptote, a coefficient,
+        an equality value or gradient is not finite, a coefficient p or q is negative,
+        a bound interval is empty, the bounds do not lie strictly inside the asymptotes,
+        or a custom solver returns an invalid design.
 
     Examples
     --------
@@ -1869,6 +2120,8 @@ def mma_subproblem(
     options = MmaOptions() if options is None else options
     if not isinstance(options, MmaOptions):
         raise TypeError("options must be MmaOptions or None.")
+    if options.approximation != "mma":
+        raise ValueError("mma_subproblem requires approximation='mma' for reciprocal coefficients.")
     initial = as_float_array(initial_design, name="initial_design").reshape(-1)
     bounds = Bounds(
         as_float_array(lower_bound, name="lower_bound"),

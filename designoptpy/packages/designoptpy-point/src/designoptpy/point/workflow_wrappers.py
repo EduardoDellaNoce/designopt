@@ -29,6 +29,7 @@ from designoptpy.point.adapters import (
     scipy_minimize,
 )
 from designoptpy.point.evaluation import EvaluationOptions
+from designoptpy.point.methods.gradient_projection import GradientProjectionResult
 from designoptpy.point.methods.pattern_search import PatternSearchResult
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import (
@@ -1197,7 +1198,8 @@ def _return_best_feasible(
         ``projected_gradient_norm=None``, because that norm belongs to the solver design. A
         trust-region copy keeps ``final_radius``, which describes the run. A pattern-search,
         constrained, or population copy gets the residuals of the selected design in
-        ``final_constraints``.
+        ``final_constraints``. The copy drops stationarity and multiplier checks that apply
+        only to the solver design.
     """
 
     points = [result.initial_point, *(item.point for item in result.history), result.point]
@@ -1264,6 +1266,10 @@ def _return_best_feasible(
     if isinstance(selected, GradientOptimizationResult):
         # The final gradient norm belongs to the solver design, not to the selected design.
         return replace(selected, projected_gradient_norm=None)
+    if isinstance(selected, GradientProjectionResult):
+        selected = replace(selected, kkt=None)
+    if isinstance(selected, ConstrainedOptimizationResult):
+        selected = replace(selected, stationarity_evidence=None)
     if isinstance(
         selected,
         (PatternSearchResult, ConstrainedOptimizationResult, PopulationOptimizationResult),

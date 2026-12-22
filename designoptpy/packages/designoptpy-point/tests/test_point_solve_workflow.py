@@ -25,9 +25,12 @@ from designoptpy.point import (
     BayesianOptions,
     CovarianceMatrixAdaptationOptions,
     DogboxOptions,
+    FeasibleDirectionsOptions,
     FeasibleStartOptions,
     GaussNewtonOptions,
     GeneticAlgorithmOptions,
+    GradientProjectionOptions,
+    GradientProjectionResult,
     LeastSquaresProblem,
     LevenbergMarquardtOptions,
     LimitedMemoryBFGSOptions,
@@ -52,6 +55,7 @@ from designoptpy.point import (
     TrustRegionReflectiveOptions,
     backed_off_bounds,
     describe_solver,
+    gradient_projection,
     list_solvers,
     sampling_optimization,
     solve,
@@ -188,6 +192,8 @@ def _quasi_newton_pair(
         ("limited-memory-bfgs", LimitedMemoryBFGSOptions()),
         ("truncated-newton", TruncatedNewtonOptions()),
         ("spectral-projected-gradient", SpectralProjectedGradientOptions()),
+        ("feasible-directions", FeasibleDirectionsOptions()),
+        ("gradient-projection", GradientProjectionOptions()),
         ("nelder-mead", NelderMeadOptions()),
         (
             "covariance-matrix-adaptation",
@@ -201,6 +207,8 @@ def test_named_box_methods_find_known_minimum(
     | LimitedMemoryBFGSOptions
     | TruncatedNewtonOptions
     | SpectralProjectedGradientOptions
+    | FeasibleDirectionsOptions
+    | GradientProjectionOptions
     | NelderMeadOptions
     | CovarianceMatrixAdaptationOptions,
 ) -> None:
@@ -417,13 +425,16 @@ def test_solver_requests_reject_unknown_names_and_problem_families() -> None:
     ],
 )
 def test_solver_options_reject_invalid_iteration_and_tolerance_controls(
-    factory: type[LocalOptions]
-    | type[ActiveSetOptions]
-    | type[SlpOptions]
-    | type[SqpOptions]
-    | type[MmaOptions]
-    | type[BayesianOptions]
-    | type[ParticleSwarmOptions],
+    factory: Callable[
+        ...,
+        LocalOptions
+        | ActiveSetOptions
+        | SlpOptions
+        | SqpOptions
+        | MmaOptions
+        | BayesianOptions
+        | ParticleSwarmOptions,
+    ],
     keywords: dict[str, int | float | FloatArray],
 ) -> None:
     """Options records reject invalid iteration, tolerance, and population controls."""
@@ -739,6 +750,23 @@ def test_best_feasible_selection_clears_the_final_gradient_norm() -> None:
     assert selected.status is OptimizationStatus.BEST_FEASIBLE_SELECTED
     np.testing.assert_array_equal(selected.point, [0.0])
     assert selected.projected_gradient_norm is None
+
+
+def _other_local_minimum(problem: OptimizationProblem) -> GradientProjectionResult:
+    """Return a stationary left endpoint after a restart from the better right endpoint."""
+    left = gradient_projection(replace(problem, initial_design=np.array([[-1.0]])))
+    assert left.kkt is not None and left.stationarity_evidence is not None
+    return replace(left, initial_point=np.array([2.0]), initial_objective_value=-4.0)
+
+
+def test_best_feasible_selection_drops_checks_from_another_design() -> None:
+    """A multiplier check at the lower bound says nothing about the upper bound."""
+    problem = OptimizationProblem.from_bounds(lambda x: -(x[:, 0] ** 2), [2.0], [-1.0], [2.0])
+    spec = SolverSpec("other-minimum", f"{__name__}._other_local_minimum", None)
+    selected = solve(problem, spec, return_best_feasible=True)
+    assert isinstance(selected, GradientProjectionResult)
+    assert selected.status is OptimizationStatus.BEST_FEASIBLE_SELECTED
+    assert selected.kkt is None and selected.stationarity_evidence is None
 
 
 def test_best_feasible_selection_keeps_a_feasible_converged_result() -> None:

@@ -1185,7 +1185,7 @@ class StationarityEvidence(ImmutableArrayRecord):
         Descent rate ``max(0, -(g @ d)) / radius`` in objective units per design unit; 0 without
         an LP. None when the LP value is not finite.
     threshold : float
-        Acceptance threshold ``tolerance * scale``.
+        Acceptance threshold ``tolerance * scale``. An infinite threshold cannot certify the result.
     direction : FloatArray
         LP direction d, shape (n_variables,), with ``norm(d, 1) <= radius``; zeros without an LP.
     directional_derivative : float | None
@@ -1248,8 +1248,9 @@ class ConstrainedOptimizationResult(OptimizationResult):
         batch was denied: at the initial evaluation of SLP, SQP, and MMA, or at the deferred
         witness query of Nelder-Mead (``NelderMeadOptions.defer_constraint_witness``).
     stationarity_evidence : StationarityEvidence | None
-        Evidence of the final first-order stationarity check of SLP, SQP, MMA, and the penalty
-        and barrier methods. None when the check did not run (no CONVERGED claim, an infeasible
+        Evidence at the returned design for SLP, SQP, MMA, feasible directions, gradient
+        projection and the penalty and barrier methods. None after best-feasible selection.
+        Also None when the check did not run (no CONVERGED claim, an infeasible
         design, ``stationarity=None`` in the solver options, or a method without the check,
         such as the augmented Lagrangian) or did not complete (a budget denial). With every
         coordinate fixed, a CONVERGED claim carries trivial evidence without any evaluation:

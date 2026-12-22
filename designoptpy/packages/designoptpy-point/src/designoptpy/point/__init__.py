@@ -154,6 +154,11 @@ from designoptpy.point.methods.dogbox import (
     DogboxOptions,
     dogbox,
 )
+from designoptpy.point.methods.feasible_directions import (
+    FeasibleDirectionsIteration,
+    FeasibleDirectionsOptions,
+    feasible_directions,
+)
 from designoptpy.point.methods.gauss_newton import (
     GaussNewtonIteration,
     GaussNewtonOptions,
@@ -172,6 +177,13 @@ from designoptpy.point.methods.genetic_algorithm import (
     roulette_wheel_selection,
     uniform_mutation,
     variable_exchange_crossover,
+)
+from designoptpy.point.methods.gradient_projection import (
+    GradientProjectionIteration,
+    GradientProjectionKkt,
+    GradientProjectionOptions,
+    GradientProjectionResult,
+    gradient_projection,
 )
 from designoptpy.point.methods.levenberg_marquardt import (
     LevenbergMarquardtIteration,
@@ -383,6 +395,8 @@ __all__ = [
     "EvaluationBudgetExceededError",
     "EvaluationOptions",
     "FeasibilityModel",
+    "FeasibleDirectionsIteration",
+    "FeasibleDirectionsOptions",
     "FeasibleStartOptions",
     "GaussNewtonIteration",
     "GaussNewtonOptions",
@@ -394,6 +408,10 @@ __all__ = [
     "GoldenSectionOptions",
     "GradientFunction",
     "GradientOptimizationResult",
+    "GradientProjectionIteration",
+    "GradientProjectionKkt",
+    "GradientProjectionOptions",
+    "GradientProjectionResult",
     "HessianFunction",
     "HessianVectorFunction",
     "HypervolumeOptions",
@@ -503,6 +521,7 @@ __all__ = [
     "evaluate_optimization_constraint",
     "expected_improvement",
     "extract_program_coefficients_symbolic",
+    "feasible_directions",
     "finite_difference_gradient",
     "finite_difference_gradient_and_hessian",
     "finite_difference_hessian",
@@ -512,6 +531,7 @@ __all__ = [
     "gauss_newton",
     "genetic_algorithm",
     "golden_section_search",
+    "gradient_projection",
     "hager_zhang_coefficient",
     "hessian_vector_product",
     "hestenes_stiefel_coefficient",

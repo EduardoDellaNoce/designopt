@@ -213,6 +213,16 @@ _SOLVERS = (
         "designoptpy.point.methods.spectral_projected_gradient.SpectralProjectedGradientOptions",
     ),
     SolverSpec(
+        "feasible-directions",
+        "designoptpy.point.methods.feasible_directions.feasible_directions",
+        "designoptpy.point.methods.feasible_directions.FeasibleDirectionsOptions",
+    ),
+    SolverSpec(
+        "gradient-projection",
+        "designoptpy.point.methods.gradient_projection.gradient_projection",
+        "designoptpy.point.methods.gradient_projection.GradientProjectionOptions",
+    ),
+    SolverSpec(
         "augmented-lagrangian",
         "designoptpy.point.methods.augmented_lagrangian.augmented_lagrangian",
         "designoptpy.point.methods.augmented_lagrangian.AugmentedLagrangianOptions",

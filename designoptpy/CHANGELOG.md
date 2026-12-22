@@ -4,6 +4,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `feasible_directions` starts from a feasible design and uses Topkis–Veinott by default.
+- `gradient_projection` projects onto active constraints and checks multipliers and feasible descent.
+- Conservative MMA can use `approximation="quadratic"`. The reciprocal model remains the default.
+- Constrained verification counts completed gradients when a later constraint probe exceeds the budget. It rejects infinite test thresholds.
+- Best-feasible selection clears stationarity evidence when it returns another design.
 - `TrustRegionOptions(subproblem="gltr")` uses Lanczos steps and reports convergence in the explored subspace.
 - `trust_region_reflective` keeps free variables inside the bounds and solves the scaled model by singular value decomposition by default.
 - `dogbox` fits residuals using a rectangular trust region. Both new nonlinear least-squares methods default to ordinary squared loss.
