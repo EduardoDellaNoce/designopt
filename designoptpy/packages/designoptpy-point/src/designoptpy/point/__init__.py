@@ -57,6 +57,11 @@ from designoptpy.point.evaluation import (
     squared_equality_penalty,
     squared_inequality_penalty,
 )
+from designoptpy.point.factorization import (
+    BunchKaufmanFactorization,
+    bunch_kaufman,
+    trust_region_secular_equation,
+)
 from designoptpy.point.least_squares import (
     LeastSquaresOptions,
     LeastSquaresProblem,
@@ -294,6 +299,7 @@ __all__ = [
     "BfgsInverseUpdateRecord",
     "BfgsUpdateRecord",
     "Bounds",
+    "BunchKaufmanFactorization",
     "CoefficientProbeOptions",
     "ConjugacyCoefficientFunction",
     "ConstrainedOptimizationResult",
@@ -405,6 +411,7 @@ __all__ = [
     "bfgs_inverse_update",
     "bfgs_inverse_update_with_record",
     "boundary_mutation",
+    "bunch_kaufman",
     "conjugate_gradient",
     "covariance_matrix_adaptation",
     "damped_bfgs_hessian_update",
@@ -474,6 +481,7 @@ __all__ = [
     "steepest_descent",
     "strong_wolfe_search",
     "trust_region",
+    "trust_region_secular_equation",
     "typed_program_to_problem",
     "uniform_mutation",
     "variable_exchange_crossover",

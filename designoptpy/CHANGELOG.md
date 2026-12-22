@@ -8,6 +8,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - `trust_region` accepts analytic Hessian-vector products or differences of gradients. The default still forms the Hessian.
 - `point.benchmarks` adds reference minima, active sets and Pareto fronts for solver tests.
 - `halton_sample` and `sobol_sample` generate repeatable sequences in a box. Scrambling is off by default.
+- `bunch_kaufman` factors dense symmetric matrices and reports inertia. `trust_region_secular_equation` evaluates the trust-region radius condition and its derivative.
 - `designoptpy-core` keeps font credits in `plotting/_fonts` and limits `NOTICE` to three lines.
 - Tests and local checks must omit the subprocess `timeout` keyword or pass `None` directly.
 - Static checks warn about parameter names that differ between signatures and docstrings.
