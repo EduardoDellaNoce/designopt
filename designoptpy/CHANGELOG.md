@@ -4,7 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `TrustRegionOptions.subproblem` adds `"dogleg"` with a Cauchy fallback on Cholesky failure. The default `"steihaug-cg"` keeps existing results.
 - `QuasiNewtonOptions.update` adds `"dfp"` and the public `dfp_inverse_update` function. The default `"bfgs"` keeps existing results.
+- `TrustRegionOptions.hessian` adds `"sr1"` and `"bfgs"` models. The default `"exact"` keeps the existing Hessian source.
 - `ConjugateGradientOptions` adds four coefficient formulas and optional Powell restarts. Fletcher–Reeves remains the default. Coefficient callbacks now receive the previous direction as a third argument.
 - `plot_wolfe_conditions` shows which trials meet the decrease and slope tests and which step the search accepts.
 - The sampling lesson shows how cell counts change when Halton and Sobol samples double.
