@@ -7,7 +7,7 @@ use ndarray::{Array1, ArrayView1};
 
 option_record!(LimitedMemoryBfgsOptions, "point" { memory_size, max_iterations, max_evaluations,
     gradient_tolerance, gradient_step, typical_x, curvature_tolerance, sufficient_decrease_fraction,
-    step_contraction_factor, max_line_search_iterations, retain_history, history_stride, history_limit,
+    step_contraction_factor, max_line_search_iterations, line_search, retain_history, history_stride, history_limit,
     gradient_relative_points, use_relative_step_size, evaluation_batch_size, retain_derivative_records });
 value_record!(LimitedMemoryBfgsOptions {
     memory_size,
@@ -33,7 +33,11 @@ evidence_record!(OptimizationResult);
 
 /// Return native defaults, including unavailable budgets and scalar/vector derivative controls.
 fn defaults(_: &Args, _: &mut CallContext) -> BridgeResult<Value> {
-    Ok(LimitedMemoryBfgsOptions::default().value())
+    let mut defaults = LimitedMemoryBfgsOptions::default().value();
+    if let Value::Record(entries) = &mut defaults {
+        entries.push(("line_search".into(), Value::None));
+    }
+    Ok(defaults)
 }
 
 /// Minimize a finite scalar over PointBounds with optional derivatives and progress.

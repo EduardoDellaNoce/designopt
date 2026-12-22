@@ -1,0 +1,405 @@
+{
+  "description": "strong_wolfe_search and approximate_wolfe_search from DesignOptPy fbc32a72. Expansion, refinement, secant pair, rounding, first boundary versus cap, invalid curvature and underflow near the smallest normal float. Only linear uses bounds [0,1]. Relative tolerance 1e-12 for rounded interpolation, all decisions and counts exact.",
+  "cases": [
+    {
+      "method": "strong",
+      "objective": "rational",
+      "starting_point": [
+        0.0
+      ],
+      "direction": [
+        1.0
+      ],
+      "initial_step": 0.001,
+      "maximum_step": 2000.0,
+      "curvature_fraction": 0.1,
+      "step_size": 1.365,
+      "converged": true,
+      "n_evaluations": 7,
+      "n_gradient_evaluations": 7,
+      "acceptance_condition": "strong-wolfe",
+      "iterations": [
+        {
+          "step_size": 0.0,
+          "objective": -0.0,
+          "directional_derivative": -0.5,
+          "search_type": "start"
+        },
+        {
+          "step_size": 0.001,
+          "objective": -0.0004999997500001249,
+          "directional_derivative": -0.49999925000062495,
+          "search_type": "bracketing"
+        },
+        {
+          "step_size": 0.005,
+          "objective": -0.0024999687503906203,
+          "directional_derivative": -0.49998125039061825,
+          "search_type": "bracketing"
+        },
+        {
+          "step_size": 0.021,
+          "objective": -0.010497685260400083,
+          "directional_derivative": -0.49966937151311297,
+          "search_type": "bracketing"
+        },
+        {
+          "step_size": 0.085,
+          "objective": -0.0423470213852458,
+          "directional_derivative": -0.49461371115072206,
+          "search_type": "bracketing"
+        },
+        {
+          "step_size": 0.341,
+          "objective": -0.16113172116557303,
+          "directional_derivative": -0.42060017840970987,
+          "search_type": "bracketing"
+        },
+        {
+          "step_size": 1.365,
+          "objective": -0.35333173708494847,
+          "directional_derivative": -0.009164456576588403,
+          "search_type": "bracketing"
+        }
+      ]
+    },
+    {
+      "method": "strong",
+      "objective": "rational",
+      "starting_point": [
+        0.0
+      ],
+      "direction": [
+        1.0
+      ],
+      "initial_step": 1000.0,
+      "maximum_step": 2000.0,
+      "curvature_fraction": 0.1,
+      "step_size": 111.08333788514206,
+      "converged": true,
+      "n_evaluations": 4,
+      "n_gradient_evaluations": 4,
+      "acceptance_condition": "strong-wolfe",
+      "iterations": [
+        {
+          "step_size": 0.0,
+          "objective": -0.0,
+          "directional_derivative": -0.5,
+          "search_type": "start"
+        },
+        {
+          "step_size": 1000.0,
+          "objective": -0.000999998000004,
+          "directional_derivative": 9.9999400002e-07,
+          "search_type": "bracketing"
+        },
+        {
+          "step_size": 333.285003402326,
+          "objective": -0.0030003810099318595,
+          "directional_derivative": 9.002124116609192e-06,
+          "search_type": "interpolation"
+        },
+        {
+          "step_size": 111.08333788514206,
+          "objective": -0.009000791336345232,
+          "directional_derivative": 8.100111380924983e-05,
+          "search_type": "interpolation"
+        }
+      ]
+    },
+    {
+      "method": "approximate",
+      "objective": "cubic",
+      "starting_point": [
+        0.5
+      ],
+      "direction": [
+        1.0
+      ],
+      "initial_step": 1.0,
+      "maximum_step": 2.0,
+      "curvature_fraction": 0.1,
+      "step_size": 0.5454545454545454,
+      "converged": true,
+      "n_evaluations": 4,
+      "n_gradient_evaluations": 4,
+      "acceptance_condition": "wolfe",
+      "iterations": [
+        {
+          "step_size": 0.0,
+          "objective": -0.4583333333333333,
+          "directional_derivative": -0.75,
+          "search_type": "start"
+        },
+        {
+          "step_size": 1.0,
+          "objective": -0.375,
+          "directional_derivative": 1.25,
+          "search_type": "bracketing"
+        },
+        {
+          "step_size": 0.37499999999999994,
+          "objective": -0.6516927083333334,
+          "directional_derivative": -0.234375,
+          "search_type": "secant"
+        },
+        {
+          "step_size": 0.5454545454545454,
+          "objective": -0.6645692461808164,
+          "directional_derivative": 0.0929752066115701,
+          "search_type": "second_secant"
+        }
+      ]
+    },
+    {
+      "method": "approximate",
+      "objective": "hidden",
+      "starting_point": [
+        0.0
+      ],
+      "direction": [
+        1.0
+      ],
+      "initial_step": 1.0,
+      "maximum_step": 1.0,
+      "curvature_fraction": 0.1,
+      "step_size": 1.0,
+      "converged": true,
+      "n_evaluations": 2,
+      "n_gradient_evaluations": 2,
+      "acceptance_condition": "approximate-wolfe",
+      "iterations": [
+        {
+          "step_size": 0.0,
+          "objective": 1e+24,
+          "directional_derivative": -2.0,
+          "search_type": "start"
+        },
+        {
+          "step_size": 1.0,
+          "objective": 1e+24,
+          "directional_derivative": 0.0,
+          "search_type": "bracketing"
+        }
+      ]
+    },
+    {
+      "method": "strong",
+      "objective": "linear",
+      "starting_point": [
+        0.0
+      ],
+      "direction": [
+        1.0
+      ],
+      "initial_step": 1.0,
+      "maximum_step": 3.0,
+      "curvature_fraction": 0.1,
+      "step_size": 1.0,
+      "converged": true,
+      "n_evaluations": 2,
+      "n_gradient_evaluations": 2,
+      "acceptance_condition": "bound-endpoint",
+      "iterations": [
+        {
+          "step_size": 0.0,
+          "objective": -0.0,
+          "directional_derivative": -1.0,
+          "search_type": "start"
+        },
+        {
+          "step_size": 1.0,
+          "objective": -1.0,
+          "directional_derivative": -1.0,
+          "search_type": "bracketing"
+        }
+      ]
+    },
+    {
+      "method": "approximate",
+      "objective": "linear",
+      "starting_point": [
+        0.0
+      ],
+      "direction": [
+        1.0
+      ],
+      "initial_step": 1.0,
+      "maximum_step": 0.5,
+      "curvature_fraction": 0.1,
+      "step_size": 0.0,
+      "converged": false,
+      "n_evaluations": 2,
+      "n_gradient_evaluations": 2,
+      "acceptance_condition": {
+        "state": "unavailable"
+      },
+      "iterations": [
+        {
+          "step_size": 0.0,
+          "objective": -0.0,
+          "directional_derivative": -1.0,
+          "search_type": "start"
+        },
+        {
+          "step_size": 0.5,
+          "objective": -0.5,
+          "directional_derivative": -1.0,
+          "search_type": "bracketing"
+        }
+      ]
+    },
+    {
+      "method": "strong",
+      "objective": "linear",
+      "starting_point": [
+        0.0
+      ],
+      "direction": [
+        1.0
+      ],
+      "initial_step": 1.0,
+      "maximum_step": 1.0,
+      "curvature_fraction": 1.0,
+      "error": "ValueError"
+    },
+    {
+      "method": "strong",
+      "objective": "saturating",
+      "starting_point": [
+        0.0
+      ],
+      "direction": [
+        1.0
+      ],
+      "initial_step": 1e+308,
+      "maximum_step": 1e+308,
+      "curvature_fraction": 0.9,
+      "max_iterations": 1,
+      "step_size": 0.0,
+      "converged": false,
+      "n_evaluations": 2,
+      "n_gradient_evaluations": 2,
+      "acceptance_condition": {
+        "state": "unavailable"
+      },
+      "iterations": [
+        {
+          "step_size": 0.0,
+          "objective": -0.0,
+          "directional_derivative": -1e-320,
+          "search_type": "start"
+        },
+        {
+          "step_size": 1e+308,
+          "objective": -1e-17,
+          "directional_derivative": 0.0,
+          "search_type": "bracketing"
+        }
+      ]
+    },
+    {
+      "method": "strong",
+      "objective": "smallest-normal",
+      "starting_point": [
+        0.0
+      ],
+      "direction": [
+        1.0
+      ],
+      "initial_step": 1.0,
+      "maximum_step": 1.0,
+      "curvature_fraction": 0.9999999999999999,
+      "max_iterations": 1,
+      "step_size": 0.0,
+      "converged": false,
+      "n_evaluations": 2,
+      "n_gradient_evaluations": 2,
+      "acceptance_condition": {
+        "state": "unavailable"
+      },
+      "iterations": [
+        {
+          "step_size": 0.0,
+          "objective": -0.0,
+          "directional_derivative": -2.2250738585072014e-308,
+          "search_type": "start"
+        },
+        {
+          "step_size": 1.0,
+          "objective": -2.2250738585072014e-308,
+          "directional_derivative": -2.2250738585072014e-308,
+          "search_type": "bracketing"
+        }
+      ]
+    },
+    {
+      "method": "approximate",
+      "objective": "saturating",
+      "starting_point": [
+        0.0
+      ],
+      "direction": [
+        1.0
+      ],
+      "initial_step": 1e+308,
+      "maximum_step": 1e+308,
+      "curvature_fraction": 0.9,
+      "max_iterations": 1,
+      "step_size": 1e+308,
+      "converged": true,
+      "n_evaluations": 2,
+      "n_gradient_evaluations": 2,
+      "acceptance_condition": "approximate-wolfe",
+      "iterations": [
+        {
+          "step_size": 0.0,
+          "objective": -0.0,
+          "directional_derivative": -1e-320,
+          "search_type": "start"
+        },
+        {
+          "step_size": 1e+308,
+          "objective": -1e-17,
+          "directional_derivative": 0.0,
+          "search_type": "bracketing"
+        }
+      ]
+    },
+    {
+      "method": "approximate",
+      "objective": "smallest-normal",
+      "starting_point": [
+        0.0
+      ],
+      "direction": [
+        1.0
+      ],
+      "initial_step": 1.0,
+      "maximum_step": 1.0,
+      "curvature_fraction": 0.9999999999999999,
+      "max_iterations": 1,
+      "step_size": 0.0,
+      "converged": false,
+      "n_evaluations": 2,
+      "n_gradient_evaluations": 2,
+      "acceptance_condition": {
+        "state": "unavailable"
+      },
+      "iterations": [
+        {
+          "step_size": 0.0,
+          "objective": -0.0,
+          "directional_derivative": -2.2250738585072014e-308,
+          "search_type": "start"
+        },
+        {
+          "step_size": 1.0,
+          "objective": -2.2250738585072014e-308,
+          "directional_derivative": -2.2250738585072014e-308,
+          "search_type": "bracketing"
+        }
+      ]
+    }
+  ]
+}

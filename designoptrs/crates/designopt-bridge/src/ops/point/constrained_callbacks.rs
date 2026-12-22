@@ -324,7 +324,7 @@ pub(super) fn with_callbacks<T>(
             .map(|_| &mut quadratic_solver as &mut dyn QuadraticSubproblemSolver),
         line_search: line
             .as_ref()
-            .map(|_| &mut line_search as &mut dyn designopt_point::line_search::LineSearch),
+            .map(|_| &mut line_search as &mut dyn designopt_point::line_search::MeritLineSearch),
         move_limits: moves
             .as_ref()
             .map(|_| &mut move_limits as &mut MoveLimitCallback<'_>),

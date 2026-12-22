@@ -70,7 +70,7 @@ class ChoiceNameRuleBehavior(unittest.TestCase):
              "nonconvergence must be one of 'use-candidate', 'error'; got 'skip'"),
             (lambda: optimize_gradient("steepest-descent", lambda point: float(point[0] ** 2), [0.5], box,
                                        options={"line_search": {"kind": "armijo"}}),  # type: ignore[typeddict-item]
-             "line_search.kind must be one of 'golden-section', 'backtracking-search'; got 'armijo'"),
+             "line_search.kind must be one of 'golden-section', 'backtracking-search', 'strong-wolfe-search', 'approximate-wolfe-search'; got 'armijo'"),
             (lambda: optimize_population("particle-swarm", lambda point: float(point[0]), box,
                                          options={"population": {"invalid_objective": "infinity"}}),  # type: ignore[typeddict-item]
              "invalid_objective must be one of 'error', 'positive-infinity', 'reject'; got 'infinity'"),

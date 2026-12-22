@@ -15,7 +15,11 @@
 //! method needs no positive-definite Hessian; truncated conjugate gradients exploit negative
 //! curvature up to the boundary. The Cauchy step guarantees a fraction of the possible model
 //! decrease when clipping spoils the conjugate-gradient step. A rejected trial keeps the design and
-//! its derivatives, so the next, smaller trial costs no new derivative.
+//! its stored derivatives. A matrix-free solve uses products instead of a stored Hessian.
+//! Conjugate gradients accumulate `H p` alongside `p`. The first product also gives the Cauchy
+//! curvature. Rounding or placing a coordinate on its bound can change the step. The solver
+//! then evaluates the product for the actual displacement. Gradient differences stay on
+//! free coordinates, so a held coordinate's motion to its bound enters the linear term only.
 //! [`trust_region_with_constraints`] minimizes the merit of an [`EvaluationOptions`] policy and
 //! then qualifies the returned design with its residuals, as
 //! [`gradient_method_with_constraints`](crate::gradient_methods::gradient_method_with_constraints)
@@ -35,12 +39,13 @@ use ndarray::{Array1, Array2, ArrayView1};
 use crate::constrained::{CoreOutcome, NonlinearConstraints, minimize_merit};
 use crate::differentiation::{
     AxialStage, CoordinateControl, DEFAULT_GRADIENT_STEP, DEFAULT_HESSIAN_STEP, DerivativeControls,
-    FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, RecordedDerivative,
-    bounded_step_point, calculate_axial_stage, calculate_gradient, calculate_solver_hessian,
-    complete_axial_hessian, maximum_step, projected_gradient_norm, stable_norm, validate_domain,
+    FirstDerivativeStencil, Hessian, HessianControls, HessianDifferences, HessianVectorDifference,
+    HessianVectorFunction, RecordedDerivative, bounded_step_point, calculate_axial_stage,
+    calculate_gradient, calculate_solver_hessian, complete_axial_hessian, hessian_vector_product,
+    maximum_step, projected_gradient_norm, stable_norm, validate_domain,
     validate_evaluation_batch_size, validate_first_derivative_points, validate_hessian_points,
 };
-use crate::evaluation::CountedObjective;
+use crate::evaluation::{CountedObjective, CountedScalar};
 use crate::{EvaluationCounts, EvaluationOptions, Gradient, Objective, OptimizationStatus};
 
 /// Configure interval-bounded trust-region models, derivative work, and optional diagnostics.
@@ -104,6 +109,12 @@ pub struct TrustRegionOptions {
     /// rounding noise. `GradientDifferences` differences the gradient callback and requires one.
     /// Both alternatives can change the path, the counts, and the status.
     pub hessian_differences: HessianDifferences,
+    /// Difference gradient callbacks along each conjugate-gradient direction. Default: `None`.
+    ///
+    /// A scheme requires a gradient callback and conflicts with a Hessian or product callback.
+    /// Tradeoff: one or two gradient probes per product avoid quadratic storage. Differencing
+    /// errors can change the curvature test, iterates, and termination.
+    pub hessian_vector_difference: Option<HessianVectorDifference>,
     /// Positive finite initial Euclidean step radius, in design units. Default: `1.0`.
     pub initial_radius: f64,
     /// Positive finite maximum radius, at least the initial radius. Default: `100.0`.
@@ -143,6 +154,7 @@ impl Default for TrustRegionOptions {
             evaluation_batch_size: None,
             retain_derivative_records: false,
             hessian_differences: HessianDifferences::ObjectiveFourProbe,
+            hessian_vector_difference: None,
             initial_radius: 1.0,
             maximum_radius: 100.0,
             minimum_radius: 1e-12,
@@ -256,7 +268,7 @@ pub struct TrustRegionIteration {
     pub objective_value: f64,
     /// Starting gradient when derivative diagnostics are enabled.
     pub gradient: Option<Array1<f64>>,
-    /// Starting symmetric Hessian when derivative diagnostics are enabled.
+    /// Starting symmetric Hessian when derivative diagnostics are enabled. None in matrix-free mode.
     pub hessian: Option<Array2<f64>>,
     /// Finite-difference record of the gradient computed for this trial, with `retain_derivative_records`.
     ///
@@ -380,6 +392,11 @@ pub struct TrustRegionResult {
 /// With the central gradient stencil, equal gradient and Hessian steps, no general offsets, and no
 /// derivative callbacks, the axial Hessian samples give the gradient. The mixed Hessian samples then run only after the stationarity test fails.
 ///
+/// A `hessian_vector_function(point, vector)` supplies the product of a symmetric Hessian
+/// with the vector. The solver does not check symmetry. Without a product callback,
+/// [`TrustRegionOptions::hessian_vector_difference`] selects matrix-free gradient differences.
+/// Both modes conflict with dense Hessian callbacks and nondefault dense stencils.
+///
 /// # Errors
 ///
 /// `InvalidInput` for invalid options; an empty start, a start with nonfinite values, or a start
@@ -394,6 +411,7 @@ pub fn trust_region(
     options: &TrustRegionOptions,
     gradient_callback: Option<&mut dyn Gradient>,
     hessian_callback: Option<&mut dyn Hessian>,
+    hessian_vector_function: Option<&mut HessianVectorFunction<'_>>,
     progress: Option<&mut TrustRegionProgressCallback<'_>>,
 ) -> Result<TrustRegionResult> {
     let mut calls = CountedObjective::new(objective, options.max_evaluations);
@@ -404,6 +422,7 @@ pub fn trust_region(
         options,
         gradient_callback,
         hessian_callback,
+        hessian_vector_function,
         progress,
     )
 }
@@ -444,6 +463,7 @@ pub fn trust_region_with_constraints(
     evaluation: &EvaluationOptions,
     gradient_callback: Option<&mut dyn Gradient>,
     hessian_callback: Option<&mut dyn Hessian>,
+    hessian_vector_function: Option<&mut HessianVectorFunction<'_>>,
     progress: Option<&mut TrustRegionProgressCallback<'_>>,
 ) -> Result<TrustRegionResult> {
     let (mut result, qualified) = minimize_merit(
@@ -460,6 +480,7 @@ pub fn trust_region_with_constraints(
                 options,
                 gradient_callback,
                 hessian_callback,
+                hessian_vector_function,
                 progress,
             )
         },
@@ -486,6 +507,7 @@ pub fn trust_region_with_constraints(
 ///
 /// Inputs and output follow `trust_region`. The caller owns the row limit, so
 /// `options.max_evaluations` is unused here.
+#[allow(clippy::too_many_arguments)]
 fn trust_region_counted(
     calls: &mut CountedObjective<'_>,
     initial_point: ArrayView1<'_, f64>,
@@ -493,6 +515,7 @@ fn trust_region_counted(
     options: &TrustRegionOptions,
     mut gradient_callback: Option<&mut dyn Gradient>,
     mut hessian_callback: Option<&mut dyn Hessian>,
+    mut hessian_vector_function: Option<&mut HessianVectorFunction<'_>>,
     mut progress: Option<&mut TrustRegionProgressCallback<'_>>,
 ) -> Result<TrustRegionResult> {
     let start = Instant::now();
@@ -501,6 +524,24 @@ fn trust_region_counted(
     let mut current = initial_point.to_owned();
     calls.counts.analytic_gradient = gradient_callback.as_ref().map(|_| 0);
     calls.counts.analytic_hessian = hessian_callback.as_ref().map(|_| 0);
+    let matrix_free =
+        options.hessian_vector_difference.is_some() || hessian_vector_function.is_some();
+    if options.hessian_vector_difference.is_some()
+        && (gradient_callback.is_none() || hessian_vector_function.is_some())
+    {
+        return Err(DesignOptError::InvalidInput(
+            "hessian_vector_difference requires a gradient and no hessian_vector_function".into(),
+        ));
+    }
+    if matrix_free
+        && (hessian_callback.is_some()
+            || options.hessian_relative_points.is_some()
+            || options.hessian_differences != HessianDifferences::ObjectiveFourProbe)
+    {
+        return Err(DesignOptError::InvalidInput(
+            "Matrix-free products conflict with dense Hessian callbacks and stencils".into(),
+        ));
+    }
     if options.hessian_differences == HessianDifferences::GradientDifferences
         && hessian_callback.is_none()
         && gradient_callback.is_none()
@@ -514,7 +555,8 @@ fn trust_region_counted(
     // test; the mixed stage runs after it. General offsets compute the gradient and the Hessian
     // separately.
     let dimension = current.len();
-    let shared_stencil = gradient_callback.is_none()
+    let shared_stencil = !matrix_free
+        && gradient_callback.is_none()
         && hessian_callback.is_none()
         && options.gradient_stencil == FirstDerivativeStencil::Central
         && options.gradient_relative_points.is_none()
@@ -583,6 +625,9 @@ fn trust_region_counted(
             });
         }
         let Some(g) = gradient.as_ref() else {
+            if matrix_free && gradient_callback.is_some() {
+                calls.counts.gradient += 1;
+            }
             status = OptimizationStatus::MaxEvaluations;
             break;
         };
@@ -596,7 +641,7 @@ fn trust_region_counted(
         }
         // Only a newly computed Hessian has a record in this trial.
         let mut hessian_record = None;
-        if hessian.is_none() {
+        if hessian.is_none() && !matrix_free {
             let computed = match axial.take() {
                 Some(stage) => complete_axial_hessian(
                     calls,
@@ -626,10 +671,11 @@ fn trust_region_counted(
                 gradient_record = hessian_record.clone();
             }
         }
-        let Some(h) = hessian.as_ref() else {
+        let h = hessian.as_ref();
+        if h.is_none() && !matrix_free {
             status = OptimizationStatus::MaxEvaluations;
             break;
-        };
+        }
         let free = free_coordinates(&current, g, bounds);
         let mut projected_negative = -g;
         for i in 0..current.len() {
@@ -643,24 +689,102 @@ fn trust_region_counted(
             break;
         }
         calls.counts.subproblems += 1;
-        let Some(cg) = truncated_cg(g, h, &free, radius, options.cg_tolerance) else {
-            status = OptimizationStatus::NumericalError;
-            message = "Conjugate-gradient model arithmetic left its supported finite range.";
-            break;
+        let mut apply = |vector: &Array1<f64>| -> Result<Option<Array1<f64>>> {
+            if let Some(matrix) = h {
+                return Ok(Some(matrix.dot(vector)));
+            }
+            let result = if let Some(difference) = options.hessian_vector_difference {
+                let callback = gradient_callback
+                    .as_deref_mut()
+                    .expect("validated gradient");
+                let mut scalar = CountedScalar::new(calls, current.len());
+                let mut probes = 0;
+                let mut probe = |x: ArrayView1<'_, f64>| {
+                    probes += 1;
+                    let value = callback.evaluate_with_objective(&mut scalar, x)?;
+                    // A callback may catch the budget error. Do not start another probe.
+                    if scalar.exhausted() {
+                        return Err(DesignOptError::Evaluation(
+                            "Gradient probe exceeded the budget".into(),
+                        ));
+                    }
+                    Ok(value)
+                };
+                let result = hessian_vector_product(
+                    current.view(),
+                    vector.view(),
+                    None,
+                    Some(&mut probe),
+                    Some(g.view()),
+                    Some(bounds),
+                    difference,
+                );
+                let exhausted = scalar.exhausted();
+                calls.counts.gradient += probes;
+                *calls.counts.analytic_gradient.get_or_insert(0) += probes;
+                if exhausted {
+                    return Ok(None);
+                }
+                result?
+            } else {
+                hessian_vector_product(
+                    current.view(),
+                    vector.view(),
+                    hessian_vector_function.as_deref_mut(),
+                    None,
+                    None,
+                    Some(bounds),
+                    HessianVectorDifference::OneSided,
+                )?
+            };
+            if vector.iter().any(|&value| value != 0.0) {
+                calls.counts.hessian_vector_products += 1;
+            }
+            Ok(Some(result))
+        };
+        let cg = match truncated_cg(
+            g,
+            &mut apply,
+            matrix_free,
+            &free,
+            radius,
+            options.cg_tolerance,
+        )? {
+            CgOutcome::Solved(cg) => cg,
+            CgOutcome::Budget => {
+                status = OptimizationStatus::MaxEvaluations;
+                break;
+            }
+            CgOutcome::Numerical => {
+                status = OptimizationStatus::NumericalError;
+                message = "Conjugate-gradient model arithmetic left its supported finite range.";
+                break;
+            }
         };
         let fraction = maximum_step(&current, &cg.step, bounds).min(1.0);
         let mut displacement = &cg.step * fraction;
         let cauchy_norm = stable_norm(&projected_negative);
         let mut cauchy_length =
             (radius / cauchy_norm).min(maximum_step(&current, &projected_negative, bounds));
-        let cauchy_curvature = projected_negative.dot(&h.dot(&projected_negative));
+        let (mut displacement_product, first_product) = match h {
+            Some(matrix) => (matrix.dot(&displacement), matrix.dot(&projected_negative)),
+            None => {
+                let products = cg.products.expect("matrix-free CG products");
+                (products.step * fraction, products.first)
+            }
+        };
+        let cauchy_curvature = projected_negative.dot(&first_product);
         if cauchy_curvature > 0.0 {
             cauchy_length =
                 cauchy_length.min(projected_negative.dot(&projected_negative) / cauchy_curvature);
         }
         let cauchy = &projected_negative * cauchy_length;
-        let cg_reduction = model_reduction(g, h, &displacement);
-        let cauchy_reduction = model_reduction(g, h, &cauchy);
+        let cauchy_product = match h {
+            Some(matrix) => matrix.dot(&cauchy),
+            None => first_product * cauchy_length,
+        };
+        let cg_reduction = model_reduction(g, &displacement_product, &displacement);
+        let cauchy_reduction = model_reduction(g, &cauchy_product, &cauchy);
         if !cg_reduction.is_finite() || !cauchy_reduction.is_finite() {
             status = OptimizationStatus::NumericalError;
             message = "Quadratic model reduction is not finite.";
@@ -669,6 +793,7 @@ fn trust_region_counted(
         let used_cauchy = cauchy_reduction > cg_reduction;
         if used_cauchy {
             displacement = cauchy;
+            displacement_product = cauchy_product;
         }
         let mut trial = bounded_step_point(&current, 1.0, &displacement, bounds);
         for i in 0..current.len() {
@@ -679,8 +804,23 @@ fn trust_region_counted(
                 trial[i] = bounds.upper()[i];
             }
         }
-        displacement = &trial - &current;
-        let predicted = model_reduction(g, h, &displacement);
+        let actual_step = &trial - &current;
+        if actual_step != displacement {
+            let mut direction = actual_step.clone();
+            if options.hessian_vector_difference.is_some() {
+                project_free(&mut direction, &free);
+            }
+            let Some(product) = apply(&direction)? else {
+                status = OptimizationStatus::MaxEvaluations;
+                break;
+            };
+            displacement_product = product;
+            if options.hessian_vector_difference.is_some() {
+                project_free(&mut displacement_product, &free);
+            }
+        }
+        displacement = actual_step;
+        let predicted = model_reduction(g, &displacement_product, &displacement);
         let Some(scalar) = calls.evaluate(trial.view())? else {
             status = OptimizationStatus::MaxEvaluations;
             break;
@@ -743,7 +883,9 @@ fn trust_region_counted(
             point: next_point.clone(),
             objective_value: next_value,
             gradient: (diagnostics && options.retain_derivatives).then(|| g.clone()),
-            hessian: (diagnostics && options.retain_derivatives).then(|| h.clone()),
+            hessian: h
+                .filter(|_| diagnostics && options.retain_derivatives)
+                .cloned(),
             gradient_record: gradient_record.take(),
             hessian_record,
             trial_point: trial,
@@ -811,6 +953,9 @@ fn trust_region_counted(
                 computed.value
             });
             let Some(new_gradient) = gradient.as_ref() else {
+                if matrix_free && gradient_callback.is_some() {
+                    calls.counts.gradient += 1;
+                }
                 status = OptimizationStatus::MaxEvaluations;
                 break;
             };
@@ -917,9 +1062,31 @@ fn free_coordinates(
         .collect()
 }
 
+/// Remove the components held by the box-constrained model.
+fn project_free(vector: &mut Array1<f64>, free: &[bool]) {
+    for (value, &active) in vector.iter_mut().zip(free) {
+        if !active {
+            *value = 0.0;
+        }
+    }
+}
+
+/// Keep the accumulated step product and the first product for the Cauchy comparison.
+struct CgProducts {
+    step: Array1<f64>,
+    first: Array1<f64>,
+}
+
+enum CgOutcome {
+    Solved(CgSolution),
+    Budget,
+    Numerical,
+}
+
 /// Store a truncated conjugate-gradient displacement and its mathematical stopping evidence.
 struct CgSolution {
     step: Array1<f64>,
+    products: Option<CgProducts>,
     iterations: usize,
     reason: CgStopReason,
 }
@@ -927,55 +1094,64 @@ struct CgSolution {
 /// Approximately minimize a finite symmetric quadratic inside a trust ball on free coordinates.
 fn truncated_cg(
     gradient: &Array1<f64>,
-    hessian: &Array2<f64>,
+    apply: &mut impl FnMut(&Array1<f64>) -> Result<Option<Array1<f64>>>,
+    matrix_free: bool,
     free: &[bool],
     radius: f64,
     tolerance: f64,
-) -> Option<CgSolution> {
+) -> Result<CgOutcome> {
     let mut residual = gradient.clone();
-    for i in 0..free.len() {
-        if !free[i] {
-            residual[i] = 0.0;
-        }
-    }
+    project_free(&mut residual, free);
     let mut squared = residual.dot(&residual);
     if !squared.is_finite() || squared <= 0.0 {
-        return None;
+        return Ok(CgOutcome::Numerical);
     }
     let target = tolerance * squared.sqrt();
     let mut direction = -&residual;
     let mut step = Array1::zeros(gradient.len());
+    let mut products = None;
     let mut reason = CgStopReason::DimensionLimit;
     let mut iterations = 0;
     for iteration in 1..=free.iter().filter(|&&active| active).count() {
         iterations = iteration;
-        let mut product = hessian.dot(&direction);
-        for i in 0..free.len() {
-            if !free[i] {
-                product[i] = 0.0;
-            }
+        let Some(mut product) = apply(&direction)? else {
+            return Ok(CgOutcome::Budget);
+        };
+        project_free(&mut product, free);
+        if matrix_free && iteration == 1 {
+            products = Some(CgProducts {
+                step: Array1::zeros(step.len()),
+                first: product.clone(),
+            });
         }
         let curvature = direction.dot(&product);
-        let boundary = boundary_length(&step, &direction, radius)?;
+        let Some(boundary) = boundary_length(&step, &direction, radius) else {
+            return Ok(CgOutcome::Numerical);
+        };
         if !curvature.is_finite() {
-            return None;
+            return Ok(CgOutcome::Numerical);
         }
-        if curvature <= 0.0 {
-            step += &(&direction * boundary);
-            reason = CgStopReason::NegativeCurvature;
-            break;
-        }
-        let length = squared / curvature;
-        if length >= boundary {
-            step += &(&direction * boundary);
-            reason = CgStopReason::TrustBoundary;
-            break;
-        }
+        let length = if curvature <= 0.0 {
+            boundary
+        } else {
+            (squared / curvature).min(boundary)
+        };
         step += &(&direction * length);
+        if let Some(products) = products.as_mut() {
+            products.step.scaled_add(length, &product);
+        }
+        if length == boundary {
+            reason = if curvature <= 0.0 {
+                CgStopReason::NegativeCurvature
+            } else {
+                CgStopReason::TrustBoundary
+            };
+            break;
+        }
         residual += &(&product * length);
         let next_squared = residual.dot(&residual);
         if !next_squared.is_finite() {
-            return None;
+            return Ok(CgOutcome::Numerical);
         }
         if next_squared.sqrt() <= target {
             reason = CgStopReason::ResidualTolerance;
@@ -985,13 +1161,14 @@ fn truncated_cg(
         squared = next_squared;
     }
     if step.iter().any(|x| !x.is_finite()) {
-        None
+        Ok(CgOutcome::Numerical)
     } else {
-        Some(CgSolution {
+        Ok(CgOutcome::Solved(CgSolution {
             step,
+            products,
             iterations,
             reason,
-        })
+        }))
     }
 }
 
@@ -1020,6 +1197,6 @@ fn boundary_length(step: &Array1<f64>, direction: &Array1<f64>, radius: f64) -> 
 }
 
 /// Return predicted scalar decrease of a finite displacement in its quadratic Taylor model.
-fn model_reduction(gradient: &Array1<f64>, hessian: &Array2<f64>, step: &Array1<f64>) -> f64 {
-    -gradient.dot(step) - 0.5 * step.dot(&hessian.dot(step))
+fn model_reduction(gradient: &Array1<f64>, product: &Array1<f64>, step: &Array1<f64>) -> f64 {
+    -gradient.dot(step) - 0.5 * step.dot(product)
 }

@@ -46,8 +46,6 @@ if TYPE_CHECKING:
 class MeritLineSearch(Protocol):
     """Search the nonsmooth merit of sequential quadratic programming.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     At a kink the one-sided slope exists even when the merit has no gradient.
     """
 
@@ -111,10 +109,8 @@ class LineSearch(Protocol):
         directional_derivative : float
             Slope ``gradient @ direction`` at the start. Descent requires a negative slope.
         trial_gradient : Callable[[FloatArray], FloatArray]
-            Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
             Counted gradient of ``scalar`` at one trial design, shape (n_variables,).
         bounds : Bounds
-            Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
             Clip trial designs to this box before calling the scalar or gradient.
 
         Returns

@@ -13,12 +13,14 @@ use ndarray::{Array1, ArrayView1};
 use crate::constrained::{CoreOutcome, NonlinearConstraints, minimize_merit};
 use crate::differentiation::{
     CoordinateControl, DEFAULT_GRADIENT_STEP, DerivativeControls, FirstDerivativeStencil,
-    bounded_step_point, calculate_gradient, is_descent, maximum_step, project_direction,
-    projected_gradient_norm, stable_norm, validate_domain, validate_evaluation_batch_size,
-    validate_first_derivative_points,
+    RecordedDerivative, bounded_step_point, calculate_gradient, is_descent, maximum_step,
+    project_direction, projected_gradient_norm, stable_norm, validate_domain,
+    validate_evaluation_batch_size, validate_first_derivative_points,
 };
 use crate::evaluation::CountedObjective;
-use crate::line_search::{BacktrackingOptions, LineDomain, LineSearchOptions, search_counted};
+use crate::line_search::{
+    BacktrackingOptions, LineDomain, LineSearchOptions, TrialDerivative, search_counted,
+};
 use crate::{
     CurvaturePair, EvaluationOptions, LimitedMemoryBfgsIteration, LineSearchResult, Objective,
     OptimizationResult, OptimizationStatus, ProgressCallback,
@@ -149,6 +151,9 @@ pub struct LimitedMemoryBfgsOptions {
     /// Relative curvature guard in `[0, 1)`: a pair is kept only when `s^T y` exceeds this
     /// fraction of `|s| |y|`. Default: `1e-10`.
     pub curvature_tolerance: f64,
+    /// Replacement search for both the original and the restarted direction.
+    /// None uses the Armijo fields below. A replacement chooses its own first step.
+    pub line_search: Option<LineSearchOptions>,
     /// Armijo fraction in `(0, 1)` for sufficient predicted decrease. Default: `1e-4`.
     pub sufficient_decrease_fraction: f64,
     /// Backtracking multiplier in `(0, 1)`. Default: `0.5`.
@@ -195,6 +200,7 @@ impl Default for LimitedMemoryBfgsOptions {
             sufficient_decrease_fraction: 1e-4,
             step_contraction_factor: 0.5,
             max_line_search_iterations: 40,
+            line_search: None,
             adaptive_initial_step: false,
             retain_history: true,
             retain_memory: true,
@@ -211,6 +217,9 @@ impl LimitedMemoryBfgsOptions {
     ///
     /// `InvalidInput` for a value outside the domain stated on its field.
     pub fn validate(&self) -> Result<()> {
+        if let Some(search) = &self.line_search {
+            search.validate()?;
+        }
         for (name, value) in [
             ("memory_size", self.memory_size),
             (
@@ -282,8 +291,9 @@ impl LimitedMemoryBfgsOptions {
 /// for `m` pairs. The solver keeps a pair only when its curvature passes the relative guard, so the
 /// estimate stays positive definite.
 ///
-/// The projection sets outward motion to zero at exactly active bounds. Armijo backtracking
-/// accepts equality against a fraction of the predicted decrease. A failed memory search permits
+/// The projection sets outward motion to zero at exactly active bounds. The default Armijo search
+/// accepts equality against a fraction of the predicted decrease. A Wolfe search can also
+/// test curvature and reuse the gradient of its accepted trial. A failed memory search permits
 /// one projected-negative-gradient restart. The run succeeds only when
 /// the projected-gradient infinity norm meets the tolerance. The feasibility flag of the result
 /// refers only to the supplied box.
@@ -507,7 +517,19 @@ pub(crate) fn limited_memory_bfgs_counted(
         let mut discarded_search = None;
 
         // Search the feasible line segment. Restart once after a failed memory direction.
-        let mut search = armijo_search(
+        let mut differentiate =
+            |calls: &mut CountedObjective<'_>, point: &Array1<f64>, value: Option<f64>| {
+                calculate_gradient(
+                    calls,
+                    point,
+                    value,
+                    bounds,
+                    &gradient_controls,
+                    options.gradient_stencil,
+                    &mut gradient,
+                )
+            };
+        let mut search = search_direction(
             calls,
             &current,
             current_value,
@@ -517,6 +539,7 @@ pub(crate) fn limited_memory_bfgs_counted(
             options,
             first_trial(options, &memory, &direction),
             diagnostics,
+            &mut differentiate,
         )?;
         if !search.result.converged && !search.budget_exhausted && !memory.is_empty() {
             if diagnostics {
@@ -534,7 +557,7 @@ pub(crate) fn limited_memory_bfgs_counted(
                 direction = -old_gradient;
                 project_direction(&mut direction, &current, bounds);
             }
-            search = armijo_search(
+            search = search_direction(
                 calls,
                 &current,
                 current_value,
@@ -544,6 +567,7 @@ pub(crate) fn limited_memory_bfgs_counted(
                 options,
                 first_trial(options, &memory, &direction),
                 diagnostics,
+                &mut differentiate,
             )?;
         }
 
@@ -556,15 +580,10 @@ pub(crate) fn limited_memory_bfgs_counted(
         let mut next_gradient = None;
         let mut next_gradient_record = None;
         if search.result.converged && !search.no_representable_progress {
-            next_gradient = calculate_gradient(
-                calls,
-                &search.point,
-                search.value,
-                bounds,
-                &gradient_controls,
-                options.gradient_stencil,
-                &mut gradient,
-            )?
+            next_gradient = match search.accepted_gradient.take() {
+                Some(computed) => Some(computed),
+                None => differentiate(calls, &search.point, Some(search.value))?,
+            }
             .map(|computed| {
                 next_gradient_record = computed.record;
                 computed.value
@@ -745,13 +764,14 @@ struct SearchOutcome {
     point: Array1<f64>,
     value: f64,
     result: LineSearchResult,
+    accepted_gradient: Option<RecordedDerivative<Array1<f64>>>,
     budget_exhausted: bool,
     no_representable_progress: bool,
 }
 
-/// Search one feasible ray with the shared target Armijo policy and trusted endpoint observation.
+/// Search one feasible ray with the configured policy and trusted endpoint observation.
 #[allow(clippy::too_many_arguments)]
-fn armijo_search(
+fn search_direction(
     objective: &mut CountedObjective<'_>,
     point: &Array1<f64>,
     value: f64,
@@ -761,6 +781,7 @@ fn armijo_search(
     options: &LimitedMemoryBfgsOptions,
     initial_step: f64,
     diagnostics: bool,
+    trial_gradient: &mut TrialDerivative<'_>,
 ) -> Result<SearchOutcome> {
     let maximum = maximum_step(point, direction, bounds);
     let domain = LineDomain {
@@ -778,7 +799,17 @@ fn armijo_search(
         line_slope_estimate: false,
         retain_history: diagnostics,
     });
-    let selected = search_counted(objective, &domain, gradient, &settings, value, diagnostics)?;
+    let mut accepted_gradient = None;
+    let selected = search_counted(
+        objective,
+        &domain,
+        gradient,
+        options.line_search.as_ref().unwrap_or(&settings),
+        value,
+        diagnostics,
+        trial_gradient,
+        &mut accepted_gradient,
+    )?;
     let mut outcome = SearchOutcome {
         point: point.clone(),
         value,
@@ -787,7 +818,13 @@ fn armijo_search(
             converged: selected.converged,
             n_trials: selected.n_evaluations,
             iterations: selected.history,
+            acceptance_condition: selected.acceptance_condition,
+            n_gradient_evaluations: selected.n_gradient_evaluations,
+            wolfe_options: selected.wolfe_options,
+            accepted_trial: selected.accepted_trial,
+            last_rejected_trial: selected.last_rejected_trial,
         },
+        accepted_gradient,
         budget_exhausted: selected.budget_exhausted,
         no_representable_progress: false,
     };
@@ -830,7 +867,7 @@ fn status_message(status: OptimizationStatus) -> &'static str {
             "Objective evaluation budget exhausted. No call exceeded the configured limit."
         }
         OptimizationStatus::NoFeasibleStep => {
-            "Armijo search found no sufficiently decreasing feasible step before stationarity."
+            "The line search accepted no feasible step before stationarity."
         }
         OptimizationStatus::NoRepresentableProgress => {
             "The attempted nonstationary step cannot change stored bounded coordinates."

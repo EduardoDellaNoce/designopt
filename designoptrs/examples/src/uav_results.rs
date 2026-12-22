@@ -1382,6 +1382,8 @@ fn sequential_value(options: &SqpOptions) -> Value {
             json!({ "GoldenSection": golden_section_value(golden) })
         }
         LineSearchOptions::Armijo(armijo) => json!({ "Armijo": backtracking_value(armijo) }),
+        LineSearchOptions::StrongWolfe(options) => json!({"StrongWolfe":options}),
+        LineSearchOptions::ApproximateWolfe(options) => json!({"ApproximateWolfe":options}),
     };
     let stationarity = stationarity.as_ref().map_or(Value::Null, |stationarity| {
         let StationarityOptions {

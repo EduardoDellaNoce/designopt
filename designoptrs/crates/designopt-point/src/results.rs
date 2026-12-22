@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use crate::line_search::LineSearchPhase;
+use crate::line_search::{LineSearchPhase, WolfeAcceptance, WolfeOptions};
 use designopt_core::{DesignOptError, Result, StencilDerivativeResult};
 use ndarray::{Array1, ArrayView1};
 
@@ -138,7 +138,8 @@ pub struct EvaluationCounts {
     pub objective: usize,
     /// Objective callback invocations.
     pub objective_batches: usize,
-    /// Gradient evaluations, including completed numerical sweeps.
+    /// Completed gradients, including numerical sweeps and the gradients of rejected trials.
+    /// Matrix-free trust-region solves count each gradient callback, even on a budget denial.
     pub gradient: usize,
     /// Design rows that reached a nonlinear constraint callback, including rows of failed calls.
     pub constraints: usize,
@@ -146,9 +147,11 @@ pub struct EvaluationCounts {
     pub constraint_batches: usize,
     /// Hessian evaluations, including completed numerical sweeps.
     pub hessian: usize,
+    /// Completed matrix-free Hessian products with nonzero vectors. Gradient probes count separately.
+    pub hessian_vector_products: usize,
     /// Mathematical subproblems solved or attempted.
     pub subproblems: usize,
-    /// Analytic gradient attempts, or `None` when no analytic gradient callback is available.
+    /// Analytic callback entries, including calls interrupted by a budget denial. None without a callback.
     pub analytic_gradient: Option<usize>,
     /// Analytic Hessian attempts, or `None` when no analytic Hessian callback is available.
     pub analytic_hessian: Option<usize>,
@@ -169,6 +172,10 @@ impl EvaluationCounts {
             ("constraints", Some(self.constraints)),
             ("constraint_batches", Some(self.constraint_batches)),
             ("hessian", Some(self.hessian)),
+            (
+                "hessian_vector_products",
+                Some(self.hessian_vector_products),
+            ),
             ("subproblems", Some(self.subproblems)),
             ("analytic_gradient", self.analytic_gradient),
             ("analytic_hessian", self.analytic_hessian),
@@ -395,17 +402,19 @@ pub struct LineSearchIteration {
     pub step_size: f64,
     /// Finite trial design. A custom callback owns its probe domain.
     pub point: Array1<f64>,
-    /// Finite observed scalar, or `None` when this proposal was not evaluated.
+    /// Observed scalar (possibly an infinite barrier), or `None` when this proposal was not evaluated.
     pub objective_value: Option<f64>,
-    /// Finite working interval `(low, high)` of the search, with `low <= high`.
+    /// Slope along the search direction. None when the trial has no measured slope.
+    pub directional_derivative: Option<f64>,
+    /// Working interval `(low, high)` of the search, with `low <= high`.
     pub working_interval: (f64, f64),
 }
 
 /// Selected step and optional trial records of one line-search attempt.
 ///
-/// Limited-memory BFGS completes a search with the Armijo sufficient-decrease test. A custom
+/// Limited-memory BFGS uses Armijo by default. A custom
 /// search defines its own completion test.
-#[derive(Clone, Debug, serde::Serialize)]
+#[derive(Clone, Debug, Default, serde::Serialize)]
 pub struct LineSearchResult {
     /// Selected multiplier, or zero when the search selects no movement.
     pub step_size: f64,
@@ -415,6 +424,16 @@ pub struct LineSearchResult {
     pub n_trials: usize,
     /// Trial records in order. Empty unless the caller retains diagnostics.
     pub iterations: Vec<LineSearchIteration>,
+    /// Counted gradient requests during a Wolfe search, otherwise None.
+    pub n_gradient_evaluations: Option<usize>,
+    /// Controls for reproducing the Wolfe tests, otherwise None.
+    pub wolfe_options: Option<WolfeOptions>,
+    /// The accepting test of a Wolfe search, otherwise None.
+    pub acceptance_condition: Option<WolfeAcceptance>,
+    /// Accepted trial, independent of trace retention. None when unavailable or rejected.
+    pub accepted_trial: Option<LineSearchIteration>,
+    /// Last trial after a rejection. None on acceptance or without a trial.
+    pub last_rejected_trial: Option<LineSearchIteration>,
 }
 
 /// Diagnostic record of one attempted projected limited-memory BFGS step.

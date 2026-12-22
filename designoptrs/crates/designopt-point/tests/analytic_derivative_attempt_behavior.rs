@@ -62,6 +62,7 @@ fn supplied_analytic_callbacks_report_zero_attempts_before_the_first_derivative(
                         Some(&mut gradient as &mut dyn Gradient),
                         Some(&mut hessian as &mut dyn Hessian),
                         None,
+                        None,
                     )?
                     .counts
                 }

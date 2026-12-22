@@ -84,7 +84,7 @@ use crate::gradient_methods::{
     QuasiNewtonOptions, objective_change_within_tolerance, quasi_newton_counted,
 };
 use crate::limited_memory_bfgs::limited_memory_bfgs_counted;
-use crate::line_search::{FINITE_MERIT_LIMIT, LineSearch, REJECTED_MERIT};
+use crate::line_search::{FINITE_MERIT_LIMIT, MeritLineSearch, REJECTED_MERIT};
 use crate::pattern_search::pattern_search_counted;
 use crate::population::{
     DifferentialEvolutionOptions, PopulationHistoryOptions, PopulationOptions, PopulationResult,
@@ -646,7 +646,7 @@ pub struct ConstrainedCallbacks<'a> {
     /// Replacement of the built-in convex quadratic-model solve of sequential quadratic programming.
     pub quadratic_solver: Option<&'a mut dyn QuadraticSubproblemSolver>,
     /// Physical L1 merit search. Its selected step receives an independent physical check.
-    pub line_search: Option<&'a mut dyn LineSearch>,
+    pub line_search: Option<&'a mut dyn MeritLineSearch>,
     /// Physical move-box replacement for sequential programming.
     pub move_limits: Option<&'a mut MoveLimitCallback<'a>>,
     /// Custom stop rule: it receives the `ConvergenceState` of each completed outer iteration (both designs, both
@@ -5491,6 +5491,16 @@ impl SqpOptions {
             "minimum_subproblem_curvature",
             self.minimum_subproblem_curvature,
         )?;
+        if matches!(
+            self.line_search_options,
+            crate::line_search::LineSearchOptions::StrongWolfe(_)
+                | crate::line_search::LineSearchOptions::ApproximateWolfe(_)
+        ) {
+            return Err(DesignOptError::InvalidInput(
+                "line_search_options must use golden section or Armijo for the nonsmooth SQP merit"
+                    .into(),
+            ));
+        }
         self.line_search_options.validate()?;
         self.quadratic_program_options.validate()
     }
@@ -7439,6 +7449,12 @@ fn sqp_impl(
                     provider.search(&mut merit, point.view(), direction.view(), maximum)
                 } else {
                     match &options.line_search_options {
+                        crate::line_search::LineSearchOptions::StrongWolfe(_)
+                        | crate::line_search::LineSearchOptions::ApproximateWolfe(_) => {
+                            unreachable!(
+                                "SQP rejects smooth Wolfe policies before evaluating the model"
+                            )
+                        }
                         crate::line_search::LineSearchOptions::GoldenSection(golden) => {
                             crate::line_search::golden_section_search(
                                 &mut merit,

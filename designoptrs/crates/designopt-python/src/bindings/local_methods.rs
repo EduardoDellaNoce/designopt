@@ -9,7 +9,10 @@ use designopt_point::nelder_mead::*;
 use designopt_point::trust_region::*;
 use designopt_point::{
     Gradient, Objective, ObjectiveGradient,
-    differentiation::{Hessian, ObjectiveHessian},
+    differentiation::{
+        Hessian, HessianVectorDifference, HessianVectorFunction, ObjectiveHessian,
+        hessian_vector_product,
+    },
 };
 use ndarray::ArrayView1;
 use numpy::IntoPyArray;
@@ -195,6 +198,98 @@ fn optimize_least_squares<'py>(
     Ok(item)
 }
 
+fn product_difference(field: &str, name: &str) -> PyResult<HessianVectorDifference> {
+    HessianVectorDifference::from_name(name).ok_or_else(|| {
+        PyValueError::new_err(designopt_core::choice_names::unknown_choice(
+            field,
+            name,
+            &HessianVectorDifference::ALL.map(HessianVectorDifference::as_str),
+        ))
+    })
+}
+
+fn call_product(
+    py: Python<'_>,
+    callback: &Bound<'_, PyAny>,
+    x: ArrayView1<'_, f64>,
+    v: ArrayView1<'_, f64>,
+    errors: &RefCell<Option<PyErr>>,
+) -> designopt_core::Result<ndarray::Array1<f64>> {
+    match callback
+        .call1((x.to_owned().into_pyarray(py), v.to_owned().into_pyarray(py)))
+        .and_then(|value| value.extract::<RealArray1>())
+    {
+        Ok(value) => Ok(value.0),
+        Err(error) => callback_failure(errors, error),
+    }
+}
+
+/// Apply a Hessian to a finite vector without forming the matrix.
+///
+/// Supply matching vectors and either `hessian_vector_function(point, vector)` or
+/// `gradient(point)`. Each callback returns one finite entry per variable.
+/// A known `gradient_at_point` saves one call in a one-sided difference.
+/// A central difference uses two opposite probes when both fit in `bounds`.
+/// An unusable stencil requires the analytic callback.
+#[pyfunction(name = "hessian_vector_product", signature = (point, vector, *, hessian_vector_function=None, gradient=None, gradient_at_point=None, bounds=None, difference="one-sided"))]
+#[allow(clippy::too_many_arguments)]
+fn py_hessian_vector_product<'py>(
+    py: Python<'py>,
+    point: RealArray1,
+    vector: RealArray1,
+    hessian_vector_function: Option<Bound<'py, PyAny>>,
+    gradient: Option<Bound<'py, PyAny>>,
+    gradient_at_point: Option<RealArray1>,
+    bounds: Option<&Bound<'py, PyAny>>,
+    difference: &str,
+) -> PyResult<Bound<'py, numpy::PyArray1<f64>>> {
+    let domain = bounds.map(super::extract_point_bounds).transpose()?;
+    for (name, callback) in [
+        ("hessian_vector_function", &hessian_vector_function),
+        ("gradient", &gradient),
+    ] {
+        if callback.as_ref().is_some_and(|f| !f.is_callable()) {
+            return Err(pyo3::exceptions::PyTypeError::new_err(format!(
+                "{name} must be callable"
+            )));
+        }
+    }
+    let errors = RefCell::new(None);
+    let mut apply = |x: ArrayView1<'_, f64>, v: ArrayView1<'_, f64>| {
+        call_product(
+            py,
+            hessian_vector_function.as_ref().expect("supplied product"),
+            x,
+            v,
+            &errors,
+        )
+    };
+    let mut probe = |x: ArrayView1<'_, f64>| match gradient
+        .as_ref()
+        .expect("supplied gradient")
+        .call1((x.to_owned().into_pyarray(py),))
+        .and_then(|value| value.extract::<RealArray1>())
+    {
+        Ok(value) => Ok(value.0),
+        Err(error) => callback_failure(&errors, error),
+    };
+    let result = hessian_vector_product(
+        point.as_array(),
+        vector.as_array(),
+        hessian_vector_function
+            .as_ref()
+            .map(|_| &mut apply as &mut HessianVectorFunction<'_>),
+        gradient.as_ref().map(|_| &mut probe as &mut dyn Gradient),
+        gradient_at_point.as_ref().map(RealArray1::as_array),
+        domain.as_ref(),
+        product_difference("difference", difference)?,
+    );
+    if let Some(error) = errors.borrow_mut().take() {
+        return Err(error);
+    }
+    Ok(result.map_err(native_error)?.into_pyarray(py))
+}
+
 /// Minimize `objective` inside `bounds` (a PointBounds or DesignBox) with a trust-region method.
 ///
 /// Each step solves the quadratic model by truncated conjugate gradients (CG); negative curvature stops the
@@ -206,6 +301,10 @@ fn optimize_least_squares<'py>(
 /// - `gradient`, `hessian`: return a finite array of matching shape, or a generator that yields points inside
 ///   the bounds, receives each counted objective value, and returns the array. Without them, finite
 ///   differences inside the bounds estimate the derivatives.
+/// - `hessian_vector_function(point, vector)`: returns the product of the scalar Hessian
+///   and a vector. It conflicts with `hessian`. Without it, `hessian_vector_difference` in
+///   `options` can select "one-sided" or "central" probes of `gradient`. The default None
+///   keeps the dense Hessian. Matrix-free trials store no Hessian matrix.
 /// - `options`: `max_iterations` 100, `max_evaluations` None (it counts objective and constraint rows),
 ///   `gradient_tolerance` 1e-6, `gradient_step` 6.06e-6, `hessian_step` 1e-4, `typical_x` 1.0,
 ///   `gradient_relative_points` and `hessian_relative_points` None, `hessian_differences`
@@ -222,7 +321,7 @@ fn optimize_least_squares<'py>(
 ///
 /// Returns a dict with the point, the optional projected stationarity, the counts, the final radius, and the
 /// history. Raises `ValueError` for tolerances or `evaluation` without `constraints`.
-#[pyfunction(name = "trust_region", signature = (objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, progress=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None))]
+#[pyfunction(name = "trust_region", signature = (objective, initial_point, bounds, *, options=None, gradient=None, hessian=None, hessian_vector_function=None, progress=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Derivative callbacks and native trust controls are independent public inputs."
@@ -235,6 +334,7 @@ fn py_trust_region<'py>(
     options: Option<&Bound<'py, PyDict>>,
     gradient: Option<Bound<'py, PyAny>>,
     hessian: Option<Bound<'py, PyAny>>,
+    hessian_vector_function: Option<Bound<'py, PyAny>>,
     progress: Option<Bound<'py, PyAny>>,
     constraints: Option<Bound<'py, PyAny>>,
     nonfinite_policy: &str,
@@ -244,6 +344,14 @@ fn py_trust_region<'py>(
     let bounds = super::extract_point_bounds(bounds)?;
     let (options, evaluation) = super::constrained::split_evaluation(options)?;
     let options = trust_options(options.as_ref())?;
+    if hessian_vector_function
+        .as_ref()
+        .is_some_and(|f| !f.is_callable())
+    {
+        return Err(pyo3::exceptions::PyTypeError::new_err(
+            "hessian_vector_function must be callable",
+        ));
+    }
     let errors = std::rc::Rc::new(RefCell::new(None));
     let mut residuals = constraints
         .as_ref()
@@ -309,6 +417,18 @@ fn py_trust_region<'py>(
             }
         },
     );
+    let mut apply = |x: ArrayView1<'_, f64>, v: ArrayView1<'_, f64>| {
+        call_product(
+            py,
+            hessian_vector_function.as_ref().expect("supplied product"),
+            x,
+            v,
+            &errors,
+        )
+    };
+    let product = hessian_vector_function
+        .as_ref()
+        .map(|_| &mut apply as &mut HessianVectorFunction<'_>);
     let mut observer = |record: &TrustRegionIteration| {
         let result = trust_iteration(py, record)
             .and_then(|record| {
@@ -351,6 +471,7 @@ fn py_trust_region<'py>(
             &evaluation,
             derivative,
             second,
+            product,
             observer,
         ),
         None => trust_region(
@@ -360,6 +481,7 @@ fn py_trust_region<'py>(
             &options,
             derivative,
             second,
+            product,
             observer,
         ),
     };
@@ -486,6 +608,7 @@ fn py_nelder_mead<'py>(
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(optimize_least_squares, module)?)?;
     module.add_function(wrap_pyfunction!(py_trust_region, module)?)?;
+    module.add_function(wrap_pyfunction!(py_hessian_vector_product, module)?)?;
     module.add_function(wrap_pyfunction!(py_nelder_mead, module)?)?;
     Ok(())
 }
@@ -592,6 +715,13 @@ pub(super) fn trust_options(
                 "hessian_differences" => {
                     options.hessian_differences =
                         super::optimization_utilities::hessian_differences(&value)?
+                }
+                "hessian_vector_difference" => {
+                    options.hessian_vector_difference = value
+                        .extract::<Option<String>>()?
+                        .as_deref()
+                        .map(|name| product_difference("hessian_vector_difference", name))
+                        .transpose()?;
                 }
                 "use_relative_step_size" => {
                     options.use_relative_step_size = super::scalars::checked_extract(&value)?

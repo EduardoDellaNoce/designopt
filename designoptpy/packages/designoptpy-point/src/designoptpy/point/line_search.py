@@ -811,7 +811,6 @@ def backtracking_search(
         Finite ``gradient @ direction`` at ``starting_point`` when the caller already has it. None
         estimates the gradient by finite differences, reusing the start value.
     trial_gradient : Callable[[FloatArray], FloatArray] | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Not used by this policy. The smooth line-search protocol supplies it.
     starting_value : float | None
         ``objective(starting_point)`` when the caller already has it. It must equal that value.
@@ -935,8 +934,6 @@ def backtracking_search(
 class StrongWolfeOptions:
     """Controls for :func:`strong_wolfe_search`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     sufficient_decrease_fraction : float, default=1e-4
@@ -971,8 +968,6 @@ class StrongWolfeOptions:
 @dataclass(frozen=True, slots=True)
 class ApproximateWolfeOptions:
     """Controls for :func:`approximate_wolfe_search`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -1447,8 +1442,6 @@ def strong_wolfe_search(
 ) -> LineSearchResult:
     """Find a strong Wolfe step by Moré-Thuente interpolation.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Parameters
     ----------
     objective : Callable[[FloatArray], float] | ObjectiveEvaluator
@@ -1513,8 +1506,6 @@ def approximate_wolfe_search(
     options: ApproximateWolfeOptions | None = None,
 ) -> LineSearchResult:
     """Find a Wolfe or approximate Wolfe step by the Hager-Zhang double secant method.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

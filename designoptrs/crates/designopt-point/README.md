@@ -54,7 +54,8 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 | --- | --- | --- |
 | Projected limited-memory BFGS | `limited_memory_bfgs` | Smooth objectives with many variables and simple bounds. A good first choice. |
 | Steepest descent, conjugate gradients, quasi-Newton, modified Newton | `gradient_methods` | Smooth objectives, and for learning how each search direction behaves. |
-| Trust region | `trust_region::trust_region` | Smooth objectives with indefinite curvature: the method needs no positive-definite Hessian. |
+| Strong and approximate Wolfe searches | `line_search` | Use gradients to reject steps that are too short even when the objective decreases. |
+| Trust region | `trust_region::trust_region` | Smooth objectives with indefinite curvature. Use Hessian-vector products to avoid storing a dense Hessian. |
 | Nelder-Mead simplex | `nelder_mead::nelder_mead` | Few variables in a finite box, without derivatives. |
 | Coordinate pattern search | `pattern_search`, `pattern_search_with_constraints` | Nonsmooth objectives in a finite box. Constraints are compared feasibility first. |
 | Differential evolution, particle swarm, genetic algorithm, CMA-ES | `population` | Multimodal objectives in a finite box, when many evaluations are affordable. |

@@ -29,6 +29,7 @@ fn overflowing_model_agreement_does_not_become_an_iteration_limit() -> Result<()
         Some(&mut gradient),
         Some(&mut hessian),
         None,
+        None,
     )?;
     assert_eq!(result.status, OptimizationStatus::NumericalError);
     assert!(!result.success);
@@ -57,6 +58,7 @@ fn trust_models_handle_active_bounds_fixed_coordinates_and_negative_curvature() 
         Some(&mut gradient),
         Some(&mut hessian),
         None,
+        None,
     )?;
     assert!(
         result.success && (result.feasible == Some(true)),
@@ -80,6 +82,7 @@ fn trust_models_handle_active_bounds_fixed_coordinates_and_negative_curvature() 
         &Default::default(),
         Some(&mut gradient),
         Some(&mut hessian),
+        None,
         None,
     )?;
     assert!(result.success);
@@ -115,6 +118,7 @@ fn rejected_trials_reuse_model_derivatives_at_the_unchanged_design() -> Result<(
         &options,
         Some(&mut gradient),
         Some(&mut hessian),
+        None,
         None,
     )?;
     assert_eq!(result.status, OptimizationStatus::MaxIterations);
@@ -152,6 +156,7 @@ fn trust_budget_stop_retains_the_accepted_candidate_without_a_certificate() -> R
         None,
         Some(&mut hessian),
         None,
+        None,
     )?;
     assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
     assert!(!result.success && (result.feasible == Some(true)));
@@ -181,6 +186,7 @@ fn forward_stencil_keeps_its_own_gradient_sweep() -> Result<()> {
         array![0.0, 1.0].view(),
         &bounds,
         &options,
+        None,
         None,
         None,
         None,

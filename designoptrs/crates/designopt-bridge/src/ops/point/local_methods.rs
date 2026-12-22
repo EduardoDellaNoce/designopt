@@ -2,7 +2,10 @@
 use super::support::*;
 use crate::{Args, BridgeError, BridgeResult, CallContext, ParamKind as K, Registry, Value};
 use designopt_point::constrained::ConstraintResiduals;
-use designopt_point::differentiation::{Hessian, ObjectiveHessian};
+use designopt_point::differentiation::{
+    Hessian, HessianVectorDifference, HessianVectorFunction, ObjectiveHessian,
+    hessian_vector_product,
+};
 use designopt_point::least_squares::*;
 use designopt_point::nelder_mead::*;
 use designopt_point::trust_region::*;
@@ -23,6 +26,19 @@ evidence_record!(
 );
 value_name!(CgStopReason, NelderMeadOperation);
 
+impl FromValue for HessianVectorDifference {
+    fn read(value: &Value) -> BridgeResult<Self> {
+        let name = value.as_text()?;
+        Self::from_name(name).ok_or_else(|| {
+            BridgeError::invalid(designopt_core::choice_names::unknown_choice(
+                "hessian_vector_difference",
+                name,
+                &Self::ALL.map(Self::as_str),
+            ))
+        })
+    }
+}
+
 option_record!(LeastSquaresOptions, "LeastSquaresOptions" { max_iterations, max_evaluations,
     gradient_tolerance, step_tolerance, jacobian_step, rank_tolerance, retain_history, retain_derivatives,
     history_stride, history_limit,
@@ -34,7 +50,7 @@ option_record!(TrustRegionOptions, "TrustRegionOptions" { max_iterations, max_ev
     gradient_tolerance, gradient_step, hessian_step, typical_x, initial_radius, maximum_radius,
     minimum_radius, acceptance_threshold, cg_tolerance, retain_history, retain_derivatives,
     history_stride, history_limit,
-    gradient_relative_points, hessian_relative_points, hessian_differences, use_relative_step_size,
+    gradient_relative_points, hessian_relative_points, hessian_differences, hessian_vector_difference, use_relative_step_size,
     evaluation_batch_size, retain_derivative_records });
 option_record!(NelderMeadOptions, "NelderMeadOptions" { max_iterations, max_evaluations,
     initial_step, point_tolerance, objective_tolerance, reflection, expansion, contraction,
@@ -105,6 +121,51 @@ fn least(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     Ok(Value::Record(record))
 }
 
+/// Apply an analytic Hessian product or difference the supplied gradient along a vector.
+fn product(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let point = Array1::read(args.required("point")?)?;
+    let vector = Array1::read(args.required("vector")?)?;
+    let domain = args.optional("bounds").map(bounds).transpose()?;
+    let base = args
+        .optional("gradient_at_point")
+        .map(Array1::read)
+        .transpose()?;
+    let difference = args
+        .optional("difference")
+        .map(HessianVectorDifference::read)
+        .transpose()?
+        .unwrap_or_default();
+    let analytic = args
+        .optional("hessian_vector_function")
+        .map(Value::as_callback)
+        .transpose()?;
+    let gradient = args
+        .optional("gradient")
+        .map(Value::as_callback)
+        .transpose()?;
+    let callbacks = Callbacks::new(context);
+    let mut apply = |x: ArrayView1<'_, f64>, v: ArrayView1<'_, f64>| {
+        callbacks.call(
+            analytic.expect("supplied product"),
+            vec![x.value(), v.value()],
+            None,
+        )
+    };
+    let mut probe = |x: ArrayView1<'_, f64>| {
+        callbacks.call(gradient.expect("supplied gradient"), vec![x.value()], None)
+    };
+    let result = hessian_vector_product(
+        point.view(),
+        vector.view(),
+        analytic.map(|_| &mut apply as &mut HessianVectorFunction<'_>),
+        gradient.map(|_| &mut probe as &mut dyn Gradient),
+        base.as_ref().map(|x| x.view()),
+        domain.as_ref(),
+        difference,
+    );
+    Ok(callbacks.finish(result)?.value())
+}
+
 /// Minimize a finite scalar with the native truncated conjugate-gradient trust model.
 /// Analytic derivatives may request counted scalars. Native negative-curvature safeguards remain active.
 fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
@@ -124,6 +185,10 @@ fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         .transpose()?;
     let hessian = args
         .optional("hessian")
+        .map(Value::as_callback)
+        .transpose()?;
+    let product = args
+        .optional("hessian_vector_function")
         .map(Value::as_callback)
         .transpose()?;
     let progress = args
@@ -174,6 +239,14 @@ fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     };
     let gradient_hook = gradient.map(|_| &mut derivative as &mut dyn Gradient);
     let hessian_hook = hessian.map(|_| &mut second as &mut dyn Hessian);
+    let mut apply = |x: ArrayView1<'_, f64>, v: ArrayView1<'_, f64>| {
+        callbacks.call(
+            product.expect("supplied product"),
+            vec![x.value(), v.value()],
+            None,
+        )
+    };
+    let product_hook = product.map(|_| &mut apply as &mut HessianVectorFunction<'_>);
     let progress_hook = progress.map(|_| &mut observer as &mut TrustRegionProgressCallback<'_>);
     // With constraints, the native method minimizes the merit of the evaluation policy and qualifies the design.
     let result = match nonlinear.as_mut() {
@@ -186,6 +259,7 @@ fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &policy,
             gradient_hook,
             hessian_hook,
+            product_hook,
             progress_hook,
         ),
         None => trust_region(
@@ -195,6 +269,7 @@ fn trust(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             &settings,
             gradient_hook,
             hessian_hook,
+            product_hook,
             progress_hook,
         ),
     };
@@ -268,6 +343,23 @@ pub(super) fn register(registry: &mut Registry) {
     );
     add(
         registry,
+        "hessian_vector_product",
+        const {
+            &[
+                p("point", K::RealArray),
+                p("vector", K::RealArray),
+                k("hessian_vector_function", K::Any, "None"),
+                k("gradient", K::Any, "None"),
+                k("gradient_at_point", K::Any, "None"),
+                k("bounds", K::Any, "None"),
+                k("difference", K::Text, "one-sided"),
+            ]
+        },
+        "Apply the Hessian to a finite vector. Supply either hessian_vector_function(point, vector) or gradient(point). Gradient differences use one-sided or central probes inside bounds. A cached gradient_at_point saves a call.",
+        product,
+    );
+    add(
+        registry,
         "trust_region",
         const {
             &[
@@ -277,6 +369,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("options", K::Any, "None"),
                 k("gradient", K::Any, "None"),
                 k("hessian", K::Any, "None"),
+                k("hessian_vector_function", K::Any, "None"),
                 k("progress", K::Any, "None"),
                 k("constraints", K::Any, "None"),
                 k("inequality_tolerances", K::Any, "None"),
@@ -284,7 +377,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("nonfinite_policy", K::Text, "error"),
             ]
         },
-        "Native truncated-CG trust-region optimization. Derivative scopes expose point.objective(vector)->real. Return actual counts, final radius, stationarity, and history. Options include gradient_relative_points, hessian_relative_points, hessian_differences (objective-four-probe, objective-two-probe, or gradient-differences; see the native HessianDifferences), use_relative_step_size, evaluation_batch_size, and retain_derivative_records; iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals. options.evaluation and tolerances without constraints fail.",
+        "Native truncated conjugate gradient trust-region optimization. Supply hessian_vector_function(point, vector) or set options.hessian_vector_difference to one-sided or central with a gradient callback for matrix-free trials. Gradient and dense Hessian scopes expose point.objective(vector)->real. Return actual counts, final radius, stationarity, and history. Options include gradient_relative_points, hessian_relative_points, hessian_differences (objective-four-probe, objective-two-probe, or gradient-differences; see the native HessianDifferences), use_relative_step_size, evaluation_batch_size, and retain_derivative_records; iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals. options.evaluation and tolerances without constraints fail.",
         trust,
     );
     add(

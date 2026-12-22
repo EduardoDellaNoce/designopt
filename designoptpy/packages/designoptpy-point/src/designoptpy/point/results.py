@@ -327,7 +327,6 @@ class EvaluationCounts(ImmutableArrayRecord):
     objective_batches, constraint_batches : int | None
         Callback calls of each counter; None when the route does not report them.
     hessian_vector_products : int
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Completed matrix-free products. A zero direction costs no evaluation. Products with
         a stored Hessian do not count. Gradient probes also contribute to ``gradient``.
     """
@@ -487,7 +486,6 @@ class LineSearchIteration(ImmutableArrayRecord):
     working_interval : tuple[float, float]
         Step interval of the search at this trial.
     directional_derivative : float | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Slope along the search direction. None when the trial has no measured slope.
     """
 
@@ -542,14 +540,11 @@ class LineSearchResult(ImmutableArrayRecord):
         ``directional_derivative``. None for a custom search that does not set it.
         Excludes calls inside a supplied gradient callback.
     n_gradient_evaluations : int | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Gradient calls by a Wolfe search, including the start when its slope was unknown.
         None for searches that do not report this count.
     wolfe_options : StrongWolfeOptions | ApproximateWolfeOptions | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Controls for reconstructing the Wolfe tests. None for other searches.
     acceptance_condition : str | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         The first passing test of a Wolfe search. ``"strong-wolfe"`` requires sufficient
         decrease and a small absolute slope. ``"wolfe"`` requires sufficient decrease and
         a lower bound on the slope. ``"approximate-wolfe"`` uses the relaxed value limit

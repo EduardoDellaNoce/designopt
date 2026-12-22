@@ -13,10 +13,11 @@ use designopt_point::gradient_methods::{
     conjugate_gradient_with_line_search, modified_newton_with_line_search,
 };
 use designopt_point::least_squares::{GaussNewtonOptions, LeastSquaresOptions, gauss_newton};
+use designopt_point::line_search::LineTrials;
 use designopt_point::line_search::{
     BacktrackingOptions, backtracking_search, golden_section_search,
 };
-use designopt_point::{LineSearchResult, Objective, OptimizationStatus, PointBounds};
+use designopt_point::{LineSearchResult, OptimizationStatus, PointBounds};
 use ndarray::{ArrayView1, array};
 
 /// A complete explicit gradient stencil is denied before its first probe when only one row remains.
@@ -173,7 +174,7 @@ fn conjugate_gradient_restarts_when_a_coordinate_becomes_blocked() -> Result<()>
     let mut coefficient = |_: ArrayView1<'_, f64>, _: ArrayView1<'_, f64>| Ok(2.0);
     let mut searches = 0;
     let mut search =
-        |_scalar: &mut dyn Objective, _x: ArrayView1<'_, f64>, d: ArrayView1<'_, f64>, _: f64| {
+        |_scalar: &mut dyn LineTrials, _x: ArrayView1<'_, f64>, d: ArrayView1<'_, f64>, _: f64| {
             searches += 1;
             if searches == 2 {
                 assert_eq!(d, array![0.0, 2.0].view());
@@ -183,6 +184,7 @@ fn conjugate_gradient_restarts_when_a_coordinate_becomes_blocked() -> Result<()>
                 converged: searches == 1,
                 n_trials: 0,
                 iterations: Vec::new(),
+                ..Default::default()
             })
         };
     let result = conjugate_gradient_with_line_search(
@@ -218,7 +220,7 @@ fn shifted_newton_records_its_shift_before_a_requested_stop() -> Result<()> {
         Ok(array![-2.0 * x[0]])
     };
     let mut hessian = |_x: ArrayView1<'_, f64>| Ok(array![[-2.0]]);
-    let mut search = |_scalar: &mut dyn Objective,
+    let mut search = |_scalar: &mut dyn LineTrials,
                       _x: ArrayView1<'_, f64>,
                       _: ArrayView1<'_, f64>,
                       maximum: f64| {
@@ -227,6 +229,7 @@ fn shifted_newton_records_its_shift_before_a_requested_stop() -> Result<()> {
             converged: true,
             n_trials: 0,
             iterations: Vec::new(),
+            ..Default::default()
         })
     };
     let mut stop = |_: &designopt_point::gradient_methods::GradientIteration| true;
@@ -297,7 +300,7 @@ fn quasi_newton_uses_the_free_hessian_model_after_a_bound_becomes_active() -> Re
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![2.0 * x[0] + x[1], x[0] + 2.0 * x[1]]);
     let mut searches = 0;
     let mut search =
-        |_scalar: &mut dyn Objective, _x: ArrayView1<'_, f64>, d: ArrayView1<'_, f64>, _: f64| {
+        |_scalar: &mut dyn LineTrials, _x: ArrayView1<'_, f64>, d: ArrayView1<'_, f64>, _: f64| {
             searches += 1;
             if searches == 2 {
                 assert_eq!(d[0], 0.0);
@@ -309,6 +312,7 @@ fn quasi_newton_uses_the_free_hessian_model_after_a_bound_becomes_active() -> Re
                 converged: searches == 1,
                 n_trials: 0,
                 iterations: Vec::new(),
+                ..Default::default()
             })
         };
     let result = designopt_point::gradient_methods::quasi_newton_with_line_search(
@@ -340,12 +344,13 @@ fn relative_stationarity_uses_the_initial_gradient_scale() -> Result<()> {
     let mut objective = |x: ArrayView1<'_, f64>| Ok(500.0 * x[0].powi(2));
     let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![1000.0 * x[0]]);
     let mut search =
-        |_scalar: &mut dyn Objective, _: ArrayView1<'_, f64>, _: ArrayView1<'_, f64>, _: f64| {
+        |_scalar: &mut dyn LineTrials, _: ArrayView1<'_, f64>, _: ArrayView1<'_, f64>, _: f64| {
             Ok(LineSearchResult {
                 step_size: 0.0009995,
                 converged: true,
                 n_trials: 0,
                 iterations: Vec::new(),
+                ..Default::default()
             })
         };
     let result = designopt_point::gradient_methods::steepest_descent_with_line_search(

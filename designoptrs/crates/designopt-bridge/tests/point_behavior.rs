@@ -758,6 +758,69 @@ fn hessian_differences_reaches_the_newton_type_solvers() {
     );
 }
 
+/// For a squared norm, both the gradient and the Hessian product are twice the last input.
+struct Twice;
+impl HostCallback for Twice {
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let (_, values) = args
+            .as_list()
+            .unwrap()
+            .last()
+            .unwrap()
+            .as_real_array()
+            .unwrap();
+        Ok(vector(&[2.0 * values[0]]))
+    }
+}
+
+/// The bridge routes matrix-free callbacks, gradient stencils and product counts.
+#[test]
+fn hessian_products_reach_the_trust_region_solver() {
+    let registry = Registry::standard();
+    let twice = || Value::Callback(CallbackCell::new(Twice));
+    let output = registry
+        .call(
+            "hessian_vector_product",
+            &arguments(
+                vec![vector(&[1.0]), vector(&[3.0])],
+                vec![("hessian_vector_function", twice())],
+            ),
+        )
+        .unwrap()
+        .value;
+    assert_eq!(output.as_real_array().unwrap().1, &[6.0]);
+    for mode in [
+        ("hessian_vector_function", twice()),
+        (
+            "options",
+            record(vec![(
+                "hessian_vector_difference",
+                Value::Text("central".into()),
+            )]),
+        ),
+    ] {
+        let objective = Value::Callback(CallbackCell::new(Objective {
+            calls: Rc::new(Cell::new(0)),
+            fail: false,
+        }));
+        let result = registry
+            .call(
+                "trust_region",
+                &arguments(
+                    vec![objective, vector(&[1.0]), domain(&registry)],
+                    vec![("gradient", twice()), mode],
+                ),
+            )
+            .unwrap()
+            .value;
+        assert_eq!(required(&result, "status").as_text().unwrap(), "converged");
+        assert!(matches!(
+            required(required(&result, "counts"), "hessian_vector_products"),
+            Value::UInt(1)
+        ));
+    }
+}
+
 /// Residuals `[0.5 - x]` of the constraint `x >= 0.5`, returned in the plain `[inequality, equality]` form.
 struct LowerLimit;
 impl HostCallback for LowerLimit {
@@ -1390,6 +1453,53 @@ fn performance_score_workflow_runs_a_host_evaluator() {
     // `geometric mean` keeps its space under the choice-name rule, so it names no rule.
     let error = run(vec![("score_good", Value::Text("geometric mean".into()))]).unwrap_err();
     assert_eq!(error.kind, ErrorKind::InvalidInput);
+}
+
+/// A known starting slope saves a callback and leaves the accepted trial slope available.
+#[test]
+fn wolfe_searches_return_counted_slope_evidence() {
+    let registry = Registry::standard();
+    for (name, reason) in [
+        ("strong_wolfe_search", "strong-wolfe"),
+        ("approximate_wolfe_search", "wolfe"),
+    ] {
+        let result = registry
+            .call(
+                name,
+                &arguments(
+                    vec![
+                        Value::Callback(CallbackCell::new(Objective {
+                            calls: Rc::new(Cell::new(0)),
+                            fail: false,
+                        })),
+                        vector(&[1.0]),
+                        vector(&[-1.0]),
+                        Value::Real(2.0),
+                    ],
+                    vec![
+                        ("trial_gradient", Value::Callback(CallbackCell::new(Twice))),
+                        ("directional_derivative", Value::Real(-2.0)),
+                    ],
+                ),
+            )
+            .unwrap()
+            .value;
+        assert_eq!(
+            required(&result, "acceptance_condition").as_text().unwrap(),
+            reason
+        );
+        assert_eq!(
+            required(&result, "n_gradient_evaluations")
+                .as_usize()
+                .unwrap(),
+            1
+        );
+        let trial = required(&result, "accepted_trial");
+        assert_eq!(
+            required(trial, "directional_derivative").as_real().unwrap(),
+            0.0
+        );
+    }
 }
 
 /// With constraints and a merit record, both line searches keep the accepted decomposition record.

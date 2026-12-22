@@ -82,6 +82,7 @@ fn scalar_aware_derivative_callbacks_solve_with_exact_physical_objective_counts(
                     Some(&mut gradient),
                     Some(&mut hessian),
                     None,
+                    None,
                 )?;
                 (r.success, r.point, r.counts)
             }
@@ -196,6 +197,7 @@ fn swallowed_gradient_probe_budget_error_cannot_certify_convergence() -> Result<
                     Some(&mut gradient),
                     None,
                     None,
+                    None,
                 )?;
                 (
                     r.status,
@@ -268,6 +270,7 @@ fn swallowed_hessian_probe_budget_error_stops_without_an_unverified_step() -> Re
                 },
                 Some(&mut gradient),
                 Some(&mut hessian),
+                None,
                 None,
             )?;
             (r.status, r.success, r.point, r.counts)

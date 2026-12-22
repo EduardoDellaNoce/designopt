@@ -24,6 +24,13 @@ pub(super) fn options_from_python(
         for (key, value) in dictionary {
             let name: String = key.extract()?;
             match name.as_str() {
+                "line_search" => {
+                    options.line_search = if value.is_none() {
+                        None
+                    } else {
+                        Some(super::gradient::line_options(value.cast::<PyDict>()?)?)
+                    }
+                }
                 "memory_size" => options.memory_size = super::scalars::checked_extract(&value)?,
                 "max_iterations" => {
                     options.max_iterations = super::scalars::checked_extract(&value)?
@@ -88,7 +95,8 @@ pub(super) fn options_from_python(
 /// Return a new dictionary with the default options of `limited_memory_bfgs`.
 ///
 /// The keys are the fields of the native `LimitedMemoryBfgsOptions` (designopt-point), which
-/// documents their meanings: `memory_size`, `max_iterations`, `max_evaluations`,
+/// documents their meanings. The optional line_search dictionary takes the same kind
+/// and controls as optimize_gradient. None uses the Armijo controls. Other fields are `memory_size`, `max_iterations`, `max_evaluations`,
 /// `gradient_tolerance`, `gradient_step`, `typical_x`, `curvature_tolerance`,
 /// `gradient_relative_points`, `use_relative_step_size`, `evaluation_batch_size`,
 /// `retain_derivative_records`, `sufficient_decrease_fraction`, `step_contraction_factor`,
@@ -98,6 +106,7 @@ fn limited_memory_bfgs_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
     let options = LimitedMemoryBfgsOptions::default();
     let dictionary = PyDict::new(py);
     dictionary.set_item("memory_size", options.memory_size)?;
+    dictionary.set_item("line_search", py.None())?;
     dictionary.set_item("max_iterations", options.max_iterations)?;
     dictionary.set_item("max_evaluations", options.max_evaluations)?;
     dictionary.set_item("gradient_tolerance", options.gradient_tolerance)?;
@@ -139,11 +148,27 @@ fn limited_memory_bfgs_defaults(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
 }
 
 /// Copy evaluated line-search trials and their acceptance record into a dictionary.
-fn line_search_to_python<'py>(
+pub(super) fn line_search_to_python<'py>(
     py: Python<'py>,
     search: &LineSearchResult,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let dictionary = point_records::record(py, search, &["iterations"])?;
+    let dictionary = point_records::record(
+        py,
+        search,
+        &["iterations", "accepted_trial", "last_rejected_trial"],
+    )?;
+    for (name, trial) in [
+        ("accepted_trial", &search.accepted_trial),
+        ("last_rejected_trial", &search.last_rejected_trial),
+    ] {
+        dictionary.set_item(
+            name,
+            trial
+                .as_ref()
+                .map(|item| point_records::line_trial(py, item))
+                .transpose()?,
+        )?;
+    }
     let iterations = PyList::empty(py);
     for trial in &search.iterations {
         iterations.append(point_records::line_trial(py, trial)?)?;

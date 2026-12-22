@@ -1015,6 +1015,8 @@ fn run_two_phase(
     let phase_counts = EvaluationCounts {
         gradient: search.counts.gradient + refined.counts.gradient,
         hessian: search.counts.hessian + refined.counts.hessian,
+        hessian_vector_products: search.counts.hessian_vector_products
+            + refined.counts.hessian_vector_products,
         subproblems: search.counts.subproblems + refined.counts.subproblems,
         analytic_gradient: sum_available(
             search.counts.analytic_gradient,
@@ -1816,12 +1818,14 @@ fn run_native(
                     None,
                     None,
                     None,
+                    None,
                 )?,
                 None => trust_region(
                     &mut *problem.objective,
                     start.view(),
                     &problem.bounds,
                     &options,
+                    None,
                     None,
                     None,
                     None,

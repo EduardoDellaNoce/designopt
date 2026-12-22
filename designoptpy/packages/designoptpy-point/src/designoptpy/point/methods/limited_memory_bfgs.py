@@ -323,7 +323,6 @@ def limited_memory_bfgs(
     options : LimitedMemoryBFGSOptions | None
         Solver controls; None uses the defaults.
     line_search : LineSearch | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Custom search for both the original direction and its retry. None uses the
         Armijo controls in the options. A custom search chooses its own initial step.
     gradient_function : GradientFunction | None

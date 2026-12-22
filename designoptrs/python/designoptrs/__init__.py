@@ -41,6 +41,11 @@ from ._native import halton_sample, sobol_sample
 __all__ += ['halton_sample', 'sobol_sample']
 from ._native import BunchKaufmanFactorization, bunch_kaufman, trust_region_secular_equation
 __all__ += ['BunchKaufmanFactorization', 'bunch_kaufman', 'trust_region_secular_equation']
+from ._native import hessian_vector_product
+__all__ += ['hessian_vector_product']
+from ._native import strong_wolfe_search, approximate_wolfe_search
+from .contracts import StrongWolfeOptions, ApproximateWolfeOptions, LocalStrongWolfeOptions, LocalApproximateWolfeOptions, GradientLineSearchGenerator, MeritLineSearch
+__all__ += ['strong_wolfe_search', 'approximate_wolfe_search', 'StrongWolfeOptions', 'ApproximateWolfeOptions', 'LocalStrongWolfeOptions', 'LocalApproximateWolfeOptions', 'GradientLineSearchGenerator', 'MeritLineSearch']
 from .contracts import ReferenceMinimum
 from ._native import ResidualBenchmark, ScalarBenchmark, more_garbow_hillstrom, hock_schittkowski, maros_meszaros, mixed_integer_linear, mixed_integer_nonlinear, minimum_enclosing_ball, lovasz_theta_cycle, zdt, dtlz, wfg, pareto_reference_front
 __all__ += ['ReferenceMinimum', 'ResidualBenchmark', 'ScalarBenchmark', 'more_garbow_hillstrom', 'hock_schittkowski', 'maros_meszaros', 'mixed_integer_linear', 'mixed_integer_nonlinear', 'minimum_enclosing_ball', 'lovasz_theta_cycle', 'zdt', 'dtlz', 'wfg', 'pareto_reference_front']

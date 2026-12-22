@@ -1,0 +1,226 @@
+{
+  "description": "DesignOptPy hessian_vector_product with g(x)=x and cached gradient, and trust_region on x0+x1^2/2+2*x2^2 with exact gradient and optional analytic product. Counts and signals exact. Absolute tolerance 1e-7 for cancellation in gradient differences, 1e-12 otherwise.",
+  "cases": [
+    {
+      "point": [
+        1,
+        1
+      ],
+      "vector": [
+        1,
+        0.5
+      ],
+      "lower": [
+        0.9999999999999998,
+        0
+      ],
+      "upper": [
+        1.0000000000000007,
+        2
+      ],
+      "difference": "one-sided",
+      "product": [
+        1.0,
+        0.5
+      ],
+      "gradient": 1
+    },
+    {
+      "point": [
+        1,
+        0.5
+      ],
+      "vector": [
+        3,
+        -2
+      ],
+      "lower": [
+        0,
+        0
+      ],
+      "upper": [
+        1,
+        1
+      ],
+      "difference": "central",
+      "product": [
+        2.9999999986035046,
+        -1.9999999948412694
+      ],
+      "gradient": 1
+    },
+    {
+      "point": [
+        1.3e+308,
+        1.3e+308
+      ],
+      "vector": [
+        1,
+        1
+      ],
+      "lower": [
+        -1.7e+308,
+        -1.7e+308
+      ],
+      "upper": [
+        1.7e+308,
+        1.7e+308
+      ],
+      "difference": "one-sided",
+      "product": [
+        0.9999999966583896,
+        0.9999999966583896
+      ],
+      "gradient": 1
+    },
+    {
+      "point": [
+        0,
+        0
+      ],
+      "vector": [
+        1,
+        -1
+      ],
+      "lower": [
+        0,
+        0
+      ],
+      "upper": [
+        1,
+        1
+      ],
+      "difference": "one-sided",
+      "error": "No usable gradient stencil. Supply hessian_vector_function.",
+      "gradient": 0
+    },
+    {
+      "point": [
+        0,
+        0
+      ],
+      "vector": [
+        0,
+        0
+      ],
+      "lower": [
+        0,
+        0
+      ],
+      "upper": [
+        1,
+        1
+      ],
+      "difference": "central",
+      "product": [
+        0.0,
+        0.0
+      ],
+      "gradient": 0
+    },
+    {
+      "initial_design": [
+        0.0,
+        2.0,
+        1.0
+      ],
+      "lower": [
+        0.0,
+        -5.0,
+        -5.0
+      ],
+      "upper": [
+        5.0,
+        5.0,
+        5.0
+      ],
+      "initial_radius": 5,
+      "max_iterations": 1,
+      "cg_tolerance": 1e-08,
+      "hessian_vector_difference": {
+        "state": "unavailable"
+      },
+      "point": [
+        0.0,
+        0.0,
+        1.1102230246251565e-16
+      ],
+      "status": "converged",
+      "success": true,
+      "predicted_reduction": 4.0,
+      "cg_iterations": 2,
+      "cg_stop_reason": "residual_tolerance",
+      "gradient": 2,
+      "hessian_vector_products": 2,
+      "objective": 2
+    },
+    {
+      "initial_design": [
+        0.0,
+        2.0,
+        1.0
+      ],
+      "lower": [
+        0.0,
+        -5.0,
+        -5.0
+      ],
+      "upper": [
+        5.0,
+        5.0,
+        5.0
+      ],
+      "initial_radius": 5,
+      "max_iterations": 1,
+      "cg_tolerance": 1e-08,
+      "hessian_vector_difference": "one-sided",
+      "point": [
+        0.0,
+        -3.899230716086777e-09,
+        -1.5636192340906518e-09
+      ],
+      "status": "converged",
+      "success": true,
+      "predicted_reduction": 4.000000005099599,
+      "cg_iterations": 2,
+      "cg_stop_reason": "residual_tolerance",
+      "gradient": 4,
+      "hessian_vector_products": 2,
+      "objective": 2
+    },
+    {
+      "initial_design": [
+        0.0,
+        2.0,
+        1.0
+      ],
+      "lower": [
+        0.0,
+        -5.0,
+        -5.0
+      ],
+      "upper": [
+        5.0,
+        5.0,
+        5.0
+      ],
+      "initial_radius": 5,
+      "max_iterations": 1,
+      "cg_tolerance": 1e-08,
+      "hessian_vector_difference": "central",
+      "point": [
+        0.0,
+        -8.441922716428962e-10,
+        -6.584426337497007e-10
+      ],
+      "status": "converged",
+      "success": true,
+      "predicted_reduction": 3.999999999270771,
+      "cg_iterations": 2,
+      "cg_stop_reason": "residual_tolerance",
+      "gradient": 6,
+      "hessian_vector_products": 2,
+      "objective": 2
+    }
+  ]
+}

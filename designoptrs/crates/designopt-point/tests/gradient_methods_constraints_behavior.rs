@@ -310,6 +310,7 @@ fn trust_region_rejects_infinite_trial_merits_at_any_objective_magnitude() -> Re
         Some(&mut gradient),
         Some(&mut hessian),
         None,
+        None,
     )?;
     assert_eq!(result.point, array![0.46875], "{result:?}");
     assert_eq!(
@@ -368,6 +369,7 @@ fn trust_region_rejects_infinite_trial_merits_at_any_objective_magnitude() -> Re
         Some(&mut gradient),
         Some(&mut hessian),
         None,
+        None,
     )?;
     assert_eq!(result.initial_objective_value, Some(f64::INFINITY));
     assert_eq!(result.status, OptimizationStatus::Converged, "{result:?}");
@@ -398,6 +400,7 @@ fn family_entry_points_report_the_infeasible_merit_minimum() -> Result<()> {
                 &mut constraints,
                 &TrustRegionOptions::default(),
                 &penalty(),
+                None,
                 None,
                 None,
                 None,

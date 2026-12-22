@@ -29,9 +29,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 /// Canonical line-search kinds of [`line_options`].
-const LINE_SEARCH_KINDS: &[&str] = &["golden-section", "backtracking-search"];
+const LINE_SEARCH_KINDS: &[&str] = &[
+    "golden-section",
+    "backtracking-search",
+    "strong-wolfe-search",
+    "approximate-wolfe-search",
+];
 
-/// Read a line-search dictionary: `kind` ("golden-section" or "backtracking-search") and its controls.
+/// Read a line-search dictionary: `kind` (golden section, backtracking or a Wolfe search) and its controls.
 ///
 /// An omitted control keeps its default. An unknown key raises `ValueError`.
 pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearchOptions> {
@@ -106,6 +111,52 @@ pub(super) fn line_options(dictionary: &Bound<'_, PyDict>) -> PyResult<LineSearc
                 }
             }
             Ok(LineSearchOptions::Armijo(options))
+        }
+        Some(kind @ ("strong-wolfe-search" | "approximate-wolfe-search")) => {
+            let mut controls = designopt_point::line_search::ApproximateWolfeOptions::default();
+            for (key, value) in dictionary {
+                let name: String = key.extract()?;
+                match name.as_str() {
+                    "kind" => {}
+                    "sufficient_decrease_fraction" => {
+                        controls.sufficient_decrease_fraction =
+                            super::scalars::checked_extract(&value)?
+                    }
+                    "curvature_fraction" => {
+                        controls.curvature_fraction = super::scalars::checked_extract(&value)?
+                    }
+                    "initial_step" => {
+                        controls.initial_step = super::scalars::checked_extract(&value)?
+                    }
+                    "max_iterations" => {
+                        controls.max_iterations = super::scalars::checked_extract(&value)?
+                    }
+                    "retain_history" => {
+                        controls.retain_history = super::scalars::checked_extract(&value)?
+                    }
+                    "relative_value_tolerance" if kind == "approximate-wolfe-search" => {
+                        controls.relative_value_tolerance = super::scalars::checked_extract(&value)?
+                    }
+                    _ => {
+                        return Err(PyValueError::new_err(format!(
+                            "unknown {kind} option: {name}"
+                        )));
+                    }
+                }
+            }
+            if kind == "approximate-wolfe-search" {
+                Ok(LineSearchOptions::ApproximateWolfe(controls))
+            } else {
+                Ok(LineSearchOptions::StrongWolfe(
+                    designopt_point::line_search::StrongWolfeOptions {
+                        initial_step: controls.initial_step,
+                        max_iterations: controls.max_iterations,
+                        retain_history: controls.retain_history,
+                        sufficient_decrease_fraction: controls.sufficient_decrease_fraction,
+                        curvature_fraction: controls.curvature_fraction,
+                    },
+                ))
+            }
         }
         _ => Err(PyValueError::new_err(
             designopt_core::choice_names::unknown_choice(
@@ -246,6 +297,19 @@ pub(super) fn line_to_python<'py>(
     item.set_item("converged", result.converged)?;
     item.set_item("budget_exhausted", result.budget_exhausted)?;
     item.set_item("n_evaluations", result.n_evaluations)?;
+    item.set_item("n_gradient_evaluations", result.n_gradient_evaluations)?;
+    item.set_item(
+        "wolfe_options",
+        result
+            .wolfe_options
+            .as_ref()
+            .map(|settings| point_records::record(py, settings, &[]))
+            .transpose()?,
+    )?;
+    item.set_item(
+        "acceptance_condition",
+        result.acceptance_condition.map(|reason| reason.as_str()),
+    )?;
     let trial =
         |record: &designopt_point::LineSearchIteration| point_records::line_trial(py, record);
     let history = PyList::empty(py);
@@ -314,7 +378,7 @@ const LOCAL_GRADIENT_METHOD_NAMES: &[&str] = &[
 ///   `gradient_tolerance` 1e-6, `gradient_step` 6.06e-6, `typical_x` 1.0, `use_relative_step_size` True,
 ///   `gradient_relative_points` None (the default stencil), `evaluation_batch_size` None,
 ///   `retain_derivative_records` False, `normalize_direction` False, `line_search` (a dict with `kind`
-///   "golden-section", the default, or "backtracking-search"), `retain_history`, `retain_derivatives`, and
+///   "golden-section", the default, "backtracking-search", "strong-wolfe-search" or "approximate-wolfe-search"), `retain_history`, `retain_derivatives`, and
 ///   `retain_line_search` True, `history_stride` 1, `history_limit` None, and `evaluation` (the merit, see
 ///   `constraints`). "quasi-newton" also reads `curvature_tolerance` 1e-12. "modified-newton" also reads
 ///   `hessian_step` 1e-4, `hessian_relative_points` None (the default stencil), and `hessian_differences`
@@ -330,6 +394,7 @@ const LOCAL_GRADIENT_METHOD_NAMES: &[&str] = &[
 ///   and previous projected gradients and returns a real coefficient.
 /// - `line_search(point, direction, maximum_step)`: returns `{step_size, converged, iterations=None}`, or is
 ///   a generator that yields probe points, receives each counted objective value, and returns that dict. The
+///   generator can yield ("trial_gradient", point) to receive a counted gradient. The
 ///   native code rejects a false `converged` flag and reuses the last matching observation.
 /// - `vectorized`: when True, `objective` receives a 2-D array of design rows and returns one value per row.
 /// - `constraints`: returns ConstraintResiduals (one per row when vectorized). The method then minimizes the
@@ -514,7 +579,7 @@ fn optimize_gradient<'py>(
             None
         },
     };
-    let mut custom_line = |objective: &mut dyn designopt_point::Objective,
+    let mut custom_line = |objective: &mut dyn designopt_point::line_search::LineTrials,
                            point: ArrayView1<'_, f64>,
                            direction: ArrayView1<'_, f64>,
                            maximum_step: f64| {
@@ -523,7 +588,7 @@ fn optimize_gradient<'py>(
             line_search
                 .as_ref()
                 .expect("custom adapter is used only when supplied"),
-            objective,
+            super::line_search::Probes::Smooth(objective),
             point,
             direction,
             maximum_step,

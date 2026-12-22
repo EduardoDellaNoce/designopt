@@ -204,6 +204,7 @@ class LimitedMemoryBfgsOptions(TypedDict, total=False):
     sufficient_decrease_fraction: float
     step_contraction_factor: float
     max_line_search_iterations: int
+    line_search: LocalGoldenSectionOptions | LocalBacktrackingOptions | LocalStrongWolfeOptions | LocalApproximateWolfeOptions | None
     retain_history: bool
     history_stride: int
     history_limit: int | None
@@ -225,6 +226,7 @@ class EvaluationCounts(TypedDict):
     constraints: int
     constraint_batches: int
     hessian: int
+    hessian_vector_products: int
     subproblems: int
     analytic_gradient: int | None
     analytic_hessian: int | None
@@ -257,14 +259,20 @@ class LineSearchIteration(TypedDict):
     point: FloatArray
     objective_value: float | None
     phase: str
+    directional_derivative: float | None
     working_interval: tuple[float, float]
 
 class LineSearchResult(TypedDict):
-    """Record Armijo step acceptance. This is distinct from solver stationarity."""
+    """Record line search acceptance independently of solver stationarity."""
     step_size: float
     converged: bool
     n_trials: int
     iterations: list[LineSearchIteration]
+    n_gradient_evaluations: int | None
+    acceptance_condition: Literal['strong-wolfe', 'wolfe', 'approximate-wolfe', 'bound-endpoint'] | None
+    wolfe_options: StrongWolfeOptions | ApproximateWolfeOptions | None
+    accepted_trial: LineSearchIteration | None
+    last_rejected_trial: LineSearchIteration | None
 
 class PointIteration(TypedDict):
     """Describe a BFGS attempt. The gradient belongs to starting_point."""
@@ -1653,6 +1661,18 @@ class BacktrackingOptions(TypedDict, total=False):
     retain_history: bool
     initial_step: float
 
+class StrongWolfeOptions(TypedDict, total=False):
+    """Set the decrease and curvature tests for a strong Wolfe search."""
+    sufficient_decrease_fraction: float
+    curvature_fraction: float
+    initial_step: float
+    max_iterations: int
+    retain_history: bool
+
+class ApproximateWolfeOptions(StrongWolfeOptions, total=False):
+    """Allow a relative value tolerance for the approximate Wolfe test."""
+    relative_value_tolerance: float
+
 class ScalarLineSearchIteration(TypedDict):
     """One evaluated trial of a scalar line search, with its phase and working interval."""
     iteration: int
@@ -1660,6 +1680,7 @@ class ScalarLineSearchIteration(TypedDict):
     step_size: float
     point: FloatArray
     objective_value: float | None
+    directional_derivative: NotRequired[float | None]
     working_interval: tuple[float, float]
 
 class ScalarLineSearchResult(TypedDict):
@@ -1674,6 +1695,9 @@ class ScalarLineSearchResult(TypedDict):
     budget_exhausted: bool
     n_evaluations: int
     history: list[ScalarLineSearchIteration]
+    n_gradient_evaluations: int | None
+    acceptance_condition: Literal['strong-wolfe', 'wolfe', 'approximate-wolfe', 'bound-endpoint'] | None
+    wolfe_options: StrongWolfeOptions | ApproximateWolfeOptions | None
     accepted_trial: ScalarLineSearchIteration | None
     last_rejected_trial: ScalarLineSearchIteration | None
     accepted_evaluation: ObjectiveEvaluation | None
@@ -1686,6 +1710,14 @@ class LocalBacktrackingOptions(BacktrackingOptions):
     """Select nested Armijo controls with the required native policy discriminator."""
     kind: Literal['backtracking-search']
 
+class LocalStrongWolfeOptions(StrongWolfeOptions):
+    """Select the strong Wolfe tests for a smooth solver."""
+    kind: Literal['strong-wolfe-search']
+
+class LocalApproximateWolfeOptions(ApproximateWolfeOptions):
+    """Select ordinary or approximate Wolfe acceptance for a smooth solver."""
+    kind: Literal['approximate-wolfe-search']
+
 class LocalOptions(TypedDict, total=False):
     """Control bounded local gradient work, native line policy, and optional diagnostic retention; evaluation applies only to optimize_gradient with constraints."""
     max_iterations: int
@@ -1694,7 +1726,7 @@ class LocalOptions(TypedDict, total=False):
     gradient_tolerance: float
     gradient_step: CoordinateControl
     normalize_direction: bool
-    line_search: LocalGoldenSectionOptions | LocalBacktrackingOptions
+    line_search: LocalGoldenSectionOptions | LocalBacktrackingOptions | LocalStrongWolfeOptions | LocalApproximateWolfeOptions
     retain_history: bool
     retain_derivatives: bool
     retain_line_search: bool
@@ -1740,7 +1772,19 @@ class CustomLineSearchGenerator(Protocol):
     def close(self) -> CustomLineSearchChoice | None:
         """Close suspended requests; Python 3.13 and later may return the final selection."""
         ...
-CustomLineSearch: TypeAlias = Callable[[FloatArray, FloatArray, float], CustomLineSearchChoice | CustomLineSearchGenerator]
+class GradientLineSearchGenerator(Protocol):
+    """Request a counted gradient with ('trial_gradient', point) or a value with a bare point."""
+
+    def send(self, value: float | FloatArray, /) -> FloatArray | tuple[Literal['trial_gradient'], FloatArray]:
+        """Receive the requested scalar or gradient and issue the next request."""
+        ...
+
+    def close(self) -> CustomLineSearchChoice | None:
+        """Close the suspended search."""
+        ...
+
+MeritLineSearch: TypeAlias = Callable[[FloatArray, FloatArray, float], CustomLineSearchChoice | CustomLineSearchGenerator]
+CustomLineSearch: TypeAlias = Callable[[FloatArray, FloatArray, float], CustomLineSearchChoice | CustomLineSearchGenerator | GradientLineSearchGenerator]
 OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected', 'max_model_fits', 'max_acquisition_rows']
 
 class AugmentedLagrangianOptions(TypedDict, total=False):
@@ -2391,6 +2435,7 @@ class TrustRegionOptions(TypedDict, total=False):
     gradient_tolerance: float
     gradient_step: CoordinateControl
     hessian_step: CoordinateControl
+    hessian_vector_difference: Literal['one-sided', 'central'] | None
     initial_radius: float
     maximum_radius: float
     minimum_radius: float
@@ -2590,7 +2635,7 @@ class ConstrainedCallbacks(TypedDict, total=False):
     hessian_model: Literal['lagrangian', 'objective'] | None
     linear_solver: Callable[[LinearProgram, SimplexOptions], ProgramResult] | None
     quadratic_solver: Callable[[QuadraticProgram, FloatArray, ActiveSetOptions], ProgramResult] | None
-    line_search: CustomLineSearch | None
+    line_search: MeritLineSearch | None
     move_limits: Callable[[FloatArray, float, PointBounds], PointBounds | DesignBox] | None
     convergence: ConvergenceCallback | None
     convergence_tolerance: float | None

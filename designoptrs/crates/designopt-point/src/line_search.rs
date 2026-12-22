@@ -1,4 +1,4 @@
-//! Select finite nonnegative line steps with golden-section refinement or Armijo backtracking.
+//! Select a nonnegative step by scalar refinement or a descent test.
 //!
 //! A search minimizes `phi(t) = f(x + t d)` over `0 <= t <= maximum_step`.
 //!
@@ -9,6 +9,21 @@
 //! - Armijo backtracking ([`backtracking_search`]) starts at `initial_step` and multiplies the
 //!   step by the contraction factor until `phi(t) <= phi(0) + fraction * t * phi'(0)` holds
 //!   (equality accepts).
+//!
+//! - Wolfe searches assume a differentiable line with negative starting slope. The Wolfe
+//!   conditions require Armijo decrease and a slope at least c2 times the starting slope.
+//!   The latter prevents very short steps and gives positive secant curvature.
+//! - Moré and Thuente (1994, sections 3 and 4) also bound the absolute slope by c2 times
+//!   its starting magnitude. They bracket a minimum of the Armijo residual. After a
+//!   sufficient decrease with nonnegative slope, they switch to the objective. Safeguarded
+//!   cubic and quadratic interpolation refine the interval.
+//! - Hager and Zhang (2005, section 4) bracket opposite slopes and try two secant steps.
+//!   Rounding can hide Armijo decrease near a minimum. The approximate test permits a
+//!   small increase when the slope also lies below (2 c1 - 1) times its starting value.
+//!   This upper bound is equivalent to Armijo on a quadratic.
+//!
+//! A bound can cut off the line before curvature holds. Both Wolfe searches also accept
+//! sufficient decrease at the first box boundary. A user step cap alone gives no exception.
 //!
 //! Golden section needs no derivative and reduces the bracket by a fixed ratio per sample,
 //! but it assumes a unimodal line. Armijo needs the directional derivative and accepts any step
@@ -22,7 +37,9 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
+mod wolfe;
 use crate::PointBounds;
+use crate::differentiation::RecordedDerivative;
 use crate::differentiation::{
     CoordinateControl, DEFAULT_GRADIENT_STEP, DerivativeControls, FirstDerivativeStencil,
     bounded_step_point, calculate_gradient, maximum_step as bounded_maximum, validate_domain,
@@ -30,6 +47,11 @@ use crate::differentiation::{
 use designopt_core::{DesignOptError, Result};
 use nalgebra::Matrix3;
 use ndarray::{Array1, ArrayView1, ArrayView2};
+pub use wolfe::{
+    ApproximateWolfeOptions, StrongWolfeOptions, WolfeAcceptance, WolfeLimits, WolfeOptions,
+    approximate_wolfe_search, approximate_wolfe_search_with_evaluator, strong_wolfe_search,
+    strong_wolfe_search_with_evaluator,
+};
 
 use crate::accounting::{EvaluationBudget, EvaluationLedger};
 use crate::evaluation::{CountedObjective, CountedScalar};
@@ -51,15 +73,10 @@ pub(crate) const FINITE_MERIT_LIMIT: f64 = 1e100;
 /// methods and the evaluator line searches do not clip their merits, so they keep `+inf` instead.
 pub(crate) const REJECTED_MERIT: f64 = 1e110;
 
-/// Select a finite line multiplier with a mutable scalar callback and borrowed line data.
+/// Search the nonsmooth L1 merit of sequential quadratic programming.
 ///
-/// The search receives the counted scalar objective, the finite start and direction vectors, and
-/// the maximum step. It returns a [`LineSearchResult`](crate::LineSearchResult) with a finite
-/// multiplier inside `[0, maximum_step]`. A true `converged` flag accepts the selected step; a
-/// false flag rejects it. The local solver reuses only the last actual observation at a matching
-/// accepted endpoint. Scalar probes share the hard objective budget of the solver. The callback
-/// owns its probe domain.
-pub trait LineSearch {
+/// At a kink the one-sided slope exists even when a gradient does not.
+pub trait MeritLineSearch {
     /// Return a selected multiplier and optional trace from the supplied bounded step interval.
     fn search(
         &mut self,
@@ -70,7 +87,7 @@ pub trait LineSearch {
     ) -> Result<crate::LineSearchResult>;
 }
 
-impl<F> LineSearch for F
+impl<F> MeritLineSearch for F
 where
     F: FnMut(
         &mut dyn Objective,
@@ -83,6 +100,58 @@ where
     fn search(
         &mut self,
         objective: &mut dyn Objective,
+        point: ArrayView1<'_, f64>,
+        direction: ArrayView1<'_, f64>,
+        maximum_step: f64,
+    ) -> Result<crate::LineSearchResult> {
+        self(objective, point, direction, maximum_step)
+    }
+}
+
+/// Counted scalar and gradient probes supplied to a smooth custom line search.
+pub trait LineTrials: Objective {
+    /// Evaluate the gradient at one finite trial inside the box. Reuse its last scalar when available.
+    fn trial_gradient(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>>;
+    /// Return the known starting scalar.
+    fn starting_value(&self) -> f64;
+    /// Return the gradient dotted with the supplied direction at the start.
+    fn directional_derivative(&self) -> f64;
+    /// Return the box that clips the trials.
+    fn bounds(&self) -> &PointBounds;
+}
+
+/// Select a finite line multiplier with a mutable scalar callback and borrowed line data.
+///
+/// The search receives counted scalar and gradient probes, the finite start and direction vectors, and
+/// the maximum step. It returns a [`LineSearchResult`](crate::LineSearchResult) with a finite
+/// multiplier inside `[0, maximum_step]`. A true `converged` flag accepts the selected step; a
+/// false flag rejects it. The local solver reuses only the last actual observation at a matching
+/// accepted endpoint. Scalar probes share the hard objective budget of the solver. The callback
+/// owns its probe domain.
+pub trait LineSearch {
+    /// Return a selected multiplier and optional trace from the supplied bounded step interval.
+    fn search(
+        &mut self,
+        objective: &mut dyn LineTrials,
+        point: ArrayView1<'_, f64>,
+        direction: ArrayView1<'_, f64>,
+        maximum_step: f64,
+    ) -> Result<crate::LineSearchResult>;
+}
+
+impl<F> LineSearch for F
+where
+    F: FnMut(
+        &mut dyn LineTrials,
+        ArrayView1<'_, f64>,
+        ArrayView1<'_, f64>,
+        f64,
+    ) -> Result<crate::LineSearchResult>,
+{
+    /// Invoke the mutable custom search with borrowed line data and the counted scalar callback.
+    fn search(
+        &mut self,
+        objective: &mut dyn LineTrials,
         point: ArrayView1<'_, f64>,
         direction: ArrayView1<'_, f64>,
         maximum_step: f64,
@@ -229,6 +298,10 @@ pub enum LineSearchOptions {
     GoldenSection(GoldenSectionOptions),
     /// Require a fraction of predicted decrease by shortening a descent step.
     Armijo(BacktrackingOptions),
+    /// Seek sufficient decrease and strong curvature on a smooth line.
+    StrongWolfe(StrongWolfeOptions),
+    /// Use the Hager-Zhang test near a minimum of a smooth line.
+    ApproximateWolfe(ApproximateWolfeOptions),
 }
 
 impl Default for LineSearchOptions {
@@ -248,6 +321,8 @@ impl LineSearchOptions {
         match self {
             Self::GoldenSection(options) => options.validate(),
             Self::Armijo(options) => options.validate(),
+            Self::StrongWolfe(options) => options.validate(),
+            Self::ApproximateWolfe(options) => options.validate(),
         }
     }
 }
@@ -255,6 +330,16 @@ impl LineSearchOptions {
 /// Explain why a particular scalar line sample was evaluated or proposed.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LineSearchPhase {
+    /// Record the value and slope before the first Wolfe trial.
+    Start,
+    /// Interpolate between bracket endpoints with safeguarded cubic and quadratic models.
+    Interpolation,
+    /// Interpolate a zero of the slope.
+    Secant,
+    /// Extrapolate from the replaced endpoint after the first secant.
+    SecondSecant,
+    /// Halve a bracket to restore its slope signs or reduce its width.
+    Bisection,
     /// Supplied direction or permitted interval has zero length.
     ZeroLength,
     /// Expand or contract initial trial lengths to locate a sampled local bracket.
@@ -275,6 +360,11 @@ impl LineSearchPhase {
     /// Return the diagnostic phase name. Preserve custom labels with their supplied spelling.
     pub fn as_str(&self) -> &str {
         match self {
+            Self::Start => "start",
+            Self::Interpolation => "interpolation",
+            Self::Secant => "secant",
+            Self::SecondSecant => "second_secant",
+            Self::Bisection => "bisection",
             Self::ZeroLength => "zero_length",
             Self::Bracketing => "bracketing",
             Self::Sectioning => "sectioning",
@@ -318,8 +408,16 @@ pub struct ScalarLineSearchResult {
     pub converged: bool,
     /// True when the enclosing solver's objective budget prevented another sample.
     pub budget_exhausted: bool,
-    /// Actual search objective calls, excluding a reused start and later solver endpoint verification.
+    /// Scalar probes of the search. Standalone calls include probes inside the gradient callback.
+    /// Solver counts include derivative probes separately. Endpoint verification is outside the search.
     pub n_evaluations: usize,
+    /// Gradient calls of a Wolfe search or a custom search that requested gradients.
+    /// A known starting slope saves a call. None for other built-in searches.
+    pub n_gradient_evaluations: Option<usize>,
+    /// Wolfe controls used to check the decision. None for other searches.
+    pub wolfe_options: Option<WolfeOptions>,
+    /// Passing Wolfe or box endpoint test. None on rejection or outside the Wolfe family.
+    pub acceptance_condition: Option<WolfeAcceptance>,
     /// Multiplier of the last evaluated line sample, or zero when only the start exists.
     /// This value does not depend on history retention, so a stop decision can read it.
     pub last_trial_step: f64,
@@ -338,8 +436,7 @@ pub struct ScalarLineSearchResult {
     /// direction that is not a descent direction), and for a custom search. A rejected trial of an
     /// evaluator search holds its merit `+inf`.
     pub last_rejected_trial: Option<LineSearchIteration>,
-    /// Decomposition record of the accepted design, from the evaluator of
-    /// [`golden_section_search_with_evaluator`] or [`backtracking_search_with_evaluator`].
+    /// Decomposition record of the accepted design in a standalone search with an evaluator.
     ///
     /// Its `point` equals the accepted point, and its `objective` is the true finite merit. `None` for
     /// a rejected search and for every search without an evaluator.
@@ -356,6 +453,11 @@ impl From<ScalarLineSearchResult> for crate::LineSearchResult {
             converged: value.converged,
             n_trials: value.n_evaluations,
             iterations: value.history,
+            acceptance_condition: value.acceptance_condition,
+            wolfe_options: value.wolfe_options,
+            n_gradient_evaluations: value.n_gradient_evaluations,
+            accepted_trial: value.accepted_trial,
+            last_rejected_trial: value.last_rejected_trial,
         }
     }
 }
@@ -777,38 +879,112 @@ impl LineDomain<'_> {
     }
 }
 
+/// Use the same gradient and finite-difference controls as the enclosing method.
+pub(crate) type TrialDerivative<'a> = dyn FnMut(
+        &mut CountedObjective<'_>,
+        &Array1<f64>,
+        Option<f64>,
+    ) -> Result<Option<RecordedDerivative<Array1<f64>>>>
+    + 'a;
+
+struct CustomTrials<'a, 'b, 'c> {
+    calls: &'a mut CountedObjective<'b>,
+    gradient: &'a mut TrialDerivative<'c>,
+    scalar_probes: usize,
+    last: Option<(Array1<f64>, f64)>,
+    last_gradient: Option<RecordedDerivative<Array1<f64>>>,
+    bounds: &'a PointBounds,
+    value: f64,
+    slope: f64,
+    exhausted: bool,
+}
+
+impl Objective for CustomTrials<'_, '_, '_> {
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<f64> {
+        let mut scalar = CountedScalar::new(self.calls, self.bounds.dimension());
+        let result = scalar.evaluate(point);
+        self.exhausted |= scalar.exhausted();
+        let value = result?;
+        self.scalar_probes += 1;
+        self.last = Some((point.to_owned(), value));
+        self.last_gradient = None;
+        Ok(value)
+    }
+}
+
+impl LineTrials for CustomTrials<'_, '_, '_> {
+    fn trial_gradient(&mut self, point: ArrayView1<'_, f64>) -> Result<Array1<f64>> {
+        validate_domain(point, Some(self.bounds))?;
+        let value = self
+            .last
+            .as_ref()
+            .filter(|(x, _)| x.view() == point)
+            .map(|(_, value)| *value);
+        let Some(computed) = (self.gradient)(self.calls, &point.to_owned(), value)? else {
+            self.exhausted = true;
+            return Err(DesignOptError::Evaluation(
+                "trial gradient exceeded the callback-row budget".into(),
+            ));
+        };
+        let result = computed.value.clone();
+        if value.is_some() {
+            self.last_gradient = Some(computed);
+        }
+        Ok(result)
+    }
+    fn bounds(&self) -> &PointBounds {
+        self.bounds
+    }
+    fn starting_value(&self) -> f64 {
+        self.value
+    }
+    fn directional_derivative(&self) -> f64 {
+        self.slope
+    }
+}
+
 /// Validate a custom selection and retain only trusted actual endpoint observations.
 ///
 /// Trace records need finite values. On a boundary of a merit run
 /// (`CountedObjective::with_infinite_trial_merits`), a record can also hold `+inf`: the solver
 /// scalar returns that merit at a rejected design, and the search can record it.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn custom_search_counted(
     calls: &mut CountedObjective<'_>,
     domain: &LineDomain<'_>,
     callback: &mut dyn LineSearch,
     current_value: f64,
     retain: bool,
+    slope: f64,
+    gradient: &mut TrialDerivative<'_>,
+    accepted_gradient: &mut Option<RecordedDerivative<Array1<f64>>>,
 ) -> Result<ScalarLineSearchResult> {
     let rejected_allowed = calls.allows_infinite_trial_merits();
-    let initial_count = calls.counts.objective;
-    let mut last: Option<(Array1<f64>, f64)> = None;
-    let (selection, exhausted) = {
-        let mut scalar = CountedScalar::new(calls, domain.start.len());
-        let selection = {
-            let mut record = |point: ArrayView1<'_, f64>| {
-                let value = scalar.evaluate(point)?;
-                last = Some((point.to_owned(), value));
-                Ok(value)
-            };
-            callback.search(
-                &mut record,
-                domain.start.view(),
-                domain.direction.view(),
-                domain.maximum_step,
-            )
-        };
-        (selection, scalar.exhausted())
+    let initial_gradients = calls.counts.gradient;
+    let mut trials = CustomTrials {
+        calls,
+        gradient,
+        scalar_probes: 0,
+        last: Some((domain.start.clone(), current_value)),
+        last_gradient: None,
+        bounds: domain.bounds.expect("a solver supplies its box"),
+        value: current_value,
+        slope,
+        exhausted: false,
     };
+    let selection = callback.search(
+        &mut trials,
+        domain.start.view(),
+        domain.direction.view(),
+        domain.maximum_step,
+    );
+    let CustomTrials {
+        scalar_probes,
+        last,
+        last_gradient,
+        exhausted,
+        ..
+    } = trials;
     let mut result = ScalarLineSearchResult {
         step_size: 0.0,
         point: domain.start.clone(),
@@ -818,7 +994,10 @@ pub(crate) fn custom_search_counted(
         best_point: domain.start.clone(),
         converged: false,
         budget_exhausted: exhausted,
-        n_evaluations: calls.counts.objective - initial_count,
+        n_evaluations: scalar_probes,
+        n_gradient_evaluations: None,
+        wolfe_options: None,
+        acceptance_condition: None,
         last_trial_step: 0.0,
         accepted_trial: None,
         last_rejected_trial: None,
@@ -850,6 +1029,9 @@ pub(crate) fn custom_search_counted(
             || record.objective_value.is_some_and(|value| {
                 !value.is_finite() && !(rejected_allowed && value == f64::INFINITY)
             })
+            || record
+                .directional_derivative
+                .is_some_and(|s| !s.is_finite())
             || record.working_interval.0.is_nan()
             || record.working_interval.1.is_nan()
             || record.working_interval.0 > record.working_interval.1
@@ -863,10 +1045,15 @@ pub(crate) fn custom_search_counted(
     result.step_size = selection.step_size.clamp(0.0, domain.maximum_step);
     result.point = domain.clipped_point(result.step_size);
     result.converged = selection.converged;
+    let gradient_calls = calls.counts.gradient - initial_gradients;
+    result.n_gradient_evaluations = (gradient_calls > 0).then_some(gradient_calls);
     if result.converged && result.point != *domain.start {
         result.objective_value = last
             .filter(|(point, _)| point == result.point)
             .map(|(_, value)| value);
+        if result.objective_value.is_some() {
+            *accepted_gradient = last_gradient;
+        }
     } else if result.point != *domain.start {
         result.objective_value = None;
     }
@@ -932,6 +1119,7 @@ impl SearchTrace {
             step_size: step,
             point,
             objective_value: value,
+            directional_derivative: None,
             working_interval: interval,
         };
         if self.retain {
@@ -1019,6 +1207,9 @@ impl SearchTrace {
             converged,
             budget_exhausted,
             n_evaluations: self.n_evaluations,
+            n_gradient_evaluations: None,
+            wolfe_options: None,
+            acceptance_condition: None,
             last_trial_step: self.last_step,
             accepted_trial,
             last_rejected_trial,
@@ -1051,6 +1242,7 @@ fn validate_line(
 }
 
 /// Apply the selected line-search policy while sharing the enclosing solver's hard objective cap.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn search_counted(
     calls: &mut CountedObjective<'_>,
     domain: &LineDomain<'_>,
@@ -1058,6 +1250,8 @@ pub(crate) fn search_counted(
     options: &LineSearchOptions,
     value: f64,
     retain: bool,
+    trial_gradient: &mut TrialDerivative<'_>,
+    accepted_gradient: &mut Option<RecordedDerivative<Array1<f64>>>,
 ) -> Result<ScalarLineSearchResult> {
     match options {
         LineSearchOptions::GoldenSection(options) => {
@@ -1071,6 +1265,41 @@ pub(crate) fn search_counted(
             value,
             retain,
         ),
+        LineSearchOptions::StrongWolfe(_) | LineSearchOptions::ApproximateWolfe(_) => {
+            let controls = match options {
+                LineSearchOptions::StrongWolfe(o) => WolfeOptions::Strong(*o),
+                LineSearchOptions::ApproximateWolfe(o) => WolfeOptions::Approximate(*o),
+                _ => unreachable!(),
+            };
+            let mut last = None;
+            let result = wolfe::run(
+                domain,
+                controls,
+                value,
+                gradient.dot(domain.direction),
+                retain,
+                &mut |point| {
+                    let Some(value) = calls.evaluate(point.view())? else {
+                        return Ok(None);
+                    };
+                    let slope = if value.is_finite() {
+                        let Some(computed) = trial_gradient(calls, point, Some(value))? else {
+                            return Ok(None);
+                        };
+                        let slope = wolfe::directional_slope(&computed.value, domain.direction)?;
+                        last = Some(computed);
+                        Some(slope)
+                    } else {
+                        None
+                    };
+                    Ok(Some(wolfe::Observation { value, slope }))
+                },
+            )?;
+            if result.converged {
+                *accepted_gradient = last;
+            }
+            Ok(result)
+        }
     }
 }
 

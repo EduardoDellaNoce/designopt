@@ -130,16 +130,16 @@ pub struct LocalOptions {
     /// Normalize only the line-search direction, preserving conjugate recurrence scale.
     /// Default: `false`.
     pub normalize_direction: bool,
-    /// Golden-section or Armijo search controls. Default: [`LineSearchOptions::default`] (golden
+    /// Golden-section, Armijo or Wolfe search controls. Default: [`LineSearchOptions::default`] (golden
     /// section).
     pub line_search: LineSearchOptions,
-    /// Start each native line search from the previous decrease. Default: `false`.
+    /// Start golden section or Armijo from the previous decrease. Default: `false`.
     ///
     /// After the first iteration, the first trial becomes 1.01 * 2 (f_k - f_(k-1)) / (g_k^T d_k)
     /// instead of `initial_step`. A golden-section search whose accepted steps are near 1e-4
     /// then needs about 13 fewer bracketing rows per search. Quasi-Newton and Newton directions
     /// keep at most `initial_step`. The sample positions, the path, the counts, and the status
-    /// can change, and the gain depends on the problem scaling. Custom searches ignore this choice.
+    /// can change, and the gain depends on the problem scaling. Wolfe and custom searches set their own first step.
     pub adaptive_initial_step: bool,
     /// Retain iteration records in the result. Progress callbacks observe records either way.
     /// Default: `true`.
@@ -1212,6 +1212,7 @@ fn local_solve_counted(
     });
     // The controls of the Hessian sweep that also supplies the gradient, if any.
     let shared_controls = hessian_controls.as_ref().filter(|_| shared_stencil);
+    let mut accepted_gradient: Option<RecordedDerivative<Array1<f64>>> = None;
     while n_iterations < options.max_iterations || stagnant {
         let Some(current_value) = value else { break };
         let mut hessian: Option<Array2<f64>> = None;
@@ -1266,6 +1267,9 @@ fn local_solve_counted(
             let gradient = stage.gradient.clone();
             axial = Some(stage);
             gradient
+        } else if let Some(gradient) = accepted_gradient.take() {
+            gradient_record = gradient.record;
+            gradient.value
         } else {
             let Some(gradient) = calculate_gradient(
                 calls,
@@ -1468,6 +1472,18 @@ fn local_solve_counted(
             bounds: Some(bounds),
             snap_faces: true,
         };
+        let mut differentiate =
+            |calls: &mut CountedObjective<'_>, point: &Array1<f64>, value: Option<f64>| {
+                calculate_gradient(
+                    calls,
+                    point,
+                    value,
+                    bounds,
+                    &gradient_controls,
+                    options.gradient_stencil,
+                    &mut callbacks.gradient,
+                )
+            };
         let search = match line_search_callback.as_mut() {
             Some(callback) => custom_search_counted(
                 calls,
@@ -1475,11 +1491,16 @@ fn local_solve_counted(
                 *callback,
                 current_value,
                 diagnostics && options.retain_line_search,
+                gradient.dot(&direction),
+                &mut differentiate,
+                &mut accepted_gradient,
             )?,
             None => {
                 let configured = match &options.line_search {
                     LineSearchOptions::GoldenSection(search) => search.initial_step,
                     LineSearchOptions::Armijo(search) => search.initial_step,
+                    LineSearchOptions::StrongWolfe(search) => search.initial_step,
+                    LineSearchOptions::ApproximateWolfe(search) => search.initial_step,
                 };
                 let adapted = options
                     .adaptive_initial_step
@@ -1498,6 +1519,9 @@ fn local_solve_counted(
                         match &mut search {
                             LineSearchOptions::GoldenSection(search) => search.initial_step = trial,
                             LineSearchOptions::Armijo(search) => search.initial_step = trial,
+                            // Wolfe searches choose their first trial independently.
+                            LineSearchOptions::StrongWolfe(_)
+                            | LineSearchOptions::ApproximateWolfe(_) => {}
                         }
                         search
                     });
@@ -1508,6 +1532,8 @@ fn local_solve_counted(
                     adapted.as_ref().unwrap_or(&options.line_search),
                     current_value,
                     diagnostics && options.retain_line_search,
+                    &mut differentiate,
+                    &mut accepted_gradient,
                 )?
             }
         };
@@ -1519,6 +1545,11 @@ fn local_solve_counted(
         let step = if accepted { search.step_size } else { 0.0 };
         let endpoint = bounded_step_point(&current, step, &direction, bounds);
         let unchanged = endpoint == current;
+        if endpoint != search.point || shared_stencil {
+            // A snapped face can differ from a custom trial. A shared Hessian stencil
+            // supplies both derivatives on the next pass.
+            accepted_gradient = None;
+        }
         let next_value = if unchanged {
             current_value
         } else if endpoint == search.point && search.objective_value.is_some() {

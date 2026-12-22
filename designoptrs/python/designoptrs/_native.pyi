@@ -2685,6 +2685,16 @@ def golden_section_search(objective: Callable[[FloatArray], float], starting_poi
     """Minimize `objective` along a line by golden-section search."""
     ...
 
+from .contracts import StrongWolfeOptions, ApproximateWolfeOptions
+
+def strong_wolfe_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, *, trial_gradient: Callable[[FloatArray], ArrayLike], directional_derivative: float | None=None, options: StrongWolfeOptions | None=None, starting_value: float | None=None, bounds: PointBounds | DesignBox | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, evaluation: EvaluationOptions | None=None) -> ScalarLineSearchResult:
+    """Test sufficient decrease and the absolute directional derivative."""
+    ...
+
+def approximate_wolfe_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, *, trial_gradient: Callable[[FloatArray], ArrayLike], directional_derivative: float | None=None, options: ApproximateWolfeOptions | None=None, starting_value: float | None=None, bounds: PointBounds | DesignBox | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, evaluation: EvaluationOptions | None=None) -> ScalarLineSearchResult:
+    """Test ordinary Wolfe conditions or the approximate conditions near a minimum."""
+    ...
+
 def backtracking_search(objective: Callable[[FloatArray], float], starting_point: ArrayLike, direction: ArrayLike, maximum_step: float, *, directional_derivative: float | None=None, options: BacktrackingOptions | None=None, starting_value: float | None=None, bounds: PointBounds | DesignBox | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, evaluation: EvaluationOptions | None=None) -> ScalarLineSearchResult:
     """Shorten a step along a line until it meets the Armijo sufficient-decrease condition."""
     ...
@@ -2834,7 +2844,11 @@ def optimize_least_squares(method: Literal['gauss-newton', 'levenberg-marquardt'
     """Minimize half the squared norm of a residual vector with "gauss-newton" or "levenberg-marquardt"."""
     ...
 
-def trust_region(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: TrustRegionOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, progress: Callable[[TrustRegionIteration], bool] | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None) -> TrustRegionResult:
+def hessian_vector_product(point: ArrayLike, vector: ArrayLike, *, hessian_vector_function: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, gradient: Callable[[FloatArray], ArrayLike] | None=None, gradient_at_point: ArrayLike | None=None, bounds: PointBounds | DesignBox | None=None, difference: Literal['one-sided', 'central']='one-sided') -> FloatArray:
+    """Apply the Hessian to a vector with a callback or feasible gradient probes."""
+    ...
+
+def trust_region(objective: Callable[[FloatArray], float], initial_point: ArrayLike, bounds: PointBounds | DesignBox, *, options: TrustRegionOptions | None=None, gradient: ScalarDerivativeProvider | None=None, hessian: ScalarDerivativeProvider | None=None, hessian_vector_function: Callable[[FloatArray, FloatArray], ArrayLike] | None=None, progress: Callable[[TrustRegionIteration], bool] | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None) -> TrustRegionResult:
     """Minimize `objective` inside `bounds` (a PointBounds or DesignBox) with a trust-region method."""
     ...
 

@@ -3,6 +3,10 @@ deterministic inputs and the expected outputs of one behavior, with a short
 description and the comparison tolerances. A script wrote each file from the
 DesignOptPy implementation of the same behavior (package designoptpy-point):
 
+- G057-wolfe-search.json: strong_wolfe_search and approximate_wolfe_search in
+  designoptpy.point.line_search at fbc32a72. The test wolfe_search_matches_reference
+  in wolfe_search_behavior.rs checks decisions, traces and counts, including
+  tiny starting slopes and the smallest normal curvature threshold.
 - G061-factorization.json: the factors, inertia, solutions and errors of
   bunch_kaufman and BunchKaufmanFactorization.solve, and the residual and
   derivative of trust_region_secular_equation in factorization.py.
@@ -10,6 +14,10 @@ DesignOptPy implementation of the same behavior (package designoptpy-point):
   products during triangular substitution.
   The test factorization_matches_the_reference_vectors in
   factorization_behavior.rs reads it.
+- G058-hessian-vector-products.json: feasible probes, analytic and numerical
+  products, and matrix-free trial evidence from hessian_vector_product and
+  trust_region. The test products_and_trials_match_reference_vectors in
+  hessian_vector_products.rs reads it.
 - G073-stationarity-evidence.json: the verdict and the evidence of the public
   constrained first-order stationarity check. The tests in
   constrained_stationarity_evidence.rs read it.

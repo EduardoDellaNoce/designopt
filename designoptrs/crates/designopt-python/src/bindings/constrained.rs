@@ -867,30 +867,6 @@ pub(super) fn gradient_constraints<'a>(
     Ok((Some(constraints), evaluation))
 }
 
-/// Copy a line search record with every retained trial.
-fn line_search_to_python<'py>(
-    py: Python<'py>,
-    search: &designopt_point::LineSearchResult,
-) -> PyResult<Bound<'py, PyDict>> {
-    let data = PyDict::new(py);
-    data.set_item("step_size", search.step_size)?;
-    data.set_item("converged", search.converged)?;
-    data.set_item("n_trials", search.n_trials)?;
-    let history = PyList::empty(py);
-    for row in &search.iterations {
-        let entry = PyDict::new(py);
-        entry.set_item("iteration", row.iteration)?;
-        entry.set_item("phase", row.phase.as_str())?;
-        entry.set_item("step_size", row.step_size)?;
-        entry.set_item("point", row.point.clone().into_pyarray(py))?;
-        entry.set_item("objective_value", row.objective_value)?;
-        entry.set_item("working_interval", row.working_interval)?;
-        history.append(entry)?;
-    }
-    data.set_item("iterations", history)?;
-    Ok(data)
-}
-
 /// Copy one outer iteration record, with the nested method record when it is available.
 fn iteration_to_python<'py>(
     py: Python<'py>,
@@ -963,7 +939,7 @@ fn iteration_to_python<'py>(
                 "line_search",
                 r.line_search
                     .as_ref()
-                    .map(|search| line_search_to_python(py, search))
+                    .map(|search| super::point::line_search_to_python(py, search))
                     .transpose()?,
             )?;
             d.set_item(

@@ -228,18 +228,17 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             None,
         )
     };
-    let mut custom_line = |objective: &mut dyn Objective,
+    let mut custom_line = |objective: &mut dyn designopt_point::line_search::LineTrials,
                            point: ArrayView1<'_, f64>,
                            direction: ArrayView1<'_, f64>,
                            maximum: f64| {
-        super::line_search::custom(
+        super::line_search::custom_smooth(
             &callbacks,
             line.expect("supplied line search"),
             objective,
             point,
             direction,
             maximum,
-            &domain,
         )
     };
     let hooks = GradientCallbacks {
@@ -354,7 +353,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("nonfinite_policy", K::Text, "error"),
             ]
         },
-        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Native verification owns stationarity and accepted observation reuse. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; derivative stencils then form one call. convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints=None} and returns a Boolean stop request. Options include objective_relative_tolerance, gradient_relative_points, use_relative_step_size, evaluation_batch_size, and retain_derivative_records. hessian_step, hessian_relative_points, and hessian_differences (objective-four-probe, objective-two-probe, or gradient-differences; see the native HessianDifferences) require method=modified-newton, and curvature_tolerance requires method=quasi-newton; another method rejects them. Iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals: feasible, success, status, and constraint_violation come from that qualification, and objective values report the merit. options.evaluation and tolerances without constraints fail.",
+        "Select steepest-descent, conjugate-gradient, quasi-newton, or modified-newton. Derivative and custom line scopes expose point.objective(vector)->real. Smooth searches also expose point.trial_gradient(vector), point.starting_value and point.directional_derivative. Options.line_search.kind accepts strong-wolfe-search or approximate-wolfe-search. Native verification owns stationarity and accepted observation reuse. With vectorized=True the objective receives one matrix of design rows per call and returns one value per row; derivative stencils then form one call. convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints=None} and returns a Boolean stop request. Options include objective_relative_tolerance, gradient_relative_points, use_relative_step_size, evaluation_batch_size, and retain_derivative_records. hessian_step, hessian_relative_points, and hessian_differences (objective-four-probe, objective-two-probe, or gradient-differences; see the native HessianDifferences) require method=modified-newton, and curvature_tolerance requires method=quasi-newton; another method rejects them. Iterations report gradient_record and hessian_record, and the result reports constraint_violation. With a constraints callback (ConstraintResiduals replies, physical tolerances, and nonfinite_policy as in optimize_constrained), the method minimizes the merit of options.evaluation (an EvaluationOptions record; default: the raw objective) and qualifies the returned design with the residuals: feasible, success, status, and constraint_violation come from that qualification, and objective values report the merit. options.evaluation and tolerances without constraints fail.",
         solve,
     );
 }

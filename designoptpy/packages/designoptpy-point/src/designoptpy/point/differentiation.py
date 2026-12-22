@@ -130,8 +130,6 @@ FirstDerivativeStencil = Literal["three-point", "two-point"]
 HessianVectorFunction = Callable[[FloatArray, FloatArray], FloatArray]
 """Analytic product ``(point, vector) -> Hessian(point) @ vector`` of the solver scalar.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The inputs are copies of shape (n_variables,). Return a finite vector of that shape.
 """
 
@@ -1615,8 +1613,6 @@ def hessian_vector_product(
     difference: Literal["one-sided", "central"] = "one-sided",
 ) -> FloatArray:
     """Apply the Hessian to a vector without forming the matrix.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

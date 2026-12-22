@@ -125,6 +125,7 @@ fn two_probe_mixed_hessian_is_exact_for_quadratics_with_fewer_rows() -> Result<(
             None,
             None,
             None,
+            None,
         )?;
         let record = &result.history[0];
         let hessian = record.hessian.as_ref().expect("retained Hessian");
@@ -216,6 +217,7 @@ fn equal_trust_region_steps_share_axial_samples_with_the_gradient() -> Result<()
             hessian_step: step,
             ..Default::default()
         },
+        None,
         None,
         None,
         None,

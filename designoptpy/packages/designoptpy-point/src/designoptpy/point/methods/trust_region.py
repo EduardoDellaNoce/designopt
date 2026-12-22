@@ -137,7 +137,6 @@ class TrustRegionOptions(ImmutableArrayRecord):
         ``gradient_function`` and no ``hessian_function`` (else :func:`trust_region` raises
         ValueError), and it raises ValueError with ``hessian_relative_points``.
     hessian_vector_difference : {"one-sided", "central"} | None, default=None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         None keeps the dense Hessian unless a product callback is supplied. A scheme uses
         :func:`~designoptpy.point.hessian_vector_product` with ``gradient_function`` instead.
         Tradeoff: one or two gradient probes per CG iteration save matrix storage but
@@ -406,7 +405,6 @@ def trust_region(
         Optional dense Hessian callback (:data:`HessianFunction`). A dense solve without it
         differences the objective or, with ``options.hessian_from_gradient``, the gradient.
     hessian_vector_function : HessianVectorFunction | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Product ``(point, vector) -> Hessian(point) @ vector`` for the evaluator scalar.
         Supply a symmetric linear operator. The solver cannot check symmetry without
         forming the matrix. None permits ``options.hessian_vector_difference`` or a dense solve.

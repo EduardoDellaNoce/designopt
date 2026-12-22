@@ -320,7 +320,7 @@ pub(super) fn with_callbacks<T>(
         super::line_search::custom_search(
             py,
             line.as_ref().expect("line search supplied"),
-            objective,
+            super::line_search::Probes::Merit(objective),
             point,
             direction,
             maximum,
