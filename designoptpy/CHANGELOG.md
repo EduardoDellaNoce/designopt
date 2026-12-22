@@ -4,6 +4,15 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The truncated Newton lesson shows where negative curvature stops the inner iterations.
+- The spectral projected gradient lesson compares two reference windows in the same line search.
+- The Lanczos lesson compares the subspace solution with a full trust-region solution.
+- The reflective least-squares lesson compares a bound hit with a reflected step.
+- The Dogbox lesson follows both legs of a step through the intersection of two boxes.
+- The linear least-squares lesson compares clipping a coefficient with refitting the free one.
+- The feasible directions lesson compares the first steps of Topkis–Veinott and Zoutendijk.
+- The gradient projection lesson separates projection onto a face from the step to a corner.
+- The quadratic approximation lesson compares two conservative models at the same design.
 - `powell_hybrid` and `broyden` solve square systems. A stationary residual above tolerance gives `RESIDUAL_STATIONARY` and `success=False`.
 - `proximal_gradient` solves composite problems with optional acceleration and restarts.
 - `stochastic_gradient` trains on sample batches. Its final stationarity check uses all samples by default.

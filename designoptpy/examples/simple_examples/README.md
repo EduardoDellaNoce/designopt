@@ -31,6 +31,15 @@ Read [steepest_descent.py](steepest_descent.py) first.
 | [trust_region_sr1.py](trust_region_sr1.py) | How a rejected step gives a symmetric rank-one model the correct curvature on a quadratic. |
 | [robust_fit.py](robust_fit.py) | How Huber loss limits the effect of one shifted observation on a fitted line. |
 | [trust_region_dogleg.py](trust_region_dogleg.py) | Where the trust radius cuts the path from the Cauchy point to the Newton point. |
+| [truncated_newton.py](truncated_newton.py) | Why negative curvature stops the inner solve and which direction the line search uses. |
+| [spectral_projected_gradient.py](spectral_projected_gradient.py) | When a longer reference window permits a temporary increase in the objective. |
+| [trust_region_lanczos.py](trust_region_lanczos.py) | Why a minimum in the Lanczos subspace can miss negative curvature in the full ball. |
+| [trust_region_reflective.py](trust_region_reflective.py) | How reflecting a direction at a bound can reduce the cost of a fit. |
+| [dogbox.py](dogbox.py) | How a step turns at a bound and continues to the edge of a rectangular trust region. |
+| [linear_least_squares.py](linear_least_squares.py) | Why fitting the free coefficient improves on clipping an unconstrained fit. |
+| [feasible_directions.py](feasible_directions.py) | Why an inactive inequality changes the Topkis–Veinott direction and shortens the Zoutendijk step. |
+| [gradient_projection.py](gradient_projection.py) | How the first constraint sets the direction and the second limits the step. |
+| [quadratic_approximation.py](quadratic_approximation.py) | Why reciprocal and quadratic models with the same initial slope lead to different steps. |
 | [point_constrained_search.py](point_constrained_search.py) | SLP, SQP, penalty, augmented-Lagrangian, and barrier searches toward a constrained minimum, with its multiplier. |
 | [point_population_search.py](point_population_search.py) | The genetic algorithm, differential evolution, and particle swarm on the four minima of the Himmelblau function. |
 | [mixed_integer_operators.py](mixed_integer_operators.py) | How Laplace crossover and power mutation keep fractional coordinates until the last integer choice. |
