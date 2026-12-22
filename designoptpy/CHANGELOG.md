@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Extended `OPTIMAL` to verified global gap certificates within tolerance.
+- Extended `EVALUATIONS_COMPLETED` to fixed schedules that finish before a budget limit.
 - Solver budget messages now distinguish one denied row from a batch of several rows.
 
 - Optimization examples now close unretained figures even when you interrupt the display.

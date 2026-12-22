@@ -159,15 +159,16 @@ def _retain_history[T: _NumberedIteration](
 class OptimizationStatus(StrEnum):
     """Why a point solver stopped, or which design it returned.
 
-    A stop rule and a convergence certificate are different statuses. No status proves a global
-    minimum. A status marked "not a success" never comes with ``success=True``.
+    A stop rule can hold without a certificate of optimality. Each certificate depends on
+    the assumptions of its method. A status marked "not a success" always has ``success=False``.
 
     Termination of the solver run:
 
     - CONVERGED: the convergence test of the method holds at the returned design. A stall-type
       test does not prove stationarity.
-    - OPTIMAL: the optimality certificate of a linear or quadratic program holds.
-      Quadratic programs include linear least squares with bounds.
+    - OPTIMAL: the method verified an optimality certificate. This includes linear and quadratic
+      programs, bounded linear least squares and global gap certificates. A global gap test
+      requires a feasible design and a valid lower bound within tolerance of its objective.
     - OBJECTIVE_THRESHOLD: a feasible design reached the requested objective threshold, or a
       Pareto archive reached its hypervolume target.
     - MAX_ITERATIONS, MAX_EVALUATIONS: an iteration limit or the evaluation budget ended the run.
@@ -176,9 +177,8 @@ class OptimizationStatus(StrEnum):
       (``BayesianOptions.max_model_fits``) or the acquisition-row budget
       (``BayesianOptions.max_acquisition_rows``) of a surrogate-based solver denied a request.
       These budgets are independent of the evaluation budget. Not a success.
-    - EVALUATIONS_COMPLETED: a sampling sweep processed every supplied point, used fewer points
-      than its evaluation cap, and did not reach its objective threshold. Not a budget stop and
-      not a success.
+    - EVALUATIONS_COMPLETED: a sampling sweep or fixed schedule finished before a budget limit
+      or objective threshold stopped the run. Both ``success`` and ``budget_exhausted`` are False.
     - INFEASIBLE: the run returned no feasible design. It proves infeasibility only with a
       simplex certificate: ``LinearProgrammingResult.infeasibility_certificate``, also in the
       ``preparation_result`` of a quadratic program. That field names the linear program routes

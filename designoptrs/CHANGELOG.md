@@ -4,6 +4,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Extended `OPTIMAL` to verified global gap certificates within tolerance.
+- Extended `EVALUATIONS_COMPLETED` to fixed schedules that finish before a budget limit.
 - Added examples that compare reflection, a rectangular dogleg and refitting after a coefficient reaches a bound.
 - Added examples of derivative-free searches, momentum restarts, batch losses and evidence for equation solvers.
 - Added examples of negative curvature, spectral acceptance, Lanczos subspaces and constrained search directions and models.

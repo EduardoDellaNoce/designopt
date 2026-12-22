@@ -38,7 +38,9 @@ pub(crate) fn retain_record<T>(
 pub enum OptimizationStatus {
     /// The method's convergence test passed. Read the result message for its numerical evidence.
     Converged,
-    /// A method-specific mathematical optimum certificate was established.
+    /// The method verified an optimality certificate under its assumptions.
+    /// A global gap certificate requires a feasible design and a valid lower bound
+    /// within tolerance of its objective.
     Optimal,
     /// A feasible observed objective reached the requested finite threshold.
     ObjectiveThreshold,
@@ -46,7 +48,8 @@ pub enum OptimizationStatus {
     MaxIterations,
     /// The next complete operation would exceed the shared objective and constraint row budget.
     MaxEvaluations,
-    /// A sampling sweep processed every supplied design without reaching its objective threshold.
+    /// A sampling sweep or fixed schedule finished before a budget limit or objective threshold
+    /// stopped the run. Both `success` and `budget_exhausted` are false.
     EvaluationsCompleted,
     /// No candidate had a finite objective suitable for the method's selection rule.
     NoFiniteCandidate,
