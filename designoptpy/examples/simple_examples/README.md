@@ -26,6 +26,9 @@ Read [steepest_descent.py](steepest_descent.py) first.
 | Script | What it shows |
 | --- | --- |
 | [point_gradient_search.py](point_gradient_search.py) | Steepest descent, conjugate gradient, quasi-Newton, and modified Newton in the narrow Rosenbrock valley. |
+| [quasi_newton_updates.py](quasi_newton_updates.py) | How two inverse Hessian estimates can reproduce the same step and predict different steps for another gradient change. |
+| [conjugate_gradient_restarts.py](conjugate_gradient_restarts.py) | How a Powell restart changes the second conjugate-gradient direction. |
+| [trust_region_dogleg.py](trust_region_dogleg.py) | Where the trust radius cuts the path from the Cauchy point to the Newton point. |
 | [point_constrained_search.py](point_constrained_search.py) | SLP, SQP, penalty, augmented-Lagrangian, and barrier searches toward a constrained minimum, with its multiplier. |
 | [point_population_search.py](point_population_search.py) | The genetic algorithm, differential evolution, and particle swarm on the four minima of the Himmelblau function. |
 | [programming_solver_demos.py](programming_solver_demos.py) | The linear, quadratic, SLP, SQP, and moving-asymptotes solvers on hand-derived programs. |

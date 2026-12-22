@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- The quasi-Newton lesson compares the contours and step predictions of DFP and BFGS.
+- The conjugate-gradient lesson shows when Powell’s test drops the previous direction.
+- The dogleg lesson shows the accepted step on the contours of a quadratic model.
 - `TrustRegionOptions.subproblem` adds `"dogleg"` with a Cauchy fallback on Cholesky failure. The default `"steihaug-cg"` keeps existing results.
 - `CovarianceMatrixAdaptationOptions.covariance` adds `"diagonal"` for separable problems. The default `"full"` keeps existing results.
 - `ParetoSearchOptions.survival` adds `"reference-directions"` for many objectives. The default `"crowding"` keeps existing results.
