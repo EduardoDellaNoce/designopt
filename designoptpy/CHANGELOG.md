@@ -6,6 +6,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 - `TrustRegionOptions.subproblem` adds `"dogleg"` with a Cauchy fallback on Cholesky failure. The default `"steihaug-cg"` keeps existing results.
 - `CovarianceMatrixAdaptationOptions.covariance` adds `"diagonal"` for separable problems. The default `"full"` keeps existing results.
+- `ParetoSearchOptions.survival` adds `"reference-directions"` for many objectives. The default `"crowding"` keeps existing results.
+- `ParetoSearchOptions.survival` adds `"reference-points"` to favor designs near aspiration points. Crowding remains the default.
+- `reference_directions`, `normalize_by_intercepts` and `hypervolume_contributions` support Pareto analysis. Contributions are exact unless you request Monte Carlo sampling.
 - `QuasiNewtonOptions.update` adds `"dfp"` and the public `dfp_inverse_update` function. The default `"bfgs"` keeps existing results.
 - `TrustRegionOptions.hessian` adds `"sr1"` and `"bfgs"` models. The default `"exact"` keeps the existing Hessian source.
 - `ConjugateGradientOptions` adds four coefficient formulas and optional Powell restarts. Fletcher–Reeves remains the default. Coefficient callbacks now receive the previous direction as a third argument.

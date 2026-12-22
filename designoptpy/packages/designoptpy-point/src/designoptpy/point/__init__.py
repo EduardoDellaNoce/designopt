@@ -176,19 +176,24 @@ from designoptpy.point.methods.method_of_moving_asymptotes import (
     mma_subproblem,
 )
 from designoptpy.point.methods.modified_newton import HessianFunction, modified_newton
+from designoptpy.point.methods.multiobjective import (
+    HypervolumeOptions,
+    achievement_scalarizing_function,
+    hypervolume_contributions,
+    ideal_point,
+    nadir_estimate,
+    nondominated_mask,
+    normalize_by_intercepts,
+    pareto_hypervolume,
+    reference_directions,
+)
 from designoptpy.point.methods.nelder_mead import (
     NelderMeadIteration,
     NelderMeadOptions,
     NelderMeadResult,
     nelder_mead,
 )
-from designoptpy.point.methods.pareto_search import (
-    HypervolumeOptions,
-    ParetoSearchOptions,
-    nondominated_mask,
-    pareto_hypervolume,
-    pareto_search,
-)
+from designoptpy.point.methods.pareto_search import ParetoSearchOptions, pareto_search
 from designoptpy.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
 from designoptpy.point.methods.pattern_search import (
     PatternSearchOptions,
@@ -414,6 +419,7 @@ __all__ = [
     "TrustRegionOptions",
     "TrustRegionResult",
     "absolute_move_limits",
+    "achievement_scalarizing_function",
     "approximate_wolfe_search",
     "arithmetic_crossover",
     "augmented_lagrangian",
@@ -448,6 +454,8 @@ __all__ = [
     "hessian_vector_product",
     "hestenes_stiefel_coefficient",
     "heuristic_crossover",
+    "hypervolume_contributions",
+    "ideal_point",
     "inverse_barrier",
     "inverse_fitness",
     "is_negligible_step",
@@ -459,9 +467,11 @@ __all__ = [
     "method_of_moving_asymptotes",
     "mma_subproblem",
     "modified_newton",
+    "nadir_estimate",
     "nelder_mead",
     "nondominated_mask",
     "nonlinear_constraint_violation",
+    "normalize_by_intercepts",
     "normalize_constraint_matrix",
     "normalized_fitness",
     "objective_base_terms",
@@ -482,6 +492,7 @@ __all__ = [
     "power_mutation",
     "probability_of_improvement",
     "quasi_newton",
+    "reference_directions",
     "relative_move_limits",
     "roulette_wheel_selection",
     "sampling_optimization",

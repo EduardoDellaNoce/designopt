@@ -23,13 +23,12 @@ from designoptpy.point import (
     ParetoSearchOptions,
     solve,
 )
-from designoptpy.point.methods.pareto_search import (
+from designoptpy.point.methods.multiobjective import (
     HypervolumeOptions,
-    _nondominated_ranks,
     nondominated_mask,
     pareto_hypervolume,
-    pareto_search,
 )
+from designoptpy.point.methods.pareto_search import _nondominated_ranks, pareto_search
 from designoptpy.point.problem import Bounds, EvaluationBudget
 from designoptpy.point.results import OptimizationStatus
 

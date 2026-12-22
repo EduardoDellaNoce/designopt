@@ -46,7 +46,7 @@ retained history
     hides work.
 nondominated, archive
     A design is nondominated when no other design dominates it. The module docstring of
-    :mod:`designoptpy.point.methods.pareto_search` defines dominance, with its
+    :mod:`designoptpy.point.methods.multiobjective` defines dominance, with its
     ``front_tolerance`` margin. An archive is the stored set of feasible nondominated designs of
     a multiobjective run.
 
@@ -106,7 +106,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 import numpy as np
 from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.numdiff import DerivativeResult
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.problem import ConstraintValues, OptimizationProblem
@@ -1729,6 +1729,29 @@ class ParetoIteration(ImmutableArrayRecord):
     hypervolume : float | None
         Hypervolume of the archive up to the reference point of the hypervolume target. None
         without a target, or when the value exceeds the float64 range.
+    niche_indices : IntArray | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Zero-based reference direction index per survivor, in population order.
+        None without reference directions, when complete fronts fill the population exactly,
+        or the split front is infeasible. Infeasible rows never enter a niche.
+    niche_distances : FloatArray | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Perpendicular distance to each survivor's line in the normalized objective
+        space used for selection. None when ``niche_indices`` is None.
+    niche_selection_count : int
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Number of rows added by niching, zero without a niche selection. These rows
+        come last in selection order. Count each index in the preceding rows for
+        the initial occupancy, or in all rows for the final occupancy.
+    preference_ranks : IntArray | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Best one-based distance rank over the aspiration points before clearing,
+        in survivor order. Each rank compares members of one feasible front in
+        the combined population. Zero for infeasible members. None without aspiration points.
+    cleared : BoolArray | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        True for a survivor given lower priority by epsilon clearing in its front.
+        False for infeasible members. None without aspiration points.
     """
 
     iteration: int
@@ -1743,6 +1766,11 @@ class ParetoIteration(ImmutableArrayRecord):
     pareto_designs: FloatArray
     pareto_objectives: FloatArray
     hypervolume: float | None = None
+    niche_indices: IntArray | None = None
+    niche_distances: FloatArray | None = None
+    niche_selection_count: int = 0
+    preference_ranks: IntArray | None = None
+    cleared: BoolArray | None = None
 
 
 class ParetoStopCallback(Protocol):

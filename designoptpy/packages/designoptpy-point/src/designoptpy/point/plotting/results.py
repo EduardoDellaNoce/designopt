@@ -33,9 +33,9 @@ asymptotes (MMA) hold the objective gradient without constraint terms, not the g
 drawn merit, so the retained arrow does not use them.
 
 Pareto fronts. A Pareto archive stores the nondominated objective vectors found so far
-(:mod:`designoptpy.point.methods.pareto_search` defines dominance). A projection onto two objectives
-can show a full-space nondominated point as dominated. Lines that join the archive points guide the
-eye; they do not certify a continuous front or feasible intermediate designs.
+(:mod:`designoptpy.point.methods.multiobjective` defines dominance). A projection onto two
+objectives can show a full-space nondominated point as dominated. Lines between archive points
+guide the eye. They do not certify a continuous front or feasible intermediate designs.
 
 Scalarized runs. A scalarized run optimizes one scalar built from several objective columns,
 for example a weighted sum. A decrease of the scalar can hide an increase of one column, so
