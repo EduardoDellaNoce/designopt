@@ -260,10 +260,12 @@ def run(
                 except BaseException:
                     plt.close(figure)
                     raise
-    if show_figures:
-        plt.show(block=not keep_figures)
-    if figure is not None and not keep_figures:
-        plt.close(figure)
+    try:
+        if show_figures:
+            plt.show(block=not keep_figures)
+    finally:
+        if figure is not None and not keep_figures:
+            plt.close(figure)
     return topkis, zoutendijk
 
 

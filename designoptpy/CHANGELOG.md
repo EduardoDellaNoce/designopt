@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Optimization examples now close unretained figures even when you interrupt the display.
+
 - The Powell lesson distinguishes the direction test from the accepted line minimum.
 - The mesh adaptive search lesson compares two consecutive orthogonal polls.
 - The Subplex lesson shows how changes in the variables determine the next partition.

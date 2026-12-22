@@ -304,12 +304,13 @@ def run(
                         plt.close(created)
                     raise
     if figures:
-        if show_figures:
-            # A blocking show returns when the user closes the windows.
-            plt.show(block=not keep_figures)
-        if not keep_figures:
-            for figure in figures:
-                plt.close(figure)
+        try:
+            if show_figures:
+                plt.show(block=not keep_figures)
+        finally:
+            if not keep_figures:
+                for figure in figures:
+                    plt.close(figure)
     return tuple(regions)
 
 
