@@ -4,6 +4,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added the `cma_covariance` lesson. Compare the sampling ellipses of full and diagonal covariance adaptation.
+- Added the `cma_restarts` lesson. Compare how increasing and bi-population restarts spend the evaluation budget.
+- Added the `mixed_integer_operators` lesson. Follow two children through Laplace crossover, power mutation and randomized truncation.
+- Added the `pareto_survival` lesson. Compare survival by crowding, reference directions and aspiration points.
 - Added the `trust_region_dogleg` lesson. Follow the path from the Cauchy point toward the Newton point until it meets the trust boundary.
 - Added the `trust_region_sr1` lesson. See how a rejected step changes a symmetric rank-one model.
 - Added the `robust_fit` lesson. Compare how a shifted observation affects least squares and a Huber fit.
