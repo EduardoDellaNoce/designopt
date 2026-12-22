@@ -4,6 +4,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `halton_sample` and `sobol_sample` generate repeatable sequences in a box. Scrambling is off by default.
 - `designoptpy-core` keeps font credits in `plotting/_fonts` and limits `NOTICE` to three lines.
 - Tests and local checks must omit the subprocess `timeout` keyword or pass `None` directly.
 - Static checks warn about parameter names that differ between signatures and docstrings.

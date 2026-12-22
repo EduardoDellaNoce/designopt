@@ -1,7 +1,7 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Design samples in a box, drawn with an explicit random generator.
+"""Design samples in a box, with an explicit generator for random draws.
 
 The samplers place points in a box. A region criterion can restrict them further: a function
 that receives the in-box candidate rows in one call and returns one Boolean per row, optionally
@@ -22,6 +22,22 @@ The methods:
   design: random coordinate descent (``"random-cd"``) reduces the uneven coverage
   (discrepancy) and keeps one point per stratum. Lloyd iteration (``"lloyd"``) improves the
   spacing but can lose that property. Rejection by the region criterion also loses it.
+- Halton and Sobol sequences have low discrepancy. The fraction of points in a sub-box
+  approximates its fraction of the volume. The rows are dependent, even after scrambling.
+  Filtering a sequence can destroy its balance, so these samplers return consecutive rows.
+
+  - :func:`halton_sample` reverses the digits of the row index across the radix point
+    (the radical inverse). Each free coordinate uses a different prime base. Large bases
+    can produce stripes in short samples. To break these patterns, digit scrambling
+    permutes the digits independently for each base and position (Owen, 2017, *A randomized
+    Halton algorithm in R*). All rows share each permutation.
+  - :func:`sobol_sample` combines binary fractions called direction numbers by bitwise
+    exclusive OR. Each set bit in the Gray code of the row index selects a direction.
+    Consecutive codes differ by one bit, so a single direction updates the point. The
+    Joe-Kuo direction numbers favor the earlier coordinates. Linear matrix scrambling
+    mixes each fractional bit with random earlier bits and then adds a random digital
+    shift by exclusive OR. This preserves the balance of aligned blocks.
+
 - Full-factorial sampling (:func:`full_factorial_sample`) takes every combination of equally
   spaced levels of the coordinates. It uses no random numbers.
 - Hit-and-run sampling (:func:`point_hit_and_run_sample`) runs a Markov chain: each step
@@ -38,7 +54,7 @@ The methods:
   Adaptation and distance-based thinning change the chain rule, so the returned rows are
   neither independent nor guaranteed uniform draws from the region.
 
-Each random sampler requires the keyword ``rng``: a NumPy ``Generator``, an integer seed, or
+Random draws use the keyword ``rng``: a NumPy ``Generator``, a nonnegative integer seed, or
 None. ``numpy.random.default_rng`` converts it. A Generator is used directly, and its state
 advances with each draw. An integer seed creates a new generator, so equal seeds give equal
 samples. None draws fresh operating-system entropy. No sampler uses NumPy's global generator.
@@ -54,15 +70,18 @@ both parts.
 from __future__ import annotations
 
 import copy
+import math
+from bisect import bisect_right
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Literal, cast
 
 import numpy as np
 from numpy.random.bit_generator import ISeedSequence
 from numpy.typing import DTypeLike
 
-from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_vector
+from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, IntArray, as_vector
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.geometry import Box
 from designoptpy.core.regions import region_limit_line_search, select_max_distance
@@ -568,6 +587,210 @@ def _latin_hypercube_quality(
         off_diagonal = correlation[~np.eye(correlation.shape[0], dtype=bool)]
         return -float(np.max(np.abs(off_diagonal)))
     return 0.0
+
+
+# Every binary fraction with at most 53 bits is exactly representable in float64.
+_SEQUENCE_BITS = 53
+_SEQUENCE_SIZE = 1 << _SEQUENCE_BITS
+
+
+def _sequence_inputs(
+    design_box: Box,
+    n_sample: int,
+    start_index: int,
+    scramble: bool,
+    rng: np.random.Generator | int | None,
+) -> tuple[int, int, np.random.Generator | None]:
+    """Validate the index range and return the row count, start and optional scrambler."""
+    _validate_box_dimension(design_box)
+    count = validate_integer(n_sample, "n_sample", minimum=0)
+    start = validate_integer(start_index, "start_index", minimum=0)
+    if start + count > _SEQUENCE_SIZE:
+        raise ValueError("start_index + n_sample must be at most 2**53")
+    if not isinstance(scramble, (bool, np.bool_)):
+        raise TypeError("scramble must be bool")
+    if rng is not None and not isinstance(rng, np.random.Generator):
+        rng = validate_integer(rng, "rng", minimum=0)
+    return count, start, np.random.default_rng(rng) if scramble else None
+
+
+def halton_sample(
+    design_box: Box,
+    n_sample: int,
+    *,
+    start_index: int = 0,
+    scramble: bool = False,
+    rng: np.random.Generator | int | None = None,
+) -> FloatArray:
+    """Map consecutive Halton points into a box.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    In a coordinate with prime base ``b``, each block of ``b**k`` consecutive rows
+    visits every interval of width ``b**(-k)`` once in exact unit coordinates.
+    Rounding can move a point onto an interval boundary.
+
+    Parameters
+    ----------
+    design_box : Box
+        Finite bounds with at least one dimension. Only free coordinates receive bases.
+    n_sample : int
+        Number of rows, at least zero. ``start_index + n_sample`` must not exceed ``2**53``.
+    start_index : int, default=0
+        First row index, at least zero. Row zero is the lower bound before scrambling.
+    scramble : bool, default=False
+        Apply random digit permutations as described in the module docstring.
+    rng : numpy.random.Generator or int or None, default=None
+        Generator, nonnegative seed, or None for fresh entropy. Only scrambling draws
+        numbers. To extend a scrambled sequence, repeat the seed and advance ``start_index``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Points of shape ``(n_sample, design_box.dimension)`` in sequence order.
+
+    Raises
+    ------
+    TypeError
+        An input has the wrong type.
+    ValueError
+        The box has no dimension, the index range is invalid, or the seed is negative.
+    """
+    count, start, generator = _sequence_inputs(design_box, n_sample, start_index, scramble, rng)
+    unit = np.zeros((count, design_box.dimension))
+    if count == 0:
+        return unit
+    indices = np.arange(start, start + count, dtype=np.int64)
+    primes: list[int] = []
+    base = 2
+    for coordinate in np.flatnonzero(design_box.upper > design_box.lower):
+        # A composite number has a prime divisor no larger than its square root.
+        while True:
+            possible_divisors = bisect_right(primes, math.isqrt(base))
+            if all(base % prime for prime in primes[:possible_divisors]):
+                break
+            base += 1
+        primes.append(base)
+
+        remaining = indices
+        denominator = 1
+        # A permutation can map zero to a nonzero digit. Include the trailing zeros
+        # down to float64 precision, independent of the requested block.
+        resolution = _SEQUENCE_SIZE if generator is not None else start + count
+        while denominator < resolution:
+            remaining, digit = np.divmod(remaining, base)
+            if generator is not None:
+                digit = generator.permutation(base)[digit]
+            denominator *= base
+            unit[:, coordinate] += digit / float(denominator)
+        base += 1
+    # In nonbinary bases a rounded sum can reach one.
+    np.minimum(unit, np.nextafter(1.0, 0.0), out=unit)
+    return design_box.interpolate(unit)
+
+
+def _sobol_directions(dimension: int, bits: int) -> IntArray:
+    """Build the binary directions as integers scaled by 2**53, one column per coordinate."""
+    directions = np.empty((bits, dimension), dtype=np.int64)
+    directions[:, 0] = [1 << (_SEQUENCE_BITS - k) for k in range(1, bits + 1)]
+    table = Path(__file__).with_name("_sobol") / "new-joe-kuo-6.21201"
+    with table.open(encoding="ascii") as rows:
+        next(rows)  # d, s, a, m_i
+        for column in range(1, dimension):
+            _, degree, coefficients, *initial = map(int, next(rows).split())
+            # The table supplies the first numerators. The primitive polynomial
+            # selects which earlier directions enter each subsequent exclusive OR.
+            values = [m << (_SEQUENCE_BITS - k) for k, m in enumerate(initial, start=1)]
+            for k in range(degree, bits):
+                oldest = values[k - degree]
+                value = oldest ^ (oldest >> degree)
+                for lag in range(1, degree):
+                    if coefficients & (1 << (degree - lag - 1)):
+                        value ^= values[k - lag]
+                values.append(value)
+            directions[:, column] = values[:bits]
+    return directions
+
+
+def sobol_sample(
+    design_box: Box,
+    n_sample: int,
+    *,
+    start_index: int = 0,
+    scramble: bool = False,
+    rng: np.random.Generator | int | None = None,
+) -> FloatArray:
+    """Map consecutive Sobol points in Gray code order into a box.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    For balanced coverage, take ``2**k`` rows starting at a multiple of ``2**k``.
+    Each free coordinate then visits every unit interval of width ``2**(-k)`` once.
+    The bundled Joe-Kuo table uses the D(6) criterion (Joe and Kuo, 2008).
+
+    Parameters
+    ----------
+    design_box : Box
+        Finite bounds with at least one dimension and at most 21201 free coordinates.
+    n_sample : int
+        Number of rows, at least zero. ``start_index + n_sample`` must not exceed ``2**53``.
+    start_index : int, default=0
+        First row index, at least zero. Row zero is the lower bound before scrambling.
+    scramble : bool, default=False
+        Apply linear matrix scrambling and a digital shift as described in the module docstring.
+    rng : numpy.random.Generator or int or None, default=None
+        Generator, nonnegative seed, or None for fresh entropy. Only scrambling draws
+        numbers. To extend a scrambled sequence, repeat the seed and advance ``start_index``.
+
+    Returns
+    -------
+    numpy.ndarray
+        Points of shape ``(n_sample, design_box.dimension)`` in sequence order.
+
+    Raises
+    ------
+    TypeError
+        An input has the wrong type.
+    ValueError
+        The box has no dimension or too many free coordinates, the index range is invalid,
+        or the seed is negative.
+    """
+    count, start, generator = _sequence_inputs(design_box, n_sample, start_index, scramble, rng)
+    free = design_box.upper > design_box.lower
+    dimension = int(np.count_nonzero(free))
+    if dimension > 21201:
+        raise ValueError("Sobol sampling supports at most 21201 free coordinates")
+    if count == 0 or dimension == 0:
+        return np.tile(design_box.lower, (count, 1))
+
+    bits = (start + count - 1).bit_length()
+    directions = _sobol_directions(dimension, bits)
+    first = np.zeros(dimension, dtype=np.int64)
+    if generator is not None:
+        first = generator.integers(_SEQUENCE_SIZE, size=dimension, dtype=np.int64)
+        # Each column of a random unit lower triangular matrix keeps its own bit
+        # and affects only less significant bits. Apply it to all directions at once.
+        scrambled = np.zeros_like(directions)
+        for k in range(bits):
+            bit = 1 << (_SEQUENCE_BITS - 1 - k)
+            column = bit | generator.integers(bit, size=dimension, dtype=np.int64)
+            scrambled ^= np.where(directions & bit, column, 0)
+        directions = scrambled
+
+    gray = start ^ (start >> 1)
+    for k in range(gray.bit_length()):
+        if gray & (1 << k):
+            first ^= directions[k]
+    # The least significant set bit of i changes when advancing from i-1 to i.
+    indices = np.arange(start + 1, start + count, dtype=np.int64)
+    changed = np.frexp(indices & -indices)[1] - 1
+    points = np.empty((count, dimension), dtype=np.int64)
+    points[0] = first
+    points[1:] = directions[changed]
+    np.bitwise_xor.accumulate(points, axis=0, out=points)
+    unit = np.zeros((count, design_box.dimension))
+    unit[:, free] = points / _SEQUENCE_SIZE
+    return design_box.interpolate(unit)
 
 
 def full_factorial_sample(
@@ -1335,7 +1558,9 @@ __all__: list[str] = [
     "RandomBackendOptions",
     "copy_generator",
     "full_factorial_sample",
+    "halton_sample",
     "latin_hypercube_sample",
     "point_hit_and_run_sample",
     "random_sample",
+    "sobol_sample",
 ]
