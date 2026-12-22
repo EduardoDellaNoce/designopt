@@ -1,4 +1,4 @@
-//! Bind Latin hypercube, full factorial, and rejection sampling of a box.
+//! Bind box designs and rejection sampling.
 
 use super::{PyDesignBox, callback_failure, native_error};
 use designopt_core::{
@@ -12,6 +12,66 @@ use pyo3::types::PyDict;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use std::cell::RefCell;
+
+/// Return `n_sample` consecutive Halton points in `design_box`, one point per row.
+///
+/// Each free coordinate uses a different prime base. Row zero is the lower bound before
+/// scrambling. Set `scramble=True` to permute the digits. Repeat the ChaCha8 `seed` and
+/// advance `start_index` to extend a scrambled design. NumPy uses a different generator.
+///
+/// Raises `ValueError` when `start_index + n_sample` exceeds `2**53`.
+#[pyfunction(signature = (design_box, n_sample, *, start_index=0, scramble=false, seed=0))]
+fn halton_sample<'py>(
+    py: Python<'py>,
+    design_box: &PyDesignBox,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] n_sample: usize,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] start_index: u64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] scramble: bool,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let options = designopt_core::LowDiscrepancyOptions {
+        start_index,
+        scramble,
+    };
+    Ok(designopt_core::halton_sample(
+        &design_box.inner,
+        n_sample,
+        &mut ChaCha8Rng::seed_from_u64(seed),
+        &options,
+    )
+    .map_err(native_error)?
+    .into_pyarray(py))
+}
+
+/// Return `n_sample` consecutive Sobol points in `design_box`, one point per row in Gray code order.
+///
+/// For balance, take `2**k` rows starting at a multiple of `2**k`. Set `scramble=True` for
+/// linear matrix scrambling and a digital shift. Repeat the ChaCha8 `seed` and advance
+/// `start_index` to extend a scrambled design. NumPy uses a different generator.
+///
+/// Raises `ValueError` for more than 21201 free coordinates or `start_index + n_sample > 2**53`.
+#[pyfunction(signature = (design_box, n_sample, *, start_index=0, scramble=false, seed=0))]
+fn sobol_sample<'py>(
+    py: Python<'py>,
+    design_box: &PyDesignBox,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] n_sample: usize,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] start_index: u64,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] scramble: bool,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] seed: u64,
+) -> PyResult<Bound<'py, PyArray2<f64>>> {
+    let options = designopt_core::LowDiscrepancyOptions {
+        start_index,
+        scramble,
+    };
+    Ok(designopt_core::sobol_sample(
+        &design_box.inner,
+        n_sample,
+        &mut ChaCha8Rng::seed_from_u64(seed),
+        &options,
+    )
+    .map_err(native_error)?
+    .into_pyarray(py))
+}
 
 /// Draw `count` randomized Latin hypercube rows from a finite box.
 ///
@@ -144,8 +204,10 @@ fn py_rejection<'py>(
     Ok(dictionary)
 }
 
-/// Register the Latin hypercube, full factorial, and rejection sampling functions.
+/// Register box designs and rejection sampling.
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
+    module.add_function(wrap_pyfunction!(halton_sample, module)?)?;
+    module.add_function(wrap_pyfunction!(sobol_sample, module)?)?;
     module.add_function(wrap_pyfunction!(py_latin_hypercube, module)?)?;
     module.add_function(wrap_pyfunction!(py_full_factorial, module)?)?;
     module.add_function(wrap_pyfunction!(py_rejection, module)?)?;

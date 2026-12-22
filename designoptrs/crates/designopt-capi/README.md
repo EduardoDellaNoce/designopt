@@ -14,6 +14,8 @@ cargo build -p designopt-capi --release
 ```
 
 The library is named `designopt_c`. The build gives a dynamic library, a static library, and a Rust library.
+The library embeds the Joe–Kuo Sobol direction numbers.
+Include the [Joe–Kuo license](../designopt-core/src/_sobol/LICENSE.txt) when distributing the library or an executable that links it statically.
 The release profile must keep `panic = "unwind"`, because every export catches Rust panics.
 The [C++ guide](../../cpp/README.md) and the [Julia guide](../../julia/DesignOptRsWrapper/README.md) build on this
 library. [CONTRIBUTING.md](../../CONTRIBUTING.md#test-the-c-interface) has the qualification commands.

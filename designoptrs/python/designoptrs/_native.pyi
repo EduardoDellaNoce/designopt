@@ -469,6 +469,14 @@ def expand_fixed_variables(samples: ArrayLike, coordinates: Sequence[float | Non
     """Return full design rows: the reduced `samples` with the fixed coordinates inserted."""
     ...
 
+def halton_sample(design_box: DesignBox, n_sample: int, *, start_index: int=0, scramble: bool=False, seed: int=0) -> FloatArray:
+    """Return a block of the Halton sequence in a finite box."""
+    ...
+
+def sobol_sample(design_box: DesignBox, n_sample: int, *, start_index: int=0, scramble: bool=False, seed: int=0) -> FloatArray:
+    """Return a block of the Sobol sequence in a finite box."""
+    ...
+
 def sample_latin_hypercube(bounds: DesignBox, count: int, *, seed: int=0) -> FloatArray:
     """Draw `count` randomized Latin hypercube rows from a finite box."""
     ...

@@ -71,6 +71,46 @@ fn box_volume_rows_preserve_scalar_results_and_strict_controls() -> BridgeResult
     Ok(())
 }
 
+/// The bridge keeps the selected sequence, start index and seeded scrambling.
+#[test]
+fn low_discrepancy_blocks_keep_their_order_and_scramble() -> BridgeResult<()> {
+    let registry = Registry::standard();
+    let bounds = registry
+        .new_object(
+            "DesignBox",
+            &args(vec![array(&[1], &[0.0]), array(&[1], &[1.0])], vec![]),
+        )?
+        .object;
+    for (name, expected) in [("halton_sample", 0.25), ("sobol_sample", 0.75)] {
+        let block = |start, count, scramble, seed| -> BridgeResult<Value> {
+            Ok(registry
+                .call(
+                    name,
+                    &args(
+                        vec![Value::Object(bounds.clone()), Value::UInt(count)],
+                        vec![
+                            ("start_index", Value::UInt(start)),
+                            ("scramble", Value::Bool(scramble)),
+                            ("seed", Value::UInt(seed)),
+                        ],
+                    ),
+                )?
+                .value)
+        };
+        assert_eq!(block(2, 1, false, 0)?.as_real_array()?.1, &[expected]);
+        let whole = block(0, 5, true, 7)?;
+        assert_eq!(
+            block(2, 3, true, 7)?.as_real_array()?.1,
+            &whole.as_real_array()?.1[2..]
+        );
+        assert_ne!(
+            block(0, 5, true, 8)?.as_real_array()?.1,
+            whole.as_real_array()?.1
+        );
+    }
+    Ok(())
+}
+
 /// Prepared conversion preserves inactive infinity signals and rejects unknown policy fields.
 #[test]
 fn prepared_conversion_keeps_unavailable_and_inactive_signals() -> BridgeResult<()> {

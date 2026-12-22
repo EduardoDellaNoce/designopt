@@ -9,11 +9,12 @@ description = "DesignOptRs native numerical workflows with checked NumPy interfa
 readme = "python/README.md"
 requires-python = ">=3.11"
 license = "MIT OR Apache-2.0"
-# The extension embeds the fonts. Keep their attribution and licenses together in the wheel.
+# The extension embeds the Sobol direction numbers and the plotting fonts.
 license-files = [
     "LICENSE-APACHE",
     "LICENSE-MIT",
     "NOTICE",
+    "crates/designopt-core/src/_sobol/LICENSE.txt",
     "crates/designopt-plotting/fonts/README.md",
     "crates/designopt-plotting/fonts/OFL.txt",
     "crates/designopt-plotting/fonts/GUST-FONT-LICENSE.txt",

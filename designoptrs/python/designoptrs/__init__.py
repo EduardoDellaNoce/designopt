@@ -37,3 +37,5 @@ __all__ += ['MAX_CONNECTED_GROUPS', 'MAX_STAGE_PAIR_ROWS', 'MAX_SWARM_PANELS', '
 from ._native import select_boundary_band
 from .contracts import BoundaryBandSelection
 __all__ += ['select_boundary_band', 'BoundaryBandSelection']
+from ._native import halton_sample, sobol_sample
+__all__ += ['halton_sample', 'sobol_sample']

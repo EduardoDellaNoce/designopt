@@ -67,6 +67,7 @@ The box comes from finite samples. It does not certify that every design inside 
 | Task | Entry point | When to use it |
 | --- | --- | --- |
 | Smooth bounded minimization | `limited_memory_bfgs`, `optimize_gradient` | Smooth objectives. L-BFGS stores no dense matrix, so it suits many variables. `optimize_gradient` selects one of four classic gradient methods by name. |
+| Extend a sample | `halton_sample`, `sobol_sample` | Add points to a finite box without moving previous points. |
 | Any point solver by name | `solve` | One call with best-feasible selection, refinement, and feasible-start recovery around the chosen solver. |
 | Derivative-free local search | `pattern_search`, `nelder_mead` | Nonsmooth or noisy objectives with few variables. |
 | Global search | `optimize_population`, `covariance_matrix_adaptation` | Multimodal objectives that are cheap to evaluate. |

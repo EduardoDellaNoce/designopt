@@ -624,8 +624,6 @@ def halton_sample(
 ) -> FloatArray:
     """Map consecutive Halton points into a box.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     In a coordinate with prime base ``b``, each block of ``b**k`` consecutive rows
     visits every interval of width ``b**(-k)`` once in exact unit coordinates.
     Rounding can move a point onto an interval boundary.
@@ -721,8 +719,6 @@ def sobol_sample(
     rng: np.random.Generator | int | None = None,
 ) -> FloatArray:
     """Map consecutive Sobol points in Gray code order into a box.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     For balanced coverage, take ``2**k`` rows starting at a multiple of ``2**k``.
     Each free coordinate then visits every unit interval of width ``2**(-k)`` once.

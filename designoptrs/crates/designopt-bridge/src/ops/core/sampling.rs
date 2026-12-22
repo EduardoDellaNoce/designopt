@@ -1,11 +1,55 @@
-//! Native uniform, Latin, factorial, and budgeted rejection sampling.
+//! Native box designs and budgeted rejection sampling.
 
 use super::*;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
+const SEQUENCE_PARAMETERS: &[Param] = &[
+    req("design_box", ParamKind::Object),
+    req("n_sample", ParamKind::UInt),
+    kw("start_index", ParamKind::UInt, "0"),
+    kw("scramble", ParamKind::Bool, "false"),
+    kw("seed", ParamKind::UInt, "0"),
+];
+
+/// Read the same block controls for both sequences without narrowing the start index.
+fn sequence_options(args: &Args) -> BridgeResult<designopt_core::LowDiscrepancyOptions> {
+    Ok(designopt_core::LowDiscrepancyOptions {
+        start_index: args.get("start_index").map_or(Ok(0), Value::as_uint)?,
+        scramble: bool_or(args, "scramble", false)?,
+    })
+}
+
 /// Register basic samplers. Each seed owns a local stream; callbacks return strict Boolean vectors.
 pub(super) fn register(registry: &mut Registry) {
+    add_op(
+        registry,
+        "halton_sample",
+        "Return consecutive Halton rows in a box. Only free coordinates receive prime bases. Repeat the seed and advance start_index to extend a scrambled design.",
+        SEQUENCE_PARAMETERS,
+        |a, _| {
+            Ok(real(&designopt_core::halton_sample(
+                &native::<DesignBox>(a.required("design_box")?)?,
+                a.usize("n_sample")?,
+                &mut ChaCha8Rng::seed_from_u64(seed(a)?),
+                &sequence_options(a)?,
+            )?))
+        },
+    );
+    add_op(
+        registry,
+        "sobol_sample",
+        "Return consecutive Sobol rows in Gray code order for up to 21201 free coordinates. Repeat the seed and advance start_index to extend a scrambled design.",
+        SEQUENCE_PARAMETERS,
+        |a, _| {
+            Ok(real(&designopt_core::sobol_sample(
+                &native::<DesignBox>(a.required("design_box")?)?,
+                a.usize("n_sample")?,
+                &mut ChaCha8Rng::seed_from_u64(seed(a)?),
+                &sequence_options(a)?,
+            )?))
+        },
+    );
     add_op(
         registry,
         "sample_latin_hypercube",
