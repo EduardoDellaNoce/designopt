@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- `truncated_newton` uses Hessian-vector products and an Armijo line search by default.
+- `spectral_projected_gradient` uses the first Barzilai–Borwein step and a ten-value reference window by default.
+- `TrustRegionOptions(subproblem="more-sorensen")` solves the dense ball model and checks its optimality. Steihaug remains the default.
 - `EquationProblem` distinguishes a root from a stationary nonzero residual. Only a root succeeds.
 - `CompositeProblem` combines a smooth term with a proximal operator. Built-in operators cover the L1 norm, boxes, nonnegative coordinates and Euclidean balls.
 - `StochasticProblem` averages batches and charges each objective and gradient sample to the same budget.

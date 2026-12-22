@@ -40,6 +40,10 @@ from designoptpy.point.results import (
 
 if TYPE_CHECKING:
     from designoptpy.point.methods.limited_memory_bfgs import LimitedMemoryBFGSOptions
+    from designoptpy.point.methods.spectral_projected_gradient import (
+        SpectralProjectedGradientOptions,
+    )
+    from designoptpy.point.methods.truncated_newton import TruncatedNewtonOptions
     from designoptpy.point.options import LocalOptions
 
 
@@ -953,7 +957,10 @@ class _LineGradients:
         self,
         evaluator: ObjectiveEvaluator,
         bounds: Bounds,
-        options: LocalOptions | LimitedMemoryBFGSOptions,
+        options: LocalOptions
+        | LimitedMemoryBFGSOptions
+        | SpectralProjectedGradientOptions
+        | TruncatedNewtonOptions,
         gradient_function: GradientFunction | None,
     ) -> None:
         """Start the gradient count for one solver call."""

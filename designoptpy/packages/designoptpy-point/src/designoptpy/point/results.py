@@ -1043,9 +1043,10 @@ class GradientOptimizationResult(OptimizationResult):
         moving last step has none; STOPPED and a budget stop keep it only when the design did not
         move after the last gradient; a denied initial evaluation and ``max_iterations=0`` have
         none. Limited-memory BFGS evaluates the gradient right after each accepted step, so it
-        also reports the norm after MAX_ITERATIONS and STOPPED. Trust region also reports it
-        after MAX_ITERATIONS. It evaluates the gradient of an accepted trial before the stop
-        callback with a quasi-Newton model and after it with ``hessian="exact"``.
+        also reports the norm after MAX_ITERATIONS and STOPPED. Trust region, truncated Newton
+        and spectral projected gradient report it after the last permitted step. They evaluate
+        the gradient after the stop callback, except for quasi-Newton trust-region models,
+        which evaluate it before the callback.
         History thinning does not change it. ``solve(...,
         return_best_feasible=True)`` sets it to None when it returns another design.
     """

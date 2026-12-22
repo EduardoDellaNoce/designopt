@@ -52,7 +52,9 @@ from designoptpy.point.methods.sequential_linear_programming import (
 from designoptpy.point.methods.sequential_quadratic_programming import (
     sequential_quadratic_programming,
 )
+from designoptpy.point.methods.spectral_projected_gradient import spectral_projected_gradient
 from designoptpy.point.methods.steepest_descent import steepest_descent
+from designoptpy.point.methods.truncated_newton import truncated_newton
 from designoptpy.point.methods.trust_region import TrustRegionOptions, trust_region
 from designoptpy.point.options import (
     ConjugateGradientOptions,
@@ -331,6 +333,8 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         modified_newton,
         limited_memory_bfgs,
         trust_region,
+        truncated_newton,
+        spectral_projected_gradient,
         differential_evolution,
         genetic_algorithm,
         particle_swarm,
@@ -344,6 +348,8 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         "modified_newton",
         "limited_memory_bfgs",
         "trust_region",
+        "truncated_newton",
+        "spectral_projected_gradient",
         "differential_evolution",
         "genetic_algorithm",
         "particle_swarm",

@@ -10,9 +10,10 @@ support of a solver family. ``designoptpy.point.plotting`` plots the retained so
 Bounded gradient methods
 ------------------------
 Steepest descent, conjugate gradient, quasi-Newton, modified Newton, limited-memory
-Broyden-Fletcher-Goldfarb-Shanno (L-BFGS), and trust region minimize one scalar inside a box of
-bounds. The scalar is the merit of the ``ObjectiveEvaluator``: the scalarized objective plus the
-configured constraint terms. Every derivative, analytic or numerical, must describe that scalar.
+Broyden-Fletcher-Goldfarb-Shanno (L-BFGS), truncated Newton, spectral projected gradient
+and trust region minimize one scalar inside a box of bounds. The scalar is the merit of the
+``ObjectiveEvaluator``. It includes the scalarized objective and the configured constraint terms.
+Every derivative, analytic or numerical, must describe that scalar.
 Gauss-Newton and Levenberg-Marquardt use the same bound rules for the cost gradient ``J.T @ r``.
 
 Projected gradient. Component i of the gradient g is blocked when the design lies at its lower

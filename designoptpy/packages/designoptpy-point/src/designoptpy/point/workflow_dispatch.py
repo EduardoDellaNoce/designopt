@@ -203,6 +203,16 @@ _SOLVERS = (
         "designoptpy.point.methods.limited_memory_bfgs.LimitedMemoryBFGSOptions",
     ),
     SolverSpec(
+        "truncated-newton",
+        "designoptpy.point.methods.truncated_newton.truncated_newton",
+        "designoptpy.point.methods.truncated_newton.TruncatedNewtonOptions",
+    ),
+    SolverSpec(
+        "spectral-projected-gradient",
+        "designoptpy.point.methods.spectral_projected_gradient.spectral_projected_gradient",
+        "designoptpy.point.methods.spectral_projected_gradient.SpectralProjectedGradientOptions",
+    ),
+    SolverSpec(
         "augmented-lagrangian",
         "designoptpy.point.methods.augmented_lagrangian.augmented_lagrangian",
         "designoptpy.point.methods.augmented_lagrangian.AugmentedLagrangianOptions",

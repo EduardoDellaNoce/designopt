@@ -44,7 +44,9 @@ from designoptpy.point import (
     SamplingOptions,
     SequentialOptimizationResult,
     SlpOptions,
+    SpectralProjectedGradientOptions,
     SqpOptions,
+    TruncatedNewtonOptions,
     TrustRegionOptions,
     backed_off_bounds,
     describe_solver,
@@ -182,6 +184,8 @@ def _quasi_newton_pair(
     [
         ("trust-region", TrustRegionOptions()),
         ("limited-memory-bfgs", LimitedMemoryBFGSOptions()),
+        ("truncated-newton", TruncatedNewtonOptions()),
+        ("spectral-projected-gradient", SpectralProjectedGradientOptions()),
         ("nelder-mead", NelderMeadOptions()),
         (
             "covariance-matrix-adaptation",
@@ -193,6 +197,8 @@ def test_named_box_methods_find_known_minimum(
     solver: str,
     options: TrustRegionOptions
     | LimitedMemoryBFGSOptions
+    | TruncatedNewtonOptions
+    | SpectralProjectedGradientOptions
     | NelderMeadOptions
     | CovarianceMatrixAdaptationOptions,
 ) -> None:

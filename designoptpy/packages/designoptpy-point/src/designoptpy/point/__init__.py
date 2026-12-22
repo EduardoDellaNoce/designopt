@@ -243,7 +243,17 @@ from designoptpy.point.methods.sequential_quadratic_programming import (
     sequential_quadratic_programming,
 )
 from designoptpy.point.methods.simplex import SimplexOptions, simplex
+from designoptpy.point.methods.spectral_projected_gradient import (
+    SpectralProjectedGradientIteration,
+    SpectralProjectedGradientOptions,
+    spectral_projected_gradient,
+)
 from designoptpy.point.methods.steepest_descent import steepest_descent
+from designoptpy.point.methods.truncated_newton import (
+    TruncatedNewtonIteration,
+    TruncatedNewtonOptions,
+    truncated_newton,
+)
 from designoptpy.point.methods.trust_region import (
     TrustRegionIteration,
     TrustRegionOptions,
@@ -427,6 +437,8 @@ __all__ = [
     "SlpOptions",
     "SlpResult",
     "SolverSpec",
+    "SpectralProjectedGradientIteration",
+    "SpectralProjectedGradientOptions",
     "SqpIteration",
     "SqpOptions",
     "SqpResult",
@@ -435,6 +447,8 @@ __all__ = [
     "StochasticProblem",
     "StrongWolfeOptions",
     "SurrogateModel",
+    "TruncatedNewtonIteration",
+    "TruncatedNewtonOptions",
     "TrustRegionIteration",
     "TrustRegionOptions",
     "TrustRegionResult",
@@ -531,10 +545,12 @@ __all__ = [
     "solve",
     "solve_linear_program",
     "solve_quadratic_program",
+    "spectral_projected_gradient",
     "squared_equality_penalty",
     "squared_inequality_penalty",
     "steepest_descent",
     "strong_wolfe_search",
+    "truncated_newton",
     "trust_region",
     "trust_region_secular_equation",
     "typed_program_to_problem",

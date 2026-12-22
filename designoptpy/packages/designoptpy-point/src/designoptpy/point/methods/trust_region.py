@@ -38,10 +38,19 @@ The step ends at the first intersection with the trust boundary or at the Newton
 if it fits. If Cholesky factorization fails, only the negative-gradient path is used.
 Nonpositive curvature along this path takes the step to the trust boundary.
 
+The Moré-Sorensen method minimizes the dense model over the ball to rounding
+accuracy. It adds a nonnegative shift λ to the diagonal of B. The shifted
+matrix must be positive semidefinite and the step must solve ``(B + λI) p = -g``.
+If the Newton step does not fit, safeguarded Newton iterations on the secular
+equation seek a shift that puts the step on the sphere. At a singular shift
+the shortest solution may lie inside. In the hard case a smallest-eigenvalue
+direction completes the step. The certificate concerns the model on the free
+coordinates only. The outer solver still tests first-order stationarity.
+
 Bounds:
 
 - A coordinate is held when its negative gradient points out of the box and it lies at its
-  bound, or within a relative rounding band of it. Both methods keep its step zero. The trial
+  bound, or within a relative rounding band of it. Each method keeps its step zero. The trial
   places the coordinate exactly on that bound, so the next stationarity test finds it blocked.
 - The step is truncated at the first box boundary. The method compares it with the Cauchy
   step, the model minimizer along the projected negative gradient inside the radius and the
@@ -72,6 +81,10 @@ True
 >>> trial = trust_region(problem, options=TrustRegionOptions(subproblem="dogleg")).history[0]
 >>> trial.subproblem_fallback, trial.cg_iterations
 (False, 0)
+>>> options = TrustRegionOptions(subproblem="more-sorensen", initial_radius=0.5)
+>>> trial = trust_region(problem, options=options).history[0]
+>>> trial.ball_optimal and trial.lambda_ > 0
+True
 """
 
 from __future__ import annotations
@@ -111,6 +124,7 @@ from designoptpy.point.methods._gradient import (
     _projected_gradient,
     _single_initial_point,
 )
+from designoptpy.point.methods._more_sorensen import _BallSolution, _more_sorensen_step
 from designoptpy.point.methods.modified_newton import HessianFunction
 from designoptpy.point.problem import OptimizationProblem, _normalize_real_fields
 from designoptpy.point.results import (
@@ -206,11 +220,13 @@ class TrustRegionOptions(ImmutableArrayRecord):
         update is fixed (Nocedal and Wright, Algorithm 4.1): a ratio below 0.25 shrinks the
         radius to a quarter; a ratio above 0.75 doubles it, up to ``maximum_radius``, when the
         step reaches at least 0.9 times the radius.
-    subproblem : {"steihaug-cg", "dogleg"}, default="steihaug-cg"
-        Choose Steihaug conjugate gradient (CG) or Powell's dogleg method.
+    subproblem : {"steihaug-cg", "dogleg", "more-sorensen"}, default="steihaug-cg"
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        ``"more-sorensen"`` checks optimality on the trust ball.
         Tradeoff: dogleg factors the dense model to reach the Newton point directly.
-        This can cost more than truncated CG and can change the steps and termination.
-        Dogleg excludes ``hessian_vector_difference`` and ``hessian_vector_function``.
+        Moré-Sorensen also computes eigenvectors when the Newton test fails.
+        Both can cost more than Steihaug conjugate gradient (CG) and change termination.
+        Both exclude ``hessian_vector_difference`` and ``hessian_vector_function``.
     cg_tolerance : float, default=0.1
         CG stops when the residual norm falls to ``cg_tolerance`` times its initial value, in
         (0, 1).
@@ -260,7 +276,9 @@ class TrustRegionOptions(ImmutableArrayRecord):
     maximum_radius: float = 100.0
     minimum_radius: float = 1e-12
     acceptance_threshold: float = 0.1
-    subproblem: Literal["steihaug-cg", "dogleg"] = field(default="steihaug-cg", kw_only=True)
+    subproblem: Literal["steihaug-cg", "dogleg", "more-sorensen"] = field(
+        default="steihaug-cg", kw_only=True
+    )
     cg_tolerance: float = 0.1
     retain_derivatives: bool = True
     retain_derivative_records: bool = False
@@ -341,10 +359,17 @@ class TrustRegionOptions(ImmutableArrayRecord):
         object.__setattr__(
             self,
             "subproblem",
-            parse_choice(self.subproblem, ("steihaug-cg", "dogleg"), name="subproblem"),
+            parse_choice(
+                self.subproblem, ("steihaug-cg", "dogleg", "more-sorensen"), name="subproblem"
+            ),
         )
-        if self.subproblem == "dogleg" and self.hessian_vector_difference is not None:
-            raise ValueError('subproblem="dogleg" conflicts with hessian_vector_difference.')
+        if (
+            self.subproblem in ("dogleg", "more-sorensen")
+            and self.hessian_vector_difference is not None
+        ):
+            raise ValueError(
+                f'subproblem="{self.subproblem}" conflicts with hessian_vector_difference.'
+            )
         if self.hessian != "exact" and (
             self.hessian_vector_difference is not None
             or self.hessian_from_gradient
@@ -397,10 +422,27 @@ class TrustRegionIteration(GradientIteration):
     step_accepted : bool
         True when the trial became the retained design.
     cg_iterations : int
-        Conjugate-gradient iterations of the trial, zero for dogleg.
+        Conjugate-gradient iterations of the trial, zero for other methods.
     cg_stop_reason : str
         ``"residual_tolerance"``, ``"negative_curvature"``, ``"trust_boundary"``, or
-        ``"dimension_limit"``. Dogleg reports ``"not_run"``.
+        ``"dimension_limit"``. Other methods report ``"not_run"``.
+    lambda_ : float | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Nonnegative Moré-Sorensen shift λ before box truncation. None for other methods.
+    hard_case : bool | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        True when Moré-Sorensen added a null-space component at the singular shift.
+        None for other methods.
+    secular_iterations : int
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Shift trials for the secular equation. Zero if no iteration was needed.
+    ball_optimal : bool | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        True when the actual step passes the Moré-Sorensen conditions on the free
+        coordinates. A positive shift requires a boundary step. The relative tolerance
+        is 128 machine epsilons per free coordinate for the radius and scaled equation
+        residual. Box truncation or motion of a held coordinate invalidates the check.
+        None for other methods.
     subproblem_fallback : bool
         True when Cholesky factorization failed and dogleg used the Cauchy step.
     used_cauchy_step : bool
@@ -430,6 +472,10 @@ class TrustRegionIteration(GradientIteration):
     hessian_update_skipped: bool | None = None
     hessian_inertia: tuple[int, int, int] | None = None
     subproblem_fallback: bool = False
+    lambda_: float | None = None
+    hard_case: bool | None = None
+    secular_iterations: int = 0
+    ball_optimal: bool | None = None
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
@@ -463,6 +509,7 @@ def trust_region(
     The module docstring explains the method and its limits. Status meanings are on
     :class:`~designoptpy.point.OptimizationStatus`. NO_FEASIBLE_STEP here means that the radius
     fell below ``minimum_radius``, or that only motion within rounding of active bounds remains.
+    NUMERICAL_ERROR includes failure to verify the Moré-Sorensen solution before truncation.
 
     Parameters
     ----------
@@ -497,11 +544,12 @@ def trust_region(
         A derivative callback returns an invalid value (see :data:`GradientFunction` and
         :data:`HessianFunction`), or ``options.hessian_from_gradient`` is set without
         ``gradient_function`` or together with ``hessian_function``. Matrix-free products
-        conflict with dogleg and dense Hessian controls. Gradient differences need a
+        conflict with dogleg, Moré-Sorensen and dense Hessian controls. Gradient differences need a
         gradient callback and a feasible probe along each CG direction. Quasi-Newton updates
         conflict with either Hessian callback.
     FloatingPointError
-        A quasi-Newton update or dogleg calculation exceeds the floating-point range.
+        A quasi-Newton update, dogleg calculation or dense Cauchy step exceeds the
+        floating-point range.
     """
     options = TrustRegionOptions() if options is None else options
     quasi_newton = options.hessian != "exact"
@@ -511,8 +559,10 @@ def trust_region(
     if hessian_vector_function is not None and not callable(hessian_vector_function):
         raise TypeError("hessian_vector_function must be callable.")
     matrix_free = hessian_vector_function is not None or difference is not None
-    if options.subproblem == "dogleg" and hessian_vector_function is not None:
-        raise ValueError('subproblem="dogleg" conflicts with hessian_vector_function.')
+    if options.subproblem in ("dogleg", "more-sorensen") and hessian_vector_function is not None:
+        raise ValueError(
+            f'subproblem="{options.subproblem}" conflicts with hessian_vector_function.'
+        )
     if difference is not None and (
         gradient_function is None or hessian_vector_function is not None
     ):
@@ -717,7 +767,8 @@ def trust_region(
             displacement_product = np.zeros_like(current) if matrix_free else None
             first_product: FloatArray | None = None
             cauchy_direction = -projected_gradient
-            if options.subproblem == "dogleg":
+            ball: _BallSolution | None = None
+            if options.subproblem in ("dogleg", "more-sorensen"):
                 assert hessian is not None
                 # A unit direction keeps the line minimizer in units of step length.
                 with np.errstate(over="raise", invalid="raise"):
@@ -727,13 +778,23 @@ def trust_region(
                 cauchy_length = radius
                 if curvature > 0.0:
                     cauchy_length = min(radius, gradient_norm / curvature)
-                displacement[free], subproblem_fallback = _dogleg_step(
-                    hessian[np.ix_(free, free)],
-                    gradient[free],
-                    cauchy_length * cauchy_direction[free],
-                    cauchy_length,
-                    radius,
-                )
+                free_hessian = hessian[np.ix_(free, free)]
+                if options.subproblem == "more-sorensen":
+                    try:
+                        ball = _more_sorensen_step(free_hessian, gradient[free], radius)
+                    except FloatingPointError as error:
+                        status = OptimizationStatus.NUMERICAL_ERROR
+                        message = f"Moré-Sorensen subproblem failed. {error}"
+                        break
+                    displacement[free] = ball.step
+                else:
+                    displacement[free], subproblem_fallback = _dogleg_step(
+                        free_hessian,
+                        gradient[free],
+                        cauchy_length * cauchy_direction[free],
+                        cauchy_length,
+                        radius,
+                    )
             else:
                 residual = projected_gradient
                 direction = -residual
@@ -821,6 +882,13 @@ def trust_region(
             trial_point[held_lower] = lower[held_lower]
             trial_point[held_upper] = upper[held_upper]
             actual_step = trial_point - current
+            ball_optimal = None
+            if ball is not None:
+                ball_optimal = (
+                    box_fraction == 1.0
+                    and not np.any(actual_step[~free])
+                    and ball.certifies(actual_step[free], free_hessian, gradient[free], radius)
+                )
             if hessian is not None:
                 displacement_product = actual_step @ hessian
             elif not np.array_equal(actual_step, displacement):
@@ -909,6 +977,10 @@ def trust_region(
                 cg_stop_reason=cg_stop_reason,
                 subproblem_fallback=subproblem_fallback,
                 used_cauchy_step=used_cauchy_step,
+                lambda_=ball.lambda_ if ball is not None else None,
+                hard_case=ball.hard_case if ball is not None else None,
+                secular_iterations=ball.secular_iterations if ball is not None else 0,
+                ball_optimal=ball_optimal,
             )
             history.append(record)
             _retain_history(history, options.history_stride, options.history_limit)

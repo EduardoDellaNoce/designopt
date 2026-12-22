@@ -1,7 +1,7 @@
 # designoptpy-point
 
 designoptpy-point finds **one best design**: the variable values that minimize an objective under bounds and constraints.
-This search is point optimization. The package holds about 25 solvers, each written as an explicit loop in plain Python.
+This search is point optimization. Each solver shows its iterations in plain Python.
 Every solver can keep a record of each iteration: the gradient, the search direction, the trial steps, the population, and the reason for each decision.
 Plot functions replay these records, so you can see how a method reached its answer and why it stopped.
 
@@ -89,7 +89,9 @@ Call `solve(problem, "<name>", options=...)`. Each name links to the module that
 | Smooth, any constraints, you want a reliable answer | `scipy-minimize` (default) | SciPy SLSQP, or another `scipy.optimize.minimize` method, with a first-order stationarity check after a SciPy success. |
 | Smooth, bounds only, you want to learn the methods | [`steepest-descent`](src/designoptpy/point/methods/steepest_descent.py), [`conjugate-gradient`](src/designoptpy/point/methods/conjugate_gradient.py), [`quasi-newton`](src/designoptpy/point/methods/quasi_newton.py), [`modified-newton`](src/designoptpy/point/methods/modified_newton.py) | Compare gradient directions, conjugate-gradient formulas and inverse-Hessian updates on one problem. |
 | Smooth, bounds only, many variables | [`limited-memory-bfgs`](src/designoptpy/point/methods/limited_memory_bfgs.py) | Stores a few curvature pairs instead of a dense matrix. |
-| Smooth, bounds only, poor curvature far from the minimum | [`trust-region`](src/designoptpy/point/methods/trust_region.py) | Use dogleg with a positive definite model. Update curvature from gradients or use Hessian-vector products to avoid forming the exact Hessian. |
+| Smooth, many variables, Hessian-vector products available | [`truncated-newton`](src/designoptpy/point/methods/truncated_newton.py) | Solve the Newton equations approximately. Stop early if the curvature becomes nonpositive. |
+| Smooth, bounds only, inexpensive projection | [`spectral-projected-gradient`](src/designoptpy/point/methods/spectral_projected_gradient.py) | Estimate a step length from successive gradients. The objective can rise briefly while remaining below a recent reference value. |
+| Smooth, bounds only, poor curvature far from the minimum | [`trust-region`](src/designoptpy/point/methods/trust_region.py) | Use dogleg with a positive definite model. Moré–Sorensen checks the solution of a dense model even with negative curvature. Update curvature from gradients or use Hessian-vector products to avoid forming the exact Hessian. |
 | Smooth, nonlinear constraints | [`sqp`](src/designoptpy/point/methods/sequential_quadratic_programming.py), [`slp`](src/designoptpy/point/methods/sequential_linear_programming.py), [`augmented-lagrangian`](src/designoptpy/point/methods/augmented_lagrangian.py) | SQP converges fast near a solution. SLP moves through infeasible designs, so it recovers from an infeasible start. The augmented Lagrangian updates multipliers and checks all Karush-Kuhn-Tucker (KKT) conditions. |
 | Many inequality constraints, finite box, structural sizing | [`mma`](src/designoptpy/point/methods/method_of_moving_asymptotes.py) | The method of moving asymptotes solves a separable convex model. Conservative iterations check the model against the actual trial values. |
 | Constraints through a merit function | [`penalty_barrier`](src/designoptpy/point/methods/penalty_barrier.py) (call it directly) | Penalty or barrier continuation around any base optimizer. |
