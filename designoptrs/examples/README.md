@@ -118,6 +118,14 @@ After the tutorials, continue with the topic that you need.
 | [feasible_directions](src/bin/feasible_directions.rs) | Compare search directions with and without slack in the direction problem. |
 | [gradient_projection](src/bin/gradient_projection.rs) | Project a gradient along one constraint and stop at the next constraint. |
 | [quadratic_approximation](src/bin/quadratic_approximation.rs) | Compare quadratic and moving-asymptote models with the same initial slope. |
+| [powell_conjugate_directions](src/bin/powell_conjugate_directions.rs) | Distinguish the extension probe from the minimum along a new direction. |
+| [mesh_adaptive_search](src/bin/mesh_adaptive_search.rs) | Compare the poll frame with its finer mesh. |
+| [subplex](src/bin/subplex.rs) | See how coordinate movement determines the next subspaces. |
+| [implicit_filtering](src/bin/implicit_filtering.rs) | Check how a change of scale affects a stencil near a local minimum. |
+| [proximal_gradient](src/bin/proximal_gradient.rs) | Follow an accelerated step and its restart after the objective rises. |
+| [stochastic_gradient](src/bin/stochastic_gradient.rs) | Compare the mean batch loss during an epoch with the full loss at its end. |
+| [powell_hybrid](src/bin/powell_hybrid.rs) | Distinguish a root from a stationary residual that remains above tolerance. |
+| [broyden](src/bin/broyden.rs) | Compare predictions after updating the Jacobian or its inverse. |
 | [point_constrained_search](src/bin/point_constrained_search.rs) | Compare SLP, SQP, penalty, augmented Lagrangian, and barrier searches. |
 | [point_population_search](src/bin/point_population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. |
 | [programming_solver_demos](src/bin/programming_solver_demos.rs) | Solve LP, QP, SLP, SQP, and MMA programs with hand-derived solutions. |
