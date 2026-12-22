@@ -4,6 +4,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added examples of negative curvature, spectral acceptance, Lanczos subspaces and constrained search directions and models.
 - Added square equation problems. A stationary non-root now reports `residual_stationary` with `success=false`.
 - Added composite objectives and proximal operators for absolute values, boxes, nonnegative coordinates and Euclidean balls. Validated domain exclusions survive nested evaluators.
 - Added finite-sample objectives that count each loss and gradient sample against the row budget.

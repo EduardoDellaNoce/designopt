@@ -112,6 +112,12 @@ After the tutorials, continue with the topic that you need.
 | [cma_restarts](src/bin/cma_restarts.rs) | Compare how increasing and bi-population restarts spend the evaluation budget. |
 | [mixed_integer_operators](src/bin/mixed_integer_operators.rs) | Follow two children through Laplace crossover, power mutation and randomized truncation. |
 | [pareto_survival](src/bin/pareto_survival.rs) | Compare survival by crowding, reference directions and aspiration points. |
+| [truncated_newton](src/bin/truncated_newton.rs) | See why negative curvature stops the inner solve before the exact Newton step reaches a saddle. |
+| [spectral_projected_gradient](src/bin/spectral_projected_gradient.rs) | Compare one-value and two-value acceptance limits along the same projected step. |
+| [trust_region_lanczos](src/bin/trust_region_lanczos.rs) | See why the Lanczos subspace misses both minima on the trust-region boundary. |
+| [feasible_directions](src/bin/feasible_directions.rs) | Compare search directions with and without slack in the direction problem. |
+| [gradient_projection](src/bin/gradient_projection.rs) | Project a gradient along one constraint and stop at the next constraint. |
+| [quadratic_approximation](src/bin/quadratic_approximation.rs) | Compare quadratic and moving-asymptote models with the same initial slope. |
 | [point_constrained_search](src/bin/point_constrained_search.rs) | Compare SLP, SQP, penalty, augmented Lagrangian, and barrier searches. |
 | [point_population_search](src/bin/point_population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. |
 | [programming_solver_demos](src/bin/programming_solver_demos.rs) | Solve LP, QP, SLP, SQP, and MMA programs with hand-derived solutions. |
