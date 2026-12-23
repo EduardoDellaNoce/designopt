@@ -4,6 +4,16 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Fixed best-feasible selection to ignore unavailable merits and preserve stops without a finite candidate.
+- Added `dividing_rectangles` with DIRECT by default, optional DIRECT-L and an optional Lipschitz gap certificate.
+- Added `simulated_annealing` with Gaussian visits and geometric cooling by default. Local search is optional.
+- Added `basin_hopping` with limited-memory BFGS by default and separate local results.
+- Added `multistart` with all starts by default and optional single-linkage and scatter-search filters.
+- Added `controlled_random_search` with simplex reflection and local mutation.
+- Added `stochastic_ranking_evolution_strategy` with the improved variant by default.
+- Added `natural_evolution_strategy` with full covariance by default and a separable option.
+- Added `artificial_bee_colony` with feasible-first selection by default.
+- Added `ant_colony` for continuous variables with rotated kernels by default.
 - Added `SolverSpec.local` to identify scalar solvers that can start a local search from one design.
 - Extended `OPTIMAL` to verified global gap certificates within tolerance.
 - Extended `EVALUATIONS_COMPLETED` to fixed schedules that finish before a budget limit.

@@ -106,11 +106,27 @@ from designoptpy.point.methods.active_set import (
     QuadraticProgrammingResult,
     solve_quadratic_program,
 )
+from designoptpy.point.methods.ant_colony import (
+    AntColonyIteration,
+    AntColonyOptions,
+    ant_colony,
+)
+from designoptpy.point.methods.artificial_bee_colony import (
+    ArtificialBeeColonyIteration,
+    ArtificialBeeColonyOptions,
+    artificial_bee_colony,
+)
 from designoptpy.point.methods.augmented_lagrangian import (
     AugmentedLagrangianIteration,
     AugmentedLagrangianOptions,
     AugmentedLagrangianResult,
     augmented_lagrangian,
+)
+from designoptpy.point.methods.basin_hopping import (
+    BasinHoppingIteration,
+    BasinHoppingOptions,
+    BasinHoppingResult,
+    basin_hopping,
 )
 from designoptpy.point.methods.bayesian_optimization import (
     AcquisitionOptimizerOutput,
@@ -147,6 +163,11 @@ from designoptpy.point.methods.constrained import (
     StationarityOptions,
     verify_constrained_stationarity,
 )
+from designoptpy.point.methods.controlled_random_search import (
+    ControlledRandomSearchIteration,
+    ControlledRandomSearchOptions,
+    controlled_random_search,
+)
 from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationIteration,
     CovarianceMatrixAdaptationOptions,
@@ -157,6 +178,12 @@ from designoptpy.point.methods.covariance_matrix_adaptation import (
 from designoptpy.point.methods.differential_evolution import (
     DifferentialEvolutionOptions,
     differential_evolution,
+)
+from designoptpy.point.methods.dividing_rectangles import (
+    DividingRectanglesIteration,
+    DividingRectanglesOptions,
+    DividingRectanglesResult,
+    dividing_rectangles,
 )
 from designoptpy.point.methods.dogbox import (
     DogboxIteration,
@@ -237,6 +264,17 @@ from designoptpy.point.methods.multiobjective import (
     pareto_hypervolume,
     reference_directions,
 )
+from designoptpy.point.methods.multistart import (
+    MultistartIteration,
+    MultistartOptions,
+    MultistartResult,
+    multistart,
+)
+from designoptpy.point.methods.natural_evolution_strategy import (
+    NaturalEvolutionStrategyIteration,
+    NaturalEvolutionStrategyOptions,
+    natural_evolution_strategy,
+)
 from designoptpy.point.methods.nelder_mead import (
     NelderMeadIteration,
     NelderMeadOptions,
@@ -297,6 +335,12 @@ from designoptpy.point.methods.sequential_quadratic_programming import (
     sequential_quadratic_programming,
 )
 from designoptpy.point.methods.simplex import SimplexOptions, simplex
+from designoptpy.point.methods.simulated_annealing import (
+    SimulatedAnnealingIteration,
+    SimulatedAnnealingOptions,
+    SimulatedAnnealingResult,
+    simulated_annealing,
+)
 from designoptpy.point.methods.spectral_projected_gradient import (
     SpectralProjectedGradientIteration,
     SpectralProjectedGradientOptions,
@@ -308,6 +352,11 @@ from designoptpy.point.methods.stochastic_gradient import (
     StochasticGradientOptions,
     StochasticGradientResult,
     stochastic_gradient,
+)
+from designoptpy.point.methods.stochastic_ranking_evolution_strategy import (
+    StochasticRankingEvolutionStrategyIteration,
+    StochasticRankingEvolutionStrategyOptions,
+    stochastic_ranking_evolution_strategy,
 )
 from designoptpy.point.methods.subplex import (
     SubplexIteration,
@@ -397,11 +446,18 @@ from designoptpy.point.workflow_wrappers import backed_off_bounds, nonlinear_con
 __all__ = [
     "AcquisitionOptimizerOutput",
     "ActiveSetOptions",
+    "AntColonyIteration",
+    "AntColonyOptions",
     "ApproximateWolfeOptions",
+    "ArtificialBeeColonyIteration",
+    "ArtificialBeeColonyOptions",
     "AugmentedLagrangianIteration",
     "AugmentedLagrangianOptions",
     "AugmentedLagrangianResult",
     "BacktrackingOptions",
+    "BasinHoppingIteration",
+    "BasinHoppingOptions",
+    "BasinHoppingResult",
     "BayesianAcquisitionKind",
     "BayesianFitContext",
     "BayesianOptimizationResult",
@@ -423,6 +479,8 @@ __all__ = [
     "ConstraintLinearization",
     "ConstraintLogger",
     "ConstraintValues",
+    "ControlledRandomSearchIteration",
+    "ControlledRandomSearchOptions",
     "ConvergenceFunction",
     "ConvergenceState",
     "CovarianceMatrixAdaptationIteration",
@@ -431,6 +489,9 @@ __all__ = [
     "CovarianceMatrixAdaptationRun",
     "DerivativePolicy",
     "DifferentialEvolutionOptions",
+    "DividingRectanglesIteration",
+    "DividingRectanglesOptions",
+    "DividingRectanglesResult",
     "DogboxIteration",
     "DogboxOptions",
     "EquationOptions",
@@ -492,6 +553,11 @@ __all__ = [
     "MmaSubproblemResult",
     "ModifiedNewtonOptions",
     "MultiobjectiveOptimizationResult",
+    "MultistartIteration",
+    "MultistartOptions",
+    "MultistartResult",
+    "NaturalEvolutionStrategyIteration",
+    "NaturalEvolutionStrategyOptions",
     "NelderMeadIteration",
     "NelderMeadOptions",
     "NelderMeadResult",
@@ -530,6 +596,9 @@ __all__ = [
     "SequentialOptimizationResult",
     "SimplexDualCertificate",
     "SimplexOptions",
+    "SimulatedAnnealingIteration",
+    "SimulatedAnnealingOptions",
+    "SimulatedAnnealingResult",
     "SlpIteration",
     "SlpOptions",
     "SlpResult",
@@ -545,6 +614,8 @@ __all__ = [
     "StochasticGradientOptions",
     "StochasticGradientResult",
     "StochasticProblem",
+    "StochasticRankingEvolutionStrategyIteration",
+    "StochasticRankingEvolutionStrategyOptions",
     "StrongWolfeOptions",
     "SubplexIteration",
     "SubplexOptions",
@@ -558,11 +629,14 @@ __all__ = [
     "TrustRegionResult",
     "absolute_move_limits",
     "achievement_scalarizing_function",
+    "ant_colony",
     "approximate_wolfe_search",
     "arithmetic_crossover",
+    "artificial_bee_colony",
     "augmented_lagrangian",
     "backed_off_bounds",
     "backtracking_search",
+    "basin_hopping",
     "bayesian_optimization",
     "best_objective_change",
     "bfgs_inverse_update",
@@ -573,12 +647,14 @@ __all__ = [
     "broyden",
     "bunch_kaufman",
     "conjugate_gradient",
+    "controlled_random_search",
     "covariance_matrix_adaptation",
     "dai_yuan_coefficient",
     "damped_bfgs_hessian_update",
     "describe_solver",
     "dfp_inverse_update",
     "differential_evolution",
+    "dividing_rectangles",
     "dogbox",
     "evaluate_optimization_constraint",
     "expected_improvement",
@@ -612,7 +688,9 @@ __all__ = [
     "method_of_moving_asymptotes",
     "mma_subproblem",
     "modified_newton",
+    "multistart",
     "nadir_estimate",
+    "natural_evolution_strategy",
     "nelder_mead",
     "nondominated_mask",
     "nonlinear_constraint_violation",
@@ -657,6 +735,7 @@ __all__ = [
     "sequential_linear_programming",
     "sequential_quadratic_programming",
     "simplex",
+    "simulated_annealing",
     "solve",
     "solve_linear_program",
     "solve_quadratic_program",
@@ -665,6 +744,7 @@ __all__ = [
     "squared_inequality_penalty",
     "steepest_descent",
     "stochastic_gradient",
+    "stochastic_ranking_evolution_strategy",
     "strong_wolfe_search",
     "subplex",
     "truncated_newton",

@@ -19,7 +19,20 @@ from numpy.testing import assert_allclose
 from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray
-from designoptpy.point import EvaluationBudgetExceededError, solve
+from designoptpy.point import (
+    ControlledRandomSearchOptions,
+    EvaluationBudgetExceededError,
+    NaturalEvolutionStrategyOptions,
+    ant_colony,
+    artificial_bee_colony,
+    basin_hopping,
+    controlled_random_search,
+    multistart,
+    natural_evolution_strategy,
+    simulated_annealing,
+    solve,
+    stochastic_ranking_evolution_strategy,
+)
 from designoptpy.point.adapters import ScipyMinimizeOptions, scipy_minimize
 from designoptpy.point.methods.augmented_lagrangian import augmented_lagrangian
 from designoptpy.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
@@ -73,6 +86,7 @@ from designoptpy.point.problem import (
     EvaluationBudget,
     NonlinearConstraints,
     OptimizationProblem,
+    PenalizedObjectiveValues,
 )
 from designoptpy.point.results import (
     ConstrainedOptimizationResult,
@@ -83,6 +97,32 @@ from designoptpy.point.results import (
     OptimizationResult,
     OptimizationStatus,
 )
+
+
+@pytest.mark.parametrize(
+    "solver", [artificial_bee_colony, ant_colony, stochastic_ranking_evolution_strategy]
+)
+@pytest.mark.parametrize("cap", [0, 2, 3])
+def test_fixed_box_without_initial_rows_uses_the_only_design(
+    solver: Callable[..., OptimizationResult], cap: int
+) -> None:
+    """An unused callback row suffices for completion after the only possible observation."""
+    problem = OptimizationProblem.from_bounds(
+        lambda x: x[:, 0],
+        np.empty((0, 1)),
+        [1],
+        [1],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, 0] - 1),
+        evaluation_budget=EvaluationBudget(total=cap),
+    )
+    result = solver(problem)
+    assert_allclose(result.point, [1.0])
+    assert result.counts.objective == result.counts.constraints == int(cap >= 2)
+    assert not result.success and result.budget_exhausted == (cap <= 2)
+    expected = (
+        OptimizationStatus.MAX_EVALUATIONS if cap <= 2 else OptimizationStatus.EVALUATIONS_COMPLETED
+    )
+    assert result.status == expected
 
 
 def _shifted_bowl(initial: ArrayLike = ((-1.5, 1.5),)) -> OptimizationProblem:
@@ -109,6 +149,37 @@ def _active_boundary_problem() -> OptimizationProblem:
         constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] - 1.0),
         name="active_boundary",
     )
+
+
+@pytest.mark.parametrize(
+    "solver, options",
+    [
+        (
+            "controlled-random-search",
+            ControlledRandomSearchOptions(population_size=2, max_iterations=1, rng=3),
+        ),
+        (
+            "natural-evolution-strategy",
+            NaturalEvolutionStrategyOptions(population_size=16, max_iterations=1, rng=3),
+        ),
+    ],
+)
+def test_finite_candidate_outranks_a_rejected_merit(
+    solver: str, options: ControlledRandomSearchOptions | NaturalEvolutionStrategyOptions
+) -> None:
+    """A feasible design with rejected merit cannot displace a finite infeasible observation."""
+    initial = [[-0.5], [0.5]] if solver == "controlled-random-search" else [[-0.5]]
+    problem = OptimizationProblem.from_bounds(
+        lambda x: PenalizedObjectiveValues(np.where(x[:, 0] <= 0.0, np.inf, x[:, 0] ** 2)),
+        initial,
+        [-1.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, 0]),
+    )
+    result = solve(problem, solver, options=options)
+    assert isinstance(result, OptimizationResult)
+    assert result.point[0] > 0.0 and result.feasible is False
+    assert result.objective_value == pytest.approx(result.point[0] ** 2)
 
 
 @pytest.mark.parametrize("solver", [scipy_minimize, sequential_linear_programming])
@@ -348,6 +419,14 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         differential_evolution,
         genetic_algorithm,
         particle_swarm,
+        simulated_annealing,
+        basin_hopping,
+        multistart,
+        controlled_random_search,
+        stochastic_ranking_evolution_strategy,
+        natural_evolution_strategy,
+        artificial_bee_colony,
+        ant_colony,
         partial(bayesian_optimization, options=BayesianOptions(initial_evaluations=1)),
         partial(sampling_optimization, options=SamplingOptions(max_evaluations=4, rng=3)),
     ],
@@ -368,6 +447,14 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         "differential_evolution",
         "genetic_algorithm",
         "particle_swarm",
+        "simulated_annealing",
+        "basin_hopping",
+        "multistart",
+        "controlled_random_search",
+        "stochastic_ranking_evolution_strategy",
+        "natural_evolution_strategy",
+        "artificial_bee_colony",
+        "ant_colony",
         "bayesian_optimization",
         "sampling_optimization",
     ],

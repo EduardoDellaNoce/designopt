@@ -34,8 +34,8 @@ from the recovered design. Recovery is an attempt, not a feasibility certificate
 starts there also when recovery stops at an infeasible design.
 
 Best-feasible selection compares the start, the retained history, and the final design, and
-returns the best feasible one. A stopping test certifies only the design where the solver
-stopped. A replacement design therefore never reports convergence
+returns the best feasible one with a finite merit. A stopping test certifies only the final
+design. A replacement design therefore never reports convergence
 (:class:`~designoptpy.point.OptimizationStatus`, BEST_FEASIBLE_SELECTED). The selection can reuse
 the constraint residuals that a history record holds for the same design. This reuse assumes a
 deterministic constraint model.
@@ -336,6 +336,53 @@ _SOLVERS = (
         True,
     ),
     SolverSpec(
+        "dividing-rectangles",
+        "designoptpy.point.methods.dividing_rectangles.dividing_rectangles",
+        "designoptpy.point.methods.dividing_rectangles.DividingRectanglesOptions",
+    ),
+    SolverSpec(
+        "controlled-random-search",
+        "designoptpy.point.methods.controlled_random_search.controlled_random_search",
+        "designoptpy.point.methods.controlled_random_search.ControlledRandomSearchOptions",
+        True,
+    ),
+    SolverSpec(
+        "stochastic-ranking-evolution-strategy",
+        "designoptpy.point.methods.stochastic_ranking_evolution_strategy.stochastic_ranking_evolution_strategy",
+        "designoptpy.point.methods.stochastic_ranking_evolution_strategy.StochasticRankingEvolutionStrategyOptions",
+    ),
+    SolverSpec(
+        "natural-evolution-strategy",
+        "designoptpy.point.methods.natural_evolution_strategy.natural_evolution_strategy",
+        "designoptpy.point.methods.natural_evolution_strategy.NaturalEvolutionStrategyOptions",
+    ),
+    SolverSpec(
+        "artificial-bee-colony",
+        "designoptpy.point.methods.artificial_bee_colony.artificial_bee_colony",
+        "designoptpy.point.methods.artificial_bee_colony.ArtificialBeeColonyOptions",
+        True,
+    ),
+    SolverSpec(
+        "ant-colony",
+        "designoptpy.point.methods.ant_colony.ant_colony",
+        "designoptpy.point.methods.ant_colony.AntColonyOptions",
+    ),
+    SolverSpec(
+        "simulated-annealing",
+        "designoptpy.point.methods.simulated_annealing.simulated_annealing",
+        "designoptpy.point.methods.simulated_annealing.SimulatedAnnealingOptions",
+    ),
+    SolverSpec(
+        "basin-hopping",
+        "designoptpy.point.methods.basin_hopping.basin_hopping",
+        "designoptpy.point.methods.basin_hopping.BasinHoppingOptions",
+    ),
+    SolverSpec(
+        "multistart",
+        "designoptpy.point.methods.multistart.multistart",
+        "designoptpy.point.methods.multistart.MultistartOptions",
+    ),
+    SolverSpec(
         "sampling",
         "designoptpy.point.methods.sampling_optimization.sampling_optimization",
         "designoptpy.point.methods.sampling_optimization.SamplingOptions",
@@ -572,7 +619,7 @@ def solve(
         ``options`` when ``feasible_start`` supplies no ``rng``.
     return_best_feasible : bool
         True returns the best feasible design among the start, the retained history, and the final
-        design, when it improves the result or replaces an infeasible final design. Default False.
+        design. Only finite merits qualify. Keep the original result if none qualify. Default False.
         Scalar solvers only. A returned earlier design has status BEST_FEASIBLE_SELECTED and
         ``success`` False.
     reuse_history_residuals : bool
@@ -613,7 +660,8 @@ def solve(
         query, so no second query runs. The status of a tightened phase describes the tightened
         run: INFEASIBLE there means that the run missed the tightened constraints, while
         ``feasible`` describes the original constraints. Counts and logs record the original
-        residuals. Scalar solvers only; requires a problem without ``integer_variables``.
+        residuals. Scalar solvers only. Requires continuous variables. A global DIRECT
+        certificate cannot use a back-off because the smaller box excludes possible minimizers.
     backoff_tolerance : float | None
         Acceptance tolerance of both constraint sources of the tightened problem. Default None uses
         ``s_min / 10``, with the smallest back-off ``s_min`` of
@@ -705,6 +753,15 @@ def solve(
         )
     if constraint_backoff > 0.0 and problem.has_integer_variables:
         raise ValueError("constraint_backoff requires a problem without integer_variables.")
+    if constraint_backoff > 0.0:
+        from designoptpy.point.methods.dividing_rectangles import DividingRectanglesOptions
+
+        tightened = options if refinement is None else refinement_options
+        if (
+            isinstance(tightened, DividingRectanglesOptions)
+            and tightened.lipschitz_constant is not None
+        ):
+            raise ValueError("constraint_backoff would restrict the domain of the global gap test.")
     entry = _named_entry(solver, problem)
     function, options_type = entry.load()
     effective_options = _checked_options(options, options_type)

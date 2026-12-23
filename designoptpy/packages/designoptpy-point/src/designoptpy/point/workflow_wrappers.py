@@ -29,8 +29,12 @@ from designoptpy.point.adapters import (
     scipy_minimize,
 )
 from designoptpy.point.evaluation import EvaluationOptions
+from designoptpy.point.methods.basin_hopping import BasinHoppingResult
+from designoptpy.point.methods.dividing_rectangles import DividingRectanglesResult
 from designoptpy.point.methods.gradient_projection import GradientProjectionResult
+from designoptpy.point.methods.multistart import MultistartResult
 from designoptpy.point.methods.pattern_search import PatternSearchResult
+from designoptpy.point.methods.simulated_annealing import SimulatedAnnealingResult
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import (
     DEFAULT_CONSTRAINT_TOLERANCE,
@@ -442,7 +446,8 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
     """Give the retained sub-results of a workflow result the callbacks of the caller's problem.
 
     The retained sub-results are the ``search_result`` and ``refinement_result`` phases and each
-    recovery ``feasibility_result``. They hold problems with counted callbacks. The module docstring
+    recovery ``feasibility_result`` and local runs.
+    They hold problems with counted callbacks. The module docstring
     of :mod:`designoptpy.point.workflow_dispatch` explains why they get the caller's callbacks. A
     phase result keeps its own start, bounds, linear constraints, and metadata, and gets the
     caller's objective and nonlinear constraints. A recovery result gets the violation of the
@@ -512,6 +517,11 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
 
     if result.feasibility_result is not None:
         result = replace(result, feasibility_result=recovery(result.feasibility_result))
+    if isinstance(result, (SimulatedAnnealingResult, BasinHoppingResult, MultistartResult)):
+        result = replace(
+            result,
+            local_runs=tuple(replace(run, result=phase(run.result)) for run in result.local_runs),
+        )
     if isinstance(result, SequentialOptimizationResult):
         result = replace(
             result,
@@ -697,6 +707,14 @@ def _run_scalar_policies(
         feasibility_options=None if feasibility is None else feasibility.feasibility_options,
         evaluation_options=_recorded_policy(solved, evaluation_policy),
     )
+    if (
+        isinstance(result, DividingRectanglesResult)
+        and return_constraint_tolerance is not None
+        and result.final_constraints is not None
+        and not result.final_constraints.feasible(return_constraint_tolerance)[0]
+    ):
+        # The lower bound still holds on a subset. Its upper bound needs a feasible design.
+        result = replace(result, gap=None)
     if not return_best_feasible:
         return result
     return _return_best_feasible(
@@ -1166,8 +1184,8 @@ def _return_best_feasible(
     A candidate is feasible when its residuals meet their tolerances (the source tolerances, or
     ``tolerance``) and it lies in the problem domain: inside the bounds, with integer values for the
     integer variables. A final design that violates either rule, for example a sampling point
-    outside the bounds, is infeasible. The function returns a feasible candidate when it has a lower
-    objective than the final design, or when the final design is infeasible. Evaluation logs add no
+    outside the bounds, is infeasible. Only finite objectives compete for selection. A qualifying
+    candidate can replace an infeasible design or one with unavailable merit. Evaluation logs add no
     candidate and no callback call. The retained history limits the earlier candidates.
 
     The function evaluates the candidate constraints in one batch. With ``reuse_history_residuals``,
@@ -1210,7 +1228,7 @@ def _return_best_feasible(
     ]
     samples = as_points(as_float_array(points, name="points"), dimension=problem.bounds.dimension)
     objectives = as_float_array(values, name="values").reshape(-1)
-    if objectives.size != samples.shape[0]:
+    if objectives.size != samples.shape[0] or not np.any(np.isfinite(objectives)):
         return result
     # Rows 1..H are the history records, and the last row is the final design.
     stored: dict[int, ConstraintValues] = {}
@@ -1245,7 +1263,9 @@ def _return_best_feasible(
     residuals = ConstraintValues(
         inequality, equality, batch.inequality_tolerance, batch.equality_tolerance
     )
-    feasible = residuals.feasible(tolerance) & problem.domain_contains(samples)
+    feasible = (
+        np.isfinite(objectives) & residuals.feasible(tolerance) & problem.domain_contains(samples)
+    )
     if not np.any(feasible):
         return result
     indices = np.flatnonzero(feasible)
@@ -1266,13 +1286,24 @@ def _return_best_feasible(
     if isinstance(selected, GradientOptimizationResult):
         # The final gradient norm belongs to the solver design, not to the selected design.
         return replace(selected, projected_gradient_norm=None)
+    if isinstance(selected, BasinHoppingResult):
+        selected = replace(selected, best_run_index=None)
+    if isinstance(selected, DividingRectanglesResult):
+        selected = replace(selected, lower_bound=None, gap=None)
     if isinstance(selected, GradientProjectionResult):
         selected = replace(selected, kkt=None)
     if isinstance(selected, ConstrainedOptimizationResult):
         selected = replace(selected, stationarity_evidence=None)
     if isinstance(
         selected,
-        (PatternSearchResult, ConstrainedOptimizationResult, PopulationOptimizationResult),
+        (
+            PatternSearchResult,
+            ConstrainedOptimizationResult,
+            PopulationOptimizationResult,
+            DividingRectanglesResult,
+            BasinHoppingResult,
+            MultistartResult,
+        ),
     ):
         # Replace the residual record of the solver design by that of the selected design.
         return replace(

@@ -22,8 +22,12 @@ from designoptpy.core.arrays import FloatArray
 from designoptpy.point import (
     ActiveSetOptions,
     AugmentedLagrangianOptions,
+    BasinHoppingOptions,
+    BasinHoppingResult,
     BayesianOptions,
     CovarianceMatrixAdaptationOptions,
+    DividingRectanglesOptions,
+    DividingRectanglesResult,
     DogboxOptions,
     FeasibleDirectionsOptions,
     FeasibleStartOptions,
@@ -39,6 +43,8 @@ from designoptpy.point import (
     LocalOptions,
     MmaOptions,
     MultiobjectiveOptimizationResult,
+    MultistartOptions,
+    MultistartResult,
     NelderMeadOptions,
     NonlinearConstraints,
     OptimizationProblem,
@@ -49,6 +55,8 @@ from designoptpy.point import (
     QuasiNewtonOptions,
     SamplingOptions,
     SequentialOptimizationResult,
+    SimulatedAnnealingOptions,
+    SimulatedAnnealingResult,
     SlpOptions,
     SpectralProjectedGradientOptions,
     SqpOptions,
@@ -233,6 +241,87 @@ def test_named_box_methods_find_known_minimum(
     assert result.success
     assert_allclose(result.point, [0.3], atol=2e-5)
     assert result.counts.objective_batches is not None
+
+
+@pytest.mark.parametrize(
+    "solver, options",
+    [
+        (
+            "simulated-annealing",
+            SimulatedAnnealingOptions(
+                rng=4,
+                max_iterations=2,
+                local_solver="nelder-mead",
+                local_options=NelderMeadOptions(max_iterations=1),
+            ),
+        ),
+        (
+            "basin-hopping",
+            BasinHoppingOptions(
+                rng=4,
+                max_iterations=1,
+                local_solver="nelder-mead",
+                local_options=NelderMeadOptions(max_iterations=1),
+            ),
+        ),
+        (
+            "multistart",
+            MultistartOptions(
+                rng=4,
+                batch_size=2,
+                max_iterations=1,
+                local_options=NelderMeadOptions(max_iterations=1),
+            ),
+        ),
+    ],
+)
+def test_logged_local_runs_restore_caller_callbacks(
+    solver: str, options: SimulatedAnnealingOptions | BasinHoppingOptions | MultistartOptions
+) -> None:
+    """Inspecting local endpoints after a logged run must not charge the finished search."""
+    problem = OptimizationProblem.from_bounds(
+        _distance_to_point_two,
+        [0.8],
+        [0.0],
+        [1.0],
+        evaluation_budget=EvaluationBudget(total=40),
+    )
+    result = solve(problem, solver, options=options, log_evaluations=True)
+    assert isinstance(result, (SimulatedAnnealingResult, BasinHoppingResult, MultistartResult))
+    assert result.local_runs and not result.success
+    for run in result.local_runs:
+        local = run.result
+        assert local.problem.objective is problem.objective
+        assert_allclose(local.merit_function(local.point), [local.objective_value])
+
+
+def test_global_gap_needs_the_requested_domain_and_a_feasible_design() -> None:
+    """A smaller search box or a rejected incumbent cannot certify the original problem."""
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0],
+        [0.0],
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, 0] - 0.49, tolerance=0.02),
+    )
+    options = DividingRectanglesOptions(lipschitz_constant=1.0, gap_tolerance=0.5)
+    result = solve(problem, "dividing-rectangles", options=options, log_evaluations=True)
+    assert isinstance(result, DividingRectanglesResult)
+    assert result.success and result.gap == 0.5
+    strict = solve(problem, "dividing-rectangles", options=options, return_constraint_tolerance=0.0)
+    assert isinstance(strict, DividingRectanglesResult)
+    assert strict.status is OptimizationStatus.INFEASIBLE
+    assert not strict.success and strict.gap is None
+    with pytest.raises(ValueError, match="constraint_backoff"):
+        solve(problem, "dividing-rectangles", options=options, constraint_backoff=0.05)
+    with pytest.raises(ValueError, match="constraint_backoff"):
+        solve(
+            problem,
+            "sqp",
+            refinement="dividing-rectangles",
+            refinement_options=options,
+            constraint_backoff=0.05,
+        )
 
 
 def test_augmented_lagrangian_dispatch_keeps_original_objective() -> None:
@@ -695,6 +784,24 @@ def test_recovery_has_an_independent_hard_callback_budget() -> None:
     assert recovery.status is OptimizationStatus.MAX_EVALUATIONS
     assert recovery.counts.objective + recovery.counts.constraints == 1
     assert result.counts.objective > 1
+
+
+@pytest.mark.parametrize("solver", ["simulated-annealing", "basin-hopping", "multistart"])
+def test_best_feasible_selection_needs_an_observed_merit(solver: str) -> None:
+    """An unevaluated start cannot replace a budget stop even if it satisfies every constraint."""
+    problem = OptimizationProblem.from_bounds(
+        _distance_to_point_two,
+        [0.8],
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, 0] - 1),
+    )
+    _, controls = describe_solver(solver).load()
+    assert controls is not None
+    result = solve(problem, solver, options=controls(max_evaluations=0), return_best_feasible=True)
+    assert result.status == OptimizationStatus.MAX_EVALUATIONS and result.budget_exhausted
+    assert result.counts.objective == result.counts.constraints == 0
+    assert not result.success and result.feasible is None
 
 
 def test_best_feasible_selection_replaces_an_infeasible_final_design() -> None:
