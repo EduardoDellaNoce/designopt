@@ -537,6 +537,27 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
     return result
 
 
+def _check_schedule_limit(
+    problem: OptimizationProblem, result: OptimizationResult, prior_rows: int
+) -> OptimizationResult:
+    """Resolve a row tie at schedule completion, before selection and final checks."""
+    budget = problem.evaluation_budget
+    if (
+        prior_rows
+        and budget is not None
+        and result.status == OptimizationStatus.EVALUATIONS_COMPLETED
+        and isinstance(result, (SimulatedAnnealingResult, PopulationOptimizationResult))
+        and prior_rows + result.counts.objective + result.counts.constraints == budget.total
+    ):
+        return replace(
+            result,
+            status=OptimizationStatus.MAX_EVALUATIONS,
+            solver_status=OptimizationStatus.MAX_EVALUATIONS,
+            message="The final observation used the last shared evaluation row.",
+        )
+    return result
+
+
 def _run_scalar_workflow(
     problem: OptimizationProblem,
     run: Callable[[OptimizationProblem], OptimizationResult],
@@ -548,6 +569,7 @@ def _run_scalar_workflow(
     reuse_history_residuals: bool = True,
     recovery_generator: np.random.Generator | None,
     evaluation_policy: EvaluationOptions,
+    prior_rows: int = 0,
     return_constraint_tolerance: float | None = None,
     constraint_backoff: float = 0.0,
     backoff_tolerance: float | None = None,
@@ -580,6 +602,8 @@ def _run_scalar_workflow(
         records; False evaluates every candidate again.
     recovery_generator : np.random.Generator | None
         Shared random generator for integer recovery, or None.
+    prior_rows : int
+        Rows spent by the preceding search before this phase. Zero for the first phase.
     evaluation_policy : EvaluationOptions
         Merit policy of the solver options: their ``evaluation`` field, or the default policy. A
         result that records no policy, such as that of a custom solver, receives it, as the final
@@ -606,7 +630,7 @@ def _run_scalar_workflow(
         logged, objective_logger, constraint_logger = _logged_problem(
             problem, enabled=log_evaluations, history_limit=log_history_limit
         )
-        result = run(logged)
+        result = _check_schedule_limit(problem, run(logged), prior_rows)
         return replace(
             result,
             problem=problem,
@@ -624,6 +648,7 @@ def _run_scalar_workflow(
         reuse_history_residuals=reuse_history_residuals,
         recovery_generator=recovery_generator,
         evaluation_policy=evaluation_policy,
+        prior_rows=prior_rows,
         return_constraint_tolerance=return_constraint_tolerance,
         constraint_backoff=constraint_backoff,
         backoff_tolerance=backoff_tolerance,
@@ -649,6 +674,7 @@ def _run_scalar_policies(
     reuse_history_residuals: bool = True,
     recovery_generator: np.random.Generator | None,
     evaluation_policy: EvaluationOptions,
+    prior_rows: int = 0,
     return_constraint_tolerance: float | None = None,
     constraint_backoff: float = 0.0,
     backoff_tolerance: float | None = None,
@@ -677,7 +703,7 @@ def _run_scalar_policies(
         judges the tightened problem with its own tolerance instead.
     run, log_evaluations, log_history_limit, feasible_start, return_best_feasible
         As for :func:`_run_scalar_workflow`.
-    reuse_history_residuals, recovery_generator, evaluation_policy
+    reuse_history_residuals, recovery_generator, evaluation_policy, prior_rows
         As for :func:`_run_scalar_workflow`.
     constraint_backoff, backoff_tolerance
         As for :func:`_run_scalar_workflow`.
@@ -703,7 +729,14 @@ def _run_scalar_policies(
         prepared, feasibility = _find_feasible_initial(
             prepared, options=feasible_start, generator=recovery_generator
         )
-    solved = run(prepared)
+        if problem.constraints is not None:
+            # The initial check and each recovery objective call evaluate every
+            # nonlinear source. Linear constraints require no callback rows.
+            checked = len(problem.initial_design)
+            if feasibility is not None:
+                checked += feasibility.counts.objective
+            prior_rows += checked * problem.constraints.callback_count
+    solved = _check_schedule_limit(problem, run(prepared), prior_rows)
     result = replace(
         solved,
         problem=problem,
@@ -818,6 +851,7 @@ def _run_sequential_workflow(
         reuse_history_residuals=reuse_history_residuals,
         recovery_generator=refinement_generator,
         evaluation_policy=refinement_policy,
+        prior_rows=search.counts.objective + search.counts.constraints,
         return_constraint_tolerance=return_constraint_tolerance,
         constraint_backoff=refinement_backoff,
         backoff_tolerance=backoff_tolerance,

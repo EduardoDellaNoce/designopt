@@ -318,6 +318,33 @@ def test_named_pareto_search_spends_only_the_initial_budget(solver: str) -> None
     assert_allclose(result.pareto_objectives.sum(axis=1), 1.0)
 
 
+@pytest.mark.parametrize("start", [0.2, 0.5])
+def test_annealing_schedule_counts_start_checks_against_the_shared_limit(start: float) -> None:
+    """An exact row stop must include the initial check and any feasibility recovery."""
+    problem = OptimizationProblem.from_bounds(
+        _distance_to_point_two,
+        [start],
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=_at_least_point_four),
+        evaluation_budget=EvaluationBudget(1000),
+    )
+    options = SimulatedAnnealingOptions(cooling_rate=0.5, reanneal_ratio=0.4, block_size=1, rng=3)
+    full = solve(
+        problem, "simulated-annealing", options=options, feasible_start=FeasibleStartOptions()
+    )
+    assert full.status == OptimizationStatus.EVALUATIONS_COMPLETED
+    limited = replace(
+        problem, evaluation_budget=EvaluationBudget(full.counts.objective + full.counts.constraints)
+    )
+    tied = solve(
+        limited, "simulated-annealing", options=options, feasible_start=FeasibleStartOptions()
+    )
+    assert tied.status == tied.solver_status == OptimizationStatus.MAX_EVALUATIONS
+    assert tied.budget_exhausted and not tied.success
+    assert_allclose(tied.point, full.point)
+
+
 def test_global_gap_needs_the_requested_domain_and_a_feasible_design() -> None:
     """A smaller search box or a rejected incumbent cannot certify the original problem."""
     problem = OptimizationProblem.from_bounds(
