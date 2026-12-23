@@ -175,6 +175,11 @@ from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationRun,
     covariance_matrix_adaptation,
 )
+from designoptpy.point.methods.decomposition_evolution import (
+    DecompositionEvolutionIteration,
+    DecompositionEvolutionOptions,
+    decomposition_evolution,
+)
 from designoptpy.point.methods.differential_evolution import (
     DifferentialEvolutionOptions,
     differential_evolution,
@@ -214,12 +219,22 @@ from designoptpy.point.methods.genetic_algorithm import (
     uniform_mutation,
     variable_exchange_crossover,
 )
+from designoptpy.point.methods.goal_attainment import (
+    goal_attainment_problem,
+    goal_outcomes,
+    minimax_problem,
+)
 from designoptpy.point.methods.gradient_projection import (
     GradientProjectionIteration,
     GradientProjectionKkt,
     GradientProjectionOptions,
     GradientProjectionResult,
     gradient_projection,
+)
+from designoptpy.point.methods.hypervolume_evolution import (
+    HypervolumeEvolutionIteration,
+    HypervolumeEvolutionOptions,
+    hypervolume_evolution,
 )
 from designoptpy.point.methods.implicit_filtering import (
     ImplicitFilteringIteration,
@@ -281,6 +296,9 @@ from designoptpy.point.methods.nelder_mead import (
     NelderMeadResult,
     nelder_mead,
 )
+from designoptpy.point.methods.normal_boundary_intersection import (
+    normal_boundary_intersection_problem,
+)
 from designoptpy.point.methods.pareto_search import ParetoSearchOptions, pareto_search
 from designoptpy.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
 from designoptpy.point.methods.pattern_search import (
@@ -320,6 +338,16 @@ from designoptpy.point.methods.sampling_optimization import (
     SamplingOptions,
     sampling_optimization,
 )
+from designoptpy.point.methods.scalarized_pareto_front import (
+    ScalarizedParetoFrontOptions,
+    ScalarizedParetoFrontResult,
+    ScalarizedParetoIteration,
+    ScalarizedSubproblem,
+    achievement_problem,
+    chebyshev_problem,
+    epsilon_constraint_problem,
+    scalarized_pareto_front,
+)
 from designoptpy.point.methods.sequential_linear_programming import (
     SlpIteration,
     SlpOptions,
@@ -357,6 +385,11 @@ from designoptpy.point.methods.stochastic_ranking_evolution_strategy import (
     StochasticRankingEvolutionStrategyIteration,
     StochasticRankingEvolutionStrategyOptions,
     stochastic_ranking_evolution_strategy,
+)
+from designoptpy.point.methods.strength_pareto_evolution import (
+    StrengthParetoEvolutionIteration,
+    StrengthParetoEvolutionOptions,
+    strength_pareto_evolution,
 )
 from designoptpy.point.methods.subplex import (
     SubplexIteration,
@@ -487,6 +520,8 @@ __all__ = [
     "CovarianceMatrixAdaptationOptions",
     "CovarianceMatrixAdaptationResult",
     "CovarianceMatrixAdaptationRun",
+    "DecompositionEvolutionIteration",
+    "DecompositionEvolutionOptions",
     "DerivativePolicy",
     "DifferentialEvolutionOptions",
     "DividingRectanglesIteration",
@@ -520,6 +555,8 @@ __all__ = [
     "GradientProjectionResult",
     "HessianFunction",
     "HessianVectorFunction",
+    "HypervolumeEvolutionIteration",
+    "HypervolumeEvolutionOptions",
     "HypervolumeOptions",
     "ImplicitFilteringIteration",
     "ImplicitFilteringOptions",
@@ -593,6 +630,10 @@ __all__ = [
     "SamplingOptions",
     "SamplingResult",
     "ScalarizationOptions",
+    "ScalarizedParetoFrontOptions",
+    "ScalarizedParetoFrontResult",
+    "ScalarizedParetoIteration",
+    "ScalarizedSubproblem",
     "SequentialOptimizationResult",
     "SimplexDualCertificate",
     "SimplexOptions",
@@ -616,6 +657,8 @@ __all__ = [
     "StochasticProblem",
     "StochasticRankingEvolutionStrategyIteration",
     "StochasticRankingEvolutionStrategyOptions",
+    "StrengthParetoEvolutionIteration",
+    "StrengthParetoEvolutionOptions",
     "StrongWolfeOptions",
     "SubplexIteration",
     "SubplexOptions",
@@ -628,6 +671,7 @@ __all__ = [
     "TrustRegionReflectiveOptions",
     "TrustRegionResult",
     "absolute_move_limits",
+    "achievement_problem",
     "achievement_scalarizing_function",
     "ant_colony",
     "approximate_wolfe_search",
@@ -646,16 +690,19 @@ __all__ = [
     "brent_search",
     "broyden",
     "bunch_kaufman",
+    "chebyshev_problem",
     "conjugate_gradient",
     "controlled_random_search",
     "covariance_matrix_adaptation",
     "dai_yuan_coefficient",
     "damped_bfgs_hessian_update",
+    "decomposition_evolution",
     "describe_solver",
     "dfp_inverse_update",
     "differential_evolution",
     "dividing_rectangles",
     "dogbox",
+    "epsilon_constraint_problem",
     "evaluate_optimization_constraint",
     "expected_improvement",
     "extract_program_coefficients_symbolic",
@@ -668,6 +715,8 @@ __all__ = [
     "fletcher_reeves_coefficient",
     "gauss_newton",
     "genetic_algorithm",
+    "goal_attainment_problem",
+    "goal_outcomes",
     "golden_section_search",
     "gradient_projection",
     "hager_zhang_coefficient",
@@ -675,6 +724,7 @@ __all__ = [
     "hestenes_stiefel_coefficient",
     "heuristic_crossover",
     "hypervolume_contributions",
+    "hypervolume_evolution",
     "ideal_point",
     "implicit_filtering",
     "inverse_barrier",
@@ -686,6 +736,7 @@ __all__ = [
     "list_solvers",
     "logarithmic_barrier",
     "method_of_moving_asymptotes",
+    "minimax_problem",
     "mma_subproblem",
     "modified_newton",
     "multistart",
@@ -695,6 +746,7 @@ __all__ = [
     "nondominated_mask",
     "nonlinear_constraint_violation",
     "nonnegative_least_squares",
+    "normal_boundary_intersection_problem",
     "normalize_by_intercepts",
     "normalize_constraint_matrix",
     "normalized_fitness",
@@ -730,6 +782,7 @@ __all__ = [
     "scalarize_linear",
     "scalarize_quadratic",
     "scalarize_worst_case",
+    "scalarized_pareto_front",
     "scipy_differential_evolution",
     "scipy_minimize",
     "sequential_linear_programming",
@@ -745,6 +798,7 @@ __all__ = [
     "steepest_descent",
     "stochastic_gradient",
     "stochastic_ranking_evolution_strategy",
+    "strength_pareto_evolution",
     "strong_wolfe_search",
     "subplex",
     "truncated_newton",

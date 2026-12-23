@@ -112,7 +112,11 @@ Call `solve(problem, "<name>", options=...)`. Each name links to the module that
 | Coordinate moves and occasional fresh starts | [`artificial-bee-colony`](src/designoptpy/point/methods/artificial_bee_colony.py) | Allocate visits by fitness and replace exhausted sources with scouts. |
 | Several promising regions in a continuous box | [`ant-colony`](src/designoptpy/point/methods/ant_colony.py) | Sample Gaussian distributions around ranked designs. Nearby archive members determine their widths. |
 | Expensive model, few evaluations | [`bayesian`](src/designoptpy/point/methods/bayesian_optimization.py) | A Gaussian-process surrogate chooses each new design. Each design is evaluated once by default. |
-| Two or more objectives | [`pareto-search`](src/designoptpy/point/methods/pareto_search.py) | Select a diverse front with reference directions or focus on aspiration points. The [multi-objective functions](src/designoptpy/point/methods/multiobjective.py) measure the volume each design contributes. |
+| Two or more objectives | [`pareto-search`](src/designoptpy/point/methods/pareto_search.py) | Use crowding, estimate the front geometry, spread survivors along reference directions or focus on aspiration points. The [multi-objective functions](src/designoptpy/point/methods/multiobjective.py) measure the volume each design contributes. |
+| Keep a fixed mating archive | [`strength-pareto-evolution`](src/designoptpy/point/methods/strength_pareto_evolution.py) | Rank by dominance strength and density. Remove crowded designs one at a time. |
+| Choose one survivor to remove per new child | [`hypervolume-evolution`](src/designoptpy/point/methods/hypervolume_evolution.py) | Compare the volume lost by removing each member of the worst front. Exact volume is the default. |
+| Tradeoffs across a range of objective weights | [`decomposition-evolution`](src/designoptpy/point/methods/decomposition_evolution.py) | Solve neighboring weighted problems together. Compare a child with its neighbors using the updated ideal point. |
+| Tradeoffs with local constrained solvers | [`scalarized-pareto-front`](src/designoptpy/point/methods/scalarized_pareto_front.py) | Estimate the range of each objective and vary limits, weights or boundary intersections. Inspect the evidence for each subproblem. |
 | A sweep of generated or supplied designs | [`sampling`](src/designoptpy/point/methods/sampling_optimization.py) | Keeps the best feasible sample. Use it as a baseline, or to evaluate a fixed list of designs. |
 | Solve a square system of equations | [`powell-hybrid`](src/designoptpy/point/methods/powell_hybrid.py), [`broyden`](src/designoptpy/point/methods/broyden.py) | Supply an [`EquationProblem`](src/designoptpy/point/equations.py). Only a small residual counts as a root. |
 | Smooth cost plus a term with a known proximal operator | [`proximal-gradient`](src/designoptpy/point/methods/proximal_gradient.py) | Supply both terms in a [`CompositeProblem`](src/designoptpy/point/composite.py). Include any bounds in the proximal operator. |
@@ -121,8 +125,11 @@ Call `solve(problem, "<name>", options=...)`. Each name links to the module that
 | Fit residuals to data | [`gauss-newton`](src/designoptpy/point/methods/gauss_newton.py), [`levenberg-marquardt`](src/designoptpy/point/methods/levenberg_marquardt.py) | Supply the residual vector in a [`LeastSquaresProblem`](src/designoptpy/point/least_squares.py). A robust loss reduces the influence of outliers. Levenberg–Marquardt damps the step when Gauss–Newton overshoots. |
 
 The population methods, `dividing-rectangles`, `simulated-annealing`, `multistart`, `powell-conjugate-directions`, `implicit-filtering`, `subplex`, `nelder-mead`, `covariance-matrix-adaptation`, `pattern-search`, `pareto-search`, `bayesian`, `mma`, and `sampling` with generated designs need a finite box.
-Only `differential-evolution`, `particle-swarm`, `genetic-algorithm`, `scipy-differential-evolution`, `sampling`, `controlled-random-search`, `artificial-bee-colony`, and `pareto-search` accept `integer_variables`.
+Only `differential-evolution`, `particle-swarm`, `genetic-algorithm`, `scipy-differential-evolution`, `sampling`, `controlled-random-search`, `artificial-bee-colony`, `pareto-search`, `strength-pareto-evolution`, `hypervolume-evolution`, and `decomposition-evolution` accept `integer_variables`.
 The other solvers reject them before any evaluation.
+
+For a single tradeoff, [goal attainment and minimax](src/designoptpy/point/methods/goal_attainment.py) turn objective targets into smooth constraints when the objectives are smooth.
+Use [normal boundary intersection](src/designoptpy/point/methods/normal_boundary_intersection.py) to explore lines from the individual minima. An intersection can be dominated by another observed design.
 
 The SciPy adapters take their options records from the adapters module:
 

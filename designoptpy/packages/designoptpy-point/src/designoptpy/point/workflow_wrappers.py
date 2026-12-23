@@ -34,6 +34,10 @@ from designoptpy.point.methods.dividing_rectangles import DividingRectanglesResu
 from designoptpy.point.methods.gradient_projection import GradientProjectionResult
 from designoptpy.point.methods.multistart import MultistartResult
 from designoptpy.point.methods.pattern_search import PatternSearchResult
+from designoptpy.point.methods.scalarized_pareto_front import (
+    ScalarizedParetoFrontResult,
+    _restore_scalarized_callbacks,
+)
 from designoptpy.point.methods.simulated_annealing import SimulatedAnnealingResult
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import (
@@ -446,7 +450,7 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
     """Give the retained sub-results of a workflow result the callbacks of the caller's problem.
 
     The retained sub-results are the ``search_result`` and ``refinement_result`` phases and each
-    recovery ``feasibility_result`` and local runs.
+    recovery ``feasibility_result``, local runs and scalarized subproblems.
     They hold problems with counted callbacks. The module docstring
     of :mod:`designoptpy.point.workflow_dispatch` explains why they get the caller's callbacks. A
     phase result keeps its own start, bounds, linear constraints, and metadata, and gets the
@@ -517,6 +521,8 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
 
     if result.feasibility_result is not None:
         result = replace(result, feasibility_result=recovery(result.feasibility_result))
+    if isinstance(result, ScalarizedParetoFrontResult):
+        return _restore_scalarized_callbacks(result, problem)
     if isinstance(result, (SimulatedAnnealingResult, BasinHoppingResult, MultistartResult)):
         result = replace(
             result,

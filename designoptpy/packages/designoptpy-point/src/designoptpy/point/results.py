@@ -1756,6 +1756,17 @@ class ParetoIteration(ImmutableArrayRecord):
     cleared : BoolArray | None
         True for a survivor given lower priority by epsilon clearing in its front.
         False for infeasible members. None without aspiration points.
+    geometry_exponent : float | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Positive exponent fitted to the first feasible front of parents and offspring.
+        None without adaptive geometry or when the fit is unavailable and selection uses 1.
+    survival_scores : FloatArray | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Adaptive geometry score per survivor, in population order. Higher scores have
+        priority within a front. The first front uses diversity divided by proximity.
+        Protected extremes and ideal points receive the largest finite float as a priority
+        marker. Later feasible fronts use inverse proximity. Infeasible designs use the
+        negative total violation. None without adaptive geometry.
     """
 
     iteration: int
@@ -1775,6 +1786,8 @@ class ParetoIteration(ImmutableArrayRecord):
     niche_selection_count: int = 0
     preference_ranks: IntArray | None = None
     cleared: BoolArray | None = None
+    geometry_exponent: float | None = None
+    survival_scores: FloatArray | None = None
 
 
 class ParetoStopCallback(Protocol):
@@ -1922,6 +1935,17 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
         if self.solver_status is None:
             object.__setattr__(self, "solver_status", self.status)
         ImmutableArrayRecord.__post_init__(self)
+
+    @property
+    def budget_exhausted(self) -> bool:
+        """True when the iteration or evaluation budget stopped the run.
+
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        """
+        return self.status in (
+            OptimizationStatus.MAX_ITERATIONS,
+            OptimizationStatus.MAX_EVALUATIONS,
+        )
 
     @property
     def converged(self) -> bool:

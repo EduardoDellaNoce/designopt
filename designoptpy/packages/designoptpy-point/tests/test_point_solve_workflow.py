@@ -295,6 +295,29 @@ def test_logged_local_runs_restore_caller_callbacks(
         assert_allclose(local.merit_function(local.point), [local.objective_value])
 
 
+@pytest.mark.parametrize(
+    "solver", ["strength-pareto-evolution", "hypervolume-evolution", "decomposition-evolution"]
+)
+def test_named_pareto_search_spends_only_the_initial_budget(solver: str) -> None:
+    """All three survival methods retain a tradeoff archive when the initial batch uses the cap."""
+    problem = OptimizationProblem.from_bounds(
+        lambda x: np.column_stack((x[:, 0], 1 - x[:, 0])),
+        [0.5],
+        [0.0],
+        [1.0],
+        evaluation_budget=EvaluationBudget(total=6),
+    )
+    _, controls = describe_solver(solver).load()
+    assert controls is not None
+    result = solve(
+        problem, solver, options=controls(population_size=6, rng=3), log_evaluations=True
+    )
+    assert isinstance(result, MultiobjectiveOptimizationResult)
+    assert result.budget_exhausted and not result.success
+    assert result.counts.objective == 6 and len(result.pareto_designs) == 6
+    assert_allclose(result.pareto_objectives.sum(axis=1), 1.0)
+
+
 def test_global_gap_needs_the_requested_domain_and_a_feasible_design() -> None:
     """A smaller search box or a rejected incumbent cannot certify the original problem."""
     problem = OptimizationProblem.from_bounds(

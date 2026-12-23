@@ -383,6 +383,33 @@ _SOLVERS = (
         "designoptpy.point.methods.multistart.MultistartOptions",
     ),
     SolverSpec(
+        "strength-pareto-evolution",
+        "designoptpy.point.methods.strength_pareto_evolution.strength_pareto_evolution",
+        "designoptpy.point.methods.strength_pareto_evolution.StrengthParetoEvolutionOptions",
+        True,
+        problem_family="multiobjective",
+    ),
+    SolverSpec(
+        "hypervolume-evolution",
+        "designoptpy.point.methods.hypervolume_evolution.hypervolume_evolution",
+        "designoptpy.point.methods.hypervolume_evolution.HypervolumeEvolutionOptions",
+        True,
+        problem_family="multiobjective",
+    ),
+    SolverSpec(
+        "decomposition-evolution",
+        "designoptpy.point.methods.decomposition_evolution.decomposition_evolution",
+        "designoptpy.point.methods.decomposition_evolution.DecompositionEvolutionOptions",
+        True,
+        problem_family="multiobjective",
+    ),
+    SolverSpec(
+        "scalarized-pareto-front",
+        "designoptpy.point.methods.scalarized_pareto_front.scalarized_pareto_front",
+        "designoptpy.point.methods.scalarized_pareto_front.ScalarizedParetoFrontOptions",
+        problem_family="multiobjective",
+    ),
+    SolverSpec(
         "sampling",
         "designoptpy.point.methods.sampling_optimization.sampling_optimization",
         "designoptpy.point.methods.sampling_optimization.SamplingOptions",
@@ -799,6 +826,15 @@ def solve(
             feasible_start=feasible_start,
             recovery_generator=recovery_generator,
         )
+        if feasible_start is not None:
+            from designoptpy.point.methods.scalarized_pareto_front import (
+                ScalarizedParetoFrontResult,
+                _check_grid_row_limit,
+            )
+
+            # Only the workflow count includes the initial feasibility search.
+            if isinstance(pareto, ScalarizedParetoFrontResult):
+                pareto = _check_grid_row_limit(pareto)
         return _with_caller_callbacks(pareto, problem)
     scalar_run = cast(Callable[[OptimizationProblem], OptimizationResult], run)
     if refinement is None:

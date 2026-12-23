@@ -14,6 +14,14 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Added `natural_evolution_strategy` with full covariance by default and a separable option.
 - Added `artificial_bee_colony` with feasible-first selection by default.
 - Added `ant_colony` for continuous variables with rotated kernels by default.
+- Added adaptive geometry survival and its scores to `pareto_search`. Crowding remains the default.
+- Added `budget_exhausted` to multiobjective results.
+- Added `strength_pareto_evolution` with a fixed mating archive.
+- Added `hypervolume_evolution` with exact contributions by default.
+- Added `decomposition_evolution` with Tchebycheff scalarization and crossover by default.
+- Added `scalarized_pareto_front` with augmented Chebyshev subproblems by default, objective limits and achievement scalarization.
+- Added normal boundary intersection with archive dominance checks.
+- Added goal attainment, per-goal checks and smooth minimax transformations.
 - Added `SolverSpec.local` to identify scalar solvers that can start a local search from one design.
 - Extended `OPTIMAL` to verified global gap certificates within tolerance.
 - Extended `EVALUATIONS_COMPLETED` to fixed schedules that finish before a budget limit.
