@@ -27,6 +27,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 - Extended `EVALUATIONS_COMPLETED` to fixed schedules that finish before a budget limit.
 - Solver budget messages now distinguish one denied row from a batch of several rows.
 
+- Added examples of rectangle selection, annealing, basin hopping and multistart screening.
+- Added examples of population updates in controlled random search, evolution strategies and colony methods.
+- Added examples of Pareto survival, decomposition, scalarization, normal boundary intersection and goal attainment.
 - Optimization examples now close unretained figures even when you interrupt the display.
 
 - The Powell lesson distinguishes the direction test from the accepted line minimum.

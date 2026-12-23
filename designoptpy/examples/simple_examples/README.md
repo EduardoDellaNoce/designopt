@@ -50,12 +50,28 @@ Read [steepest_descent.py](steepest_descent.py) first.
 | [broyden.py](broyden.py) | Why two updates that fit the same step predict different zeros. |
 | [point_constrained_search.py](point_constrained_search.py) | SLP, SQP, penalty, augmented-Lagrangian, and barrier searches toward a constrained minimum, with its multiplier. |
 | [point_population_search.py](point_population_search.py) | The genetic algorithm, differential evolution, and particle swarm on the four minima of the Himmelblau function. |
+| [dividing_rectangles.py](dividing_rectangles.py) | Why the dividing rectangles method splits some small rectangles and keeps exploring large ones. |
+| [simulated_annealing.py](simulated_annealing.py) | How a temperature reset changes the chance of accepting an uphill move. |
+| [basin_hopping.py](basin_hopping.py) | Why basin hopping compares local minima after each perturbation. |
+| [multistart.py](multistart.py) | How three policies select local starts from the same nine samples. |
+| [controlled_random_search.py](controlled_random_search.py) | How a rejected simplex reflection guides a second trial. |
+| [stochastic_ranking_evolution_strategy.py](stochastic_ranking_evolution_strategy.py) | How an infeasible design can become the first parent in stochastic ranking. |
+| [natural_evolution_strategy.py](natural_evolution_strategy.py) | How the same rank weights update full and diagonal covariance matrices. |
+| [artificial_bee_colony.py](artificial_bee_colony.py) | Why a scout can replace the best food source. |
+| [ant_colony.py](ant_colony.py) | How an ant selects a sampling center and draws a new design. |
 | [mixed_integer_operators.py](mixed_integer_operators.py) | How Laplace crossover and power mutation keep fractional coordinates until the last integer choice. |
 | [cma_restarts.py](cma_restarts.py) | How population sizes and evaluation counts change after each CMA-ES restart. |
 | [cma_covariance.py](cma_covariance.py) | Why diagonal covariance cannot rotate a sampling ellipse along a tilted valley. |
 | [conservative_mma.py](conservative_mma.py) | Why a constraint model needs more curvature before the solver accepts a trial. |
 | [programming_solver_demos.py](programming_solver_demos.py) | The linear, quadratic, SLP, SQP, and moving-asymptotes solvers on hand-derived programs. |
 | [pareto_survival.py](pareto_survival.py) | How three survival rules choose five designs from the same Pareto front. |
+| [adaptive_geometry.py](adaptive_geometry.py) | How a new neighbor changes a Pareto survival score. |
+| [strength_pareto_evolution.py](strength_pareto_evolution.py) | Why removing one design changes the nearest gaps before the next removal. |
+| [hypervolume_evolution.py](hypervolume_evolution.py) | Why hypervolume contributions use only the worst front. |
+| [decomposition_evolution.py](decomposition_evolution.py) | How an updated ideal point changes the scores that determine replacements. |
+| [scalarized_pareto_front.py](scalarized_pareto_front.py) | How an objective limit and equal Chebyshev weights select different designs. |
+| [normal_boundary_intersection.py](normal_boundary_intersection.py) | Why a point on the normal through the payoff segment can be dominated. |
+| [goal_attainment.py](goal_attainment.py) | Why subtracting goals changes the minimax solution. |
 | [pareto_search_demo.py](pareto_search_demo.py) | A Pareto archive against a known front and its exact hypervolume. |
 | [bayesian_feasibility_search.py](bayesian_feasibility_search.py) | Bayesian optimization that models the probability of feasibility instead of querying the constraint. |
 | [point_progress_views.py](point_progress_views.py) | Replays of a gradient search, its line search, and a constrained search. |
