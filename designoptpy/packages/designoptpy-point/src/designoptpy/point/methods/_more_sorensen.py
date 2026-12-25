@@ -99,12 +99,18 @@ def _solve_ball(hessian: FloatArray, gradient: FloatArray, radius: float) -> _Ba
     gradient_norm = np.hypot.reduce(gradient)
     roundoff = 8 * gradient.size * np.finfo(float).eps
     null = diagonal <= roundoff * np.max(np.abs(values))
+    # A small positive gap can still determine a component of the step.
+    # Keep it when the gradient distinguishes the clustered eigenvalues.
+    if np.hypot.reduce(rhs[null]) > roundoff * gradient_norm:
+        null = diagonal == 0
     if diagonal[0] == 0 and np.hypot.reduce(rhs[null]) <= roundoff * gradient_norm:
         # The minimum-norm solution has no component in the null space.
         rhs[null] = 0.0
         coordinates = np.zeros_like(gradient)
-        coordinates[~null] = rhs[~null] / diagonal[~null]
-        length = np.hypot.reduce(coordinates)
+        # An overflowing component rules out this endpoint, not a larger shift.
+        with np.errstate(over="ignore"):
+            coordinates[~null] = rhs[~null] / diagonal[~null]
+            length = np.hypot.reduce(coordinates)
         if length <= radius:
             hard_case = endpoint > 0 and length < radius
             if hard_case:

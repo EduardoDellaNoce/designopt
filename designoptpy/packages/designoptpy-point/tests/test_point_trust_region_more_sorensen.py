@@ -71,6 +71,29 @@ def test_ball_solution(
     assert result.counts.subproblems == result.counts.hessian == 1
 
 
+def test_hard_case_keeps_a_small_positive_eigenvalue_gap() -> None:
+    """Two nearby eigenvalues must not hide a solution at the singular shift."""
+    scale = 2.0**53
+    matrix = np.diag([-scale, -scale + 1.0])
+    problem = OptimizationProblem.from_bounds(
+        lambda x: x[:, 1] / 2 + np.sum((x @ matrix) * x, axis=1) / 2,
+        [0, 0],
+        [-5, -5],
+        [5, 5],
+    )
+    result = trust_region(
+        problem,
+        gradient_function=lambda scalar, x: matrix @ x + [0.0, 0.5],
+        hessian_function=lambda scalar, x: matrix,
+        options=TrustRegionOptions(subproblem="more-sorensen", max_iterations=1),
+    )
+    trial = result.history[0]
+    assert isinstance(trial, TrustRegionIteration)
+    assert trial.ball_optimal and trial.hard_case
+    # At shift 2**53 the second equation is p[1] = -1/2.
+    assert_allclose([abs(trial.trial_point[0]), trial.trial_point[1]], [np.sqrt(0.75), -0.5])
+
+
 @pytest.mark.parametrize("limit", [2.0, 0.25])
 def test_hard_case_before_box_truncation(limit: float) -> None:
     """Only the untruncated step in the Moré and Sorensen section 2 example is certified."""

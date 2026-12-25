@@ -113,12 +113,19 @@ fn solve_ball(hessian: &Array2<f64>, gradient: &Array1<f64>, radius: f64) -> Opt
         return None;
     }
     let roundoff = 8.0 * n as f64 * f64::EPSILON;
-    let null_limit = roundoff * values.amax();
-    let null_norm = (0..n)
-        .filter(|&i| diagonal[i] <= null_limit)
-        .map(|i| rhs[i])
-        .fold(0.0, f64::hypot);
-    if diagonal[smallest] == 0.0 && null_norm <= roundoff * gradient_norm {
+    let null_norm = |limit: f64| {
+        (0..n)
+            .filter(|&i| diagonal[i] <= limit)
+            .map(|i| rhs[i])
+            .fold(0.0, f64::hypot)
+    };
+    // A small positive gap can still determine a component of the step.
+    // Keep it when the gradient distinguishes the clustered eigenvalues.
+    let mut null_limit = roundoff * values.amax();
+    if null_norm(null_limit) > roundoff * gradient_norm {
+        null_limit = 0.0;
+    }
+    if diagonal[smallest] == 0.0 && null_norm(null_limit) <= roundoff * gradient_norm {
         // The minimum-norm solution has no component in the null space.
         let mut coordinates = Array1::zeros(n);
         for i in 0..n {
@@ -129,9 +136,7 @@ fn solve_ball(hessian: &Array2<f64>, gradient: &Array1<f64>, radius: f64) -> Opt
             }
         }
         let length = norm(&coordinates);
-        if !length.is_finite() {
-            return None;
-        }
+        // An overflowing component rules out this endpoint, not a larger shift.
         if length <= radius {
             let hard_case = endpoint > 0.0 && length < radius;
             if hard_case {

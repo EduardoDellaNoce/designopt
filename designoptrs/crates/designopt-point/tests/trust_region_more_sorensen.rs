@@ -86,6 +86,35 @@ fn more_sorensen_trials_match_reference_vectors() -> Result<()> {
     Ok(())
 }
 
+/// Two nearby eigenvalues must not hide a solution at the singular shift.
+#[test]
+fn hard_case_keeps_a_small_positive_eigenvalue_gap() -> Result<()> {
+    let scale = 2.0_f64.powi(53);
+    let matrix = array![[-scale, 0.], [0., -scale + 1.]];
+    let linear = array![0., 0.5];
+    let result = trust_region(
+        &mut |x: ArrayView1<'_, f64>| Ok(x.dot(&matrix.dot(&x)) / 2.0 + x.dot(&linear)),
+        array![0., 0.].view(),
+        &PointBounds::unbounded(2)?,
+        &TrustRegionOptions {
+            subproblem: TrustRegionSubproblem::MoreSorensen,
+            max_iterations: 1,
+            ..Default::default()
+        },
+        Some(&mut |x: ArrayView1<'_, f64>| Ok(matrix.dot(&x) + &linear)),
+        Some(&mut |_: ArrayView1<'_, f64>| Ok(matrix.clone())),
+        None,
+        None,
+    )?;
+    let trial = &result.history[0];
+    assert_eq!(trial.hard_case, Some(true));
+    assert_eq!(trial.ball_optimal, Some(true));
+    // At shift 2^53 the second equation is p[1] = -1/2.
+    assert!((trial.trial_point[1] + 0.5).abs() < 1e-14);
+    assert!((trial.trial_point[0].abs() - 0.75_f64.sqrt()).abs() < 1e-14);
+    Ok(())
+}
+
 /// A repeated lowest eigenvalue allows any null-space direction in the hard case.
 #[test]
 fn hard_case_completes_the_step_in_a_repeated_eigenspace() -> Result<()> {

@@ -4,6 +4,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Fixed Moré–Sorensen steps when nearby eigenvalues mask a solution at the singular shift.
 - Added runnable figures for global search, population updates, Pareto selection and scalarization. Each example explains one solver decision.
 - Scalarized Pareto runs count interrupted transformed callbacks and flag incomplete local work.
 - Pareto search results now report whether an iteration or evaluation limit stopped the search.

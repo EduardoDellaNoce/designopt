@@ -4,6 +4,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Fixed Moré–Sorensen steps when nearby eigenvalues mask a solution at the singular shift.
 - Added five examples that show how Powell’s derivative-free solvers use samples and respect constraints.
 - Added `cobyla` for constrained search with linear interpolation and a default initial radius of one.
 - Added `uobyqa` for unconstrained search with a full quadratic model.
