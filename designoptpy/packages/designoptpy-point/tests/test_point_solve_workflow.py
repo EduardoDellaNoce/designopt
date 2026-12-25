@@ -25,6 +25,8 @@ from designoptpy.point import (
     BasinHoppingOptions,
     BasinHoppingResult,
     BayesianOptions,
+    BobyqaOptions,
+    CobylaOptions,
     CovarianceMatrixAdaptationOptions,
     DividingRectanglesOptions,
     DividingRectanglesResult,
@@ -39,6 +41,7 @@ from designoptpy.point import (
     LeastSquaresProblem,
     LevenbergMarquardtOptions,
     LimitedMemoryBFGSOptions,
+    LincoaOptions,
     LinearConstraints,
     LocalOptions,
     MmaOptions,
@@ -46,6 +49,7 @@ from designoptpy.point import (
     MultistartOptions,
     MultistartResult,
     NelderMeadOptions,
+    NewuoaOptions,
     NonlinearConstraints,
     OptimizationProblem,
     ParetoSearchOptions,
@@ -64,6 +68,7 @@ from designoptpy.point import (
     TruncatedNewtonOptions,
     TrustRegionOptions,
     TrustRegionReflectiveOptions,
+    UobyqaOptions,
     backed_off_bounds,
     describe_solver,
     gradient_projection,
@@ -206,6 +211,8 @@ def _quasi_newton_pair(
         ("feasible-directions", FeasibleDirectionsOptions()),
         ("gradient-projection", GradientProjectionOptions()),
         ("powell-conjugate-directions", PowellConjugateDirectionsOptions()),
+        ("cobyla", CobylaOptions()),
+        ("bobyqa", BobyqaOptions(initial_radius=0.25)),
         ("implicit-filtering", ImplicitFilteringOptions()),
         ("subplex", SubplexOptions()),
         ("nelder-mead", NelderMeadOptions()),
@@ -224,6 +231,8 @@ def test_named_box_methods_find_known_minimum(
     | FeasibleDirectionsOptions
     | GradientProjectionOptions
     | PowellConjugateDirectionsOptions
+    | CobylaOptions
+    | BobyqaOptions
     | ImplicitFilteringOptions
     | SubplexOptions
     | NelderMeadOptions
@@ -240,6 +249,42 @@ def test_named_box_methods_find_known_minimum(
     assert isinstance(result, OptimizationResult)
     assert result.success
     assert_allclose(result.point, [0.3], atol=2e-5)
+    assert result.counts.objective_batches is not None
+
+
+def test_lincoa_workflow_keeps_the_linear_boundary_witness() -> None:
+    """A lower cost outside the linear constraint must not displace the feasible result."""
+    problem = OptimizationProblem(
+        lambda x: (x[:, 0] - 2.0) ** 2,
+        [[0.0]],
+        Bounds([-np.inf], [np.inf]),
+        linear_constraints=LinearConstraints(1, [[1.0]], [0.5]),
+    )
+    result = solve(problem, "lincoa", options=LincoaOptions())
+    assert isinstance(result, OptimizationResult)
+    assert result.success and result.feasible
+    assert_allclose(result.point, [0.5], atol=2e-5)
+    assert result.counts.constraints == 0
+
+
+@pytest.mark.parametrize(
+    "solver,options",
+    [("uobyqa", UobyqaOptions()), ("newuoa", NewuoaOptions())],
+)
+def test_unconstrained_interpolation_methods_use_unbounded_coordinates(
+    solver: str, options: UobyqaOptions | NewuoaOptions
+) -> None:
+    """Named dispatch must preserve infinite bounds and the local solver's evidence."""
+    problem = OptimizationProblem.from_bounds(
+        objective=lambda points: (points[:, 0] - 3.0) ** 2,
+        initial_design=[0.0],
+        lower=[-np.inf],
+        upper=[np.inf],
+    )
+    result = solve(problem, solver, options=options)
+    assert isinstance(result, OptimizationResult)
+    assert result.success
+    assert_allclose(result.point, [3.0], atol=2e-5)
     assert result.counts.objective_batches is not None
 
 

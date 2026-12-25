@@ -36,6 +36,8 @@ from designoptpy.point import (
 from designoptpy.point.adapters import ScipyMinimizeOptions, scipy_minimize
 from designoptpy.point.methods.augmented_lagrangian import augmented_lagrangian
 from designoptpy.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
+from designoptpy.point.methods.bobyqa import bobyqa
+from designoptpy.point.methods.cobyla import cobyla
 from designoptpy.point.methods.conjugate_gradient import conjugate_gradient
 from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationOptions,
@@ -53,9 +55,11 @@ from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
 )
+from designoptpy.point.methods.lincoa import lincoa
 from designoptpy.point.methods.method_of_moving_asymptotes import method_of_moving_asymptotes
 from designoptpy.point.methods.modified_newton import modified_newton
 from designoptpy.point.methods.nelder_mead import NelderMeadOptions, nelder_mead
+from designoptpy.point.methods.newuoa import newuoa
 from designoptpy.point.methods.pareto_search import ParetoSearchOptions, pareto_search
 from designoptpy.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
 from designoptpy.point.methods.penalty_barrier import penalty_barrier
@@ -74,6 +78,7 @@ from designoptpy.point.methods.steepest_descent import steepest_descent
 from designoptpy.point.methods.subplex import subplex
 from designoptpy.point.methods.truncated_newton import truncated_newton
 from designoptpy.point.methods.trust_region import TrustRegionOptions, trust_region
+from designoptpy.point.methods.uobyqa import uobyqa
 from designoptpy.point.options import (
     ConjugateGradientOptions,
     LocalOptions,
@@ -410,6 +415,11 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         limited_memory_bfgs,
         trust_region,
         powell_conjugate_directions,
+        cobyla,
+        uobyqa,
+        newuoa,
+        bobyqa,
+        lincoa,
         implicit_filtering,
         subplex,
         feasible_directions,
@@ -438,6 +448,11 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         "limited_memory_bfgs",
         "trust_region",
         "powell_conjugate_directions",
+        "cobyla",
+        "uobyqa",
+        "newuoa",
+        "bobyqa",
+        "lincoa",
         "implicit_filtering",
         "subplex",
         "feasible_directions",
@@ -466,7 +481,7 @@ def test_zero_budget_returns_the_initial_design_without_an_objective(
     problem = OptimizationProblem(
         lambda points: points[:, 0] ** 2,
         [[0.5]],
-        Bounds([-1.0], [1.0]),
+        Bounds([-np.inf], [np.inf]) if solver in (uobyqa, newuoa) else Bounds([-1.0], [1.0]),
         evaluation_budget=EvaluationBudget(total=0),
     )
     # Population methods return their first planned row, which is the supplied start.

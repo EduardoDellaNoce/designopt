@@ -4,6 +4,11 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added `cobyla` for constrained search with linear interpolation and a default initial radius of one.
+- Added `uobyqa` for unconstrained search with a full quadratic model.
+- Added `newuoa` for unconstrained search with a minimum-change quadratic model and 2n + 1 samples by default.
+- Added `bobyqa` for bounded quadratic interpolation with a default initial radius of one.
+- Added `lincoa` for derivative-free search from a feasible start under linear constraints.
 - Scalarized Pareto runs count interrupted transformed callbacks and flag incomplete local work.
 - Fixed best-feasible selection to ignore unavailable merits and preserve stops without a finite candidate.
 - Added `dividing_rectangles` with DIRECT by default, optional DIRECT-L and an optional Lipschitz gap certificate.

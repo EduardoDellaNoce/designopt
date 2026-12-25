@@ -145,10 +145,20 @@ from designoptpy.point.methods.bayesian_optimization import (
     fit_bayesian_model,
     probability_of_improvement,
 )
+from designoptpy.point.methods.bobyqa import (
+    BobyqaIteration,
+    BobyqaOptions,
+    bobyqa,
+)
 from designoptpy.point.methods.broyden import (
     BroydenIteration,
     BroydenOptions,
     broyden,
+)
+from designoptpy.point.methods.cobyla import (
+    CobylaIteration,
+    CobylaOptions,
+    cobyla,
 )
 from designoptpy.point.methods.conjugate_gradient import (
     ConjugacyCoefficientFunction,
@@ -252,6 +262,11 @@ from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
 )
+from designoptpy.point.methods.lincoa import (
+    LincoaIteration,
+    LincoaOptions,
+    lincoa,
+)
 from designoptpy.point.methods.linear_least_squares import (
     LinearLeastSquaresIteration,
     LinearLeastSquaresOptions,
@@ -295,6 +310,11 @@ from designoptpy.point.methods.nelder_mead import (
     NelderMeadOptions,
     NelderMeadResult,
     nelder_mead,
+)
+from designoptpy.point.methods.newuoa import (
+    NewuoaIteration,
+    NewuoaOptions,
+    newuoa,
 )
 from designoptpy.point.methods.normal_boundary_intersection import (
     normal_boundary_intersection_problem,
@@ -412,6 +432,11 @@ from designoptpy.point.methods.trust_region_reflective import (
     TrustRegionReflectiveOptions,
     trust_region_reflective,
 )
+from designoptpy.point.methods.uobyqa import (
+    UobyqaIteration,
+    UobyqaOptions,
+    uobyqa,
+)
 from designoptpy.point.options import (
     ConjugateGradientOptions,
     FeasibleStartOptions,
@@ -498,12 +523,16 @@ __all__ = [
     "BayesianResponse",
     "BfgsInverseUpdateRecord",
     "BfgsUpdateRecord",
+    "BobyqaIteration",
+    "BobyqaOptions",
     "Bounds",
     "BrentOptions",
     "BrentSearchResult",
     "BroydenIteration",
     "BroydenOptions",
     "BunchKaufmanFactorization",
+    "CobylaIteration",
+    "CobylaOptions",
     "CoefficientProbeOptions",
     "CompositeProblem",
     "ConjugacyCoefficientFunction",
@@ -571,6 +600,8 @@ __all__ = [
     "LevenbergMarquardtResult",
     "LimitedMemoryBFGSIteration",
     "LimitedMemoryBFGSOptions",
+    "LincoaIteration",
+    "LincoaOptions",
     "LineSearch",
     "LineSearchResult",
     "LinearConstraints",
@@ -598,6 +629,8 @@ __all__ = [
     "NelderMeadIteration",
     "NelderMeadOptions",
     "NelderMeadResult",
+    "NewuoaIteration",
+    "NewuoaOptions",
     "NonlinearConstraints",
     "ObjectiveBaseTerms",
     "ObjectiveEvaluation",
@@ -670,6 +703,8 @@ __all__ = [
     "TrustRegionReflectiveIteration",
     "TrustRegionReflectiveOptions",
     "TrustRegionResult",
+    "UobyqaIteration",
+    "UobyqaOptions",
     "absolute_move_limits",
     "achievement_problem",
     "achievement_scalarizing_function",
@@ -685,12 +720,14 @@ __all__ = [
     "best_objective_change",
     "bfgs_inverse_update",
     "bfgs_inverse_update_with_record",
+    "bobyqa",
     "boundary_mutation",
     "bounded_least_squares",
     "brent_search",
     "broyden",
     "bunch_kaufman",
     "chebyshev_problem",
+    "cobyla",
     "conjugate_gradient",
     "controlled_random_search",
     "covariance_matrix_adaptation",
@@ -733,6 +770,7 @@ __all__ = [
     "laplace_crossover",
     "levenberg_marquardt",
     "limited_memory_bfgs",
+    "lincoa",
     "list_solvers",
     "logarithmic_barrier",
     "method_of_moving_asymptotes",
@@ -743,6 +781,7 @@ __all__ = [
     "nadir_estimate",
     "natural_evolution_strategy",
     "nelder_mead",
+    "newuoa",
     "nondominated_mask",
     "nonlinear_constraint_violation",
     "nonnegative_least_squares",
@@ -807,6 +846,7 @@ __all__ = [
     "trust_region_secular_equation",
     "typed_program_to_problem",
     "uniform_mutation",
+    "uobyqa",
     "variable_exchange_crossover",
     "verify_constrained_stationarity",
 ]

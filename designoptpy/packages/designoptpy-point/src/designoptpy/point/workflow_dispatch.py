@@ -263,6 +263,36 @@ _SOLVERS = (
         local=True,
     ),
     SolverSpec(
+        "cobyla",
+        "designoptpy.point.methods.cobyla.cobyla",
+        "designoptpy.point.methods.cobyla.CobylaOptions",
+        local=True,
+    ),
+    SolverSpec(
+        "uobyqa",
+        "designoptpy.point.methods.uobyqa.uobyqa",
+        "designoptpy.point.methods.uobyqa.UobyqaOptions",
+        local=True,
+    ),
+    SolverSpec(
+        "newuoa",
+        "designoptpy.point.methods.newuoa.newuoa",
+        "designoptpy.point.methods.newuoa.NewuoaOptions",
+        local=True,
+    ),
+    SolverSpec(
+        "lincoa",
+        "designoptpy.point.methods.lincoa.lincoa",
+        "designoptpy.point.methods.lincoa.LincoaOptions",
+        local=True,
+    ),
+    SolverSpec(
+        "bobyqa",
+        "designoptpy.point.methods.bobyqa.bobyqa",
+        "designoptpy.point.methods.bobyqa.BobyqaOptions",
+        local=True,
+    ),
+    SolverSpec(
         "implicit-filtering",
         "designoptpy.point.methods.implicit_filtering.implicit_filtering",
         "designoptpy.point.methods.implicit_filtering.ImplicitFilteringOptions",
