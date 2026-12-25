@@ -15,6 +15,10 @@ from designoptpy.point.methods._interpolation_models import _InterpolationSet
 
 def _point_count(n: int, requested: int | None) -> int:
     """Check that the set can determine some or all of the curvature."""
+    if n == 0:
+        if requested is not None:
+            raise ValueError("n_interpolation_points must be None for a fixed box.")
+        return 1
     count = 2 * n + 1 if requested is None else requested
     full = (n + 1) * (n + 2) // 2
     if not n + 2 <= count <= full:
