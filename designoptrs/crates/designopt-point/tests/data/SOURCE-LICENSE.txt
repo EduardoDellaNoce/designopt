@@ -1,7 +1,7 @@
 The JSON files in reference-vectors/ are reference vectors. Each file holds the
 deterministic inputs and the expected outputs of one behavior, with a short
-description and the comparison tolerances. A script wrote each file from the
-DesignOptPy implementation of the same behavior (package designoptpy-point):
+description and the comparison tolerances. The reference values come from the
+DesignOptPy implementation (package designoptpy-point) or the stated hand calculation.
 
 - G057-wolfe-search.json: strong_wolfe_search and approximate_wolfe_search in
   designoptpy.point.line_search at fbc32a72. The test wolfe_search_matches_reference
@@ -213,6 +213,41 @@ Each entry names the source functions and the native test that reads the file.
   Test hybrid_trials_match_designoptpy in powell_hybrid.rs.
 - G096-broyden.json: EquationProblem, BroydenOptions and broyden.
   Test secant_searches_match_designoptpy in broyden.rs.
+- G097-local-run.json: solve and _run_local with a shared row budget.
+  Test shared_rows_and_native_evidence in unit/local_run.rs.
+- G098-dividing-rectangles.json: dividing_rectangles.
+  Test partition_evidence_matches_designoptpy in dividing_rectangles.rs.
+- G099-simulated-annealing.json: simulated_annealing.
+  Test fixed_box_matches_the_reference_schedule_and_caps in simulated_annealing.rs.
+- G100-basin-hopping.json: basin_hopping.
+  Test basin_hopping_reference in basin_hopping.rs.
+- G101-multistart.json: multistart.
+  Test supplied_samples_match_designoptpy in multistart.rs.
+- G102-controlled-random-search.json: controlled_random_search.
+  Test reflection_and_incomplete_steps_match_designoptpy in controlled_random_search.rs.
+- G103-stochastic-ranking-evolution-strategy.json: stochastic_ranking_evolution_strategy.
+  Test differential_trials_follow_the_selected_parents in stochastic_ranking_evolution_strategy.rs.
+- G104-natural-evolution-strategy.json: natural_evolution_strategy.
+  Test fixed_boxes_and_ties_match_designoptpy in natural_evolution_strategy.rs.
+- G105-artificial-bee-colony.json: artificial_bee_colony.
+  Test fixed_domain_and_invalid_controls_match_designoptpy in artificial_bee_colony.rs.
+- G106-ant-colony.json: ant_colony.
+  Test archive_cases_match_designoptpy in ant_colony.rs.
+- G107-adaptive-geometry.json: pareto_search with adaptive geometry survival.
+  Test adaptive_geometry_matches_designoptpy in adaptive_geometry.rs.
+- G108-strength-pareto-evolution.json: strength_pareto_evolution.
+  Test designoptpy_archive_selection in strength_pareto_evolution.rs.
+- G109-hypervolume-evolution.json: hypervolume_evolution with hand-checked exclusive areas on the last front.
+  Test worst_front_areas_match_designoptpy in hypervolume_evolution.rs.
+- G110-decomposition-evolution.json: decomposition_evolution.
+  Test replacements_match_designoptpy in decomposition_evolution.rs.
+- G111-scalarized-pareto-front.json: epsilon_constraint_problem, chebyshev_problem and achievement_problem.
+  The interrupted payoff uses (x, 1 - x) on [0, 1] with a one-row model budget.
+  Tests scalarization_formulas_match_designoptpy and interrupted_payoff_reports_the_invoked_callback in scalarized_pareto_front.rs.
+- G112-normal-boundary-intersection.json: normal_boundary_intersection_problem.
+  Test payoff_line_matches_designoptpy in normal_boundary_intersection.rs.
+- G113-goal-attainment.json: minimax_problem, goal_attainment_problem and goal_outcomes.
+  Test goal_attainment_matches_designoptpy in goal_attainment.rs.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

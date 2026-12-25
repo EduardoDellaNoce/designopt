@@ -1,0 +1,45 @@
+{
+  "description": "minimax_problem, goal_attainment_problem and goal_outcomes for (x, 1-x, 0.25, 0.125) on [0,1] from x = 0.2. Exact binary fractions for probe rows. Allow 1e-7 absolute error in the solved point for finite differences and step tolerances.",
+  "cases": [
+    {
+      "points": [[0.25, -0.5], [0.5, 0.75]],
+      "objective": [-0.5, 0.75],
+      "inequality": [[0.75, 1.25, 0.75, 0.625], [-0.25, -0.25, -0.5, -0.625]],
+      "point": [0.4999999999993508, 0.49999999999922345],
+      "status": "converged",
+      "success": true
+    },
+    {
+      "goals": [0.75, 0.75, 0.75, 0.75],
+      "weights": [1, 1, 1, 1],
+      "points": [[0.25, -0.5], [0.5, 0.75]],
+      "objective": [-0.5, 0.75],
+      "inequality": [[0.0, 0.5, 0.0, -0.125], [-1.0, -1.0, -1.25, -1.375]],
+      "point": [0.5000000000004681, -0.24999999999941128],
+      "status": "converged",
+      "success": true,
+      "goal_outcomes": [true, true, true, true]
+    },
+    {
+      "goals": [1, 1, 0.25, 0],
+      "weights": [1, 1, 0, -1],
+      "points": [[0.25, -0.5], [0.5, 0.75]],
+      "objective": [-0.5, 0.75],
+      "inequality": [[-0.25, 0.25, 0.0, -0.375], [-1.25, -1.25, 0.0, 0.875]],
+      "point": [0.5000000000000384, -0.49999999999853595],
+      "status": "converged",
+      "success": true,
+      "goal_outcomes": [true, true, true, false]
+    },
+    {
+      "goals": [0],
+      "weights": [1],
+      "error": "goals must contain at least two finite values."
+    },
+    {
+      "goals": [0, 0],
+      "weights": [1],
+      "error": "weights must contain one finite value per goal."
+    }
+  ]
+}

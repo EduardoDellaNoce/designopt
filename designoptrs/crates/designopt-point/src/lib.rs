@@ -33,6 +33,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 pub mod accounting;
+pub mod basin_hopping;
 pub mod bayesian;
 pub mod constrained;
 pub use accounting::{
@@ -57,6 +58,7 @@ mod limited_memory_bfgs;
 pub mod line_search;
 pub mod merit;
 pub mod multiobjective;
+pub mod multistart;
 pub mod nelder_mead;
 pub mod pattern_search;
 mod results;
@@ -67,17 +69,23 @@ pub mod benchmarks;
 pub mod broyden;
 pub mod coefficients;
 pub mod composite;
+pub mod dividing_rectangles;
 pub mod dogbox;
 pub mod equations;
+pub mod goal_attainment;
 pub mod implicit_filtering;
 pub mod least_squares;
 pub mod linear_least_squares;
+pub mod local_run;
+pub mod normal_boundary_intersection;
 pub mod population;
 pub mod powell_conjugate_directions;
 pub mod powell_hybrid;
 pub mod programming;
 pub mod proximal_gradient;
 pub mod scalarization;
+pub mod scalarized_pareto_front;
+pub mod simulated_annealing;
 pub mod spectral_projected_gradient;
 pub mod stochastic;
 pub mod stochastic_gradient;
@@ -92,13 +100,16 @@ pub use composite::{
 };
 pub use equations::{EquationOptions, EquationProblem, EquationResult};
 pub use evaluation::{Objective, RowBatchObjective};
+pub use goal_attainment::{goal_attainment_problem, goal_outcomes, minimax_problem};
 pub use limited_memory_bfgs::{
     Gradient, LimitedMemoryBfgsOptions, ObjectiveGradient, limited_memory_bfgs,
     limited_memory_bfgs_with_constraints,
 };
+pub use local_run::LocalRunRecord;
 pub use merit::{
     EvaluationOptions, ObjectiveEvaluation, ObjectiveEvaluationBatch, ObjectiveEvaluator,
 };
+pub use normal_boundary_intersection::normal_boundary_intersection_problem;
 pub use pattern_search::{
     ConstrainedPatternSearchIteration, ConstrainedPatternSearchOptions,
     ConstrainedPatternSearchProgressCallback, ConstrainedPatternSearchResult,

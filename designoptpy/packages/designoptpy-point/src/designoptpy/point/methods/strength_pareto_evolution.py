@@ -3,8 +3,6 @@
 
 """Strength Pareto Evolutionary Algorithm 2 (SPEA2) for bounded minimization.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 SPEA2 keeps a fixed number of parents in an external archive. Initially the
 archive is empty. Each generation scores the new population together with the
 previous archive. Repeated observations count separately.
@@ -84,8 +82,6 @@ from designoptpy.point.results import (
 class StrengthParetoEvolutionIteration(ParetoIteration):
     """One generation with fitness evidence for environmental selection.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     The pool holds the previous archive followed by the offspring. The inherited
     ``population`` holds the new mating archive. The ``pareto_designs`` field
     holds its distinct feasible nondominated observations. The stall count
@@ -116,8 +112,6 @@ class StrengthParetoEvolutionIteration(ParetoIteration):
 @dataclass(frozen=True, slots=True, eq=False)
 class StrengthParetoEvolutionOptions(ImmutableArrayRecord):
     """Controls for :func:`strength_pareto_evolution`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -259,8 +253,6 @@ def strength_pareto_evolution(
     problem: OptimizationProblem, *, options: StrengthParetoEvolutionOptions | None = None
 ) -> MultiobjectiveOptimizationResult:
     """Approximate the feasible front of a bounded problem by strength Pareto evolution.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

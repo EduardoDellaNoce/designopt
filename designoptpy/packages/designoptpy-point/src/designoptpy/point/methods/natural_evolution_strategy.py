@@ -3,8 +3,6 @@
 
 """Natural evolution strategies (NES) for a continuous, finite box.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 NES adapts a Gaussian search distribution from the ranks of sampled designs.
 Its natural gradient measures a step by the change in the distribution, using
 the Fisher information metric. This information-geometric view explains why
@@ -90,8 +88,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class NaturalEvolutionStrategyOptions(ImmutableArrayRecord):
     """Controls for :func:`natural_evolution_strategy`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -183,8 +179,6 @@ class NaturalEvolutionStrategyOptions(ImmutableArrayRecord):
 class NaturalEvolutionStrategyIteration(PopulationIteration):
     """One generation and its Gaussian distribution before and after the update.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     The distribution uses normalized free coordinates. The population and
     best observed point use physical coordinates.
 
@@ -236,8 +230,6 @@ def natural_evolution_strategy(
     problem: OptimizationProblem, *, options: NaturalEvolutionStrategyOptions | None = None
 ) -> PopulationOptimizationResult:
     """Minimize a scalar objective with a natural evolution strategy.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

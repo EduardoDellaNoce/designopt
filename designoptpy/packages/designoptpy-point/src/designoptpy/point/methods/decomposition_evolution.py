@@ -3,8 +3,6 @@
 
 """Multiobjective evolutionary algorithm based on decomposition (MOEA/D).
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 MOEA/D (Zhang and Li, 2007, sections II and III) minimizes several objectives.
 One weight vector defines one scalar subproblem and one population slot.
 Nearby weights often favor similar designs. Each neighborhood contains the
@@ -95,8 +93,6 @@ from designoptpy.point.results import (
 class DecompositionEvolutionIteration(ParetoIteration):
     """Record one generation with one child per weight vector.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     weights : FloatArray
@@ -119,8 +115,6 @@ class DecompositionEvolutionIteration(ParetoIteration):
 @dataclass(frozen=True, slots=True, eq=False)
 class DecompositionEvolutionOptions(ImmutableArrayRecord):
     """Configure :func:`decomposition_evolution`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -362,8 +356,6 @@ def decomposition_evolution(
     problem: OptimizationProblem, *, options: DecompositionEvolutionOptions | None = None
 ) -> MultiobjectiveOptimizationResult:
     """Search a bounded domain for tradeoffs with neighboring scalar subproblems.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

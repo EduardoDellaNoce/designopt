@@ -153,7 +153,6 @@ class SolverSpec:
         The "residual", "equation", "composite" and "stochastic" families each require a
         matching problem type. The spec stores the canonical spelling.
     local : bool, default=False
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         A bundled scalar solver with this flag can run a local search from one supplied design.
         Its own bounds and constraint requirements still apply.
 

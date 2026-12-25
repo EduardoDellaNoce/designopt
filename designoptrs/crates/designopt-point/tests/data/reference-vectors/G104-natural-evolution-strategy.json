@@ -1,0 +1,202 @@
+{
+  "description": "designoptpy.point.natural_evolution_strategy and NaturalEvolutionStrategyOptions on a constant unit objective. Compare all fields exactly. Fixed boxes test row limits. Equal ranks give zero utilities and leave both distributions unchanged for any draws. A single rank is invalid.",
+  "cases": [
+    {
+      "problem": {
+        "initial_design": [
+          0.25,
+          0.5
+        ],
+        "lower": [
+          0.25,
+          0.5
+        ],
+        "upper": [
+          0.25,
+          0.5
+        ]
+      },
+      "options": {
+        "covariance": "full",
+        "population_size": 4,
+        "max_evaluations": 0
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "counts": {
+        "objective": 0
+      },
+      "n_iterations": 0,
+      "point": [
+        0.25,
+        0.5
+      ]
+    },
+    {
+      "problem": {
+        "initial_design": [
+          0.25,
+          0.5
+        ],
+        "lower": [
+          0.25,
+          0.5
+        ],
+        "upper": [
+          0.25,
+          0.5
+        ]
+      },
+      "options": {
+        "covariance": "full",
+        "population_size": 4,
+        "max_evaluations": 1
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "counts": {
+        "objective": 1
+      },
+      "n_iterations": 0,
+      "point": [
+        0.25,
+        0.5
+      ]
+    },
+    {
+      "problem": {
+        "initial_design": [
+          0.25,
+          0.5
+        ],
+        "lower": [
+          0.25,
+          0.5
+        ],
+        "upper": [
+          0.25,
+          0.5
+        ]
+      },
+      "options": {
+        "covariance": "full",
+        "population_size": 4,
+        "max_evaluations": 2
+      },
+      "status": "evaluations_completed",
+      "success": false,
+      "counts": {
+        "objective": 1
+      },
+      "n_iterations": 0,
+      "point": [
+        0.25,
+        0.5
+      ]
+    },
+    {
+      "problem": {
+        "initial_design": [
+          0.25,
+          0.5
+        ],
+        "lower": [
+          0.0,
+          0.0
+        ],
+        "upper": [
+          1.0,
+          1.0
+        ]
+      },
+      "options": {
+        "covariance": "full",
+        "population_size": 4,
+        "max_evaluations": 5
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "counts": {
+        "objective": 5
+      },
+      "n_iterations": 1,
+      "point": [
+        0.25,
+        0.5
+      ],
+      "mean": [
+        0.25,
+        0.5
+      ],
+      "step_size": 0.2,
+      "shape_factor": [
+        [
+          1.0,
+          0.0
+        ],
+        [
+          0.0,
+          1.0
+        ]
+      ],
+      "utilities": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "problem": {
+        "initial_design": [
+          0.25,
+          0.5
+        ],
+        "lower": [
+          0.0,
+          0.0
+        ],
+        "upper": [
+          1.0,
+          1.0
+        ]
+      },
+      "options": {
+        "covariance": "separable",
+        "population_size": 4,
+        "max_evaluations": 5
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "counts": {
+        "objective": 5
+      },
+      "n_iterations": 1,
+      "point": [
+        0.25,
+        0.5
+      ],
+      "mean": [
+        0.25,
+        0.5
+      ],
+      "step_size": 0.2,
+      "shape_factor": [
+        1.0,
+        1.0
+      ],
+      "utilities": [
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "options": {
+        "population_size": 1
+      },
+      "error": "population_size"
+    }
+  ]
+}

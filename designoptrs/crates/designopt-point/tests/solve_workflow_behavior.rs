@@ -728,6 +728,85 @@ fn lower_limit_solve(
     solve(&mut problem, SolverSelection::Native(search), &workflow)
 }
 
+/// A gap certificate requires the original domain and a feasible upper bound.
+#[test]
+fn direct_certificate_uses_the_returned_design_and_requested_domain() -> Result<()> {
+    use designopt_point::dividing_rectangles::DividingRectanglesOptions;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0]);
+    let mut residual =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[0] - 0.49], array![]);
+    let mut constraints =
+        NonlinearConstraints::new(&mut residual, ConstraintTolerances::uniform(1, 0, 0.02)?)?;
+    let bounds = PointBounds::new(array![0.0], array![1.0])?;
+    let mut problem = PointProblem::new(&mut objective, bounds, array![0.0].view());
+    problem.constraints = Some(&mut constraints);
+    let search = PointSolver::DividingRectangles(DividingRectanglesOptions {
+        lipschitz_constant: Some(1.0),
+        gap_tolerance: 0.5,
+        ..Default::default()
+    });
+    let mut workflow = WorkflowOptions::default();
+    let plain = solve(&mut problem, SolverSelection::Native(&search), &workflow)?;
+    assert_eq!(plain.status, OptimizationStatus::Optimal);
+    assert!(plain.success);
+    assert!(matches!(plain.details, SolverDetails::DividingRectangles(r) if r.gap == Some(0.5)));
+
+    workflow.return_constraint_tolerance = Some(0.0);
+    let strict = solve(&mut problem, SolverSelection::Native(&search), &workflow)?;
+    assert_eq!(strict.status, OptimizationStatus::Infeasible);
+    assert!(!strict.success);
+    assert!(
+        matches!(strict.details, SolverDetails::DividingRectangles(r)
+        if r.gap.is_none() && !r.success && r.status == strict.status)
+    );
+
+    workflow.constraint_backoff = 0.05;
+    let error = solve(&mut problem, SolverSelection::Native(&search), &workflow).unwrap_err();
+    assert!(error.to_string().contains("constraint_backoff"));
+    workflow.refinement = Some(search);
+    let local = PointSolver::from_name("sqp").unwrap();
+    let error = solve(&mut problem, SolverSelection::Native(&local), &workflow).unwrap_err();
+    assert!(error.to_string().contains("constraint_backoff"));
+    Ok(())
+}
+
+/// A replacement leaves the original DIRECT certificate attached to the design it certifies.
+#[test]
+fn best_feasible_replacement_preserves_the_native_direct_certificate() -> Result<()> {
+    use designopt_point::dividing_rectangles::DividingRectanglesOptions;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0]);
+    let mut residual =
+        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![0.3 - x[0]], array![]);
+    let mut constraints =
+        NonlinearConstraints::new(&mut residual, ConstraintTolerances::uniform(1, 0, 0.5)?)?;
+    let bounds = PointBounds::new(array![0.0], array![1.0])?;
+    let mut problem = PointProblem::new(&mut objective, bounds, array![0.5].view());
+    problem.constraints = Some(&mut constraints);
+    let search = PointSolver::DividingRectangles(DividingRectanglesOptions {
+        lipschitz_constant: Some(1.0),
+        gap_tolerance: 0.2,
+        ..Default::default()
+    });
+    let workflow = WorkflowOptions {
+        return_constraint_tolerance: Some(0.0),
+        return_best_feasible: true,
+        ..Default::default()
+    };
+    let result = solve(&mut problem, SolverSelection::Native(&search), &workflow)?;
+    assert_eq!(result.status, OptimizationStatus::BestFeasibleSelected);
+    assert!(!result.success);
+    assert_eq!(result.point, array![0.5]);
+    let SolverDetails::DividingRectangles(record) = result.details else {
+        panic!("missing DIRECT evidence");
+    };
+    assert_eq!(record.status, OptimizationStatus::Optimal);
+    assert!(record.success && record.point[0] < 0.3);
+    let gap = record.gap.expect("missing native certificate");
+    assert!((0.0..=0.2).contains(&gap));
+    assert!((record.point[0] - record.lower_bound.unwrap() - gap).abs() < 1e-14);
+    Ok(())
+}
+
 /// The returned-design tolerance judges the native verdict once more and cannot relax the source tolerance.
 #[test]
 fn return_constraint_tolerance_judges_the_returned_design() {

@@ -1,0 +1,195 @@
+{
+  "description": "DesignOptPy epsilon_constraint_problem, chebyshev_problem and achievement_problem on the identity objective. Absolute tolerance 1e-12 for weighted sums and residuals. Zero weights are invalid.",
+  "cases": [
+    {
+      "function": "epsilon_constraint_problem",
+      "primary": 1,
+      "epsilon": [
+        0.5,
+        -1
+      ],
+      "points": [
+        [
+          1.0,
+          2.0,
+          3.0
+        ],
+        [
+          -3.0,
+          0.0,
+          -2.0
+        ]
+      ],
+      "objective": [
+        2.0,
+        0.0
+      ],
+      "inequality": [
+        [
+          0.5,
+          4.0
+        ],
+        [
+          -3.5,
+          -1.0
+        ]
+      ]
+    },
+    {
+      "function": "chebyshev_problem",
+      "ideal": [
+        -1,
+        2,
+        -3
+      ],
+      "weights": [
+        1.5,
+        0.5,
+        2
+      ],
+      "augmentation": 0.25,
+      "points": [
+        [
+          1.0,
+          2.0,
+          3.0,
+          1.5
+        ],
+        [
+          -3.0,
+          0.0,
+          -2.0,
+          -1.0
+        ]
+      ],
+      "objective": [
+        3.625,
+        -3.125
+      ],
+      "inequality": [
+        [
+          1.5,
+          -1.5,
+          10.5
+        ],
+        [
+          -2.0,
+          0.0,
+          3.0
+        ]
+      ]
+    },
+    {
+      "function": "achievement_problem",
+      "reference": [
+        0,
+        2,
+        1
+      ],
+      "weights": [
+        1.5,
+        0.5,
+        2
+      ],
+      "augmentation": 0.25,
+      "points": [
+        [
+          1.0,
+          2.0,
+          3.0,
+          1.5
+        ],
+        [
+          -3.0,
+          0.0,
+          -2.0,
+          -1.0
+        ]
+      ],
+      "objective": [
+        1.9166666666666665,
+        -2.875
+      ],
+      "inequality": [
+        [
+          -0.8333333333333334,
+          -1.5,
+          -0.5
+        ],
+        [
+          -1.0,
+          -3.0,
+          -0.5
+        ]
+      ]
+    },
+    {
+      "function": "achievement_problem",
+      "reference": [
+        0,
+        2,
+        1
+      ],
+      "weights": [
+        1.5,
+        0.5,
+        2
+      ],
+      "augmentation": 0,
+      "points": [
+        [
+          1.0,
+          2.0,
+          3.0,
+          1.5
+        ],
+        [
+          -3.0,
+          0.0,
+          -2.0,
+          -1.0
+        ]
+      ],
+      "objective": [
+        1.5,
+        -1.0
+      ],
+      "inequality": [
+        [
+          -0.8333333333333334,
+          -1.5,
+          -0.5
+        ],
+        [
+          -1.0,
+          -3.0,
+          -0.5
+        ]
+      ]
+    },
+    {
+      "function": "chebyshev_problem",
+      "ideal": [
+        -1,
+        2,
+        -3
+      ],
+      "weights": [
+        1.5,
+        0,
+        2
+      ],
+      "augmentation": 0.25,
+      "error": "ValueError"
+    }
+  ],
+  "interrupted_payoff": {
+    "start": 0.5,
+    "max_evaluations": 1,
+    "status": "max_evaluations",
+    "original_rows": 1,
+    "local_rows": 1,
+    "local_batches": 1,
+    "local_counts_complete": false
+  }
+}

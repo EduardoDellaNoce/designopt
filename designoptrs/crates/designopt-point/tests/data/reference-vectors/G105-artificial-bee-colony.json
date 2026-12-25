@@ -1,0 +1,75 @@
+{
+  "description": "DesignOptPy artificial_bee_colony and ArtificialBeeColonyOptions. Minimize x on the integer interval [0.6, 1.4] from an empty start. Exact comparisons for the projected point, objective, counts and signals. Invalid controls identify the field.",
+  "lower": [
+    0.6
+  ],
+  "upper": [
+    1.4
+  ],
+  "integer_variables": [
+    0
+  ],
+  "initial_design": [],
+  "cases": [
+    {
+      "options": {
+        "max_evaluations": 0
+      },
+      "point": [
+        1.0
+      ],
+      "objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "counts": {
+        "objective": 0
+      },
+      "n_iterations": 0
+    },
+    {
+      "options": {
+        "max_evaluations": 1
+      },
+      "point": [
+        1.0
+      ],
+      "objective_value": 1.0,
+      "status": "max_evaluations",
+      "success": false,
+      "counts": {
+        "objective": 1
+      },
+      "n_iterations": 0
+    },
+    {
+      "options": {
+        "max_evaluations": 2
+      },
+      "point": [
+        1.0
+      ],
+      "objective_value": 1.0,
+      "status": "evaluations_completed",
+      "success": false,
+      "counts": {
+        "objective": 1
+      },
+      "n_iterations": 0
+    },
+    {
+      "options": {
+        "limit": 0
+      },
+      "error": "limit must be a positive integer; received 0"
+    },
+    {
+      "options": {
+        "population_size": 1
+      },
+      "error": "population_size must be an integer of at least 2; received 1"
+    }
+  ]
+}

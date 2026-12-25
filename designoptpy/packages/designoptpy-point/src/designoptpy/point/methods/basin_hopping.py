@@ -3,8 +3,6 @@
 
 """Basin hopping by Monte Carlo minimization.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 A basin consists of starts that lead a local solver to the same minimum.
 Li and Scheraga (1987) combined local minimization with Metropolis sampling.
 Wales and Doye (1997) viewed the resulting search as motion across a staircase.
@@ -77,8 +75,6 @@ from designoptpy.point.workflow_dispatch import SolverOptions
 @dataclass(frozen=True, slots=True, eq=False)
 class BasinHoppingOptions(ImmutableArrayRecord):
     """Controls for :func:`basin_hopping`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -183,8 +179,6 @@ class BasinHoppingOptions(ImmutableArrayRecord):
 class BasinHoppingIteration(IterationRecord):
     """One hop and the current endpoint after the acceptance test.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     trial_objective_value : float
@@ -213,8 +207,6 @@ class BasinHoppingIteration(IterationRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class BasinHoppingResult(OptimizationResult):
     """Best observed basin and the evidence from each local solve.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     The initial point is the endpoint of the first local solve. When the budget
     admits only one observation, the search scores the supplied start alone.
@@ -279,8 +271,6 @@ def basin_hopping(
     problem: OptimizationProblem, *, options: BasinHoppingOptions | None = None
 ) -> BasinHoppingResult:
     """Search across basins by perturbing and locally minimizing one design at a time.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

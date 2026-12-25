@@ -3,8 +3,6 @@
 
 """Simulated annealing in a finite box, with optional local search.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The search keeps the best observation separately from the current design.
 An uphill move can escape a local minimum. At temperature T, the Metropolis rule
 accepts a merit increase d with probability exp(-d/T). The Tsallis rule replaces
@@ -82,8 +80,6 @@ from designoptpy.point.workflow_dispatch import SolverOptions
 @dataclass(frozen=True, slots=True, eq=False)
 class SimulatedAnnealingOptions(ImmutableArrayRecord):
     """Controls for :func:`simulated_annealing`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -210,8 +206,6 @@ class SimulatedAnnealingOptions(ImmutableArrayRecord):
 class SimulatedAnnealingIteration(IterationRecord):
     """One completed temperature block, with the best observation in ``point``.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     temperature : float
@@ -236,8 +230,6 @@ class SimulatedAnnealingIteration(IterationRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SimulatedAnnealingResult(ConstrainedOptimizationResult):
     """Best outer observation and the separate results of optional local searches.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -324,8 +316,6 @@ def simulated_annealing(
     problem: OptimizationProblem, *, options: SimulatedAnnealingOptions | None = None
 ) -> SimulatedAnnealingResult:
     """Minimize a scalar merit by simulated annealing with optional local search.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

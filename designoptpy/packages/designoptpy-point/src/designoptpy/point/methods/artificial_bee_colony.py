@@ -3,8 +3,6 @@
 
 """Artificial bee colony search for a scalar minimum in a finite box.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 A food source is a design. The colony alternates between improving all sources,
 spending extra trials on promising sources, and exploring new regions.
 
@@ -98,8 +96,6 @@ from designoptpy.point.results import (
 class ArtificialBeeColonyOptions(ImmutableArrayRecord):
     """Controls for :func:`artificial_bee_colony`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     population_size : int, default=20
@@ -177,8 +173,6 @@ class ArtificialBeeColonyOptions(ImmutableArrayRecord):
 class ArtificialBeeColonyIteration(PopulationIteration):
     """One completed cycle with the source choices and replacement decisions.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     employed_trials, onlooker_trials : FloatArray
@@ -254,8 +248,6 @@ def artificial_bee_colony(
     problem: OptimizationProblem, *, options: ArtificialBeeColonyOptions | None = None
 ) -> PopulationOptimizationResult:
     """Search a bounded domain with employed bees, onlookers and a scout.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

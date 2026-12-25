@@ -3,8 +3,6 @@
 
 """Global search by dividing rectangles (DIRECT) in a finite box.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 DIRECT maps the free coordinates to a unit cube and samples its center. For
 each rectangle, a small center value f favors local search. A large normalized
 center-to-corner distance d favors exploration. A potentially optimal rectangle
@@ -83,8 +81,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class DividingRectanglesOptions(ImmutableArrayRecord):
     """Options for :func:`dividing_rectangles`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -184,8 +180,6 @@ class DividingRectanglesOptions(ImmutableArrayRecord):
 class DividingRectanglesIteration(IterationRecord):
     """One partition update and the resulting incumbent.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     rectangle_count : int
@@ -215,8 +209,6 @@ class DividingRectanglesIteration(IterationRecord):
 class DividingRectanglesResult(OptimizationResult):
     """Result of :func:`dividing_rectangles` and its optional global certificate.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     rectangle_count : int
@@ -243,8 +235,6 @@ def dividing_rectangles(
     problem: OptimizationProblem, *, options: DividingRectanglesOptions | None = None
 ) -> DividingRectanglesResult:
     """Search a finite box with DIRECT or its locally biased variant.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

@@ -3,8 +3,6 @@
 
 """Convert goal attainment and minimax into scalar constrained problems.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Goal attainment minimizes gamma subject to ``f_i(x) - g_i <= w_i * gamma``.
 For positive weights, the smallest feasible gamma at x is the largest
 scaled deviation ``(f_i(x) - g_i) / w_i``. A negative gamma then means
@@ -77,8 +75,6 @@ def goal_attainment_problem(
 ) -> OptimizationProblem:
     """Minimize a common relaxation of the objective goals.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Parameters
     ----------
     problem : OptimizationProblem
@@ -117,8 +113,6 @@ def goal_attainment_problem(
 def goal_outcomes(result: OptimizationResult) -> tuple[bool | None, ...]:
     """Observe which goals the returned design meets.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     This call evaluates the original vector objective once outside the solver's
     budget and counts. For noisy objectives, this observation can differ from
     the solver's observation. It does not change the solver's evidence.
@@ -156,8 +150,6 @@ def goal_outcomes(result: OptimizationResult) -> tuple[bool | None, ...]:
 
 def minimax_problem(problem: OptimizationProblem) -> OptimizationProblem:
     """Minimize an upper bound on all objectives without taking their maximum.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

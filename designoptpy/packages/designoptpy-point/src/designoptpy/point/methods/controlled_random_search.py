@@ -3,8 +3,6 @@
 
 """Controlled random search with local mutation (CRS2-LM) in a finite box.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Controlled random search (Price, 1977, 1983) improves a population by replacing its worst member.
 Uniform samples fill the rows after the supplied designs. In n dimensions, each iteration
 forms a simplex from the best member and n other distinct rows drawn at random.
@@ -76,8 +74,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class ControlledRandomSearchOptions(ImmutableArrayRecord):
     """Controls for :func:`controlled_random_search`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -153,8 +149,6 @@ class ControlledRandomSearchOptions(ImmutableArrayRecord):
 class ControlledRandomSearchIteration(PopulationIteration):
     """One random simplex and its trials in physical coordinates.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     simplex_indices : IntArray
@@ -181,8 +175,6 @@ def controlled_random_search(
     problem: OptimizationProblem, *, options: ControlledRandomSearchOptions | None = None
 ) -> PopulationOptimizationResult:
     """Minimize a scalar objective by controlled random search with local mutation.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

@@ -1,0 +1,199 @@
+{
+  "description": "normal_boundary_intersection_problem with identity objectives. Compare signed scalar objectives and equality residuals exactly for binary fractions after normalization. Invalid inputs and degenerate lines must fail.",
+  "cases": [
+    {
+      "payoff_table": [
+        [
+          2,
+          8,
+          8
+        ],
+        [
+          6,
+          4,
+          10
+        ],
+        [
+          4,
+          8,
+          6
+        ]
+      ],
+      "beta": [
+        0,
+        0.5,
+        0.5
+      ],
+      "points": [
+        [
+          3.5,
+          4,
+          6.5,
+          0.25
+        ],
+        [
+          8,
+          10,
+          11,
+          -0.5
+        ],
+        [
+          1,
+          2,
+          3,
+          0
+        ]
+      ],
+      "objective": [
+        -0.25,
+        0.5,
+        -0.0
+      ],
+      "equality": [
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          0.0,
+          0.0,
+          0.0
+        ],
+        [
+          -4.0,
+          -4.0,
+          -5.0
+        ]
+      ]
+    },
+    {
+      "payoff_table": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "beta": [
+        0.50000000000025,
+        0.50000000000025
+      ],
+      "points": [
+        [
+          1.25,
+          1.25,
+          -0.75
+        ]
+      ],
+      "objective": [
+        0.75
+      ],
+      "equality": [
+        [
+          0.0,
+          0.0
+        ]
+      ]
+    },
+    {
+      "payoff_table": [
+        [
+          0,
+          1
+        ],
+        [
+          0,
+          1
+        ]
+      ],
+      "beta": [
+        1,
+        0
+      ],
+      "error": "Identical payoff_table rows give a zero direction."
+    },
+    {
+      "payoff_table": [
+        [
+          -1e+308,
+          1
+        ],
+        [
+          1e+308,
+          0
+        ]
+      ],
+      "beta": [
+        1,
+        0
+      ],
+      "error": "The line from payoff_table exceeds float64 range."
+    },
+    {
+      "payoff_table": [
+        [
+          1,
+          0
+        ]
+      ],
+      "beta": [
+        1
+      ],
+      "error": "payoff_table must be a finite square matrix with at least two rows."
+    },
+    {
+      "payoff_table": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "beta": [
+        1.5,
+        -0.5
+      ],
+      "error": "beta must hold one finite weight in [0, 1] per payoff row."
+    },
+    {
+      "payoff_table": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "beta": [
+        1
+      ],
+      "error": "beta must hold one finite weight in [0, 1] per payoff row."
+    },
+    {
+      "payoff_table": [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "beta": [
+        0.75,
+        0.5
+      ],
+      "error": "beta must sum to one."
+    }
+  ]
+}

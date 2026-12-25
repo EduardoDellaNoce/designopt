@@ -250,8 +250,6 @@ class ParetoSearchOptions(ImmutableArrayRecord):
         about ten small calls per child. Tradeoff: the random stream changes, so a seeded run and an
         ``initial_rng_state`` replay give another run than with the default.
     survival : str, default="crowding"
-        Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete
-        (``"adaptive-geometry"``). This contract can change in DesignOptPy alone.
         ``"crowding"`` uses crowding distance (NSGA-II). ``"reference-directions"``
         uses reference lines (NSGA-III). ``"reference-points"`` uses aspiration points
         (R-NSGA-II). Both reference methods use extra random draws.

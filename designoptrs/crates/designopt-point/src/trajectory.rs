@@ -237,6 +237,10 @@ macro_rules! accepted_trajectory {
 accepted_trajectory!(PowellConjugateDirectionsResult, record => None);
 accepted_trajectory!(SubplexResult, record => None);
 accepted_trajectory!(ImplicitFilteringResult, record => None);
+accepted_trajectory!(crate::dividing_rectangles::DividingRectanglesResult, record => None);
+accepted_trajectory!(crate::simulated_annealing::SimulatedAnnealingResult, record => None);
+accepted_trajectory!(crate::basin_hopping::BasinHoppingResult, record => None);
+accepted_trajectory!(crate::multistart::MultistartResult, record => None);
 
 macro_rules! optional_gradient_trajectory {
     ($result:ty) => {

@@ -1757,11 +1757,9 @@ class ParetoIteration(ImmutableArrayRecord):
         True for a survivor given lower priority by epsilon clearing in its front.
         False for infeasible members. None without aspiration points.
     geometry_exponent : float | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Positive exponent fitted to the first feasible front of parents and offspring.
         None without adaptive geometry or when the fit is unavailable and selection uses 1.
     survival_scores : FloatArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Adaptive geometry score per survivor, in population order. Higher scores have
         priority within a front. The first front uses diversity divided by proximity.
         Protected extremes and ideal points receive the largest finite float as a priority
@@ -1938,10 +1936,7 @@ class MultiobjectiveOptimizationResult(ImmutableArrayRecord):
 
     @property
     def budget_exhausted(self) -> bool:
-        """True when the iteration or evaluation budget stopped the run.
-
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-        """
+        """True when the iteration or evaluation budget stopped the run."""
         return self.status in (
             OptimizationStatus.MAX_ITERATIONS,
             OptimizationStatus.MAX_EVALUATIONS,

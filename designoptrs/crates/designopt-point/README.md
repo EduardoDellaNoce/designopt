@@ -63,8 +63,14 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 | Pattern search | `pattern_search`, `pattern_search_with_constraints` | Compare coordinate and mesh adaptive polls. A progressive barrier allows controlled infeasibility. |
 | Direction sets | `powell_conjugate_directions`, `line_search::brent_search` | Minimize along signed line intervals and update the directions. |
 | Subspaces and stencils | `subplex`, `implicit_filtering` | Search smaller variable groups or reduce the stencil size as the search progresses. |
+| Partition a finite box | `dividing_rectangles` | Compare global and local divisions. Supply a valid Lipschitz constant to check a global gap. |
+| Explore several basins | `simulated_annealing`, `basin_hopping`, `multistart` | Accept uphill moves, perturb local minima or filter starts. Local attempts share the outer row budget. |
+| Reflect a simplex or rank by constraints | `population::controlled_random_search`, `population::stochastic_ranking_evolution_strategy` | Choose reflection with mutation or stochastic comparisons of objective and violation. |
+| Learn where to sample | `population::natural_evolution_strategy`, `population::artificial_bee_colony`, `population::ant_colony` | Adapt a distribution, recruit around food sources or sample a ranked archive. |
 | Differential evolution, particle swarm, genetic algorithm, CMA-ES | `population` | Use adaptive mutation, mixed-integer operators or covariance adaptation with restarts in a finite box. |
-| Pareto search | `population::pareto_search` | Keep a nondominated archive. Use reference directions for coverage or aspiration points for preference. |
+| Pareto search | `population::pareto_search` | Keep a nondominated archive. Estimate front geometry, spread survivors along reference directions or focus on aspiration points. |
+| Select tradeoffs | `population::strength_pareto_evolution`, `population::hypervolume_evolution`, `population::decomposition_evolution` | Select by dominance and density, exclusive volume or neighborhood scores. |
+| Solve scalar tradeoffs | `scalarized_pareto_front`, `normal_boundary_intersection`, `goal_attainment` | Estimate a front or study target values with a local solver. |
 | Pareto analysis | `multiobjective` | Normalize objectives, generate directions and measure each point’s contribution to the dominated volume. |
 | Bayesian optimization | `bayesian::bayesian_optimization` | Expensive objectives: a Gaussian-process model chooses each evaluation. |
 | SQP, SLP, method of moving asymptotes | `constrained` | Smooth nonlinear constraints. Conservative MMA supports reciprocal and quadratic models. |
@@ -77,8 +83,9 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 
 `workflow::PointSolver` selects every scalar solver, also by name (`"sqp"`, `"limited-memory-bfgs"`, `"bayesian"`, and so on).
 Its `WorkflowOptions` add best-feasible selection, a refinement phase, feasible-start recovery, and constraint back-off.
-Local methods find a local minimum only. A population or Bayesian search improves the chance of a global one,
-but no nonlinear solver here certifies a global minimum.
+A local minimum can have a higher objective than a minimum in another basin.
+For a DIRECT certificate, the Lipschitz constant must hold throughout the original box.
+The solver checks the gap. The caller must justify the constant.
 
 ## Callbacks and evidence
 

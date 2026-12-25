@@ -58,7 +58,7 @@ fn generation(rule: ParetoSurvival, directions: &Array2<f64>) -> Result<ParetoIt
         ..Default::default()
     };
     match rule {
-        ParetoSurvival::Crowding => (),
+        ParetoSurvival::Crowding | ParetoSurvival::AdaptiveGeometry => (),
         ParetoSurvival::ReferenceDirections => {
             options.reference_directions = Some(directions.clone())
         }

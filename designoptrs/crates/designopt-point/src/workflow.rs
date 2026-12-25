@@ -80,6 +80,7 @@ mod logging;
 mod mapping;
 mod policies;
 
+pub(crate) use dispatch::run_custom;
 pub use dispatch::{
     BayesianSolver, CustomSolver, GradientSolver, ParetoSolver, PointProblem, PointSolver,
     PopulationSolver, ReturnedPhase, SamplingSolver, SolveResult, SolverDetails, SolverSelection,

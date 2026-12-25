@@ -1,0 +1,168 @@
+{
+  "description": "OptimizationProblem.from_bounds, ControlledRandomSearchOptions and controlled_random_search on sphere with two supplied rows and one possible simplex. Compare exactly. A short budget can deny the mutation or truncate initialization.",
+  "cases": [
+    {
+      "initial_design": [
+        [
+          0.5
+        ],
+        [
+          1.0
+        ]
+      ],
+      "lower": [
+        -2.0
+      ],
+      "upper": [
+        2.0
+      ],
+      "options": {
+        "max_iterations": 1,
+        "population_size": 2,
+        "max_evaluations": 3
+      },
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 1,
+      "point": [
+        0.0
+      ],
+      "objective_value": 0.0,
+      "counts": {
+        "objective": 3
+      },
+      "simplex_indices": [
+        0,
+        1
+      ],
+      "trials": [
+        [
+          0.0
+        ]
+      ],
+      "trial_objectives": [
+        0.0
+      ],
+      "worst_index": 1,
+      "accepted": true
+    },
+    {
+      "initial_design": [
+        [
+          0.0
+        ],
+        [
+          1.0
+        ]
+      ],
+      "lower": [
+        -2.0
+      ],
+      "upper": [
+        2.0
+      ],
+      "options": {
+        "max_iterations": 1,
+        "population_size": 2,
+        "max_evaluations": 3
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 0,
+      "point": [
+        0.0
+      ],
+      "objective_value": 0.0,
+      "counts": {
+        "objective": 3
+      }
+    },
+    {
+      "initial_design": [
+        [
+          0.5
+        ],
+        [
+          1.0
+        ]
+      ],
+      "lower": [
+        -2.0
+      ],
+      "upper": [
+        2.0
+      ],
+      "options": {
+        "max_iterations": 1,
+        "population_size": 2,
+        "max_evaluations": 1
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 0,
+      "point": [
+        0.5
+      ],
+      "objective_value": 0.25,
+      "counts": {
+        "objective": 1
+      }
+    },
+    {
+      "initial_design": [
+        [
+          0.5
+        ],
+        [
+          1.0
+        ]
+      ],
+      "lower": [
+        -2.0
+      ],
+      "upper": [
+        2.0
+      ],
+      "options": {
+        "max_iterations": 1,
+        "population_size": 2,
+        "max_evaluations": 0
+      },
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 0,
+      "point": [
+        0.5
+      ],
+      "objective_value": {
+        "state": "nonfinite",
+        "value": "nan"
+      },
+      "counts": {
+        "objective": 0
+      }
+    },
+    {
+      "initial_design": [
+        [
+          0.5
+        ],
+        [
+          1.0
+        ]
+      ],
+      "lower": [
+        -2.0
+      ],
+      "upper": [
+        2.0
+      ],
+      "options": {
+        "max_iterations": 1,
+        "population_size": 1,
+        "max_evaluations": 3
+      },
+      "error": "population_size"
+    }
+  ]
+}

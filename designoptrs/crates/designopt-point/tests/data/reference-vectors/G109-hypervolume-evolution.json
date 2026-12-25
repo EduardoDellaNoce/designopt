@@ -1,0 +1,10 @@
+{
+  "description": "DesignOptPy hypervolume_evolution, test_deletion_uses_only_the_worst_front. Three parent objective rows followed by the child. Compare the observed integer areas, indices and surviving objective rows exactly.",
+  "observations": [[0, 0], [2, 6], [3, 3], [6, 1]],
+  "reference": [7, 7],
+  "candidate_indices": [1, 2, 3],
+  "contributions": [1, 9, 2],
+  "removed_index": 1,
+  "survivors": [[0, 0], [3, 3], [6, 1]],
+  "archive": [[0, 0]]
+}

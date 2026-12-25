@@ -4,6 +4,26 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Scalarized Pareto runs count interrupted transformed callbacks and flag incomplete local work.
+- Pareto search results now report whether an iteration or evaluation limit stopped the search.
+- Added shared row accounting for nested local runs and `PointSolver::is_local`.
+- Added `dividing_rectangles` with DIRECT by default, optional DIRECT-L and an optional Lipschitz gap certificate.
+- Added `simulated_annealing` with Gaussian visits and geometric cooling by default. Local search is optional.
+- Added `basin_hopping` with limited-memory BFGS by default and separate local results.
+- Added `multistart` with all starts by default and optional single-linkage and scatter-search filters.
+- Added `controlled_random_search` with simplex reflection and local mutation.
+- Added `stochastic_ranking_evolution_strategy` with the improved variant by default.
+- Added `natural_evolution_strategy` with full covariance by default and a separable option.
+- Added `artificial_bee_colony` with feasible-first selection by default.
+- Added `ant_colony` for continuous variables with rotated kernels by default.
+- Added adaptive geometry survival and its scores to `pareto_search`. Crowding remains the default.
+- Added `strength_pareto_evolution` with a fixed mating archive.
+- Added `hypervolume_evolution` with exact contributions by default.
+- Added `decomposition_evolution` with Tchebycheff scalarization and crossover by default.
+- Added `scalarized_pareto_front` with augmented Chebyshev subproblems by default, objective limits and achievement scalarization.
+- Added normal boundary intersection with archive dominance checks.
+- Added goal attainment, per-goal checks and smooth minimax transformations.
+
 - Extended `OPTIMAL` to verified global gap certificates within tolerance.
 - Extended `EVALUATIONS_COMPLETED` to fixed schedules that finish before a budget limit.
 - Added examples that compare reflection, a rectangular dogleg and refitting after a coefficient reaches a bound.

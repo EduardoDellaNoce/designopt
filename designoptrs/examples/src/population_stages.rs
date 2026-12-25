@@ -90,7 +90,8 @@ use ndarray::Array2;
 /// retained algorithm details; keep PopulationHistoryOptions::algorithm_details"); covariance
 /// matrix adaptation records ("covariance matrix adaptation records have no stage view"); a
 /// particle-swarm record without its population ("particle-swarm stage views need retained
-/// populations; keep PopulationHistoryOptions::populations").
+/// populations; keep PopulationHistoryOptions::populations"). Domain-only methods
+/// have their own iteration records and no stage view here.
 pub fn population_stage_history<'a>(
     result: &'a PopulationResult,
     bounds: &'a DesignBox,
@@ -174,6 +175,15 @@ pub fn population_stage_history<'a>(
                         .as_ref()
                         .map(|best| best.view()),
                 }
+            }
+            PopulationDetails::ControlledRandomSearch(_)
+            | PopulationDetails::StochasticRankingEvolutionStrategy(_)
+            | PopulationDetails::NaturalEvolutionStrategy(_)
+            | PopulationDetails::ArtificialBeeColony(_)
+            | PopulationDetails::AntColony(_) => {
+                return Err(DesignOptError::InvalidInput(
+                    "domain population records have no stage view".into(),
+                ));
             }
             PopulationDetails::CovarianceMatrixAdaptation { .. } => {
                 return Err(DesignOptError::InvalidInput(

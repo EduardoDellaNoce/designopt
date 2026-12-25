@@ -3,8 +3,6 @@
 
 """Ant colony optimization for continuous domains (ACOR).
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The archive represents the pheromone that guides the ants. Each archived design
 centers one Gaussian distribution. Better ranks give larger mixture weights.
 
@@ -88,8 +86,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class AntColonyOptions(ImmutableArrayRecord):
     """Controls for :func:`ant_colony`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -183,8 +179,6 @@ class AntColonyOptions(ImmutableArrayRecord):
 class AntColonyIteration(PopulationIteration):
     """One generation of ants and the archive after selection.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Both populations are archives in rank order. The generation has m ants,
     k archive members and d free coordinates in increasing variable index order.
 
@@ -250,8 +244,6 @@ def ant_colony(
     problem: OptimizationProblem, *, options: AntColonyOptions | None = None
 ) -> PopulationOptimizationResult:
     """Search a finite box with a ranked mixture of Gaussian kernels.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

@@ -3,8 +3,6 @@
 
 """Select tradeoffs by the hypervolume lost when one population member leaves.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The S metric selection evolutionary multiobjective algorithm (SMS-EMOA)
 adds a single child to a fixed-size population. Uniformly drawn parents
 undergo simulated binary crossover and polynomial mutation. Projection
@@ -81,8 +79,6 @@ from designoptpy.point.results import (
 class HypervolumeEvolutionIteration(ParetoIteration):
     """One deletion and the surviving population.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Indices refer to the previous population followed by the child.
     The last candidate loses an exact tie. A stall means zero archive movement.
 
@@ -114,8 +110,6 @@ class HypervolumeEvolutionIteration(ParetoIteration):
 @dataclass(frozen=True, slots=True, eq=False)
 class HypervolumeEvolutionOptions(ImmutableArrayRecord):
     """Controls for :func:`hypervolume_evolution`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -210,8 +204,6 @@ def hypervolume_evolution(
     problem: OptimizationProblem, *, options: HypervolumeEvolutionOptions | None = None
 ) -> MultiobjectiveOptimizationResult:
     """Approximate the feasible front with one child and one deletion per generation.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Exact contributions are inexpensive for two objectives. Their cost grows
     quickly for four or more. See the module docstring for the selection rule.

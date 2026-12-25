@@ -3,8 +3,6 @@
 
 """Find a boundary point along a line in objective space.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Normal boundary intersection (NBI) starts with one design for each individual
 objective minimum. Their objective vectors span the convex hull of individual
 minima (CHIM). The column minima of the payoff table estimate the ideal point
@@ -68,8 +66,6 @@ def normal_boundary_intersection_problem(
     beta: ArrayLike,
 ) -> OptimizationProblem:
     """Build one normal boundary intersection problem for a vector minimization.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Even an exact solution can be dominated. The driver ``scalarized_pareto_front``
     excludes dominated solutions from its archive. It retains each run and flags

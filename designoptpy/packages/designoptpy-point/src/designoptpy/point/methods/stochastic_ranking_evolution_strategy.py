@@ -83,8 +83,6 @@ from designoptpy.point.results import (
 class StochasticRankingEvolutionStrategyOptions(ImmutableArrayRecord):
     """Controls for :func:`stochastic_ranking_evolution_strategy`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     variant : {"isres", "sres"}, default="isres"
@@ -173,8 +171,6 @@ class StochasticRankingEvolutionStrategyOptions(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class StochasticRankingEvolutionStrategyIteration(PopulationIteration):
     """Selected parents and the offspring they produced.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -281,8 +277,6 @@ def stochastic_ranking_evolution_strategy(
     options: StochasticRankingEvolutionStrategyOptions | None = None,
 ) -> PopulationOptimizationResult:
     """Minimize a constrained objective in a finite continuous box by stochastic ranking.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

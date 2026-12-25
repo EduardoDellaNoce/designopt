@@ -51,8 +51,6 @@ from designoptpy.point.workflow_dispatch import (
 class LocalRunRecord(ImmutableArrayRecord):
     """Keep the start, result and cost of one local solve.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     start : FloatArray

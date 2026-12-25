@@ -3,8 +3,6 @@
 
 """Multistart search in a finite continuous box.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Different starts can lead a local solver to different basins of attraction.
 A basin contains the starts from which that solver reaches the same solution.
 The first batch includes the supplied designs. Uniform draws fill the remaining
@@ -97,8 +95,6 @@ from designoptpy.point.workflow_dispatch import SolverOptions
 @dataclass(frozen=True, slots=True, eq=False)
 class MultistartOptions(ImmutableArrayRecord):
     """Controls for :func:`multistart`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -223,8 +219,6 @@ class MultistartOptions(ImmutableArrayRecord):
 class MultistartIteration(IterationRecord):
     """A completed batch and the best outer observation so far.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     samples : FloatArray
@@ -249,8 +243,6 @@ class MultistartIteration(IterationRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class MultistartResult(OptimizationResult):
     """Best outer observation and the local evidence of a multistart search.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -386,8 +378,6 @@ def multistart(
     problem: OptimizationProblem, *, options: MultistartOptions | None = None
 ) -> MultistartResult:
     """Search a finite box by starting a local solver at selected samples.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
