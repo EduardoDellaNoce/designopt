@@ -41,6 +41,11 @@ Read [steepest_descent.py](steepest_descent.py) first.
 | [gradient_projection.py](gradient_projection.py) | How the first constraint sets the direction and the second limits the step. |
 | [quadratic_approximation.py](quadratic_approximation.py) | Why reciprocal and quadratic models with the same initial slope lead to different steps. |
 | [powell_conjugate_directions.py](powell_conjugate_directions.py) | How a coordinate sweep gives Powell a direction along a tilted valley. |
+| [cobyla.py](cobyla.py) | How reducing the constraint violation leaves room to lower the cost in one step. |
+| [uobyqa.py](uobyqa.py) | Why a sixth sample away from both axes determines the mixed curvature. |
+| [newuoa.py](newuoa.py) | How the previous fit supplies curvature that the current samples cannot determine. |
+| [bobyqa.py](bobyqa.py) | How the search continues along a box face after a coordinate reaches its bound. |
+| [lincoa.py](lincoa.py) | Why a model can use infeasible samples while the trust step follows the constraint boundary. |
 | [mesh_adaptive_search.py](mesh_adaptive_search.py) | Why refining the mesh lets the orthogonal poll change direction. |
 | [subplex.py](subplex.py) | How movement during one cycle selects the variable groups for the next. |
 | [implicit_filtering.py](implicit_filtering.py) | How a narrower stencil finds an improving sample on a rippled objective. |

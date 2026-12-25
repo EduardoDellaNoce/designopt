@@ -4,6 +4,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added five examples that show how Powell’s derivative-free solvers use samples and respect constraints.
 - Added `cobyla` for constrained search with linear interpolation and a default initial radius of one.
 - Added `uobyqa` for unconstrained search with a full quadratic model.
 - Added `newuoa` for unconstrained search with a minimum-change quadratic model and 2n + 1 samples by default.
