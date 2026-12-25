@@ -3,8 +3,6 @@
 
 """Estimate a front by solving scalar problems with different tradeoffs.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The payoff table contains the objective vector from minimizing each objective
 in turn. Its column minima estimate the ideal point. The worst values among
 its nondominated rows estimate the nadir point. A local minimum can bias either
@@ -201,8 +199,6 @@ def epsilon_constraint_problem(
 ) -> OptimizationProblem:
     """Minimize one objective subject to limits on all other objectives.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Parameters
     ----------
     problem : OptimizationProblem
@@ -294,8 +290,6 @@ def chebyshev_problem(
 ) -> OptimizationProblem:
     """Minimize t plus a weighted sum under weighted upper bounds.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Parameters
     ----------
     problem : OptimizationProblem
@@ -330,8 +324,6 @@ def achievement_problem(
 ) -> OptimizationProblem:
     """Minimize the augmented achievement scalarizing function with an epigraph.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Parameters
     ----------
     problem : OptimizationProblem
@@ -360,8 +352,6 @@ def achievement_problem(
 @dataclass(frozen=True, slots=True, eq=False)
 class ScalarizedParetoFrontOptions(ImmutableArrayRecord):
     """Control the payoff table and the scalarization grid.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -449,8 +439,6 @@ class ScalarizedParetoFrontOptions(ImmutableArrayRecord):
 class ScalarizedSubproblem(ImmutableArrayRecord):
     """Keep local evidence and the original observation for one scalar solve.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     method : str
@@ -459,6 +447,9 @@ class ScalarizedSubproblem(ImmutableArrayRecord):
         One-hot payoff selector, epsilon limits, weights or simplex coordinates.
     result : OptimizationResult
         Local result, including status and costs in transformed callback rows.
+    local_counts_complete : bool
+        False if the original model budget interrupted a transformed callback.
+        Local callback counts include the attempt. Internal work can be incomplete.
     objectives : FloatArray | None
         Original objective vector at the returned design. None without a complete
         observation of a feasible scalar solution.
@@ -474,6 +465,7 @@ class ScalarizedSubproblem(ImmutableArrayRecord):
     method: str
     parameters: FloatArray
     result: OptimizationResult
+    local_counts_complete: bool
     objectives: FloatArray | None
     constraints: ConstraintValues | None
     dominated_by_archive: bool
@@ -484,26 +476,25 @@ class ScalarizedSubproblem(ImmutableArrayRecord):
 class ScalarizedParetoIteration(ParetoIteration):
     """Record a local run and the archive after its observation.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     method, parameters : str, FloatArray
         Scalarization and parameters as in :class:`ScalarizedSubproblem`.
     status : OptimizationStatus
         Stop reason of the local run.
+    local_counts_complete : bool
+        Whether all local runs so far have complete counts.
     """
 
     method: str
     parameters: FloatArray
     status: OptimizationStatus
+    local_counts_complete: bool
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ScalarizedParetoFrontResult(MultiobjectiveOptimizationResult):
     """Return feasible tradeoffs and the evidence of every local run.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     A grid finished below both limits reports EVALUATIONS_COMPLETED even when local solves stalled.
     An exact tie with a limit reports that limit. The row limit takes precedence.
@@ -512,6 +503,9 @@ class ScalarizedParetoFrontResult(MultiobjectiveOptimizationResult):
 
     Attributes
     ----------
+    local_counts_complete : bool
+        False if an interrupted run can omit derivatives or internal subproblems.
+        Original model row and batch counts remain exact.
     payoff_table : FloatArray
         Square table in objective order. Missing rows contain NaN. Empty before
         the objective count is known.
@@ -524,6 +518,7 @@ class ScalarizedParetoFrontResult(MultiobjectiveOptimizationResult):
         and objective pairs keep their first observation.
     """
 
+    local_counts_complete: bool
     payoff_table: FloatArray
     ideal: FloatArray | None
     nadir: FloatArray | None
@@ -551,6 +546,69 @@ def _restore_scalarized_callbacks(
         local = replace(row.result, problem=_with_model(row.result.problem, problem))
         restored.append(replace(row, result=local))
     return replace(result, subproblems=tuple(restored))
+
+
+def _solve_subproblem(
+    local: OptimizationProblem,
+    caller_problem: OptimizationProblem,
+    solver: str,
+    options: SolverOptions | None,
+) -> tuple[OptimizationResult, bool]:
+    """Keep transformed attempts when the original model denies an inner batch."""
+    # The shared accounting boundary rolls back a denied reservation. Here the
+    # transformed callback already started before the original model refused it.
+    objective_rows = constraint_rows = objective_batches = constraint_batches = 0
+
+    def observe[T](
+        callback: Callable[[FloatArray], T], objective: bool
+    ) -> Callable[[FloatArray], T]:
+        def evaluate(points: FloatArray) -> T:
+            nonlocal objective_rows, constraint_rows, objective_batches, constraint_batches
+            try:
+                return callback(points)
+            except EvaluationBudgetExceededError:
+                if objective:
+                    objective_rows += len(points)
+                    objective_batches += 1
+                else:
+                    constraint_rows += len(points)
+                    constraint_batches += 1
+                raise
+
+        return evaluate
+
+    constraints = local.constraints
+    if constraints is not None:
+        constraints = replace(
+            constraints,
+            combined=None if constraints.combined is None else observe(constraints.combined, False),
+            inequality=None
+            if constraints.inequality is None
+            else observe(constraints.inequality, False),
+            equality=None if constraints.equality is None else observe(constraints.equality, False),
+        )
+    result = _run_local(
+        replace(local, objective=observe(local.objective, True), constraints=constraints),
+        local.initial_design,
+        solver=solver,
+        options=options,
+        caller_problem=_with_model(local, caller_problem),
+    ).result
+    if not (objective_batches or constraint_batches):
+        return result, True
+    counts = result.counts
+    counts = replace(
+        counts,
+        objective=counts.objective + objective_rows,
+        objective_batches=None
+        if counts.objective_batches is None
+        else counts.objective_batches + objective_batches,
+        constraints=counts.constraints + constraint_rows,
+        constraint_batches=None
+        if counts.constraint_batches is None
+        else counts.constraint_batches + constraint_batches,
+    )
+    return replace(result, counts=counts), False
 
 
 def _grid(
@@ -648,8 +706,6 @@ def scalarized_pareto_front(
     options: ScalarizedParetoFrontOptions | None = None,
 ) -> ScalarizedParetoFrontResult:
     """Estimate nondominated tradeoffs from a payoff table and scalar subproblems.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
@@ -758,13 +814,9 @@ def _scalarized_pareto_front(
                 status = OptimizationStatus.MAX_ITERATIONS
                 message = "Reached the local run limit."
                 break
-            result = _run_local(
-                local,
-                local.initial_design,
-                solver=solver,
-                options=options.local_options,
-                caller_problem=_with_model(local, caller_problem),
-            ).result
+            result, complete_counts = _solve_subproblem(
+                local, caller_problem, solver, options.local_options
+            )
             if result.status == OptimizationStatus.MAX_EVALUATIONS:
                 status = OptimizationStatus.MAX_EVALUATIONS
                 message = "The evaluation budget interrupted a local run."
@@ -790,6 +842,7 @@ def _scalarized_pareto_front(
                     method=method,
                     parameters=parameters,
                     result=result,
+                    local_counts_complete=complete_counts,
                     objectives=values,
                     constraints=constraints,
                     dominated_by_archive=False,
@@ -825,6 +878,7 @@ def _scalarized_pareto_front(
                     method=method,
                     parameters=parameters,
                     status=result.status,
+                    local_counts_complete=complete_counts,
                     offspring=point[None, :] if values is not None else designs[:0],
                     offspring_objectives=values[None, :] if values is not None else objectives[:0],
                     population=designs,
@@ -894,6 +948,7 @@ def _scalarized_pareto_front(
         constraint_violation=None if archive is None else float(np.max(archive.violation(0.0))),
         qualification_available=bool(indices) or status != OptimizationStatus.MAX_EVALUATIONS,
         initial_feasible_design=problem.initial_design,
+        local_counts_complete=all(run.local_counts_complete for run in runs),
         payoff_table=payoff,
         ideal=ideal_point(payoff) if complete else None,
         nadir=nadir_estimate(payoff) if complete else None,

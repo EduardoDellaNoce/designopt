@@ -87,6 +87,7 @@ def test_payoff_and_tradeoffs_on_zdt1(method: str) -> None:
     assert front.status == OptimizationStatus.EVALUATIONS_COMPLETED
     assert not front.success and not front.budget_exhausted
     assert front.n_iterations == len(front.subproblems) == 5
+    assert front.local_counts_complete
     assert_allclose(front.payoff_table, [[0, 1], [1, 0]], atol=1e-6)
     assert front.ideal is not None and front.nadir is not None
     assert_allclose(front.ideal, [0, 0], atol=1e-6)
@@ -151,6 +152,23 @@ def test_shared_row_budget_includes_objectives_inside_scalarized_constraints() -
     assert empty.status == OptimizationStatus.MAX_EVALUATIONS and empty.feasible is None
     assert empty.counts.objective == empty.counts.constraints == 0
     assert empty.pareto_designs.shape == (0, 1)
+
+
+def test_interrupted_payoff_counts_the_transformed_attempt() -> None:
+    """The first probe can consume the model budget before a local score returns."""
+    problem = OptimizationProblem.from_bounds(
+        lambda x: np.column_stack((x[:, 0], 1 - x[:, 0])), [0.2], [0], [1]
+    )
+    front = scalarized_pareto_front(
+        problem, options=ScalarizedParetoFrontOptions(max_evaluations=1)
+    )
+    assert front.status == OptimizationStatus.MAX_EVALUATIONS
+    assert front.counts.objective == front.counts.objective_batches == 1
+    run = front.subproblems[0]
+    assert run.result.counts.objective == run.result.counts.objective_batches == 1
+    assert not run.local_counts_complete
+    assert not front.history[0].local_counts_complete
+    assert not front.local_counts_complete
 
 
 def test_grid_completion_at_a_limit_preserves_the_archive_and_reports_the_limit() -> None:

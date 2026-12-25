@@ -4,6 +4,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Scalarized Pareto runs count interrupted transformed callbacks and flag incomplete local work.
 - Fixed best-feasible selection to ignore unavailable merits and preserve stops without a finite candidate.
 - Added `dividing_rectangles` with DIRECT by default, optional DIRECT-L and an optional Lipschitz gap certificate.
 - Added `simulated_annealing` with Gaussian visits and geometric cooling by default. Local search is optional.
