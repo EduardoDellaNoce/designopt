@@ -133,6 +133,22 @@ After the tutorials, continue with the topic that you need.
 | [point_population_search](src/bin/point_population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. |
 | [programming_solver_demos](src/bin/programming_solver_demos.rs) | Solve LP, QP, SLP, SQP, and MMA programs with hand-derived solutions. |
 | [pareto_search_demo](src/bin/pareto_search_demo.rs) | Search a two-objective problem whose Pareto front and hypervolume are known. |
+| [dividing_rectangles](src/bin/dividing_rectangles.rs) | Link supporting slopes to the rectangles that DIRECT divides. |
+| [simulated_annealing](src/bin/simulated_annealing.rs) | See how a temperature reset changes the chance of accepting an uphill move. |
+| [basin_hopping](src/bin/basin_hopping.rs) | Distinguish the random trial, the accepted local minimum and the best design. |
+| [multistart](src/bin/multistart.rs) | Compare the starts and minima of three policies on the same samples. |
+| [controlled_random_search](src/bin/controlled_random_search.rs) | Follow a rejected reflection and the mutation that replaces the worst member. |
+| [stochastic_ranking_evolution_strategy](src/bin/stochastic_ranking_evolution_strategy.rs) | See why the first parent can differ from the best feasible design. |
+| [natural_evolution_strategy](src/bin/natural_evolution_strategy.rs) | Compare full and diagonal covariance updates from the same ranked samples. |
+| [artificial_bee_colony](src/bin/artificial_bee_colony.rs) | Follow onlooker visits and the failed trials that trigger a scout. |
+| [ant_colony](src/bin/ant_colony.rs) | Compare fixed and rotated sampling ellipses around an archived design. |
+| [adaptive_geometry](src/bin/adaptive_geometry.rs) | Recompute a survival score after a closer neighbor joins the selected set. |
+| [strength_pareto_evolution](src/bin/strength_pareto_evolution.rs) | Follow two removals that change the nearest gaps. |
+| [hypervolume_evolution](src/bin/hypervolume_evolution.rs) | Compare exclusive areas inside the worst front. |
+| [decomposition_evolution](src/bin/decomposition_evolution.rs) | Recompute neighbor scores after a child moves the ideal point. |
+| [scalarized_pareto_front](src/bin/scalarized_pareto_front.rs) | Compare an objective limit with equal Chebyshev weights on the same front. |
+| [normal_boundary_intersection](src/bin/normal_boundary_intersection.rs) | Check why a boundary intersection can be dominated. |
+| [goal_attainment](src/bin/goal_attainment.rs) | Compare a minimax bound with a signed deviation from two goals. |
 | [point_progress_views](src/bin/point_progress_views.rs) | Replay point searches in the gradient, line-search, and constraint views. |
 | [population_progress_views](src/bin/population_progress_views.rs) | Replay population searches stage by stage. |
 | [inspect_optimization_decisions](src/bin/inspect_optimization_decisions.rs) | Read the retained decision records of four optimizers. |
