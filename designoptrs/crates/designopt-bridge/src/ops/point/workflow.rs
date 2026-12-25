@@ -52,6 +52,10 @@ impl ToValue for SolverDetails {
             Self::Subplex(record) => ("subplex", record.value()),
             Self::ImplicitFiltering(record) => ("implicit-filtering", record.value()),
             Self::NelderMead(record) => ("nelder-mead", record.value()),
+            Self::DividingRectangles(record) => ("dividing-rectangles", record.value()),
+            Self::SimulatedAnnealing(record) => ("simulated-annealing", record.value()),
+            Self::BasinHopping(record) => ("basin-hopping", record.value()),
+            Self::Multistart(record) => ("multistart", record.value()),
             Self::Population(record) => ("population", record.value()),
             Self::Bayesian(record) => ("bayesian", record.value()),
             Self::Gradient(record) => ("gradient", record.value()),
@@ -189,6 +193,15 @@ const SOLVER_NAMES: &[&str] = &[
     "feasible-directions",
     "gradient-projection",
     "nelder-mead",
+    "dividing-rectangles",
+    "simulated-annealing",
+    "basin-hopping",
+    "multistart",
+    "controlled-random-search",
+    "stochastic-ranking-evolution-strategy",
+    "natural-evolution-strategy",
+    "artificial-bee-colony",
+    "ant-colony",
     "differential-evolution",
     "particle-swarm",
     "genetic-algorithm",
@@ -213,11 +226,13 @@ const SOLVER_NAMES: &[&str] = &[
 ///
 /// The options record mirrors the payload of the `PointSolver` variant, with one rule for every
 /// name. `sqp`, `slp`, `augmented-lagrangian`, `mma`, `feasible-directions`, `gradient-projection`,
-/// `pattern-search`, `powell-conjugate-directions`, `subplex`, `implicit-filtering` and `nelder-mead` take their
+/// `pattern-search`, `powell-conjugate-directions`, `subplex`, `implicit-filtering`, `nelder-mead`,
+/// `dividing-rectangles`, `simulated-annealing`, `basin-hopping` and `multistart` take their
 /// native options record directly. A `common` record of the first four starts from the common
 /// defaults of that method, as in `optimize_constrained`. The seeded and policy-carrying variants
 /// take a record of wrapper fields: `{options, feasibility, seed}` for `differential-evolution`,
-/// `particle-swarm`, `genetic-algorithm`, and `covariance-matrix-adaptation`; `{options, direct,
+/// `particle-swarm`, `genetic-algorithm`, `controlled-random-search`, `stochastic-ranking-evolution-strategy`,
+/// `natural-evolution-strategy`, `artificial-bee-colony`, `ant-colony` and `covariance-matrix-adaptation`; `{options, direct,
 /// feasibility, points, seed}` for `sampling`; `{options, seed}` for `bayesian`; and
 /// `{options, evaluation}` for the gradient-method names. Each inner `options` record is the
 /// record of the matching standalone operation.
@@ -281,6 +296,58 @@ pub(super) fn point_solver(
         >(record)?),
         Some("nelder-mead") => {
             PointSolver::NelderMead(record_or_default::<NelderMeadOptions>(record)?)
+        }
+        Some("dividing-rectangles") => PointSolver::DividingRectangles(
+            super::dividing_rectangles::options_from_value(record, callbacks)?,
+        ),
+        Some("simulated-annealing") => PointSolver::SimulatedAnnealing(
+            super::simulated_annealing::options_from_value(record, callbacks)?,
+        ),
+        Some("basin-hopping") => {
+            PointSolver::BasinHopping(super::basin_hopping::options_from_value(record, callbacks)?)
+        }
+        Some("multistart") => {
+            PointSolver::Multistart(super::multistart::options_from_value(record, callbacks)?)
+        }
+        Some("controlled-random-search") => {
+            let fields = wrapper_fields(record, name, &population)?;
+            PointSolver::ControlledRandomSearch(PopulationSolver {
+                options: record_or_default(wrapper_field(&fields, "options"))?,
+                feasibility: feasibility(wrapper_field(&fields, "feasibility"), callbacks)?,
+                seed: seed(&fields)?,
+            })
+        }
+        Some("stochastic-ranking-evolution-strategy") => {
+            let fields = wrapper_fields(record, name, &population)?;
+            PointSolver::StochasticRankingEvolutionStrategy(PopulationSolver {
+                options: record_or_default(wrapper_field(&fields, "options"))?,
+                feasibility: feasibility(wrapper_field(&fields, "feasibility"), callbacks)?,
+                seed: seed(&fields)?,
+            })
+        }
+        Some("natural-evolution-strategy") => {
+            let fields = wrapper_fields(record, name, &population)?;
+            PointSolver::NaturalEvolutionStrategy(PopulationSolver {
+                options: record_or_default(wrapper_field(&fields, "options"))?,
+                feasibility: feasibility(wrapper_field(&fields, "feasibility"), callbacks)?,
+                seed: seed(&fields)?,
+            })
+        }
+        Some("artificial-bee-colony") => {
+            let fields = wrapper_fields(record, name, &population)?;
+            PointSolver::ArtificialBeeColony(PopulationSolver {
+                options: record_or_default(wrapper_field(&fields, "options"))?,
+                feasibility: feasibility(wrapper_field(&fields, "feasibility"), callbacks)?,
+                seed: seed(&fields)?,
+            })
+        }
+        Some("ant-colony") => {
+            let fields = wrapper_fields(record, name, &population)?;
+            PointSolver::AntColony(PopulationSolver {
+                options: record_or_default(wrapper_field(&fields, "options"))?,
+                feasibility: feasibility(wrapper_field(&fields, "feasibility"), callbacks)?,
+                seed: seed(&fields)?,
+            })
         }
         Some("differential-evolution" | "particle-swarm" | "genetic-algorithm") => {
             let fields = wrapper_fields(record, name, &population)?;
@@ -422,7 +489,7 @@ fn selected_solver(args: &Args, callbacks: &Rc<Callbacks>) -> BridgeResult<Point
 }
 
 /// Read start rows: one design vector (one row) or a matrix with one design per row.
-fn design_rows(value: &Value) -> BridgeResult<Array2<f64>> {
+pub(super) fn design_rows(value: &Value) -> BridgeResult<Array2<f64>> {
     let (shape, _) = value.as_real_array()?;
     if shape.len() == 1 {
         Ok(Array1::read(value)?.insert_axis(ndarray::Axis(0)))
@@ -837,7 +904,7 @@ fn optimize_score(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
 /// Expand to the shared documentation of the solver selection, for `concat!` in the operation docs.
 macro_rules! solver_doc {
     () => {
-        "solver is one native name (default sqp; DesignOptPy defaults to its SciPy adapter, which has no native analog): sqp, slp, augmented-lagrangian, mma, feasible-directions, gradient-projection, pattern-search, nelder-mead, subplex, implicit-filtering, powell-conjugate-directions, truncated-newton, spectral-projected-gradient, differential-evolution, particle-swarm, genetic-algorithm, covariance-matrix-adaptation, sampling, bayesian, steepest-descent, conjugate-gradient, quasi-newton, modified-newton, limited-memory-bfgs, or trust-region. options mirrors the native variant: the options record itself for sqp, slp (sequential options), augmented-lagrangian, mma, feasible-directions, gradient-projection, pattern-search (constrained pattern-search options), nelder-mead, powell-conjugate-directions, subplex and implicit-filtering, where a common record of the constrained methods starts from the common defaults of that method (as in optimize_constrained); {options, feasibility, seed=0} for the four population methods (options as in optimize_population or covariance_matrix_adaptation, feasibility as in optimize_population_domain, with its evaluation key); {options, direct, feasibility, points=None, seed=0} for sampling; {options, seed=0} for bayesian (options as in bayesian_optimization); {options, evaluation} for the gradient methods (options as in optimize_gradient, limited_memory_bfgs, truncated_newton, spectral_projected_gradient or trust_region without evaluation; evaluation an EvaluationOptions record). An options record may not carry an evaluation budget; the workflow owns it."
+        "solver is one native name (default sqp; DesignOptPy defaults to its SciPy adapter, which has no native analog): sqp, slp, augmented-lagrangian, mma, feasible-directions, gradient-projection, pattern-search, nelder-mead, subplex, implicit-filtering, powell-conjugate-directions, truncated-newton, spectral-projected-gradient, dividing-rectangles, simulated-annealing, basin-hopping, multistart, controlled-random-search, stochastic-ranking-evolution-strategy, natural-evolution-strategy, artificial-bee-colony, ant-colony, differential-evolution, particle-swarm, genetic-algorithm, covariance-matrix-adaptation, sampling, bayesian, steepest-descent, conjugate-gradient, quasi-newton, modified-newton, limited-memory-bfgs, or trust-region. options mirrors the native variant: the options record itself for sqp, slp (sequential options), augmented-lagrangian, mma, feasible-directions, gradient-projection, pattern-search (constrained pattern-search options), nelder-mead, powell-conjugate-directions, subplex, implicit-filtering, dividing-rectangles, simulated-annealing, basin-hopping, multistart, where a common record of the constrained methods starts from the common defaults of that method (as in optimize_constrained); {options, feasibility, seed=0} for the population methods (options as in optimize_population_domain, feasibility as in optimize_population_domain, with its evaluation key); {options, direct, feasibility, points=None, seed=0} for sampling; {options, seed=0} for bayesian (options as in bayesian_optimization); {options, evaluation} for the gradient methods (options as in optimize_gradient, limited_memory_bfgs, truncated_newton, spectral_projected_gradient or trust_region without evaluation; evaluation an EvaluationOptions record). An options record may not carry an evaluation budget; the workflow owns it."
     };
 }
 
@@ -873,7 +940,7 @@ pub(super) fn register(registry: &mut Registry) {
             ]
         },
         concat!(
-            "Minimize a host objective on bounds (PointBounds or DesignBox) from initial_design (one vector or one design per row; local solvers and covariance-matrix-adaptation need exactly one row) with one native solver and the workflow policies, and return the native SolveResult record: point, objective_value (None without an evaluated design), status, solver_status, success (a converged or threshold stop at a verified feasible design), feasible, constraint_violation (None exactly when feasible is None), message, n_iterations, counts, initial_point, initial_objective_value, final_constraints, objective_threshold, elapsed_seconds, objective_log and constraint_log ({inputs, values, number_of_calls, number_of_evaluations, truncated} with log_evaluations, else None), search_result and refinement_result (two-phase solve), returned_phase (search or refinement), feasibility_result (FeasibleStartResult of a recovery, else None), and details {kind, result} with the native record of the solver. constraints returns ConstraintResiduals replies with physical tolerances and nonfinite_policy (error or reject) as in optimize_constrained. integer_variables (zero-based, DE, PSO, GA, and sampling only), evaluation_budget (None or the total objective-plus-constraint rows of the whole solve). Workflow keywords (DesignOptPy defaults): log_evaluations=False, log_history_limit=None (keeps every call), return_best_feasible=False (best feasible design among the start, the retained history, and the final design; a replacement reports best_feasible_selected), reuse_history_residuals=True (assumes a deterministic constraint model), refinement=None (a second solver name from the returned design) with refinement_options, feasible_start=None (a feasible-start options record as in find_feasible_start; recovery before each constrained phase), return_constraint_tolerance=None (one finite nonnegative residual tolerance for every returned-design decision, at most the smallest source tolerance), constraint_backoff=0.0 (finite nonnegative tightening of the inequalities and bounds of the solver phase), backoff_tolerance=None (tolerance of the tightened residuals; default the smallest back-off / 10; needs a positive back-off). A completed call does not certify success or a global optimum.",
+            "Minimize a host objective on bounds (PointBounds or DesignBox) from initial_design (one vector or one design per row; local solvers, simulated-annealing, basin-hopping, natural-evolution-strategy and covariance-matrix-adaptation need exactly one row) with one native solver and the workflow policies, and return the native SolveResult record: point, objective_value (None without an evaluated design), status, solver_status, success (a successful solver status at a verified feasible design), feasible, constraint_violation (None exactly when feasible is None), message, n_iterations, counts, initial_point, initial_objective_value, final_constraints, objective_threshold, elapsed_seconds, objective_log and constraint_log ({inputs, values, number_of_calls, number_of_evaluations, truncated} with log_evaluations, else None), search_result and refinement_result (two-phase solve), returned_phase (search or refinement), feasibility_result (FeasibleStartResult of a recovery, else None), and details {kind, result} with the native record of the solver. constraints returns ConstraintResiduals replies with physical tolerances and nonfinite_policy (error or reject) as in optimize_constrained. integer_variables (zero-based, differential-evolution, particle-swarm, genetic-algorithm, controlled-random-search, artificial-bee-colony and sampling only), evaluation_budget (None or the total objective-plus-constraint rows of the whole solve). Workflow keywords (DesignOptPy defaults): log_evaluations=False, log_history_limit=None (keeps every call), return_best_feasible=False (best feasible design among the start, the retained history, and the final design; a replacement reports best_feasible_selected), reuse_history_residuals=True (assumes a deterministic constraint model), refinement=None (a second solver name from the returned design) with refinement_options, feasible_start=None (a feasible-start options record as in find_feasible_start; recovery before each constrained phase), return_constraint_tolerance=None (one finite nonnegative residual tolerance for every returned-design decision, at most the smallest source tolerance), constraint_backoff=0.0 (finite nonnegative tightening of the inequalities and bounds of the solver phase), backoff_tolerance=None (tolerance of the tightened residuals; default the smallest back-off / 10; needs a positive back-off). A completed call does not certify success or a global optimum.",
             " ",
             solver_doc!()
         ),

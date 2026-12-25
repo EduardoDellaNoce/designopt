@@ -112,6 +112,15 @@ const SOLVER_NAMES: &[&str] = &[
     "feasible-directions",
     "gradient-projection",
     "nelder-mead",
+    "dividing-rectangles",
+    "simulated-annealing",
+    "basin-hopping",
+    "multistart",
+    "controlled-random-search",
+    "stochastic-ranking-evolution-strategy",
+    "natural-evolution-strategy",
+    "artificial-bee-colony",
+    "ant-colony",
     "differential-evolution",
     "particle-swarm",
     "genetic-algorithm",
@@ -183,6 +192,83 @@ pub(super) fn point_solver(
         ),
         Some("nelder-mead") => {
             PointSolver::NelderMead(super::local_methods::simplex_options(options)?)
+        }
+        Some("dividing-rectangles") => PointSolver::DividingRectangles(
+            super::dividing_rectangles::options_from_python(py, options, errors)?,
+        ),
+        Some("simulated-annealing") => PointSolver::SimulatedAnnealing(
+            super::simulated_annealing::options_from_python(py, options, errors)?,
+        ),
+        Some("basin-hopping") => PointSolver::BasinHopping(
+            super::basin_hopping::options_from_python(py, options, errors)?,
+        ),
+        Some("multistart") => {
+            PointSolver::Multistart(super::multistart::options_from_python(py, options, errors)?)
+        }
+        Some("controlled-random-search") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::ControlledRandomSearch(PopulationSolver {
+                options: super::controlled_random_search::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("stochastic-ranking-evolution-strategy") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::StochasticRankingEvolutionStrategy(PopulationSolver {
+                options: super::stochastic_ranking_evolution_strategy::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("natural-evolution-strategy") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::NaturalEvolutionStrategy(PopulationSolver {
+                options: super::natural_evolution_strategy::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("artificial-bee-colony") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::ArtificialBeeColony(PopulationSolver {
+                options: super::artificial_bee_colony::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("ant-colony") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::AntColony(PopulationSolver {
+                options: super::ant_colony::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
         }
         Some("differential-evolution" | "particle-swarm" | "genetic-algorithm") => {
             let record = wrapper(options, name, &population)?;
@@ -329,6 +415,14 @@ pub(super) fn point_solver(
 /// Return the seed of a seeded native variant, or 0 for a solver without a random stream.
 fn solver_seed(solver: &PointSolver) -> u64 {
     match solver {
+        PointSolver::SimulatedAnnealing(solver) => solver.seed,
+        PointSolver::BasinHopping(solver) => solver.seed,
+        PointSolver::Multistart(solver) => solver.seed,
+        PointSolver::ControlledRandomSearch(solver) => solver.seed,
+        PointSolver::StochasticRankingEvolutionStrategy(solver) => solver.seed,
+        PointSolver::NaturalEvolutionStrategy(solver) => solver.seed,
+        PointSolver::ArtificialBeeColony(solver) => solver.seed,
+        PointSolver::AntColony(solver) => solver.seed,
         PointSolver::DifferentialEvolution(solver) => solver.seed,
         PointSolver::ParticleSwarm(solver) => solver.seed,
         PointSolver::GeneticAlgorithm(solver) => solver.seed,
@@ -340,7 +434,7 @@ fn solver_seed(solver: &PointSolver) -> u64 {
 }
 
 /// Read start rows: one design vector (one row) or a matrix with one design per row.
-fn design_rows(value: RealArrayDyn) -> PyResult<Array2<f64>> {
+pub(super) fn design_rows(value: RealArrayDyn) -> PyResult<Array2<f64>> {
     match value.0.ndim() {
         1 => Ok(Array1::from_iter(value.0.iter().copied()).insert_axis(Axis(0))),
         2 => value
@@ -435,6 +529,54 @@ fn details_to_python<'py>(
             "nelder-mead",
             Some(super::local_methods::simplex_result(py, record)?),
         ),
+        SolverDetails::DividingRectangles(record) => {
+            let PointSolver::DividingRectangles(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected dividing-rectangles options for solver details",
+                ));
+            };
+            (
+                "dividing-rectangles",
+                Some(super::dividing_rectangles::result_to_python(
+                    py, record, options,
+                )?),
+            )
+        }
+        SolverDetails::SimulatedAnnealing(record) => {
+            let PointSolver::SimulatedAnnealing(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected simulated-annealing options for solver details",
+                ));
+            };
+            (
+                "simulated-annealing",
+                Some(super::simulated_annealing::result_to_python(
+                    py, record, options,
+                )?),
+            )
+        }
+        SolverDetails::BasinHopping(record) => {
+            let PointSolver::BasinHopping(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected basin-hopping options for solver details",
+                ));
+            };
+            (
+                "basin-hopping",
+                Some(super::basin_hopping::result_to_python(py, record, options)?),
+            )
+        }
+        SolverDetails::Multistart(record) => {
+            let PointSolver::Multistart(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected multistart options for solver details",
+                ));
+            };
+            (
+                "multistart",
+                Some(super::multistart::result_to_python(py, record, options)?),
+            )
+        }
         SolverDetails::Population(record) => (
             "population",
             Some(super::population_domain::result_to_python(
@@ -478,7 +620,7 @@ fn details_to_python<'py>(
 ///
 /// Inputs: the native envelope, the solver of its phase (or of the search phase of a two-phase
 /// solve), and the refinement solver of a two-phase solve. Output: the `SolveResult` dictionary.
-fn solve_result_to_python<'py>(
+pub(super) fn solve_result_to_python<'py>(
     py: Python<'py>,
     result: &SolveResult,
     solver: &PointSolver,
@@ -572,7 +714,8 @@ fn solve_result_to_python<'py>(
 /// Parameters:
 /// - `objective` (callable): `f(x) -> float`, or `f(rows) -> values` with `vectorized=True`.
 /// - `initial_design` (1D or 2D array of float): one design, or one design per row. The local
-///   solvers and "covariance-matrix-adaptation" need exactly one row.
+///   solvers, "simulated-annealing", "basin-hopping", "natural-evolution-strategy" and
+///   "covariance-matrix-adaptation" need exactly one row.
 /// - `bounds` (`PointBounds` or `DesignBox`).
 /// - `solver` (str): one solver name (see Options records). Default "sqp", sequential quadratic
 ///   programming.
@@ -582,7 +725,8 @@ fn solve_result_to_python<'py>(
 /// - `nonfinite_policy`, `inequality_tolerances`, `equality_tolerances`: those of
 ///   `optimize_constrained`. The tolerances need `constraints`.
 /// - `integer_variables` (list of int or None): zero-based integer coordinates, only for
-///   "differential-evolution", "particle-swarm", "genetic-algorithm", and "sampling". Default None.
+///   "differential-evolution", "particle-swarm", "genetic-algorithm", "controlled-random-search",
+///   "artificial-bee-colony" and "sampling". Default None.
 /// - `evaluation_budget` (int or None): maximum objective plus constraint rows of the whole solve.
 ///   Default None, no limit.
 /// - `vectorized` (bool): the callbacks take a matrix of rows. Default False.
@@ -613,10 +757,12 @@ fn solve_result_to_python<'py>(
 /// and `gradient-projection` take the options of
 /// `optimize_constrained` (an optional `common` dictionary plus the method keys). `pattern-search`
 /// takes the options of `pattern_search_with_constraints`. `nelder-mead`, `subplex`,
-/// `implicit-filtering` and `powell-conjugate-directions` take their standalone options. The other solvers take a record of wrapper fields, where each inner `options` is
+/// `implicit-filtering`, `powell-conjugate-directions`, `dividing-rectangles`, `simulated-annealing`,
+/// `basin-hopping` and `multistart` take their standalone options. The other solvers take a record of wrapper fields, where each inner `options` is
 /// the record of the matching standalone function and `seed` defaults to 0:
 /// - `{options, feasibility, seed}` for `differential-evolution`, `particle-swarm`,
-///   `genetic-algorithm`, and `covariance-matrix-adaptation`;
+///   `genetic-algorithm`, `controlled-random-search`, `stochastic-ranking-evolution-strategy`,
+///   `natural-evolution-strategy`, `artificial-bee-colony`, `ant-colony` and `covariance-matrix-adaptation`;
 /// - `{options, direct, feasibility, points, seed}` for `sampling`;
 /// - `{options, seed}` for `bayesian`;
 /// - `{options, evaluation}` for `steepest-descent`, `conjugate-gradient`, `quasi-newton`,

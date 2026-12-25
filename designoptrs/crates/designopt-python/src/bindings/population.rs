@@ -196,6 +196,31 @@ pub(super) fn details_to_python<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
     match details {
+        PopulationDetails::ControlledRandomSearch(record) => {
+            let detail = super::controlled_random_search::details(py, record)?;
+            detail.set_item("kind", "controlled-random-search")?;
+            return Ok(detail);
+        }
+        PopulationDetails::StochasticRankingEvolutionStrategy(record) => {
+            let detail = super::stochastic_ranking_evolution_strategy::details(py, record)?;
+            detail.set_item("kind", "stochastic-ranking-evolution-strategy")?;
+            return Ok(detail);
+        }
+        PopulationDetails::NaturalEvolutionStrategy(record) => {
+            let detail = super::natural_evolution_strategy::details(py, record)?;
+            detail.set_item("kind", "natural-evolution-strategy")?;
+            return Ok(detail);
+        }
+        PopulationDetails::ArtificialBeeColony(record) => {
+            let detail = super::artificial_bee_colony::details(py, record)?;
+            detail.set_item("kind", "artificial-bee-colony")?;
+            return Ok(detail);
+        }
+        PopulationDetails::AntColony(record) => {
+            let detail = super::ant_colony::details(py, record)?;
+            detail.set_item("kind", "ant-colony")?;
+            return Ok(detail);
+        }
         PopulationDetails::DifferentialEvolution {
             starting_population,
             donor_indices,

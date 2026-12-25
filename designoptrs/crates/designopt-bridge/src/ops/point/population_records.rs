@@ -4,11 +4,12 @@ use crate::Value;
 use designopt_point::population::*;
 /// Declare a result record whose `status` has the public name, and whose `solver_status` keeps the detail.
 macro_rules! population_result_record {
-    ($ty:ty { $($field:ident),* $(,)? }) => {
-        impl ToValue for $ty {
+    ($(@ $i:ident)? $ty:ty { $($field:ident),* $(,)? } $(; $method:ident())?) => {
+        impl $(<$i: ToValue>)? ToValue for $ty {
             fn value(&self) -> Value {
                 Value::Record(vec![
                     $((stringify!($field).into(), self.$field.value()),)*
+                    $((stringify!($method).into(), self.$method().value()),)?
                     ("status".into(), self.public_status().as_str().value()),
                 ])
             }
@@ -78,7 +79,7 @@ population_result_record!(ParetoResult {
     final_hypervolume,
     hypervolume_target,
     initial_rng_state
-});
+}; budget_exhausted());
 value_record!(FeasiblePopulationCandidate {
     point,
     objective_value,
@@ -142,7 +143,8 @@ population_result_record!(FeasiblePopulationResult {
 });
 evidence_record!(FeasibleParetoCandidate, residuals);
 evidence_record!(FeasibleParetoIteration, archive, population, offspring);
-population_result_record!(FeasibleParetoResult {
+population_result_record!(@ I FeasibleParetoResult<I> {
+    verify_final_archive,
     planned_initial_population,
     qualification_available,
     archive,
@@ -172,7 +174,7 @@ population_result_record!(FeasibleParetoResult {
     hypervolume_target,
     constraint_violation,
     initial_rng_state
-});
+}; budget_exhausted());
 value_name!(PopulationStop, FeasiblePopulationStop);
 
 evidence_record!(designopt_point::constrained::ConstraintTolerances);
@@ -183,7 +185,25 @@ impl ToValue for PopulationDetails {
         macro_rules! details { ($kind:literal; $($field:ident),*) => { Value::Record(vec![
             ("kind".into(), $kind.value()), $((stringify!($field).into(), $field.value())),*
         ]) }; }
+        fn tagged(kind: &str, record: &impl ToValue) -> Value {
+            let Value::Record(mut fields) = record.value() else {
+                unreachable!("population details are records")
+            };
+            fields.insert(0, ("kind".into(), kind.value()));
+            Value::Record(fields)
+        }
         match self {
+            Self::ControlledRandomSearch(record) => {
+                tagged("controlled-random-search", record.as_ref())
+            }
+            Self::StochasticRankingEvolutionStrategy(record) => {
+                tagged("stochastic-ranking-evolution-strategy", record.as_ref())
+            }
+            Self::NaturalEvolutionStrategy(record) => {
+                tagged("natural-evolution-strategy", record.as_ref())
+            }
+            Self::ArtificialBeeColony(record) => tagged("artificial-bee-colony", record.as_ref()),
+            Self::AntColony(record) => tagged("ant-colony", record.as_ref()),
             Self::DifferentialEvolution {
                 starting_population,
                 donor_indices,

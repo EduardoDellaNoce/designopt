@@ -1059,7 +1059,122 @@ class CovarianceMatrixAdaptationDetails(TypedDict):
     step_size_path: FloatArray
     selected_indices: list[int]
     recombination_weights: list[float]
-PopulationDetails: TypeAlias = DifferentialEvolutionDetails | ParticleSwarmDetails | GeneticDetails | CovarianceMatrixAdaptationDetails
+class ControlledRandomSearchOptions(TypedDict, total=False):
+    """Set the population size, search limits and history of controlled random search."""
+    population_size: int | None
+    max_iterations: int
+    max_evaluations: int
+    evaluation_budget: EvaluationBudget | None
+    history: PopulationHistoryOptions
+
+class ControlledRandomSearchDetails(TypedDict):
+    """Identify the simplex, the reflection, any local mutation and the replacement decision."""
+    kind: Literal['controlled-random-search']
+    starting_population: FloatArray
+    simplex_indices: list[int]
+    worst_index: int
+    trials: FloatArray
+    trial_objectives: list[float]
+    trial_constraint_excess: list[float]
+    accepted: bool
+
+class StochasticRankingEvolutionStrategyOptions(TypedDict, total=False):
+    """Choose the strategy, parent count and probability of comparing objectives for an infeasible pair."""
+    population: PopulationOptions
+    variant: Literal['isres', 'sres']
+    parent_count: int | None
+    objective_probability: float
+
+class StochasticRankingEvolutionStrategyDetails(TypedDict):
+    """Index the starting rows in parent rank order. Step sizes and excess norms describe offspring."""
+    kind: Literal['stochastic-ranking-evolution-strategy']
+    starting_population: FloatArray
+    selected_indices: list[int]
+    step_sizes: FloatArray
+    ranking_violation: FloatArray
+
+class NaturalEvolutionStrategyOptions(TypedDict, total=False):
+    """Control the Gaussian distribution, generation limits and observation history."""
+    covariance: Literal['full', 'separable']
+    initial_step_size: float
+    population_size: int | None
+    max_iterations: int
+    max_evaluations: int
+    evaluation_budget: EvaluationBudget | None
+    invalid_objective: Literal['error', 'positive-infinity', 'reject']
+    retain_populations: bool
+    history: PopulationHistoryOptions
+
+class NaturalEvolutionStrategyDetails(TypedDict):
+    """Record the normal draws, rank weights and distribution update in normalized free coordinates."""
+    kind: Literal['natural-evolution-strategy']
+    free_indices: list[int]
+    natural_samples: FloatArray
+    utilities: FloatArray
+    starting_mean: FloatArray
+    mean: FloatArray
+    starting_step_size: float
+    step_size: float
+    starting_shape_factor: FloatArray
+    shape_factor: FloatArray
+
+class ArtificialBeeColonyOptions(TypedDict, total=False):
+    """Set colony controls and the failure limit for replacing a stalled source."""
+    population: PopulationOptions
+    limit: int | None
+
+
+class ArtificialBeeColonyDetails(TypedDict):
+    """Record each bee's trial and decision, then the scout replacement and failure counts."""
+    kind: Literal['artificial-bee-colony']
+    starting_population: FloatArray
+    employed_trials: FloatArray
+    employed_accepted: list[bool]
+    onlooker_probabilities: list[float]
+    onlooker_sources: list[int]
+    onlooker_trials: FloatArray
+    onlooker_accepted: list[bool]
+    scout_source: int | None
+    failures: list[int]
+
+class AntColonyOptions(TypedDict, total=False):
+    """Sample ants around rank-selected designs in a continuous box.
+
+    The archive holds at least two designs. Each generation draws at least one ant.
+    Positive q sets the rank scale. Positive xi scales mean projected distances.
+    Rotation adapts directions to the archive when its offsets span the free coordinates.
+    """
+    archive_size: int
+    ants: int
+    q: float
+    xi: float
+    rotate: bool
+    max_iterations: int
+    max_evaluations: int
+    evaluation_budget: EvaluationBudget | None
+    retain_populations: bool
+    history: PopulationHistoryOptions
+
+
+class AntColonyDetails(TypedDict):
+    """Record the ranked archive, Gaussian kernels and evaluated trials.
+
+    Each ant selects one zero-based row of starting_population. Each direction
+    matrix stores one sampling direction per row in normalized free coordinates.
+    None indicates fixed axes. Trial rows include designs outside the next archive.
+    """
+    kind: Literal['ant-colony']
+    starting_population: FloatArray
+    rank_probabilities: FloatArray
+    center_indices: list[int]
+    directions: list[FloatArray] | None
+    standard_deviations: FloatArray
+    trials: FloatArray
+    trial_objectives: FloatArray
+    trial_constraint_excess: FloatArray
+    trial_evaluations: list[ObjectiveEvaluation | None] | None
+
+PopulationDetails: TypeAlias = ControlledRandomSearchDetails | StochasticRankingEvolutionStrategyDetails | NaturalEvolutionStrategyDetails | ArtificialBeeColonyDetails | AntColonyDetails | DifferentialEvolutionDetails | ParticleSwarmDetails | GeneticDetails | CovarianceMatrixAdaptationDetails
 
 class PopulationIteration(TypedDict):
     """Describe completed native generation work and optional aligned algorithm evidence."""
@@ -2061,7 +2176,7 @@ class ParetoSearchOptions(TypedDict, total=False):
     mutation_scale: float
     max_stall_iterations: int
     front_tolerance: float
-    survival: Literal['crowding', 'reference-directions', 'reference-points']
+    survival: Literal['crowding', 'reference-directions', 'reference-points', 'adaptive-geometry']
     reference_directions: ArrayLike | None
     aspiration_points: ArrayLike | None
     epsilon: float | None
@@ -2103,10 +2218,13 @@ class ParetoIteration(TypedDict):
     niche_selection_count: int
     preference_ranks: list[int] | None
     cleared: list[bool] | None
+    geometry_exponent: float | None
+    survival_scores: list[float] | None
     elapsed_seconds: float
 
 class ParetoResult(TypedDict):
     """Result of `pareto_search`: the archive of nondominated observations and the stop evidence."""
+    budget_exhausted: bool
     method: Literal['pareto-search']
     seed: int
     random_algorithm: str
@@ -2131,8 +2249,8 @@ class ParetoResult(TypedDict):
     hypervolume_target: HypervolumeTargetRecord | None
     initial_rng_state: ChaChaGeneratorState | None
 
-ScalarDomainMethod: TypeAlias = Literal['differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling']
-DomainPopulationOptions: TypeAlias = DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions | BruteForceOptions
+ScalarDomainMethod: TypeAlias = Literal['differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
+DomainPopulationOptions: TypeAlias = ControlledRandomSearchOptions | StochasticRankingEvolutionStrategyOptions | NaturalEvolutionStrategyOptions | ArtificialBeeColonyOptions | AntColonyOptions | DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions | BruteForceOptions
 
 ConstraintSelection: TypeAlias = Literal['feasible-first', 'scalar-merit']
 
@@ -2301,13 +2419,23 @@ class FeasibleParetoIteration(TypedDict):
     niche_selection_count: int
     preference_ranks: list[int] | None
     cleared: list[bool] | None
+    geometry_exponent: float | None
+    survival_scores: list[float] | None
     elapsed_seconds: float
 
-class FeasibleParetoResult(PopulationDomainEvidence):
-    """Result of `pareto_search_domain`: the checked feasible archive and the search evidence."""
+class ParetoEvolutionEvidence(PopulationDomainEvidence):
+    """Keep the original observations and the independent archive check separate.
+
+    The observed archive contains feasible nondominated observations selected
+    by the method. If the budget denies verification, the archive retains those
+    observations and feasible is None. Skipping verification explicitly uses
+    the observed residuals alone. Nondominance applies only within the archive.
+    """
     archive: list[FeasibleParetoCandidate]
+    budget_exhausted: bool
     observed_archive: list[FeasibleParetoCandidate]
     archive_verification_complete: bool
+    verify_final_archive: bool
     verification_rejections: list[FeasibleParetoCandidate]
     solver_status: FeasiblePopulationStop
     objective_count: int | None
@@ -2316,11 +2444,279 @@ class FeasibleParetoResult(PopulationDomainEvidence):
     violation_ties: ParetoViolationTies
     initial_population: list[FeasibleParetoCandidate] | None
     final_population: list[FeasibleParetoCandidate] | None
-    history: list[FeasibleParetoIteration]
     final_hypervolume: float | None
     hypervolume_target: HypervolumeTargetRecord | None
     constraint_violation: float | None
     initial_rng_state: ChaChaGeneratorState | None
+
+class FeasibleParetoResult(ParetoEvolutionEvidence):
+    """Report the archive and generation history of pareto_search_domain."""
+    history: list[FeasibleParetoIteration]
+
+class StrengthParetoEvolutionOptions(TypedDict, total=False):
+    """Control strength Pareto evolution. Omitted keys keep native defaults.
+
+    archive_size defaults to population_size. A smaller archive reduces
+    distance calculations but can lose tradeoffs. Set retain_pool to inspect
+    the observations behind the fitness values in each retained generation.
+    """
+    population_size: int
+    archive_size: int | None
+    max_iterations: int
+    max_evaluations: int | None
+    evaluation_budget: EvaluationBudget | None
+    crossover_rate: float
+    mutation_rate: float
+    mutation_scale: float
+    retain_pool: bool
+    history: PopulationHistoryOptions
+
+class StrengthParetoEvolutionIteration(TypedDict):
+    """Record the previous mating archive followed by offspring as the pool.
+
+    Strength, raw fitness and density use pool order. selected_indices gives
+    the pool indices of the mating archive in population order.
+    """
+    iteration: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    front_change: float
+    stall_iterations: int
+    offspring: list[FeasibleParetoCandidate] | None
+    population: list[FeasibleParetoCandidate] | None
+    archive: list[FeasibleParetoCandidate] | None
+    pool: list[FeasibleParetoCandidate] | None
+    strength: list[int] | None
+    raw_fitness: list[int] | None
+    density: list[float] | None
+    selected_indices: list[int] | None
+    population_violations: list[float] | None
+    nondominated: list[bool] | None
+
+class StrengthParetoEvolutionResult(ParetoEvolutionEvidence):
+    """Report the mating parents in final_population and distinct tradeoffs in archive."""
+    history: list[StrengthParetoEvolutionIteration]
+
+class HypervolumeEvolutionOptions(TypedDict, total=False):
+    """Control one-child hypervolume selection. Omitted keys keep native defaults.
+
+    A fixed reference overrides automatic protection of two-objective extremes.
+    Contributions use exact geometry by default. A positive monte_carlo_samples
+    count can reduce cost but miss small areas and change survivor selection.
+    """
+    population_size: int
+    max_iterations: int
+    max_evaluations: int | None
+    evaluation_budget: EvaluationBudget | None
+    hypervolume_reference_point: ArrayLike | None
+    monte_carlo_samples: int | None
+    crossover_rate: float
+    mutation_rate: float | None
+    crossover_index: float
+    mutation_index: float
+    retain_populations: bool
+    history: PopulationHistoryOptions
+
+class HypervolumeEvolutionIteration(TypedDict):
+    """Record one deletion. Indices refer to the parents followed by the child.
+
+    Contributions follow candidate_indices. A single eligible design or a
+    decision by constraint violation needs no volume comparison.
+    """
+    iteration: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    front_change: float
+    stall_iterations: int
+    offspring: FeasibleParetoCandidate | None
+    population: list[FeasibleParetoCandidate] | None
+    population_violations: list[float] | None
+    nondominated: list[bool] | None
+    archive: list[FeasibleParetoCandidate] | None
+    candidate_indices: list[int] | None
+    contributions: FloatArray | None
+    reference_point: FloatArray | None
+    removed_index: int
+
+class HypervolumeEvolutionResult(ParetoEvolutionEvidence):
+    """Report the nondominated survivor archive and retained deletion records."""
+    history: list[HypervolumeEvolutionIteration]
+
+class DecompositionEvolutionOptions(TypedDict, total=False):
+    """Control decomposition evolution. Omitted keys keep native defaults.
+
+    Each nonnegative nonzero row of weights defines one population slot.
+    Rows must differ after normalization to unit sum. Omit population_size
+    to use the number of rows, or 100 when the method generates the weights.
+    Tchebycheff scores and crossover are the defaults. Only penalty boundary
+    intersection uses boundary_penalty. Only differential variation uses
+    differential_weight. It needs at least three slots in each neighborhood.
+    A smaller archive_size_limit saves memory but can lose tradeoffs.
+    """
+    population_size: int | None
+    weights: ArrayLike | None
+    neighborhood_size: int | None
+    neighborhood_probability: float
+    max_replacements: int
+    scalarization: Literal['tchebycheff', 'weighted-sum', 'penalty-boundary-intersection']
+    boundary_penalty: float | None
+    variation: Literal['crossover', 'differential']
+    differential_weight: float | None
+    mutation_rate: float | None
+    mutation_index: float
+    max_iterations: int
+    max_evaluations: int | None
+    evaluation_budget: EvaluationBudget | None
+    archive_size_limit: int | None
+    history: PopulationHistoryOptions
+
+class DecompositionEvolutionIteration(TypedDict):
+    """Report one generation in population slot order.
+
+    Each child uses two zero-based parent indices. Later children see earlier
+    replacements. Each row of replacements gives the slots changed by one
+    child, with -1 for unused entries. The ideal point tracks the smallest
+    observed feasible value per objective. It is absent before a feasible row.
+    """
+    iteration: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    front_change: float
+    stall_iterations: int
+    offspring: list[FeasibleParetoCandidate] | None
+    population: list[FeasibleParetoCandidate] | None
+    archive: list[FeasibleParetoCandidate] | None
+    weights: FloatArray | None
+    ideal_point: FloatArray | None
+    parents: NDArray[np.uintp] | None
+    replacements: NDArray[np.int64] | None
+    population_violations: list[float] | None
+    nondominated: list[bool] | None
+
+class DecompositionEvolutionResult(ParetoEvolutionEvidence):
+    """Report the archive, slot population and complete generation records.
+
+    counts.subproblems is the number of initialized weight vectors.
+    Completed children in a partial generation still affect the population
+    and archive when the row budget interrupts the search.
+    """
+    history: list[DecompositionEvolutionIteration]
+
+ScalarizationMethod: TypeAlias = Literal['epsilon-constraint', 'chebyshev', 'achievement', 'normal-boundary-intersection']
+
+
+class ScalarizedParetoFrontOptions(TypedDict, total=False):
+    """Configure payoff runs and a tradeoff grid.
+
+    The default uses Chebyshev scalarization and sqp. Set partitions
+    to a positive number of intervals per axis or simplex edge. Fewer intervals can miss tradeoffs.
+    For epsilon constraints, primary is a zero-based objective index.
+    Achievement uses reference or the estimated ideal. Set weight_floor strictly
+    between zero and one and augmentation to a finite nonnegative value.
+    max_iterations counts all local attempts. max_evaluations counts original
+    model rows. Positive history_stride and history_limit control retained records.
+    """
+    method: ScalarizationMethod
+    local_solver: SolverName
+    local_options: SolveOptions | None
+    partitions: int
+    primary: int
+    reference: ArrayLike | None
+    weight_floor: float
+    augmentation: float
+    max_iterations: int | None
+    max_evaluations: int | None
+    history_stride: int
+    history_limit: int | None
+
+
+class ScalarizedEvaluation(TypedDict):
+    """Transformed start and bounds, one score per point and residual matrices.
+
+    Original constraints precede the added constraints in each row.
+    """
+    initial_point: FloatArray
+    lower: FloatArray
+    upper: FloatArray
+    objective: FloatArray
+    inequality: FloatArray
+    equality: FloatArray
+
+
+class ScalarizedParetoIteration(TypedDict):
+    """Record a local attempt and the resulting archive.
+
+    method is None during payoff estimation. status describes the local run.
+    offspring contains one original design or no rows without a feasible observation.
+    front_change is the symmetric Hausdorff distance between objective sets.
+    Infinity marks a size change or an empty previous set.
+    """
+    iteration: int
+    local_counts_complete: bool
+    method: ScalarizationMethod | None
+    parameters: FloatArray
+    status: OptimizationStatus
+    offspring: FloatArray
+    offspring_objectives: FloatArray
+    pareto_designs: FloatArray
+    pareto_objectives: FloatArray
+    population_violations: FloatArray
+    front_change: float
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+
+class ScalarizedSubproblem(TypedDict):
+    """Pair a scalar solve with its original feasible observation, if available.
+
+    parameters contains a payoff selector, epsilon limits, weights or simplex coordinates.
+    The local result counts transformed rows. Only an archive row that strictly
+    dominates this observation sets dominated_by_archive. A missing gap means
+    that the local solver supplied no optimality certificate.
+    """
+    local_counts_complete: bool
+    method: ScalarizationMethod | None
+    parameters: FloatArray
+    result: SolveResult
+    objectives: FloatArray | None
+    constraints: ConstraintResiduals | None
+    dominated_by_archive: bool
+    gap: float | None
+
+
+class ScalarizedParetoFrontResult(TypedDict):
+    """Return feasible nondominated observations and all local attempts.
+
+    archive_indices links each archive row to its zero-based subproblem index.
+    counts includes original objective rows inside transformed constraints.
+    If local_counts_complete is false, derivative and internal subproblem totals
+    exclude the interrupted run. Original and transformed callback counts remain exact.
+    A completed grid reports evaluations_completed with success false because
+    the grid provides no optimality certificate. A row or run cap sets budget_exhausted.
+    feasible is None when no qualification was available.
+    """
+    pareto_designs: FloatArray
+    pareto_objectives: FloatArray
+    final_population_constraints: list[ConstraintResiduals]
+    constraint_violation: float | None
+    qualification_available: bool
+    feasible: bool | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    budget_exhausted: bool
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    local_counts_complete: bool
+    history: list[ScalarizedParetoIteration]
+    initial_feasible_design: FloatArray
+    payoff_table: FloatArray
+    ideal: FloatArray | None
+    nadir: FloatArray | None
+    subproblems: list[ScalarizedSubproblem]
+    archive_indices: list[int]
 
 class ProgramBoundsRecord(TypedDict):
     """Report inclusive program variable bounds; negative and positive infinity mean no bound."""
@@ -3461,11 +3857,11 @@ class ConstrainedPatternSearchResult(TypedDict):
 if TYPE_CHECKING:
     from ._native import BayesianSurrogate, FeasibilityModel
 
-SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'implicit-filtering', 'feasible-directions', 'gradient-projection']
+SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'implicit-filtering', 'feasible-directions', 'gradient-projection', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
 
 class PopulationSolverOptions(TypedDict, total=False):
     """Options record of a population solver of solve: method options, domain policies, and the seed (default 0)."""
-    options: DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions
+    options: ControlledRandomSearchOptions | StochasticRankingEvolutionStrategyOptions | NaturalEvolutionStrategyOptions | ArtificialBeeColonyOptions | AntColonyOptions | DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions
     feasibility: PopulationFeasibilityOptions
     seed: int
 
@@ -3487,7 +3883,7 @@ class GradientSolverOptions(TypedDict, total=False):
     options: LocalOptions | ConjugateGradientOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions | TruncatedNewtonOptions | SpectralProjectedGradientOptions
     evaluation: EvaluationOptions
 
-SolveOptions: TypeAlias = 'SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | SubplexOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
+SolveOptions: TypeAlias = 'DividingRectanglesOptions | SimulatedAnnealingOptions | BasinHoppingOptions | MultistartOptions | SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | SubplexOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
 
 class ObjectiveLog(TypedDict):
     """Retained objective calls of solve: one design matrix and one value vector per call, in call order."""
@@ -3505,15 +3901,255 @@ class ConstraintLog(TypedDict):
     number_of_evaluations: int
     truncated: bool
 
-SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'implicit-filtering']
+class LocalRunRecord(TypedDict):
+    """Keep one start and its local solve evidence. The outer counts already include the callback rows."""
+    start: FloatArray
+    result: SolveResult
+    counts: EvaluationCounts
+
+class DividingRectanglesOptions(TypedDict, total=False):
+    """Control DIRECT selection, global gap checks and retained observations."""
+    max_iterations: int
+    max_evaluations: int
+    epsilon: float
+    locally_biased: bool
+    lipschitz_constant: float | None
+    gap_tolerance: float
+    constraint_handling: Literal['barrier', 'auxiliary-function']
+    evaluation: EvaluationOptions
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+    retain_trials: bool
+
+class DividingRectanglesIteration(TypedDict):
+    """Identify the selected rectangles before the cuts and the best sample afterward."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    rectangle_count: int
+    potentially_optimal_centers: FloatArray
+    potentially_optimal_sizes: FloatArray
+    trial_points: FloatArray | None
+    trial_objectives: FloatArray | None
+    lower_bound: float | None
+    gap: float | None
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class DividingRectanglesResult(TypedDict):
+    """Return the best observation and a global gap when its evidence is available."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    rectangle_count: int
+    lower_bound: float | None
+    gap: float | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    history: list[DividingRectanglesIteration]
+
+class SimulatedAnnealingOptions(TypedDict, total=False):
+    """Choose trial steps, cooling, local refinement, row limits and block retention."""
+    visiting: Literal['gaussian', 'cauchy', 'tsallis']
+    schedule: Literal['geometric', 'logarithmic', 'tsallis']
+    initial_temperature: float
+    step_scale: float
+    visiting_q: float
+    acceptance_q: float
+    cooling_rate: float
+    block_size: int
+    reanneal_ratio: float
+    max_reanneals: int
+    max_iterations: int
+    max_evaluations: int
+    evaluation: EvaluationOptions
+    local_solver: SolverName | None
+    local_options: SolveOptions | None
+    seed: int
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+    retain_evaluations: bool
+
+class SimulatedAnnealingIteration(TypedDict):
+    """One block with its temperature, accepted fraction, best observation and current state.
+
+    A true reannealed flag marks the first block after a temperature reset.
+    """
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    evaluation: ObjectiveEvaluation | None
+    temperature: float
+    acceptance_rate: float
+    reannealed: bool
+    current_point: FloatArray
+    current_objective: float
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class SimulatedAnnealingResult(TypedDict):
+    """Return the best outer observation and separate local solver records.
+
+    Annealing never certifies convergence. Its success flag stays false even after a successful local run.
+    The evaluations_completed status means cooling finished before either budget ran out.
+    """
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    budget_exhausted: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    history: list[SimulatedAnnealingIteration]
+    local_runs: list[LocalRunRecord]
+    initial_rng_state: ChaChaGeneratorState
+
+class BasinHoppingOptions(TypedDict, total=False):
+    """Choose a local solver and control random displacements and uphill acceptance."""
+    local_solver: SolverName
+    local_options: SolveOptions | None
+    max_iterations: int
+    max_evaluations: int
+    step_size: float
+    temperature: float
+    target_acceptance_rate: float
+    adaptation_interval: int
+    step_factor: float
+    constraint_selection: ConstraintSelection
+    evaluation: EvaluationOptions
+    seed: int
+    retain_evaluations: bool
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+
+class BasinHoppingIteration(TypedDict):
+    """Record the trial score and the current endpoint after the acceptance decision."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    evaluation: ObjectiveEvaluation | None
+    trial_objective_value: float
+    acceptance_probability: float
+    accepted: bool
+    step_size: float
+    acceptance_rate: float
+    best_run_index: int | None
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class BasinHoppingResult(TypedDict):
+    """Return the best outer observation and each local solve with its own status."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    initial_rng_state: ChaChaGeneratorState
+    history: list[BasinHoppingIteration]
+    local_runs: list[LocalRunRecord]
+    best_run_index: int | None
+    best_run: LocalRunRecord | None
+
+StartSelection: TypeAlias = Literal['all', 'mlsl', 'scatter-search']
+
+class MultistartOptions(TypedDict, total=False):
+    """Select starts, configure a local solver and limit the combined evaluation cost."""
+    start_selection: StartSelection
+    local_solver: SolverName
+    local_options: SolveOptions | None
+    batch_size: int
+    max_iterations: int
+    max_evaluations: int
+    sigma: float
+    penalty_weight: float
+    distance_factor: float
+    wait_cycle: int
+    threshold_factor: float
+    candidate_tolerance: float
+    estimate_unseen: bool
+    constraint_selection: ConstraintSelection
+    evaluation: EvaluationOptions
+    seed: int
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+    retain_evaluations: bool
+
+class MultistartIteration(TypedDict):
+    """Report one sample batch, the starts it triggered and the best outer observation."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    evaluation: ObjectiveEvaluation | None
+    samples: FloatArray
+    sample_objectives: FloatArray
+    starts: FloatArray
+    critical_distance: float | None
+    merit_threshold: float | None
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class MultistartResult(TypedDict):
+    """Keep the outer incumbent and all local runs. Candidate indices are zero-based."""
+    point: FloatArray
+    objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    initial_rng_state: ChaChaGeneratorState
+    history: list[MultistartIteration]
+    local_runs: list[LocalRunRecord]
+    candidate_indices: list[int]
+    candidates: list[LocalRunRecord]
+    estimated_unseen_minima: float | None
+    elapsed_seconds: float
+
+SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'implicit-filtering', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart']
 
 class SolverDetails(TypedDict):
     """Native record of the solver of one solve phase; result is None for a two-phase solve (sequential)."""
     kind: SolverDetailsKind
-    result: ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | TruncatedNewtonResult | SpectralProjectedGradientResult | PowellConjugateDirectionsResult | SubplexResult | ImplicitFilteringResult | None
+    result: DividingRectanglesResult | SimulatedAnnealingResult | BasinHoppingResult | MultistartResult | ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | TruncatedNewtonResult | SpectralProjectedGradientResult | PowellConjugateDirectionsResult | SubplexResult | ImplicitFilteringResult | None
 
 class SolveResult(TypedDict):
-    """Return one solve envelope. success needs a converged or threshold stop at a verified feasible design.
+    """Return one solve envelope. Success requires a feasible design and a successful solver status.
 
     constraint_violation is None exactly when feasible is None. A returned earlier design
     (best_feasible_selected) is never a convergence certificate.

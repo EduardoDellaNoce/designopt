@@ -79,6 +79,8 @@ The box comes from finite samples. It does not certify that every design inside 
 | Finite sample averages | `stochastic_gradient` | Train on batches and verify stationarity on the full sample. |
 | Derivative-free local search | `pattern_search`, `nelder_mead`, `subplex`, `implicit_filtering` | Compare mesh adaptive polls, simplex subspaces and shrinking stencils. |
 | Line minimization | `brent_search`, `powell_conjugate_directions` | Find a minimum along one direction or update a set of directions. |
+| Partition a box | `dividing_rectangles` | Select promising boxes. A global gap requires a valid Lipschitz constant. |
+| Explore basins | `simulated_annealing`, `basin_hopping`, `multistart` | Compare uphill moves, local endpoints or filtered starts under one evaluation budget. |
 | Global search | `optimize_population`, `covariance_matrix_adaptation` | Try adaptive differential evolution, mixed-integer operators or covariance adaptation with restarts. |
 | Nonlinear constraints | `optimize_constrained` | Inequality and equality residuals. Use feasible directions for inequalities, gradient projection for active constraints or conservative quadratic models for moving asymptotes. Penalty, barrier, augmented Lagrangian and sequential programming methods are also available. |
 | Linear and quadratic programs | `solve_linear_program`, `solve_quadratic_program` | Known linear or convex quadratic structure. The result keeps the optimality evidence. |
@@ -86,7 +88,10 @@ The box comes from finite samples. It does not certify that every design inside 
 | Linear least squares | `nonnegative_least_squares`, `bounded_least_squares` | Fit a matrix model with nonnegative or bounded coefficients. |
 | Square equations | `powell_hybrid`, `broyden` | Find a root. A stationary residual above tolerance gives no success. |
 | Expensive objectives | `bayesian_optimization` | Few evaluations are affordable. A Gaussian-process surrogate selects each next design. |
-| Several objectives | `pareto_search` | Choose crowding, reference directions or aspiration points to guide survival. |
+| Search a finite domain | `optimize_population_domain` | Use controlled random search, stochastic ranking, natural evolution, artificial bee colony or ant colony. |
+| Several objectives | `pareto_search`, `pareto_search_domain` | Choose crowding, adaptive geometry, reference directions or aspiration points to guide survival. |
+| Select tradeoffs | `strength_pareto_evolution`, `hypervolume_evolution`, `decomposition_evolution` | Compare dominance and density, exclusive volume or neighborhood scores. |
+| Scalar subproblems | `scalarized_pareto_front`, `normal_boundary_intersection_problem`, `goal_attainment_problem`, `minimax_problem` | Estimate a front or study target values with a local solver. |
 | Pareto analysis | `reference_directions`, `normalize_by_intercepts`, `hypervolume_contributions` | Compare coverage and individual contributions on a trade-off front. |
 | Box solution space | `optimize_box`, `run_box_batch` | Independent ranges of good values for each variable. The batch runs and compares many cases. |
 | Component solution spaces | `optimize_components` | Coupled variables, where one region per group of variables keeps more good designs than a box. |

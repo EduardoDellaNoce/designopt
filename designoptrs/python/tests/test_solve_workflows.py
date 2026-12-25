@@ -9,7 +9,7 @@ import numpy as np
 
 from designoptrs import ConstraintResiduals, DesignBox, PointBounds, solve
 from designoptrs.contracts import (
-    BayesianSolverOptions, FeasiblePopulationResult, FloatArray, PopulationSolverOptions, SolverName,
+    BayesianSolverOptions, FeasiblePopulationResult, FloatArray, PopulationSolverOptions, ScalarDomainMethod, SolverName,
 )
 
 SHARED_DETAILS: dict[SolverName, str] = {
@@ -19,11 +19,7 @@ SHARED_DETAILS: dict[SolverName, str] = {
     "slp": "constrained",
     "augmented-lagrangian": "constrained",
     "mma": "constrained",
-    "differential-evolution": "population",
-    "particle-swarm": "population",
-    "genetic-algorithm": "population",
-    "covariance-matrix-adaptation": "population",
-    "sampling": "population",
+    **dict.fromkeys(get_args(ScalarDomainMethod), "population"),
     "steepest-descent": "gradient",
     "conjugate-gradient": "gradient",
     "quasi-newton": "gradient",

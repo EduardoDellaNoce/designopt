@@ -26,7 +26,7 @@ option_alias_record!(BruteForceOptions, "brute-force" {
     "lazy_sampling" => lazy_sampling });
 named_enum!(ParetoSurvival {
     "crowding" => Crowding, "reference-directions" => ReferenceDirections,
-    "reference-points" => ReferencePoints
+    "reference-points" => ReferencePoints, "adaptive-geometry" => AdaptiveGeometry
 });
 option_alias_record!(ParetoSearchOptions, "Pareto" {
     "survival" => survival, "reference_directions" => reference_directions,
@@ -262,7 +262,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Run native nondominated population search for vector minimization. Choose survival from crowding (default), reference-directions with optional reference_directions, or reference-points with required aspiration_points and optional epsilon. Return observed archive, qualification availability, counts, and optional survivor diagnostics. No global-optimality claim. With vectorized=True the objective receives one matrix of design rows per generation and returns one objective row per design. Iterations report offspring, and results report initial_rng_state.",
+        "Run native nondominated population search for vector minimization. Choose survival from crowding (default), reference-directions with optional reference_directions, reference-points with required aspiration_points and optional epsilon, or adaptive-geometry. Adaptive geometry fits the first front and uses proximity and diversity for survival and parent tournaments. Detailed history includes geometry_exponent and survival_scores. Return observed archive, qualification availability, counts, and optional survivor diagnostics. No global-optimality claim. With vectorized=True the objective receives one matrix of design rows per generation and returns one objective row per design. Iterations report offspring, and results report initial_rng_state.",
         pareto,
     );
     add(

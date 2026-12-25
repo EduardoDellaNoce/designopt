@@ -297,7 +297,7 @@ fn iteration_to_python<'py>(
 }
 
 /// Copy the physical-domain fields; absent constraints stay None and never count as zero violation.
-fn domain_to_python<'py>(
+pub(super) fn domain_to_python<'py>(
     py: Python<'py>,
     item: &Bound<'py, PyDict>,
     bounds: &DesignBox,
@@ -471,6 +471,11 @@ pub(super) fn result_to_python<'py>(
 
 /// Accepted names of the `method` of `optimize_population_domain`.
 const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
+    "controlled-random-search",
+    "stochastic-ranking-evolution-strategy",
+    "natural-evolution-strategy",
+    "artificial-bee-colony",
+    "ant-colony",
     "covariance-matrix-adaptation",
     "genetic-algorithm",
     "sampling",
@@ -486,12 +491,15 @@ const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
 ///
 /// Parameters:
 /// - `method` (str): "differential-evolution", "particle-swarm", "genetic-algorithm",
-///   "covariance-matrix-adaptation", or "sampling" (direct sampling).
+///   "covariance-matrix-adaptation", "sampling" (direct sampling), "controlled-random-search",
+///   "stochastic-ranking-evolution-strategy", "natural-evolution-strategy",
+///   "artificial-bee-colony", or "ant-colony".
 /// - `objective` (callable): takes a copied 1D point and returns a float. With `vectorized=True`,
 ///   it takes a 2D array with one design per row and returns one value per row; each complete batch
 ///   then forms one call per channel.
 /// - `bounds` (`DesignBox`): the domain.
-/// - `initial` (2D array of float or None): starting rows. Not for "covariance-matrix-adaptation".
+/// - `initial` (2D array of float or None): starting rows. Natural evolution strategy requires
+///   exactly one row. Covariance matrix adaptation uses `initial_mean` instead.
 /// - `initial_mean` (1D array of float or None): required for "covariance-matrix-adaptation", and
 ///   only there.
 /// - `constraints` (callable or None): returns `ConstraintResiduals` (with `vectorized=True`, a
@@ -499,11 +507,13 @@ const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
 /// - `nonfinite_policy`, `inequality_tolerances`, `equality_tolerances`: as for
 ///   `optimize_constrained`. The tolerances need `constraints`.
 /// - `integer_variables` (sequence of int or None): zero-based indices of the integer variables.
+///   Stochastic ranking, natural evolution strategy and ant colony require continuous variables.
 /// - `seed` (int): the seed of an independent ChaCha8 stream. The draws do not reproduce NumPy.
 ///   Default 0.
-/// - `options` (dict or None): the method options: as for `optimize_population` (differential
-///   evolution, particle swarm, genetic algorithm), `covariance_matrix_adaptation`, or
-///   `brute_force_sampling` (direct sampling).
+/// - `options` (dict or None): the method's options mapping from `designoptrs.contracts`.
+///   Stochastic ranking and artificial bee colony take shared population controls under
+///   `population`. Controlled random search, natural evolution strategy and ant colony
+///   take `max_iterations`, `max_evaluations`, `history` and `evaluation_budget` directly.
 ///   With Laplace crossover and power mutation together, `offspring` can still hold fractional
 ///   integer coordinates. The solver draws the floor or ceiling before evaluating `candidates`.
 /// - `feasibility` (dict or None): the fields of the native `PopulationFeasibilityOptions`
@@ -514,9 +524,12 @@ const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
 ///   `evaluation` (the merit mapping of `optimize_constrained`), and `retain_evaluations` (keep one
 ///   `ObjectiveEvaluation` record per evaluated design).
 /// - `sampling` (callable or None): `sampling(lower, upper, count, seed)` returns `count` new rows;
-///   `seed` is an int drawn from the run stream.
+///   `seed` is an int drawn from the run stream. Natural evolution strategy and ant colony
+///   use their own sampling rules and reject this callback.
 /// - `convergence` (callable or None): `convergence(state, **convergence_options)` receives a
-///   copied generation state and returns True to stop.
+///   copied generation state and returns True to stop. Controlled random search, stochastic
+///   ranking, natural evolution strategy and both colony methods use `progress` for early
+///   stopping and reject `convergence` and `convergence_options`.
 /// - `convergence_options` (dict or None): with `convergence`, keyword arguments for it. Without
 ///   it, `{"tolerance": float}` of the default rule; not for "sampling" or
 ///   "covariance-matrix-adaptation" (which use `point_tolerance` and `objective_tolerance`).
@@ -610,6 +623,30 @@ fn optimize_population_domain<'py>(
         velocity_sampling.as_ref(),
         velocity_sampling_options,
     )?;
+    if matches!(
+        method,
+        "controlled-random-search"
+            | "stochastic-ranking-evolution-strategy"
+            | "natural-evolution-strategy"
+            | "artificial-bee-colony"
+            | "ant-colony"
+    ) {
+        if convergence.is_some() || convergence_options.is_some() {
+            return Err(PyValueError::new_err(format!(
+                "{method} does not accept convergence or convergence_options"
+            )));
+        }
+        if velocity_sampling_options.is_some() {
+            return Err(PyValueError::new_err(
+                "velocity_sampling_options requires particle-swarm",
+            ));
+        }
+    }
+    if method == "ant-colony" && sampling.is_some() {
+        return Err(PyValueError::new_err(
+            "ant-colony does not accept a sampling callback",
+        ));
+    }
     if convergence_options.is_some() && method == "sampling" {
         return Err(PyValueError::new_err(
             "direct sampling uses threshold or exhaustion, not convergence_options",
@@ -899,16 +936,52 @@ fn optimize_population_domain<'py>(
     };
     let initial = initial.as_ref().map(|array| array.as_array());
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let result = match designopt_core::choice!(
-        method,
-        [
-            "differential-evolution",
-            "particle-swarm",
-            "genetic-algorithm",
-            "covariance-matrix-adaptation"
-        ]
-    ) {
-        Some("differential-evolution") => differential_evolution_with_callbacks(
+    let result = match method {
+        "controlled-random-search" => controlled_random_search(
+            &mut problem,
+            initial,
+            &mut rng,
+            &super::controlled_random_search::options(options)?,
+            &feasibility,
+            &mut callbacks,
+            progress,
+        ),
+        "stochastic-ranking-evolution-strategy" => stochastic_ranking_evolution_strategy(
+            &mut problem,
+            initial,
+            &mut rng,
+            &super::stochastic_ranking_evolution_strategy::options(options)?,
+            &feasibility,
+            &mut callbacks,
+            progress,
+        ),
+        "natural-evolution-strategy" => natural_evolution_strategy(
+            &mut problem,
+            initial,
+            &mut rng,
+            &super::natural_evolution_strategy::options(options)?,
+            &feasibility,
+            &mut callbacks,
+            progress,
+        ),
+        "artificial-bee-colony" => artificial_bee_colony(
+            &mut problem,
+            initial,
+            &mut rng,
+            &super::artificial_bee_colony::options(options)?,
+            &feasibility,
+            &mut callbacks,
+            progress,
+        ),
+        "ant-colony" => ant_colony(
+            &mut problem,
+            initial,
+            &mut rng,
+            &super::ant_colony::options(options)?,
+            &feasibility,
+            progress,
+        ),
+        "differential-evolution" => differential_evolution_with_callbacks(
             &mut problem,
             initial,
             &mut rng,
@@ -917,7 +990,7 @@ fn optimize_population_domain<'py>(
             &mut callbacks,
             progress,
         ),
-        Some("particle-swarm") => particle_swarm_with_callbacks(
+        "particle-swarm" => particle_swarm_with_callbacks(
             &mut problem,
             initial,
             &mut rng,
@@ -926,7 +999,7 @@ fn optimize_population_domain<'py>(
             &mut callbacks,
             progress,
         ),
-        Some("genetic-algorithm") => genetic_algorithm_with_callbacks(
+        "genetic-algorithm" => genetic_algorithm_with_callbacks(
             &mut problem,
             initial,
             &mut rng,
@@ -936,7 +1009,7 @@ fn optimize_population_domain<'py>(
             &mut genetic_operators,
             progress,
         ),
-        Some("covariance-matrix-adaptation") => covariance_matrix_adaptation_with_callbacks(
+        "covariance-matrix-adaptation" => covariance_matrix_adaptation_with_callbacks(
             &mut problem,
             initial_mean
                 .as_ref()
@@ -948,7 +1021,7 @@ fn optimize_population_domain<'py>(
             &mut callbacks,
             progress,
         ),
-        _ => brute_force_sampling_with_callbacks(
+        "sampling" => brute_force_sampling_with_callbacks(
             &mut problem,
             initial,
             &mut rng,
@@ -958,6 +1031,7 @@ fn optimize_population_domain<'py>(
             &mut callbacks,
             progress,
         ),
+        _ => unreachable!("validated domain population method"),
     };
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
@@ -966,7 +1040,7 @@ fn optimize_population_domain<'py>(
 }
 
 /// Copy one vector observation and its physical-domain record.
-fn pareto_candidate_to_python<'py>(
+pub(super) fn pareto_candidate_to_python<'py>(
     py: Python<'py>,
     candidate: &FeasibleParetoCandidate,
 ) -> PyResult<Bound<'py, PyDict>> {
@@ -981,7 +1055,7 @@ fn pareto_candidate_to_python<'py>(
 }
 
 /// Copy vector candidate rows without scalarization.
-fn pareto_candidates_to_python<'py>(
+pub(super) fn pareto_candidates_to_python<'py>(
     py: Python<'py>,
     values: &[FeasibleParetoCandidate],
 ) -> PyResult<Bound<'py, PyList>> {
@@ -1221,8 +1295,27 @@ pub(super) fn pareto_result_to_python<'py>(
     result: &FeasibleParetoResult,
     seed: u64,
 ) -> PyResult<Bound<'py, PyDict>> {
+    evolution_result_to_python(
+        py,
+        result,
+        seed,
+        "pareto-search",
+        pareto_iteration_to_python,
+    )
+}
+
+/// Convert shared archive evidence and retain each method's selection history.
+pub(super) fn evolution_result_to_python<'py, I>(
+    py: Python<'py>,
+    result: &FeasibleParetoResult<I>,
+    seed: u64,
+    method: &str,
+    iteration_to_python: impl Fn(Python<'py>, &I) -> PyResult<Bound<'py, PyDict>>,
+) -> PyResult<Bound<'py, PyDict>> {
     let item = PyDict::new(py);
-    item.set_item("method", "pareto-search")?;
+    item.set_item("method", method)?;
+    item.set_item("budget_exhausted", result.budget_exhausted())?;
+    item.set_item("verify_final_archive", result.verify_final_archive)?;
     item.set_item("seed", seed)?;
     item.set_item("random_algorithm", "ChaCha8Rng (rand_chacha 0.9)")?;
     item.set_item("archive", pareto_candidates_to_python(py, &result.archive)?)?;
@@ -1323,7 +1416,7 @@ pub(super) fn pareto_result_to_python<'py>(
     )?;
     let history = PyList::empty(py);
     for record in &result.history {
-        history.append(pareto_iteration_to_python(py, record)?)?;
+        history.append(iteration_to_python(py, record)?)?;
     }
     item.set_item("history", history)?;
     item.set_item("elapsed_seconds", result.elapsed_seconds)?;

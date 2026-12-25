@@ -550,7 +550,9 @@ fn pareto_iteration_to_python<'py>(
 ///   `hypervolume_options`, plus the shared keys `history`, `sampling`, `invalid_objective`,
 ///   `retain_populations`, and `evaluation_budget` of the `population` mapping of
 ///   `optimize_population`.
-///   - `survival`: "crowding" (default), "reference-directions" or "reference-points".
+///   - `survival`: "crowding" (default), "reference-directions", "reference-points"
+///     or "adaptive-geometry". Adaptive geometry fits the first front and uses
+///     proximity and diversity for survival and parent tournaments.
 ///   - `reference_directions`: None for a Das-Dennis lattice or a matrix with one
 ///     nonnegative nonzero row per line. Only for "reference-directions".
 ///   - `aspiration_points`: required only for "reference-points". Supply one or more
@@ -568,7 +570,11 @@ fn pareto_iteration_to_python<'py>(
 /// Returns: a dictionary with `pareto_designs` and `pareto_objectives` (the finite nondominated
 /// archive), `objective_count`, `status`, `solver_status`, `final_hypervolume`,
 /// `hypervolume_target`, `success`, `qualification_available`, `feasible`, `counts`, the optional
-/// populations, the seed, and `elapsed_seconds`.
+/// populations, the seed, and `elapsed_seconds`. With adaptive geometry and
+/// `history.algorithm_details`, each record includes `geometry_exponent` and
+/// `survival_scores`. An unavailable fit reports None and uses an exponent of one.
+/// Higher scores win within a front. Protected extremes and ideal points receive
+/// the largest finite float as a priority marker.
 ///
 /// Raises:
 /// - `ValueError`: invalid inputs or an unknown option key.
@@ -636,6 +642,7 @@ fn py_pareto_search<'py>(
     let status = result.public_status();
     let item = PyDict::new(py);
     item.set_item("method", "pareto-search")?;
+    item.set_item("budget_exhausted", result.budget_exhausted())?;
     item.set_item("seed", seed)?;
     item.set_item("random_algorithm", "ChaCha8Rng (rand_chacha 0.9)")?;
     item.set_item("pareto_designs", result.pareto_designs.into_pyarray(py))?;
