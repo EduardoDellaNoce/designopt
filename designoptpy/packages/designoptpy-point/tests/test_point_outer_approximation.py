@@ -138,6 +138,34 @@ def test_large_finite_violation_reaches_the_master(
     assert recovery.merit_function(recovery.point)[0] == recovery.objective_value
 
 
+def test_recovery_probe_overflow_keeps_the_attempt() -> None:
+    """An overflowing squared excess must preserve the work of both local solves."""
+    problem = OptimizationProblem.from_bounds(
+        lambda x: np.zeros(len(x)),
+        [0, 0],
+        [0, -1],
+        [0, 1],
+        integer_variables=[0],
+        constraints=NonlinearConstraints(
+            inequality=lambda x: 1 + 1e200 * x[:, 1] ** 2, tolerance=0
+        ),
+    )
+    result = outer_approximation(
+        problem,
+        options=OuterApproximationOptions(assume_convex=True),
+        gradient_function=lambda scalar, x: np.zeros(2),
+        jacobian_function=lambda problem, x: (np.array([[0, 2e200 * x[1]]]), np.empty((0, 2))),
+    )
+    assert result.status is OptimizationStatus.NUMERICAL_ERROR
+    assert result.counts.subproblems == len(result.local_runs) == 2
+    assert result.feasibility_runs == (1,)
+    recovery = result.local_runs[1].result
+    assert recovery.status is OptimizationStatus.NUMERICAL_ERROR
+    assert recovery.counts.objective > 1
+    assert recovery.initial_objective_value == 1
+    assert recovery.merit_function(recovery.initial_point)[0] == 1
+
+
 def test_unrepresentable_linear_excess_leaves_feasibility_unknown() -> None:
     """A row above the largest float must not appear feasible after rounding."""
     limit = np.finfo(float).max

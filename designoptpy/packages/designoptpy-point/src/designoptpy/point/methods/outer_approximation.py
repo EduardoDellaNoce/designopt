@@ -45,13 +45,14 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 from fractions import Fraction
+from time import perf_counter
 
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point._accounting import account_evaluations, with_row_cap
 from designoptpy.point.differentiation import DerivativePolicy
-from designoptpy.point.evaluation import ObjectiveEvaluator
+from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designoptpy.point.methods._barrier import linearize
 from designoptpy.point.methods._gap import _round_up, checked_gaps
 from designoptpy.point.methods._gradient import GradientFunction
@@ -189,6 +190,8 @@ class OuterApproximationResult(ConstrainedOptimizationResult):
         feasibility search minimizes squared violation. If the starting sum
         could overflow, it divides all excesses by the largest starting excess
         before squaring. This common scale stays fixed throughout the search.
+        If a probe overflows, the failed run keeps the start and its observed
+        merit. Zero iterations then means the iteration count is unavailable.
     objective_value : float
         NaN when the initial objective was unavailable or an exact linear
         violation exceeded the finite range. In the latter case,
@@ -240,6 +243,77 @@ class _SquaredViolation:
             raise _RecoveryOverflowError(
                 "The scaled squared violation exceeds the float64 range."
             ) from error
+
+
+def _feasibility_search(
+    fixed: OptimizationProblem,
+    point: FloatArray,
+    scale: float,
+    options: OuterApproximationOptions,
+) -> tuple[ConstrainedOptimizationResult, bool]:
+    """Return the recovery record and whether a probe overflowed before solver exit."""
+    objective = _SquaredViolation(fixed, scale)
+    violation = replace(
+        fixed,
+        initial_design=point,
+        objective=objective,
+        constraints=None,
+        linear_constraints=None,
+        evaluation_budget=None,
+    )
+    controls = options.local_options
+    if isinstance(controls, SqpOptions):
+        controls = replace(
+            controls,
+            initial_inequality_multipliers=None,
+            initial_equality_multipliers=None,
+        )
+
+    # A callback exception leaves no local result. Keep the work up to that batch.
+    rows = batches = 0
+    initial = math.nan
+
+    def measured(points: FloatArray) -> FloatArray:
+        nonlocal rows, batches, initial
+        rows += len(points)
+        batches += 1
+        values = objective(points)
+        if batches == 1 and len(points) == 1 and np.array_equal(points[0], point):
+            initial = float(values[0])
+        return values
+
+    started = perf_counter()
+    try:
+        solved = solve_relaxation(
+            replace(violation, objective=measured),
+            solver=options.local_solver,
+            local_options=controls,
+            caller_problem=violation,
+        )
+    except _RecoveryOverflowError as error:
+        failed = ConstrainedOptimizationResult(
+            problem=violation,
+            initial_point=point,
+            initial_objective_value=initial,
+            point=point,
+            objective_value=initial,
+            final_constraints=None,
+            status=OptimizationStatus.NUMERICAL_ERROR,
+            success=False,
+            message=str(error),
+            n_iterations=0,
+            counts=EvaluationCounts(
+                objective=rows,
+                objective_batches=batches,
+                constraint_batches=0,
+                gradient=None,
+                hessian=None,
+            ),
+            evaluation_options=EvaluationOptions(),
+            elapsed_seconds=perf_counter() - started,
+        )
+        return failed, True
+    return solved, False
 
 
 def _restore_outer_callbacks(
@@ -478,26 +552,12 @@ def _search(
                     largest = float(residuals.violation(None)[0])
                     if count and largest >= math.sqrt(np.finfo(float).max / count):
                         scale = largest
-                violation = replace(
-                    fixed,
-                    initial_design=point,
-                    objective=_SquaredViolation(fixed, scale),
-                    constraints=None,
-                    linear_constraints=None,
-                    evaluation_budget=None,
-                )
-                controls = options.local_options
-                if isinstance(controls, SqpOptions):
-                    controls = replace(
-                        controls,
-                        initial_inequality_multipliers=None,
-                        initial_equality_multipliers=None,
-                    )
-                recovery = solve_relaxation(
-                    violation, solver=options.local_solver, local_options=controls
-                )
+                recovery, overflow = _feasibility_search(fixed, point, scale, options)
                 feasibility_runs.append(len(runs))
                 retain(recovery)
+                if overflow:
+                    status, message = recovery.status, recovery.message
+                    break
                 if recovery.status is OptimizationStatus.MAX_EVALUATIONS:
                     status = recovery.status
                     message = "The evaluation budget interrupted a feasibility search."
@@ -638,7 +698,7 @@ def _search(
         status = OptimizationStatus.NUMERICAL_ERROR
         message = str(error)
         value = math.nan
-    except (_CutOverflowError, _RecoveryOverflowError) as error:
+    except _CutOverflowError as error:
         status = OptimizationStatus.NUMERICAL_ERROR
         message = str(error)
 
