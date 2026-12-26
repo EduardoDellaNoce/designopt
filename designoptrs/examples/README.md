@@ -121,6 +121,11 @@ After the tutorials, continue with the topic that you need.
 | [powell_conjugate_directions](src/bin/powell_conjugate_directions.rs) | Distinguish the extension probe from the minimum along a new direction. |
 | [mesh_adaptive_search](src/bin/mesh_adaptive_search.rs) | Compare the poll frame with its finer mesh. |
 | [subplex](src/bin/subplex.rs) | See how coordinate movement determines the next subspaces. |
+| [cobyla](src/bin/cobyla.rs) | Follow the two stages that reduce violation and then lower cost inside the trust region. |
+| [uobyqa](src/bin/uobyqa.rs) | See how a sixth sample determines mixed curvature. |
+| [newuoa](src/bin/newuoa.rs) | Compare a fresh fit with the curvature retained after a sample changes. |
+| [bobyqa](src/bin/bobyqa.rs) | Trace the model step to a bound and along it to the trial point. |
+| [lincoa](src/bin/lincoa.rs) | See how infeasible samples help predict a minimum on a linear constraint. |
 | [implicit_filtering](src/bin/implicit_filtering.rs) | Check how a change of scale affects a stencil near a local minimum. |
 | [proximal_gradient](src/bin/proximal_gradient.rs) | Follow an accelerated step and its restart after the objective rises. |
 | [stochastic_gradient](src/bin/stochastic_gradient.rs) | Compare the mean batch loss during an epoch with the full loss at its end. |

@@ -4,6 +4,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added runnable figures that explain interpolation, retained curvature and constrained steps in five derivative-free solvers.
 - Added `cobyla` for constrained search with linear interpolation.
 - Added `uobyqa` for unconstrained search with a full quadratic model.
 - Added `newuoa` for unconstrained search with minimum-change curvature updates.
