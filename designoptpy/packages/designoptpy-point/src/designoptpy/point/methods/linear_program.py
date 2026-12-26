@@ -217,7 +217,7 @@ class LPBackendOptions(ImmutableArrayRecord):
 def solve_linear_program(
     program: LinearProgram, *, options: LPBackendOptions | None = None
 ) -> LinearProgrammingResult:
-    """Solve a linear program with HiGHS or the native homogeneous method.
+    """Solve a continuous linear program with HiGHS or the native homogeneous method.
 
     HiGHS uses the bound correction in the module docstring. The native method starts
     at zero clipped to the bounds and solves a quadratic program with zero Hessian.
@@ -244,8 +244,11 @@ def solve_linear_program(
     ------
     TypeError
         ``options`` is not an :class:`LPBackendOptions`.
+    ValueError
+        The program declares integer variables.
     """
 
+    program.require_continuous("solve_linear_program")
     options = LPBackendOptions() if options is None else options
     if not isinstance(options, LPBackendOptions):
         raise TypeError("options must be LPBackendOptions")

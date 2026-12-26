@@ -127,7 +127,11 @@ from designoptpy.point.problem import (
     _constraint_rhs,
     _normalize_real_fields,
 )
-from designoptpy.point.program_models import LinearProgram, typed_program_to_problem
+from designoptpy.point.program_models import (
+    LinearProgram,
+    _require_continuous_program,
+    typed_program_to_problem,
+)
 from designoptpy.point.results import (
     EvaluationCounts,
     InfeasibilityCandidate,
@@ -310,6 +314,7 @@ def simplex(
     upper: ArrayLike | None,
     *,
     options: SimplexOptions | None = None,
+    integer_variables: ArrayLike | None = None,
 ) -> LinearProgrammingResult:
     """Solve a linear program with the dense two-phase simplex method.
 
@@ -332,6 +337,9 @@ def simplex(
         Upper bounds, finite or +inf. None or an empty array means +inf.
     options : SimplexOptions | None
         None uses ``SimplexOptions()``.
+    integer_variables : array_like or None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Must be empty or None. The solver accepts only continuous programs.
 
     Returns
     -------
@@ -353,9 +361,10 @@ def simplex(
     ------
     ValueError
         A coefficient, the constant, or a bound is outside its domain, a shape does not agree,
-        or the coordinate scaling leaves the float64 range.
+        the coordinate scaling leaves the float64 range, or a variable is declared integer.
     """
 
+    _require_continuous_program(integer_variables, "simplex")
     simplex_options = SimplexOptions() if options is None else options
     coefficients = as_float_array(linear, name="linear").reshape(-1)
     if coefficients.size == 0 or not np.all(np.isfinite(coefficients)):

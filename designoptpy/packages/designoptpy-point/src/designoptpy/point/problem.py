@@ -1165,6 +1165,43 @@ class EvaluationBudget:
             object.__setattr__(self, "total", int(value))
 
 
+def _integer_indices(integer_variables: IntArray | None, bounds: Bounds) -> IntArray:
+    """Validate integer variables for both callback problems and coefficient models.
+
+    Parameters
+    ----------
+    integer_variables : IntArray | None
+        Zero-based variable indices. None means all variables are continuous.
+    bounds : Bounds
+        One interval per variable.
+
+    Returns
+    -------
+    IntArray
+        One-dimensional int64 indices in the supplied order.
+
+    Raises
+    ------
+    TypeError
+        The indices have more than one axis or a noninteger dtype.
+    ValueError
+        An index is repeated, out of range, or selects an interval without an integer.
+    """
+    if integer_variables is None:
+        return np.empty(0, dtype=np.int64)
+    raw_indices = np.asarray(integer_variables)
+    if raw_indices.ndim > 1 or not np.issubdtype(raw_indices.dtype, np.integer):
+        raise TypeError("integer_variables must be a one-dimensional integer array.")
+    indices = raw_indices.astype(np.int64, copy=False).reshape(-1)
+    if np.unique(indices).size != indices.size:
+        raise ValueError("integer_variables must not contain duplicates.")
+    if np.any(indices < 0) or np.any(indices >= bounds.dimension):
+        raise ValueError("integer_variables contains an out-of-range zero-based index.")
+    if np.any(np.ceil(bounds.lower[indices]) > np.floor(bounds.upper[indices])):
+        raise ValueError("an integer variable has no integer value inside its bounds.")
+    return indices
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class OptimizationProblem(ImmutableArrayRecord):
     """Optimization problem: objective, starting design, bounds, constraints, and integer variables.
@@ -1230,23 +1267,7 @@ class OptimizationProblem(ImmutableArrayRecord):
             and self.linear_constraints.dimension != self.bounds.dimension
         ):
             raise ValueError("linear constraints and bounds have incompatible dimensions.")
-        integer_variables = self.integer_variables
-        if integer_variables is None:
-            integer_indices = np.empty(0, dtype=np.int64)
-        else:
-            raw_indices = np.asarray(integer_variables)
-            if raw_indices.ndim > 1 or not np.issubdtype(raw_indices.dtype, np.integer):
-                raise TypeError("integer_variables must be a one-dimensional integer array.")
-            integer_indices = raw_indices.astype(np.int64, copy=False).reshape(-1)
-            if np.unique(integer_indices).size != integer_indices.size:
-                raise ValueError("integer_variables must not contain duplicates.")
-            if np.any(integer_indices < 0) or np.any(integer_indices >= self.bounds.dimension):
-                raise ValueError("integer_variables contains an out-of-range zero-based index.")
-            if np.any(
-                np.ceil(self.bounds.lower[integer_indices])
-                > np.floor(self.bounds.upper[integer_indices])
-            ):
-                raise ValueError("an integer variable has no integer value inside its bounds.")
+        integer_indices = _integer_indices(self.integer_variables, self.bounds)
         object.__setattr__(self, "initial_design", initial)
         object.__setattr__(self, "integer_variables", integer_indices)
         ImmutableArrayRecord.__post_init__(self)

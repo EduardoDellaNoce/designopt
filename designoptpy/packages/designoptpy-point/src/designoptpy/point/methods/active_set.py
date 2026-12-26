@@ -94,6 +94,7 @@ from designoptpy.point.problem import _normalize_real_fields
 from designoptpy.point.program_models import (
     QuadraticProgram,
     _constraints,
+    _require_continuous_program,
     _symmetric_part,
     typed_program_to_problem,
 )
@@ -251,10 +252,13 @@ def solve_quadratic_program(
     TypeError
         ``method`` is not text or ``options`` has the wrong type for the method.
     ValueError
-        The method is unknown, the initial design has another dimension or is not finite,
-        or the coordinate scaling leaves the float64 range.
+        The program declares integer variables or the method is unknown.
+        The initial design has another dimension, is nonfinite, or scaling exceeds float64 range.
     """
 
+    _require_continuous_program(
+        getattr(program, "integer_variables", None), "solve_quadratic_program"
+    )
     method = parse_choice(method, ("active-set", "interior-point", "admm"), name="method")
     dimension = program.bounds.dimension
     initial = as_float_array(initial_design, name="initial_design").reshape(-1)

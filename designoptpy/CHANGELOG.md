@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added `ConicProgram` with nonnegative, second-order and positive semidefinite cone blocks.
+- Added optional `LinearProgram.integer_variables`. Continuous solvers reject integer restrictions. Existing continuous programs are unchanged.
+
 - Preserved small expected improvements when a large prediction uncertainty offsets a tiny tail probability.
 - Reported numerical failure when every sampled hypervolume gain rounds to zero despite a positive total.
 - Aligned the six new search methods and resource accounting with DesignOptRs.

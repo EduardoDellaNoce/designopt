@@ -191,6 +191,7 @@ Each promotion charges the full resource requested for the new evaluation.
 | Task | Entry point | When and why |
 | --- | --- | --- |
 | Linear programs | `solve_linear_program`, `simplex` | HiGHS is the default. Choose [`interior-point`](src/designoptpy/point/methods/quadratic_interior_point.py) for native primal-dual steps or `simplex` for pivot tableaux. |
+| Conic constraints | [`ConicProgram`](src/designoptpy/point/program_models.py) | Group slack rows into nonnegative, second-order or positive semidefinite cones. Supply equalities separately. |
 | Linear least squares | [`nonnegative_least_squares` and `bounded_least_squares`](src/designoptpy/point/methods/linear_least_squares.py) | Fit a linear model with sign or interval restrictions. The solver checks the gradient signs at the bounds. |
 | Convex quadratic programs | `solve_quadratic_program` | Use the default active set, [`interior-point`](src/designoptpy/point/methods/quadratic_interior_point.py) for predictor and corrector steps, or [`admm`](src/designoptpy/point/methods/admm.py) for repeated solves with the same factors. |
 | Programs given as callbacks | `optimization_linear_programming`, `optimization_quadratic_programming`, [`designoptpy.point.coefficients`](src/designoptpy/point/coefficients.py) | Recover the coefficients by probing the callbacks, validate them, and solve. `extract_program_coefficients_symbolic` gives exact coefficients with SymPy. |

@@ -526,9 +526,13 @@ from designoptpy.point.problem import (
     normalize_constraint_matrix,
 )
 from designoptpy.point.program_models import (
+    ConicProgram,
     LinearLeastSquares,
     LinearProgram,
+    NonnegativeCone,
+    PositiveSemidefiniteCone,
     QuadraticProgram,
+    SecondOrderCone,
     typed_program_to_problem,
 )
 from designoptpy.point.programming import (
@@ -611,6 +615,7 @@ __all__ = [
     "CobyqaOptions",
     "CoefficientProbeOptions",
     "CompositeProblem",
+    "ConicProgram",
     "ConjugacyCoefficientFunction",
     "ConjugateGradientOptions",
     "ConstrainedOptimizationResult",
@@ -722,6 +727,7 @@ __all__ = [
     "NewuoaIteration",
     "NewuoaOptions",
     "NonlinearConstraints",
+    "NonnegativeCone",
     "ObjectiveBaseTerms",
     "ObjectiveEvaluation",
     "ObjectiveEvaluationBatch",
@@ -739,6 +745,7 @@ __all__ = [
     "PopulationOptimizationResult",
     "PopulationOptions",
     "PopulationState",
+    "PositiveSemidefiniteCone",
     "PowellConjugateDirectionsIteration",
     "PowellConjugateDirectionsOptions",
     "PowellHybridIteration",
@@ -765,6 +772,7 @@ __all__ = [
     "ScalarizedParetoFrontResult",
     "ScalarizedParetoIteration",
     "ScalarizedSubproblem",
+    "SecondOrderCone",
     "SequentialModelResult",
     "SequentialOptimizationResult",
     "SimplexDualCertificate",
