@@ -75,6 +75,12 @@ from designoptpy.point.factorization import (
     bunch_kaufman,
     trust_region_secular_equation,
 )
+from designoptpy.point.intervals import (
+    HessianBounds,
+    Interval,
+    estimate_hessian_bounds,
+    hessian_eigenvalue_bounds,
+)
 from designoptpy.point.least_squares import (
     LeastSquaresOptions,
     LeastSquaresProblem,
@@ -669,6 +675,7 @@ __all__ = [
     "GradientProjectionKkt",
     "GradientProjectionOptions",
     "GradientProjectionResult",
+    "HessianBounds",
     "HessianFunction",
     "HessianVectorFunction",
     "HypervolumeEvolutionIteration",
@@ -681,6 +688,7 @@ __all__ = [
     "InteriorPointIteration",
     "InteriorPointOptions",
     "InteriorPointResult",
+    "Interval",
     "LPBackendOptions",
     "LeastSquaresOptions",
     "LeastSquaresProblem",
@@ -859,6 +867,7 @@ __all__ = [
     "dividing_rectangles",
     "dogbox",
     "epsilon_constraint_problem",
+    "estimate_hessian_bounds",
     "evaluate_optimization_constraint",
     "expected_improvement",
     "extract_program_coefficients_symbolic",
@@ -878,6 +887,7 @@ __all__ = [
     "golden_section_search",
     "gradient_projection",
     "hager_zhang_coefficient",
+    "hessian_eigenvalue_bounds",
     "hessian_vector_product",
     "hestenes_stiefel_coefficient",
     "heuristic_crossover",

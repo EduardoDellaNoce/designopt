@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added `Interval` arithmetic and Hessian eigenvalue bounds. Finite differences give estimates only.
+
 - Added `ConicProgram` with nonnegative, second-order and positive semidefinite cone blocks.
 - Added optional `LinearProgram.integer_variables`. Continuous solvers reject integer restrictions. Existing continuous programs are unchanged.
 
