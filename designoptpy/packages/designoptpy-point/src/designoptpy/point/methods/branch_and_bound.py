@@ -12,6 +12,14 @@ often remains dual feasible, so dual pivots can restore primal feasibility.
 Pseudo-costs estimate the increase in the bound per unit of movement from
 the increases seen in earlier children. They only guide the search.
 
+Branch-and-cut adds inequalities that separate the relaxed design from
+all feasible integer designs in the node. A Gomory mixed-integer cut
+uses the fractional part of a basis row in the original coordinates.
+The row is reconstructed exactly. Directed rounding weakens the cut
+to cover coefficient errors over the node box. Descendants inherit
+the cut because their boxes can only shrink. See
+:mod:`designoptpy.point.methods._gomory` for the derivation.
+
 For a vector of row multipliers, add the weighted row residuals to the
 objective. Nonnegative inequality multipliers ensure this affine function
 underestimates the objective at feasible points. Its box minimum uses
@@ -22,9 +30,9 @@ proves infeasibility (a Farkas certificate).
 The simplex method proposes a basis or multipliers. The search recomputes
 bounds in exact arithmetic on the supplied binary coefficients. Rounding
 an integer assignment can violate a constraint. The search fixes that
-assignment, solves again and checks the original rows. If nearly tied
-rows leave an infeasible basis with one variable unfixed, the search
-intersects their intervals exactly. The smallest bound
+assignment, solves again and checks the original rows. If numerical
+errors prevent this check with at most one variable unfixed, the search
+solves that assignment by exact interval intersection. The smallest bound
 among the remaining and completed leaves bounds the global minimum.
 A numerical failure can leave a node unresolved. Infinite integer ranges
 can require an infinite search. See Land and Doig (1960), Dakin (1965)
@@ -58,6 +66,7 @@ from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
 from designoptpy.point.methods._gap import _round_up, checked_gaps
+from designoptpy.point.methods._gomory import gomory_cut
 from designoptpy.point.methods._rational_basis import active_basis, solve_exact
 from designoptpy.point.methods.simplex import SimplexOptions, simplex
 from designoptpy.point.problem import Bounds, OptimizationProblem, _normalize_real_fields
@@ -87,6 +96,12 @@ class BranchAndBoundOptions(ImmutableArrayRecord):
     branching : {"most-fractional", "pseudo-costs"}, default="most-fractional"
         Split the coordinate farthest from an integer or the one with the
         largest estimated improvement in the weaker child.
+    cuts : {"none", "gomory"}, default="none"
+        Use branching alone or add Gomory mixed-integer cuts before branching.
+        Tradeoff: cuts can reduce the node count but require more LP solves per node.
+    cut_rounds : int, default=5
+        Maximum cut trials per node with "gomory", at least zero. A failed
+        trial ends the rounds and leaves the previous relaxation in use.
     absolute_gap, relative_gap : float, default=1e-9
         Finite nonnegative gap limits. Either limit can close the search.
         Tradeoff: larger limits can save nodes but permit a larger objective error.
@@ -112,6 +127,8 @@ class BranchAndBoundOptions(ImmutableArrayRecord):
 
     node_selection: Literal["best-bound", "depth-first"] = "best-bound"
     branching: Literal["most-fractional", "pseudo-costs"] = "most-fractional"
+    cuts: Literal["none", "gomory"] = "none"
+    cut_rounds: int = 5
     absolute_gap: float = 1e-9
     relative_gap: float = 1e-9
     max_nodes: int = 10_000
@@ -130,6 +147,8 @@ class BranchAndBoundOptions(ImmutableArrayRecord):
         rule = parse_choice(self.branching, ("most-fractional", "pseudo-costs"), name="branching")
         object.__setattr__(self, "node_selection", selection)
         object.__setattr__(self, "branching", rule)
+        object.__setattr__(self, "cuts", parse_choice(self.cuts, ("none", "gomory"), name="cuts"))
+        validate_integer(self.cut_rounds, "cut_rounds", minimum=0)
         for key in ("absolute_gap", "relative_gap"):
             value = getattr(self, key)
             if not math.isfinite(value) or value < 0:
@@ -165,8 +184,11 @@ class BranchAndBoundIteration(IterationRecord):
         Number of pending and unresolved nodes.
     branch_variable : int | None
         Zero-based variable index used to split this node. None without a split.
+    global_cuts, local_cuts : int
+        Accepted cuts at this node. Root cuts apply globally. Other cuts apply
+        only to the node and its descendants.
     relaxation_status : OptimizationStatus | None
-        LP status. None when the inherited bound suffices or LP setup fails.
+        Final node LP status. None when the inherited bound suffices or LP setup fails.
     """
 
     depth: int
@@ -175,6 +197,8 @@ class BranchAndBoundIteration(IterationRecord):
     incumbent: float | None
     open_nodes: int
     branch_variable: int | None
+    global_cuts: int
+    local_cuts: int
     relaxation_status: OptimizationStatus | None
 
 
@@ -200,7 +224,9 @@ class BranchAndBoundResult(OptimizationResult):
         True for a checked incumbent, False for a proved empty tree, else None.
     n_iterations : int
         Number of visited nodes. ``counts.subproblems`` counts LP solves,
-        including solves with fixed integer assignments.
+        including rejected cut trials and solves with fixed integer assignments.
+    global_cuts, local_cuts : int
+        Total cuts accepted at the root and below it, independent of history retention.
     lower_bound : float | None
         Global lower bound rounded downward, or None without a finite bound.
     absolute_gap, relative_gap : float | None
@@ -224,6 +250,8 @@ class BranchAndBoundResult(OptimizationResult):
     infeasible_leaves: int
     unresolved_nodes: int
     open_nodes: int
+    global_cuts: int
+    local_cuts: int
     improving_ray: FloatArray | None
 
 
@@ -365,10 +393,12 @@ def _basis_point(program: LinearProgram, solved: LinearProgrammingResult) -> lis
 
 
 def _interval_point(fixed: LinearProgram) -> list[Fraction] | None:
-    """Resolve nearly tied rows exactly when only one variable can move."""
+    """Propose the exact endpoint when at most one variable can move."""
     lo, hi = fixed.bounds.lower, fixed.bounds.upper
     free = np.flatnonzero(lo < hi)
-    if free.size != 1:
+    if not free.size:
+        return [Fraction(float(x)) for x in lo]
+    if free.size > 1:
         return None
     j = int(free[0])
     point = [Fraction(float(x)) if i != j else Fraction() for i, x in enumerate(lo)]
@@ -516,6 +546,9 @@ def branch_and_bound(
     # The serial number resolves ties without comparing arrays.
     pending = [(-math.inf, 0, _Node(root))]
     serial = completed = subproblems = unresolved = infeasible = 0
+    global_cuts = local_cuts = 0
+    cut_limit = controls.cut_rounds if controls.cuts == "gomory" else 0
+    original_rows = np.asarray(root.inequality_rhs).size
     finished_lower = math.inf
     history: list[BranchAndBoundIteration] = []
     costs = np.ones((lo.size, 2)) if controls.branching == "pseudo-costs" else None
@@ -530,12 +563,43 @@ def branch_and_bound(
         closed = bound >= upper
         variable: int | None = None
         solved = None
+        added = 0
         if not closed:
             solved = _solve(relaxation, node.basis, lp_options)
             subproblems += 1
         if solved is not None and solved.status is OptimizationStatus.INFEASIBLE:
             excluded = _excludes(relaxation, solved)
-        elif solved is not None and solved.status is OptimizationStatus.UNBOUNDED:
+
+        while solved is not None and solved.status is OptimizationStatus.OPTIMAL:
+            bound = max(bound, _lower_bound(relaxation, solved))
+            if bound >= upper or added >= cut_limit or solved.basis is None:
+                break
+            cut = gomory_cut(relaxation, solved.basis, solved.point, integers)
+            if cut is None:
+                break
+            row, limit = cut
+            trial = replace(
+                relaxation,
+                inequality_matrix=np.vstack((np.asarray(relaxation.inequality_matrix), row)),
+                inequality_rhs=np.append(np.asarray(relaxation.inequality_rhs), limit),
+            )
+            strengthened = _solve(trial, solved.basis, lp_options)
+            subproblems += 1
+            # A failed optional cut supplies no evidence. The previous relaxation
+            # still covers the whole node and can guide an ordinary split.
+            if strengthened is None:
+                break
+            if strengthened.status is OptimizationStatus.INFEASIBLE:
+                excluded = _excludes(trial, strengthened)
+            if not excluded and strengthened.status is not OptimizationStatus.OPTIMAL:
+                break
+            relaxation, solved = trial, strengthened
+            added += 1
+        if node.depth == 0:
+            global_cuts += added
+        else:
+            local_cuts += added
+        if solved is not None and solved.status is OptimizationStatus.UNBOUNDED:
             direction = solved.unbounded_ray
             if direction is not None and _improves(relaxation, direction):
                 ray = direction
@@ -546,7 +610,6 @@ def branch_and_bound(
                     best, upper = origin
                 closed = math.isfinite(upper)
         elif solved is not None and solved.status is OptimizationStatus.OPTIMAL:
-            bound = max(bound, _lower_bound(relaxation, solved))
             if costs is not None and node.variable is not None and math.isfinite(node.lower):
                 j, side = node.variable, int(node.movement > 0)
                 estimate = (bound - node.lower) / abs(node.movement)
@@ -561,17 +624,29 @@ def branch_and_bound(
                 # A rounded assignment can move the continuous optimum or make it infeasible.
                 lo, hi = relaxation.bounds.lower.copy(), relaxation.bounds.upper.copy()
                 lo[integers] = hi[integers] = rounded
-                fixed = replace(relaxation, bounds=Bounds(lo, hi))
-                checked = _solve(fixed, solved.basis, lp_options)
+                # Cut rows are redundant for this assignment. Their basis can select
+                # a nearly tight cut instead of an original constraint.
+                fixed = replace(root, bounds=Bounds(lo, hi))
+                has_cuts = np.asarray(relaxation.inequality_rhs).size > original_rows
+                checked = _solve(fixed, None if has_cuts else solved.basis, lp_options)
                 subproblems += 1
+                candidate = None
                 if checked is not None and checked.status is OptimizationStatus.OPTIMAL:
                     candidate = _checked_design(
                         program, problem, fixed.bounds, _basis_point(fixed, checked)
                     )
-                    if candidate is None and (exact := _interval_point(fixed)) is not None:
-                        candidate = _checked_design(program, problem, fixed.bounds, exact)
-                    if candidate is not None and candidate[1] < upper:
-                        best, upper = candidate
+                # This independent assignment solve supplies only a feasible design.
+                # The node relaxation still has to supply its own bound.
+                if (
+                    candidate is None
+                    and checked is not None
+                    and checked.status
+                    in (OptimizationStatus.OPTIMAL, OptimizationStatus.NUMERICAL_ERROR)
+                    and (exact := _interval_point(fixed)) is not None
+                ):
+                    candidate = _checked_design(program, problem, fixed.bounds, exact)
+                if candidate is not None and candidate[1] < upper:
+                    best, upper = candidate
 
             closed = bound >= upper or _within_gap(upper, bound, controls)
             if not closed:
@@ -624,6 +699,8 @@ def branch_and_bound(
             lower_bound=lower,
             open_nodes=len(pending) + unresolved,
             branch_variable=variable,
+            global_cuts=added if node.depth == 0 else 0,
+            local_cuts=added if node.depth > 0 else 0,
             relaxation_status=None if solved is None else solved.status,
         )
         history.append(record)
@@ -676,5 +753,7 @@ def branch_and_bound(
         infeasible_leaves=infeasible,
         unresolved_nodes=unresolved,
         open_nodes=len(pending) + unresolved,
+        global_cuts=global_cuts,
+        local_cuts=local_cuts,
         improving_ray=ray,
     )
