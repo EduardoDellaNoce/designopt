@@ -82,6 +82,12 @@ Read [steepest_descent.py](steepest_descent.py) first.
 | [conservative_mma.py](conservative_mma.py) | Why a constraint model needs more curvature before the solver accepts a trial. |
 | [quadratic_interior_point.py](quadratic_interior_point.py) | Why a tangent prediction misses part of the slack and multiplier product. |
 | [admm.py](admm.py) | Why polishing can raise the cost and still give a better solution. |
+| [conic_interior_point.py](conic_interior_point.py) | How three cone constraints determine the smallest enclosing circle. |
+| [simplex_warm_start.py](simplex_warm_start.py) | How a tighter limit changes the pivot path with and without the old basis. |
+| [branch_and_bound.py](branch_and_bound.py) | Why one Gomory cut can replace ten branches in a linear program. |
+| [nonlinear_branch_and_bound.py](nonlinear_branch_and_bound.py) | Why rounding a fractional optimum leaves room to improve the continuous variables. |
+| [outer_approximation.py](outer_approximation.py) | How a new tangent changes the next integer choice. |
+| [spatial_branch_and_bound.py](spatial_branch_and_bound.py) | How splitting a box tightens a convex lower bound. |
 | [programming_solver_demos.py](programming_solver_demos.py) | The linear, quadratic, SLP, SQP, and moving-asymptotes solvers on hand-derived programs. |
 | [pareto_survival.py](pareto_survival.py) | How three survival rules choose five designs from the same Pareto front. |
 | [adaptive_geometry.py](adaptive_geometry.py) | How a new neighbor changes a Pareto survival score. |

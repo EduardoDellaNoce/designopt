@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added six illustrated lessons on warm starts, conic constraints, integer cuts and relaxation bounds.
+
 - Prevent constraint backoff from extending verified bounds to a wider domain in sequential workflows.
 
 - Added dual simplex warm starts and reusable bases for changes to bounds and inequality rows.
