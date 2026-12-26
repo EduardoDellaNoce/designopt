@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added `interior_point` for nonlinear constraints with a monotone barrier update by default.
+- Added `trust_region_sqp` with separate normal and tangential steps and a default initial radius of one.
+- Added `filter_sqp` with a filter for objective and constraint improvements and a default initial radius of one.
 - Added `DUAL_INFEASIBLE` for a verified improving direction without a verified feasible point.
 - Added `interior-point` to `solve_quadratic_program` and `LPBackendOptions`. Active set and HiGHS remain the defaults.
 - Added `method="admm"` to `solve_quadratic_program`, with adaptive penalties and polishing enabled by default.
