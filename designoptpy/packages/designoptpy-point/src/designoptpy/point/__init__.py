@@ -100,6 +100,7 @@ from designoptpy.point.line_search import (
     strong_wolfe_search,
 )
 from designoptpy.point.methods._barrier import BarrierKkt
+from designoptpy.point.methods._conic_evidence import ConicInfeasibilityCertificate
 from designoptpy.point.methods._gradient import (
     GradientFunction,
     LineSearch,
@@ -159,6 +160,12 @@ from designoptpy.point.methods.bobyqa import (
     BobyqaOptions,
     bobyqa,
 )
+from designoptpy.point.methods.branch_and_bound import (
+    BranchAndBoundIteration,
+    BranchAndBoundOptions,
+    BranchAndBoundResult,
+    branch_and_bound,
+)
 from designoptpy.point.methods.broyden import (
     BroydenIteration,
     BroydenOptions,
@@ -170,6 +177,12 @@ from designoptpy.point.methods.cobyla import (
     cobyla,
 )
 from designoptpy.point.methods.cobyqa import CobyqaIteration, CobyqaOptions, cobyqa
+from designoptpy.point.methods.conic_interior_point import (
+    ConicInteriorPointIteration,
+    ConicInteriorPointOptions,
+    ConicProgrammingResult,
+    solve_conic_program,
+)
 from designoptpy.point.methods.conjugate_gradient import (
     ConjugacyCoefficientFunction,
     conjugate_gradient,
@@ -350,8 +363,20 @@ from designoptpy.point.methods.newuoa import (
     NewuoaOptions,
     newuoa,
 )
+from designoptpy.point.methods.nonlinear_branch_and_bound import (
+    NonlinearBranchAndBoundIteration,
+    NonlinearBranchAndBoundOptions,
+    NonlinearBranchAndBoundResult,
+    nonlinear_branch_and_bound,
+)
 from designoptpy.point.methods.normal_boundary_intersection import (
     normal_boundary_intersection_problem,
+)
+from designoptpy.point.methods.outer_approximation import (
+    OuterApproximationIteration,
+    OuterApproximationOptions,
+    OuterApproximationResult,
+    outer_approximation,
 )
 from designoptpy.point.methods.pareto_search import ParetoSearchOptions, pareto_search
 from designoptpy.point.methods.particle_swarm import ParticleSwarmOptions, particle_swarm
@@ -447,6 +472,12 @@ from designoptpy.point.methods.simulated_annealing import (
     SimulatedAnnealingOptions,
     SimulatedAnnealingResult,
     simulated_annealing,
+)
+from designoptpy.point.methods.spatial_branch_and_bound import (
+    SpatialBranchAndBoundIteration,
+    SpatialBranchAndBoundOptions,
+    SpatialBranchAndBoundResult,
+    spatial_branch_and_bound,
 )
 from designoptpy.point.methods.spectral_projected_gradient import (
     SpectralProjectedGradientIteration,
@@ -565,6 +596,7 @@ from designoptpy.point.results import (
     PopulationOptimizationResult,
     SamplingResult,
     SequentialOptimizationResult,
+    SimplexBasis,
     SimplexDualCertificate,
     StationarityEvidence,
 )
@@ -610,6 +642,9 @@ __all__ = [
     "BobyqaIteration",
     "BobyqaOptions",
     "Bounds",
+    "BranchAndBoundIteration",
+    "BranchAndBoundOptions",
+    "BranchAndBoundResult",
     "BrentOptions",
     "BrentSearchResult",
     "BroydenIteration",
@@ -621,7 +656,11 @@ __all__ = [
     "CobyqaOptions",
     "CoefficientProbeOptions",
     "CompositeProblem",
+    "ConicInfeasibilityCertificate",
+    "ConicInteriorPointIteration",
+    "ConicInteriorPointOptions",
     "ConicProgram",
+    "ConicProgrammingResult",
     "ConjugacyCoefficientFunction",
     "ConjugateGradientOptions",
     "ConstrainedOptimizationResult",
@@ -734,6 +773,9 @@ __all__ = [
     "NelderMeadResult",
     "NewuoaIteration",
     "NewuoaOptions",
+    "NonlinearBranchAndBoundIteration",
+    "NonlinearBranchAndBoundOptions",
+    "NonlinearBranchAndBoundResult",
     "NonlinearConstraints",
     "NonnegativeCone",
     "ObjectiveBaseTerms",
@@ -744,6 +786,9 @@ __all__ = [
     "OptimizationProblem",
     "OptimizationResult",
     "OptimizationStatus",
+    "OuterApproximationIteration",
+    "OuterApproximationOptions",
+    "OuterApproximationResult",
     "ParetoSearchOptions",
     "ParticleSwarmOptions",
     "PatternSearchOptions",
@@ -783,6 +828,7 @@ __all__ = [
     "SecondOrderCone",
     "SequentialModelResult",
     "SequentialOptimizationResult",
+    "SimplexBasis",
     "SimplexDualCertificate",
     "SimplexOptions",
     "SimplicialHomologyIteration",
@@ -795,6 +841,9 @@ __all__ = [
     "SlpOptions",
     "SlpResult",
     "SolverSpec",
+    "SpatialBranchAndBoundIteration",
+    "SpatialBranchAndBoundOptions",
+    "SpatialBranchAndBoundResult",
     "SpectralProjectedGradientIteration",
     "SpectralProjectedGradientOptions",
     "SqpIteration",
@@ -849,6 +898,7 @@ __all__ = [
     "bobyqa",
     "boundary_mutation",
     "bounded_least_squares",
+    "branch_and_bound",
     "brent_search",
     "broyden",
     "bunch_kaufman",
@@ -916,6 +966,7 @@ __all__ = [
     "nelder_mead",
     "newuoa",
     "nondominated_mask",
+    "nonlinear_branch_and_bound",
     "nonlinear_constraint_violation",
     "nonnegative_least_squares",
     "normal_boundary_intersection_problem",
@@ -929,6 +980,7 @@ __all__ = [
     "optimize_performance_score",
     "optimize_quantities_of_interest",
     "optimize_quantities_of_interest_pareto",
+    "outer_approximation",
     "pareto_hypervolume",
     "pareto_search",
     "particle_swarm",
@@ -966,8 +1018,10 @@ __all__ = [
     "simplicial_homology_global_optimization",
     "simulated_annealing",
     "solve",
+    "solve_conic_program",
     "solve_linear_program",
     "solve_quadratic_program",
+    "spatial_branch_and_bound",
     "spectral_projected_gradient",
     "squared_equality_penalty",
     "squared_inequality_penalty",

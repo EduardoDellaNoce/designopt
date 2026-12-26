@@ -24,10 +24,14 @@ from designoptpy.point import (
     EvaluationBudgetExceededError,
     MultiobjectiveBayesianOptions,
     NaturalEvolutionStrategyOptions,
+    NonlinearBranchAndBoundResult,
+    OuterApproximationResult,
+    SpatialBranchAndBoundResult,
     ant_colony,
     artificial_bee_colony,
     basin_hopping,
     controlled_random_search,
+    describe_solver,
     multiobjective_bayesian_optimization,
     multistart,
     natural_evolution_strategy,
@@ -197,6 +201,54 @@ def test_finite_candidate_outranks_a_rejected_merit(
     assert isinstance(result, OptimizationResult)
     assert result.point[0] > 0.0 and result.feasible is False
     assert result.objective_value == pytest.approx(result.point[0] ** 2)
+
+
+@pytest.mark.parametrize(
+    "solver", ["nonlinear-branch-and-bound", "outer-approximation", "spatial-branch-and-bound"]
+)
+@pytest.mark.parametrize(("cap", "logged"), [(0, True), (50, True), (50, False)])
+def test_mixed_search_shares_one_budget_and_releases_callbacks(
+    solver: str, cap: int, logged: bool
+) -> None:
+    """Inspecting a local or relaxed solution must not spend the finished search budget."""
+    rows = 0
+
+    def objective(points: FloatArray) -> FloatArray:
+        """Count every design, including derivative probes in continuous solves."""
+        nonlocal rows
+        rows += len(points)
+        return (points[:, 0] - 1.4) ** 2 + (points[:, 1] - 0.2) ** 2
+
+    problem = OptimizationProblem.from_bounds(
+        objective,
+        [0.0, 0.0],
+        [0.0, -1.0],
+        [2.0, 1.0],
+        integer_variables=[0],
+        evaluation_budget=EvaluationBudget(total=cap),
+    )
+    if logged:
+        result = solve(problem, solver, log_evaluations=True)
+    else:
+        method, _ = describe_solver(solver).load()
+        result = solve(problem, method)
+    assert isinstance(
+        result,
+        (NonlinearBranchAndBoundResult, OuterApproximationResult, SpatialBranchAndBoundResult),
+    )
+    assert rows == result.counts.objective <= cap
+    if cap == 0:
+        assert result.status is OptimizationStatus.MAX_EVALUATIONS and not result.success
+        assert not result.local_runs
+        return
+    runs = result.local_runs
+    if isinstance(result, SpatialBranchAndBoundResult):
+        runs += result.relaxation_runs
+    assert runs
+    for run in runs:
+        local = run.result
+        if np.isfinite(local.objective_value):
+            assert_allclose(local.merit_function(local.point), [local.objective_value])
 
 
 @pytest.mark.parametrize("solver", [scipy_minimize, sequential_linear_programming])

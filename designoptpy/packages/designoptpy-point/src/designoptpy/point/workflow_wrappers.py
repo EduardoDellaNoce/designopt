@@ -36,6 +36,11 @@ from designoptpy.point.methods.filter_sqp import FilterSqpResult
 from designoptpy.point.methods.gradient_projection import GradientProjectionResult
 from designoptpy.point.methods.interior_point import InteriorPointResult
 from designoptpy.point.methods.multistart import MultistartResult
+from designoptpy.point.methods.nonlinear_branch_and_bound import NonlinearBranchAndBoundResult
+from designoptpy.point.methods.outer_approximation import (
+    OuterApproximationResult,
+    _restore_outer_callbacks,
+)
 from designoptpy.point.methods.pattern_search import PatternSearchResult
 from designoptpy.point.methods.scalarized_pareto_front import (
     ScalarizedParetoFrontResult,
@@ -45,6 +50,10 @@ from designoptpy.point.methods.simplicial_homology_global_optimization import (
     SimplicialHomologyResult,
 )
 from designoptpy.point.methods.simulated_annealing import SimulatedAnnealingResult
+from designoptpy.point.methods.spatial_branch_and_bound import (
+    SpatialBranchAndBoundResult,
+    _restore_spatial_callbacks,
+)
 from designoptpy.point.methods.trust_region_sqp import TrustRegionSqpResult
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import (
@@ -532,12 +541,27 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
         return _restore_scalarized_callbacks(result, problem)
     if isinstance(
         result,
-        (SimulatedAnnealingResult, BasinHoppingResult, MultistartResult, SimplicialHomologyResult),
+        (
+            SimulatedAnnealingResult,
+            BasinHoppingResult,
+            MultistartResult,
+            SimplicialHomologyResult,
+            NonlinearBranchAndBoundResult,
+            SpatialBranchAndBoundResult,
+        ),
     ):
         result = replace(
             result,
             local_runs=tuple(replace(run, result=phase(run.result)) for run in result.local_runs),
         )
+    if isinstance(result, OuterApproximationResult):
+        return _restore_outer_callbacks(result, problem)
+    if isinstance(result, SpatialBranchAndBoundResult):
+        source = replace(
+            problem,
+            constraints=_caller_constraints(result.problem.constraints, problem.constraints),
+        )
+        return _restore_spatial_callbacks(result, source)
     if isinstance(result, SequentialOptimizationResult):
         result = replace(
             result,
@@ -545,6 +569,17 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
             refinement_result=phase(result.refinement_result),
         )
     return result
+
+
+def _has_global_bound(result: OptimizationResult) -> bool:
+    """Check all phases before restoring the wider domain of a custom workflow."""
+    if isinstance(result, SequentialOptimizationResult):
+        return _has_global_bound(result.search_result) or _has_global_bound(
+            result.refinement_result
+        )
+    if isinstance(result, SpatialBranchAndBoundResult):
+        return result.bound_rigorous
+    return isinstance(result, DividingRectanglesResult) and result.lower_bound is not None
 
 
 def _check_schedule_limit(
@@ -747,6 +782,10 @@ def _run_scalar_policies(
                 checked += feasibility.counts.objective
             prior_rows += checked * problem.constraints.callback_count
     solved = _check_schedule_limit(problem, run(prepared), prior_rows)
+    # A custom specification can supply exact derivatives and interval bounds
+    # inside its callable. Only the result reveals that it certified a subset.
+    if constraint_backoff > 0.0 and _has_global_bound(solved):
+        raise ValueError("constraint_backoff would restrict the domain of the global gap test.")
     result = replace(
         solved,
         problem=problem,
@@ -757,13 +796,26 @@ def _run_scalar_policies(
         evaluation_options=_recorded_policy(solved, evaluation_policy),
     )
     if (
-        isinstance(result, DividingRectanglesResult)
+        isinstance(
+            result,
+            (
+                DividingRectanglesResult,
+                NonlinearBranchAndBoundResult,
+                OuterApproximationResult,
+                SpatialBranchAndBoundResult,
+            ),
+        )
         and return_constraint_tolerance is not None
         and result.final_constraints is not None
         and not result.final_constraints.feasible(return_constraint_tolerance)[0]
     ):
         # The lower bound still holds on a subset. Its upper bound needs a feasible design.
-        result = replace(result, gap=None)
+        if isinstance(result, DividingRectanglesResult):
+            result = replace(result, gap=None)
+        elif isinstance(result, SpatialBranchAndBoundResult):
+            result = replace(result, absolute_gap=None, relative_gap=None)
+        else:
+            result = replace(result, absolute_gap=None, relative_gap=None, heuristic_gap=None)
     if not return_best_feasible:
         return result
     return _return_best_feasible(
@@ -1338,6 +1390,14 @@ def _return_best_feasible(
         return replace(selected, projected_gradient_norm=None)
     if isinstance(selected, BasinHoppingResult):
         selected = replace(selected, best_run_index=None)
+    if isinstance(selected, (NonlinearBranchAndBoundResult, OuterApproximationResult)):
+        selected = replace(
+            selected, lower_bound=None, absolute_gap=None, relative_gap=None, heuristic_gap=None
+        )
+    if isinstance(selected, SpatialBranchAndBoundResult):
+        selected = replace(
+            selected, lower_bound=None, absolute_gap=None, relative_gap=None, bound_rigorous=False
+        )
     if isinstance(selected, DividingRectanglesResult):
         selected = replace(selected, lower_bound=None, gap=None)
     if isinstance(

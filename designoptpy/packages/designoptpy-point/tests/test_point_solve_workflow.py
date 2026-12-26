@@ -42,6 +42,7 @@ from designoptpy.point import (
     GradientProjectionResult,
     ImplicitFilteringOptions,
     InteriorPointOptions,
+    Interval,
     LeastSquaresProblem,
     LevenbergMarquardtOptions,
     LimitedMemoryBFGSOptions,
@@ -54,6 +55,8 @@ from designoptpy.point import (
     MultistartResult,
     NelderMeadOptions,
     NewuoaOptions,
+    NonlinearBranchAndBoundOptions,
+    NonlinearBranchAndBoundResult,
     NonlinearConstraints,
     OptimizationProblem,
     ParetoSearchOptions,
@@ -82,8 +85,10 @@ from designoptpy.point import (
     describe_solver,
     gradient_projection,
     list_solvers,
+    nonlinear_branch_and_bound,
     sampling_optimization,
     solve,
+    spatial_branch_and_bound,
 )
 from designoptpy.point.adapters import ScipyDifferentialEvolutionOptions, ScipyMinimizeOptions
 from designoptpy.point.evaluation import EvaluationOptions
@@ -453,6 +458,64 @@ def test_annealing_schedule_counts_start_checks_against_the_shared_limit(start: 
     assert tied.status == tied.solver_status == OptimizationStatus.MAX_EVALUATIONS
     assert tied.budget_exhausted and not tied.success
     assert_allclose(tied.point, full.point)
+
+
+def _certified_spatial(problem: OptimizationProblem) -> OptimizationResult:
+    """Supply the exact derivatives of a linear cost."""
+    return spatial_branch_and_bound(
+        problem,
+        gradient_function=lambda scalar, x: np.ones(1),
+        interval_hessians=lambda box: [[[Interval(0, 0)]]],
+    )
+
+
+def _nested_spatial(problem: OptimizationProblem) -> OptimizationResult:
+    """Retain the certified results in both phases of a custom workflow."""
+    solver = SolverSpec("bounded-linear", f"{__name__}._certified_spatial", None)
+    result = solve(problem, solver, refinement=solver)
+    assert isinstance(result, SequentialOptimizationResult) and result.success
+    return result
+
+
+@pytest.mark.parametrize("method", ["_certified_spatial", "_nested_spatial"])
+def test_spatial_certificate_cannot_cover_a_larger_box(method: str) -> None:
+    """The tightened minimum at 0.2 cannot bound the original minimum at zero."""
+    problem = OptimizationProblem.from_bounds(lambda x: x[:, 0], [1], [0], [2])
+    spec = SolverSpec("bounded-linear", f"{__name__}.{method}", None)
+    with pytest.raises(ValueError, match="constraint_backoff"):
+        solve(problem, spec, constraint_backoff=0.1)
+
+
+def _certified_mixed(problem: OptimizationProblem) -> OptimizationResult:
+    """Qualify the initial assignment with exact linear derivatives."""
+    return nonlinear_branch_and_bound(
+        problem,
+        options=NonlinearBranchAndBoundOptions(
+            assume_convex=True, local_options=SqpOptions(max_iterations=0)
+        ),
+        gradient_function=lambda scalar, x: np.array([0.0, 1.0]),
+        jacobian_function=lambda problem, x: (np.array([[0.0, -1.0]]), np.empty((0, 2))),
+    )
+
+
+def test_stricter_return_tolerance_invalidates_the_incumbent_gap() -> None:
+    """The lower bound survives a stricter tolerance, but the incumbent no longer qualifies."""
+    problem = OptimizationProblem.from_bounds(
+        lambda x: x[:, 1],
+        [0, 0.375],
+        [0, 0],
+        [0, 1],
+        integer_variables=[0],
+        constraints=NonlinearConstraints(inequality=lambda x: 0.5 - x[:, 1], tolerance=0.125),
+    )
+    spec = SolverSpec("certified-mixed", f"{__name__}._certified_mixed", None, integers=True)
+    original = solve(problem, spec)
+    assert isinstance(original, NonlinearBranchAndBoundResult) and original.absolute_gap == 0
+    strict = solve(problem, spec, return_constraint_tolerance=0.0)
+    assert isinstance(strict, NonlinearBranchAndBoundResult)
+    assert strict.feasible is False and not strict.success
+    assert strict.lower_bound == original.lower_bound
+    assert strict.absolute_gap is strict.relative_gap is strict.heuristic_gap is None
 
 
 def test_global_gap_needs_the_requested_domain_and_a_feasible_design() -> None:

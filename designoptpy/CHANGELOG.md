@@ -4,6 +4,16 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Prevent constraint backoff from extending verified bounds to a wider domain in sequential workflows.
+
+- Added dual simplex warm starts and reusable bases for changes to bounds and inequality rows.
+- Added `branch_and_bound` for mixed-integer linear programs.
+- Added optional Gomory cuts to `branch_and_bound`. Cuts are off by default.
+- Added `nonlinear_branch_and_bound` with checked convex relaxation bounds.
+- Added `outer_approximation` with a mixed-integer linear master and feasibility recovery.
+- Added `spatial_branch_and_bound` with interval or estimated curvature bounds.
+- Added `solve_conic_program` for linear, second-order cone and semidefinite constraints.
+
 - Added `Interval` arithmetic and Hessian eigenvalue bounds. Finite differences give estimates only.
 
 - Added `ConicProgram` with nonnegative, second-order and positive semidefinite cone blocks.

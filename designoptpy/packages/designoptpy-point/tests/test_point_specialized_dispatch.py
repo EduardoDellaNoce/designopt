@@ -9,9 +9,11 @@ from numpy.testing import assert_allclose
 
 from designoptpy.point import (
     Bounds,
+    BranchAndBoundResult,
     CompositeProblem,
     EquationProblem,
     EquationResult,
+    LinearProgram,
     MultiFidelityProblem,
     OptimizationStatus,
     ProximalGradientResult,
@@ -70,6 +72,25 @@ def test_stochastic_dispatch_keeps_sample_counts() -> None:
     assert_allclose(result.point, [1.0])
     with pytest.raises(ValueError, match="workflow"):
         solve(problem, "stochastic-gradient", return_best_feasible=True)
+
+
+def test_named_integer_solver_preserves_the_original_model() -> None:
+    """A named integer solve must not return the fractional minimum of the relaxation."""
+    program = LinearProgram(
+        np.array([-1.0]),
+        0.0,
+        Bounds([0], [3]),
+        np.array([[2.0]]),
+        np.array([3.0]),
+        integer_variables=np.array([0]),
+    )
+    result = solve(program, "branch-and-bound")
+    assert isinstance(result, BranchAndBoundResult)
+    assert result.status is OptimizationStatus.OPTIMAL
+    assert result.objective_value == result.lower_bound == -1.0
+    assert result.problem.has_integer_variables
+    with pytest.raises(ValueError, match="workflow"):
+        solve(program, "branch-and-bound", log_evaluations=True)
 
 
 def test_halving_dispatch_preserves_resource_accounting() -> None:

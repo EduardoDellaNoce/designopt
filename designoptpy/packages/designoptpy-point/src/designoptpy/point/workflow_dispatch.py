@@ -99,6 +99,7 @@ from designoptpy.point.least_squares import LeastSquaresProblem
 from designoptpy.point.multi_fidelity import MultiFidelityProblem
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import OptimizationProblem, _as_real_scalar
+from designoptpy.point.program_models import LinearProgram
 from designoptpy.point.results import MultiobjectiveOptimizationResult, OptimizationResult
 from designoptpy.point.stochastic import StochasticProblem
 
@@ -109,7 +110,14 @@ type SolverResult = OptimizationResult | MultiobjectiveOptimizationResult
 # Every solver is called as solver(problem) or solver(problem, options=options).
 type SolverFunction = Callable[..., SolverResult]
 type _ProblemFamily = Literal[
-    "scalar", "multiobjective", "residual", "equation", "composite", "stochastic", "multi-fidelity"
+    "scalar",
+    "multiobjective",
+    "residual",
+    "equation",
+    "composite",
+    "stochastic",
+    "multi-fidelity",
+    "linear-program",
 ]
 _PROBLEM_FAMILIES: tuple[_ProblemFamily, ...] = (
     "scalar",
@@ -119,6 +127,7 @@ _PROBLEM_FAMILIES: tuple[_ProblemFamily, ...] = (
     "composite",
     "stochastic",
     "multi-fidelity",
+    "linear-program",
 )
 _SPECIALIZED_PROBLEMS: dict[
     _ProblemFamily,
@@ -128,6 +137,7 @@ _SPECIALIZED_PROBLEMS: dict[
         | CompositeProblem
         | StochasticProblem
         | MultiFidelityProblem
+        | LinearProgram
     ],
 ] = {
     "residual": LeastSquaresProblem,
@@ -135,6 +145,7 @@ _SPECIALIZED_PROBLEMS: dict[
     "composite": CompositeProblem,
     "stochastic": StochasticProblem,
     "multi-fidelity": MultiFidelityProblem,
+    "linear-program": LinearProgram,
 }
 
 
@@ -159,8 +170,9 @@ class SolverSpec:
         Whether the solver accepts declared integer variables.
     problem_family : str, default="scalar"
         Input and result family. Use "scalar" or "multiobjective" for an optimization problem.
-        The "residual", "equation", "composite", "stochastic" and "multi-fidelity" families
-        each require a matching problem type. The spec stores the canonical spelling.
+        The "residual", "equation", "composite", "stochastic", "multi-fidelity" and
+        "linear-program" families each require a matching problem type.
+        The spec stores the canonical spelling.
     local : bool, default=False
         A bundled scalar solver with this flag can run a local search from one supplied design.
         Its own bounds and constraint requirements still apply.
@@ -410,6 +422,24 @@ _SOLVERS = (
         True,
     ),
     SolverSpec(
+        "nonlinear-branch-and-bound",
+        "designoptpy.point.methods.nonlinear_branch_and_bound.nonlinear_branch_and_bound",
+        "designoptpy.point.methods.nonlinear_branch_and_bound.NonlinearBranchAndBoundOptions",
+        integers=True,
+    ),
+    SolverSpec(
+        "outer-approximation",
+        "designoptpy.point.methods.outer_approximation.outer_approximation",
+        "designoptpy.point.methods.outer_approximation.OuterApproximationOptions",
+        integers=True,
+    ),
+    SolverSpec(
+        "spatial-branch-and-bound",
+        "designoptpy.point.methods.spatial_branch_and_bound.spatial_branch_and_bound",
+        "designoptpy.point.methods.spatial_branch_and_bound.SpatialBranchAndBoundOptions",
+        integers=True,
+    ),
+    SolverSpec(
         "dividing-rectangles",
         "designoptpy.point.methods.dividing_rectangles.dividing_rectangles",
         "designoptpy.point.methods.dividing_rectangles.DividingRectanglesOptions",
@@ -599,6 +629,13 @@ _LEAST_SQUARES_SOLVERS = {
 _SPECIALIZED_SOLVERS = (
     *_LEAST_SQUARES_SOLVERS.values(),
     SolverSpec(
+        "branch-and-bound",
+        "designoptpy.point.methods.branch_and_bound.branch_and_bound",
+        "designoptpy.point.methods.branch_and_bound.BranchAndBoundOptions",
+        integers=True,
+        problem_family="linear-program",
+    ),
+    SolverSpec(
         "powell-hybrid",
         "designoptpy.point.methods.powell_hybrid.powell_hybrid",
         "designoptpy.point.methods.powell_hybrid.PowellHybridOptions",
@@ -702,7 +739,8 @@ def solve(
     | EquationProblem
     | CompositeProblem
     | StochasticProblem
-    | MultiFidelityProblem,
+    | MultiFidelityProblem
+    | LinearProgram,
     solver: str | SolverFunction | SolverSpec = "scipy-minimize",
     *,
     options: SolverOptions | None = None,
@@ -727,9 +765,9 @@ def solve(
     ----------
     problem : OptimizationProblem or specialized problem
         Scalar and Pareto solvers use ``OptimizationProblem``. A ``LeastSquaresProblem``,
-        ``EquationProblem``, ``CompositeProblem``, ``StochasticProblem`` or ``MultiFidelityProblem``
-        requires a named solver or specification of the matching family. These problems
-        do not accept workflow policies.
+        ``EquationProblem``, ``CompositeProblem``, ``StochasticProblem``, ``MultiFidelityProblem``
+        or ``LinearProgram`` requires a named solver or specification of the matching family.
+        These problems do not accept workflow policies.
     solver : str | SolverFunction | SolverSpec
         Bundled solver name, solver specification, or custom solver callable; default
         ``"scipy-minimize"``. A name matches under the choice-name rule of
@@ -801,8 +839,10 @@ def solve(
         query, so no second query runs. The status of a tightened phase describes the tightened
         run: INFEASIBLE there means that the run missed the tightened constraints, while
         ``feasible`` describes the original constraints. Counts and logs record the original
-        residuals. Scalar solvers only. Requires continuous variables. A global DIRECT
-        certificate cannot use a back-off because the smaller box excludes possible minimizers.
+        residuals. Scalar solvers only. Requires continuous variables. A global gap certificate
+        from DIRECT or spatial branch-and-bound cannot use a back-off. The smaller box can
+        exclude minimizers. For a custom solver specification, the result can reveal this
+        conflict only after the search.
     backoff_tolerance : float | None
         Acceptance tolerance of both constraint sources of the tightened problem. Default None uses
         ``s_min / 10``, with the smallest back-off ``s_min`` of
@@ -875,6 +915,7 @@ def solve(
             CompositeProblem,
             StochasticProblem,
             MultiFidelityProblem,
+            LinearProgram,
         ),
     ):
         problem_name = type(problem).__name__
@@ -891,7 +932,13 @@ def solve(
     if callable(solver):
         if workflow_requested:
             raise ValueError("workflow options apply only to named solvers.")
-        return _call_custom_solver(problem, solver, options=options)
+        from designoptpy.point.workflow_wrappers import _with_caller_callbacks
+
+        custom = _call_custom_solver(problem, solver, options=options)
+        # Narrow the union to each result family accepted by the generic helper.
+        if isinstance(custom, OptimizationResult):
+            return _with_caller_callbacks(custom, problem)
+        return _with_caller_callbacks(custom, problem)
     if (
         return_constraint_tolerance is not None
         and return_constraint_tolerance > problem.constraint_tolerance
