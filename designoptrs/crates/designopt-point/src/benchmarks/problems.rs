@@ -176,12 +176,13 @@ fn equalities(matrix: Array2<f64>, rhs: Array1<f64>) -> LinearConstraints {
 ///
 /// The numbers and reference values follow Hock and Schittkowski (1981),
 /// [chapter IV](https://doi.org/10.1007/978-3-642-48320-2_4).
+/// The designs for HS71, HS72, HS100 and HS106 refine the rounded published values.
 /// HS30 uses the exterior of the unit disk, as in the CUTEst HS30 definition.
 ///
 /// # Errors
 ///
 /// Returns `InvalidInput` unless `number` is 1, 3 to 10, 12, 14, 15, 18, 22,
-/// 24, 26, 28 to 30 or 37.
+/// 24, 26, 28 to 30, 37, 71, 72, 76, 100 or 106.
 pub fn hock_schittkowski(number: usize) -> Result<ReferenceMinimum<ScalarBenchmark>> {
     let case = |start, cost: fn(ArrayView1<'_, f64>) -> f64| {
         ScalarBenchmark::new(format!("HS{number}"), start, cost)
@@ -330,6 +331,143 @@ pub fn hock_schittkowski(number: usize) -> Result<ReferenceMinimum<ScalarBenchma
                 array![72.0, 0.0],
             );
             p.solution(array![24.0, 12.0, 12.0], -3456.0, &["g1"])
+        }
+        71 => {
+            let mut p = case(array![1.0, 5.0, 5.0, 1.0], |x| {
+                x[0] * x[3] * (x[0] + x[1] + x[2]) + x[2]
+            })?;
+            p.bounds = PointBounds::new(Array1::ones(4), Array1::from_elem(4, 5.0))?;
+            p.inequality = |x| vec![25.0 - x.product()];
+            p.equality = |x| vec![x.dot(&x) - 40.0];
+            p.solution(
+                array![
+                    1.0,
+                    4.742999637264417,
+                    3.821149984184874,
+                    1.3794082931726723
+                ],
+                17.014017289156303,
+                &["lower1", "g1"],
+            )
+        }
+        72 => {
+            let mut p = case(array![1.0, 1.0, 1.0, 1.0], |x| 1.0 + x.sum())?;
+            p.bounds = PointBounds::new(Array1::from_elem(4, 0.001), array![4e5, 3e5, 2e5, 1e5])?;
+            p.inequality = |x| {
+                vec![
+                    4.0 / x[0] + 2.25 / x[1] + 1.0 / x[2] + 0.25 / x[3] - 0.0401,
+                    0.16 / x[0] + 0.36 / x[1] + 0.64 / x[2] + 0.64 / x[3] - 0.010085,
+                ]
+            };
+            p.solution(
+                array![
+                    193.40742727194635,
+                    179.54707603227456,
+                    185.01806335815152,
+                    168.70679112724054
+                ],
+                727.6793577896129,
+                &["g1", "g2"],
+            )
+        }
+        76 => {
+            let mut p = case(array![0.5, 0.5, 0.5, 0.5], |x| {
+                let (a, b, c, d) = (x[0], x[1], x[2], x[3]);
+                a * a + 0.5 * b * b + c * c + 0.5 * d * d - a * c + c * d - a - 3.0 * b + c - d
+            })?;
+            p.bounds = PointBounds::new(Array1::zeros(4), Array1::from_elem(4, INF))?;
+            p.linear_constraints = inequalities(
+                array![
+                    [1.0, 2.0, 1.0, 1.0],
+                    [3.0, 1.0, 2.0, -1.0],
+                    [0.0, -1.0, -4.0, 0.0]
+                ],
+                array![5.0, 4.0, -1.5],
+            );
+            p.solution(
+                array![3.0 / 11.0, 23.0 / 11.0, 0.0, 6.0 / 11.0],
+                -103.0 / 22.0,
+                &["lower3", "g1"],
+            )
+        }
+        100 => {
+            let mut p = case(array![1.0, 2.0, 0.0, 4.0, 0.0, 1.0, 1.0], |x| {
+                let (a, b, c, d, e, f, g) = (x[0], x[1], x[2], x[3], x[4], x[5], x[6]);
+                (a - 10.0).powi(2)
+                    + 5.0 * (b - 12.0).powi(2)
+                    + c.powi(4)
+                    + 3.0 * (d - 11.0).powi(2)
+                    + 10.0 * e.powi(6)
+                    + 7.0 * f * f
+                    + g.powi(4)
+                    - 4.0 * f * g
+                    - 10.0 * f
+                    - 8.0 * g
+            })?;
+            p.inequality = |x| {
+                let (a, b, c, d, e, f, g) = (x[0], x[1], x[2], x[3], x[4], x[5], x[6]);
+                vec![
+                    2.0 * a * a + 3.0 * b.powi(4) + c + 4.0 * d * d + 5.0 * e - 127.0,
+                    7.0 * a + 3.0 * b + 10.0 * c * c + d - e - 282.0,
+                    23.0 * a + b * b + 6.0 * f * f - 8.0 * g - 196.0,
+                    4.0 * a * a + b * b - 3.0 * a * b + 2.0 * c * c + 5.0 * f - 11.0 * g,
+                ]
+            };
+            p.solution(
+                array![
+                    2.33049937287957,
+                    1.9513723728968888,
+                    -0.47754139238887167,
+                    4.365726233655811,
+                    -0.6244869705268175,
+                    1.0381310186079584,
+                    1.5942267116118685
+                ],
+                680.630057374402,
+                &["g1", "g4"],
+            )
+        }
+        106 => {
+            let mut p = case(
+                array![5000.0, 5000.0, 5000.0, 200.0, 350.0, 150.0, 225.0, 425.0],
+                |x| x[0] + x[1] + x[2],
+            )?;
+            p.bounds = PointBounds::new(
+                array![100.0, 1000.0, 1000.0, 10.0, 10.0, 10.0, 10.0, 10.0],
+                array![
+                    10000.0, 10000.0, 10000.0, 1000.0, 1000.0, 1000.0, 1000.0, 1000.0
+                ],
+            )?;
+            p.linear_constraints = inequalities(
+                array![
+                    [0.0, 0.0, 0.0, 0.0025, 0.0, 0.0025, 0.0, 0.0],
+                    [0.0, 0.0, 0.0, -0.0025, 0.0025, 0.0, 0.0025, 0.0],
+                    [0.0, 0.0, 0.0, 0.0, -0.01, 0.0, 0.0, 0.01]
+                ],
+                Array1::ones(3),
+            );
+            p.inequality = |x| {
+                let (a, b, c, d, e, f, g, h) = (x[0], x[1], x[2], x[3], x[4], x[5], x[6], x[7]);
+                vec![
+                    833.3325 * d - 83333.33 - a * (f - 100.0),
+                    1250.0 * (e - d) - b * (g - d),
+                    1250000.0 - 2500.0 * e - c * (h - e),
+                ]
+            };
+            p.solution(
+                array![
+                    579.3066937011137,
+                    1359.9706607000041,
+                    5109.970660700004,
+                    182.01770080912587,
+                    295.6011735719998,
+                    217.98229919087413,
+                    286.41652723712605,
+                    395.6011735719998
+                ],
+                7049.248015101122,
+                &["g1", "g2", "g3", "g4", "g5", "g6"],
+            )
         }
         _ => {
             return Err(DesignOptError::InvalidInput(
