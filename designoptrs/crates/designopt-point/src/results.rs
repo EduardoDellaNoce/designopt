@@ -80,6 +80,9 @@ pub enum OptimizationStatus {
     /// The residual exceeds the root tolerance. A fresh Jacobian confirms stationarity of
     /// half the squared residual norm within the bounds. This is not a successful root solve.
     ResidualStationary,
+    /// The number of candidate minima stayed constant across refinements.
+    /// Their locations can change. This heuristic sets both `success` and `budget_exhausted` to false.
+    PoolSizeStable,
     /// The progress callback requested termination.
     Stopped,
     /// Internal arithmetic could not produce finite stationarity or descent evidence.
@@ -119,6 +122,7 @@ impl OptimizationStatus {
             Self::NoRepresentableProgress => "no_representable_progress",
             Self::Stalled => "stalled",
             Self::ResidualStationary => "residual_stationary",
+            Self::PoolSizeStable => "pool_size_stable",
             Self::Stopped => "stopped",
             Self::NumericalError => "numerical_error",
             Self::MaxModelFits => "max_model_fits",

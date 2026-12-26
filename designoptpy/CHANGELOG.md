@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added `POOL_SIZE_STABLE` for a stable count of candidate minima without a convergence claim.
+
 - Added eight examples that illustrate constrained steps, filter decisions, predictor corrections and polishing.
 - Added `cobyqa` for derivative-free quadratic modeling of nonlinear constraints, with a default initial radius of one.
 - Added `generalized_reduced_gradient` with Newton corrections and a default initial step of one.

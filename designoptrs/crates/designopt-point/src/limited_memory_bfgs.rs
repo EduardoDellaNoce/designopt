@@ -881,6 +881,9 @@ fn status_message(status: OptimizationStatus) -> &'static str {
         OptimizationStatus::Stalled => {
             "Progress stopped before projected stationarity was established."
         }
+        OptimizationStatus::PoolSizeStable => {
+            "The number of candidate minima stayed constant across refinements."
+        }
         OptimizationStatus::ResidualStationary => {
             "The residual is stationary but exceeds the root tolerance."
         }

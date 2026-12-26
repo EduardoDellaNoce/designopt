@@ -198,6 +198,8 @@ class OptimizationStatus(StrEnum):
     - STALLED: a progress stop rule fired, for example a small objective change, but the
       stationarity check at the returned design failed. The design is not certified. Not a
       success.
+    - POOL_SIZE_STABLE: the number of candidate minima stayed constant across refinements.
+      Their locations can change. Both ``success`` and ``budget_exhausted`` are False.
     - RESIDUAL_STATIONARY: the equation residual exceeds the root tolerance. A fresh Jacobian
       confirms that the projected gradient of half the squared residual norm is small.
       This is not a success.
@@ -245,6 +247,7 @@ class OptimizationStatus(StrEnum):
     NO_FEASIBLE_STEP = "no_feasible_step"
     NO_REPRESENTABLE_PROGRESS = "no_representable_progress"
     STALLED = "stalled"
+    POOL_SIZE_STABLE = "pool_size_stable"
     RESIDUAL_STATIONARY = "residual_stationary"
     STOPPED = "stopped"
     BEST_FEASIBLE_SELECTED = "best_feasible_selected"

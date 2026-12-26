@@ -4,6 +4,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added `pool_size_stable` for a stable count of candidate minima without a convergence claim.
+
 - Added eight runnable figures for constrained solvers and convex programs.
 - Added progress callbacks for interior-point linear programs and all quadratic program methods in the language interfaces.
 - Added `interior-point` for smooth constraints with positive slack variables.
