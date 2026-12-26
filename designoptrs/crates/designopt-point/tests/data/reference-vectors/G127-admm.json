@@ -1,0 +1,85 @@
+{
+  "description": "DesignOptPy ADMM on (x - 2)^2 subject to x <= 1 from x = 0. Both residuals pass outside the bound. Polishing restores feasibility and certifies the optimum.",
+  "options": {
+    "rho": 1.0,
+    "sigma": 0.25,
+    "relaxation": 1.25,
+    "absolute_tolerance": 0.1,
+    "relative_tolerance": 0.0
+  },
+  "status": "optimal",
+  "success": true,
+  "feasible": true,
+  "point": [
+    1.0
+  ],
+  "objective_value": 1.0,
+  "subproblems": 6,
+  "upper_bound_multipliers": [
+    2.0
+  ],
+  "dual_lower_bound": 1.0,
+  "duality_gap": -0.0,
+  "history": [
+    {
+      "point": [
+        1.5384615384615385
+      ],
+      "iteration": 1,
+      "objective_value": 0.2130177514792897,
+      "primal_residual": 0.5384615384615385,
+      "primal_limit": 0.1,
+      "dual_residual": 0.38461538461538436,
+      "dual_limit": 0.1,
+      "rho": 1.0
+    },
+    {
+      "point": [
+        1.4792899408284024
+      ],
+      "iteration": 2,
+      "objective_value": 0.27113896572248875,
+      "primal_residual": 0.47928994082840237,
+      "primal_limit": 0.1,
+      "dual_residual": 0.11094674556213047,
+      "dual_limit": 0.1,
+      "rho": 1.0
+    },
+    {
+      "point": [
+        1.2522758306781976
+      ],
+      "iteration": 3,
+      "objective_value": 0.5590914333879793,
+      "primal_residual": 0.2522758306781976,
+      "primal_limit": 0.1,
+      "dual_residual": 0.02901684114701908,
+      "dual_limit": 0.1,
+      "rho": 1.0
+    },
+    {
+      "point": [
+        1.1440863415146532
+      ],
+      "iteration": 4,
+      "objective_value": 0.7325881907817706,
+      "primal_residual": 0.14408634151465316,
+      "primal_limit": 0.1,
+      "dual_residual": 0.019793162004132725,
+      "dual_limit": 0.1,
+      "rho": 1.0
+    },
+    {
+      "point": [
+        1.0810557632381972
+      ],
+      "iteration": 5,
+      "objective_value": 0.8444585102777324,
+      "primal_residual": 0.08105576323819719,
+      "primal_limit": 0.1,
+      "dual_residual": 0.010809354068081145,
+      "dual_limit": 0.1,
+      "rho": 1.0
+    }
+  ]
+}

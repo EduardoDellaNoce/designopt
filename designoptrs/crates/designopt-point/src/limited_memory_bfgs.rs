@@ -887,6 +887,7 @@ fn status_message(status: OptimizationStatus) -> &'static str {
         OptimizationStatus::Optimal => "A method-specific optimum certificate was established.",
         OptimizationStatus::ObjectiveThreshold => "The requested objective threshold was reached.",
         OptimizationStatus::Infeasible => "No feasible solution was obtained.",
+        OptimizationStatus::DualInfeasible => "A verified direction proves dual infeasibility.",
         OptimizationStatus::Unbounded => "The objective is unbounded along an improving direction.",
         OptimizationStatus::EvaluationsCompleted => "The supplied design sweep completed.",
         OptimizationStatus::NoFiniteCandidate => "No finite objective candidate was available.",

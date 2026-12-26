@@ -4,8 +4,10 @@
 //! `xᵀQx + cᵀx + constant`, where the symmetric part of `Q` is positive semidefinite (convex).
 //! Both have inequality rows `Ax <= b`, equality rows `Ex = d`, and variable bounds that can be
 //! infinite. All coefficients and right-hand sides are finite. The solvers use dense arithmetic,
-//! which suits small and moderate models. They have no sparse factorization, presolve, or exact
-//! arithmetic, so extreme magnitudes can give `NumericalError`.
+//! which suits small and moderate models. Extreme magnitudes can give `NumericalError`.
+//! [`LinearProgramMethod`] and [`QuadraticProgramMethod`] list the choices, including
+//! the [homogeneous interior-point method](quadratic_interior_point) and
+//! [alternating direction method of multipliers](admm).
 //!
 //! ```rust
 //! use designopt_point::programming::{
@@ -38,18 +40,19 @@
 //! A floating-point tableau cannot prove these facts by itself. Each status therefore needs a
 //! certificate that the solver checks again with the caller coefficients:
 //!
-//! - `Optimal`: feasibility and small KKT residuals ([`KktEvidence`]). Simplex also needs a
-//!   finite weak-duality lower bound that matches the objective.
+//! - `Optimal`: simplex requires feasibility, small KKT residuals and a matching dual bound.
+//!   Active set checks the KKT residuals and any available gap. The interior-point
+//!   and splitting methods require a [verified convex gap](quadratic_evidence).
 //! - `Infeasible`: a separating combination of rows ([`InfeasibilityCertificate`]).
 //! - `Unbounded`: an origin that is feasible within rounding, and an improving recession ray
 //!   whose row slopes have exact signs.
 //!
-//! When a certificate is uncertain, the status is `NumericalError`, never a false
-//! classification. The checks depend on scaling and on the supplied tolerances.
+//! The checks depend on scaling and on the supplied tolerances. An unverified
+//! candidate can lead to a numerical stop or iteration limit.
 //!
 //! # Two-phase simplex
 //!
-//! [`solve_linear_program`] needs no starting point. It builds a tableau in six steps:
+//! With [`SimplexOptions`], [`solve_linear_program`] builds a tableau in six steps:
 //!
 //! 1. Scale each coordinate by its finite positive bound width, and shift it by its scaled lower
 //!    bound: `z = x / s - lower / s >= 0`. Equal unit ranges make the Dantzig rule compare the
@@ -137,7 +140,7 @@
 //!
 //! # Active-set method
 //!
-//! [`solve_quadratic_program`] starts from a supplied design. It clips the design to the bounds
+//! With [`ActiveSetOptions`], [`solve_quadratic_program`] clips the supplied design to the bounds
 //! and repairs an infeasible start with the Phase I simplex solver. It then keeps the independent
 //! active rows as a working set `W`. A tangent step keeps these rows unchanged. The step goes to
 //! the minimum of the quadratic model in the tangent space, or to the first blocking inactive
@@ -174,6 +177,16 @@
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
+
+pub mod admm;
+pub mod quadratic_evidence;
+pub mod quadratic_interior_point;
+
+pub use admm::{AdmmIteration, AdmmOptions};
+pub use quadratic_evidence::QuadraticOptimalityCertificate;
+pub use quadratic_interior_point::{
+    QuadraticInteriorPointIteration, QuadraticInteriorPointOptions,
+};
 
 use std::{cmp::Ordering, collections::VecDeque, time::Instant};
 
@@ -621,12 +634,13 @@ pub struct KktEvidence {
     pub duality_gap: Option<f64>,
 }
 
-/// Diagnostic record of one simplex pivot or one active-set iteration, in caller coordinates.
+/// One completed program iteration in caller coordinates.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct ProgramIteration {
-    /// One-based count of completed pivots or active-set iterations.
+    /// One-based count of completed iterations.
     pub iteration: usize,
-    /// `1` for simplex Phase I, `2` for simplex Phase II, `3` for an active-set iteration.
+    /// Simplex phases I and II use 1 and 2. Active set uses 3, interior point 4,
+    /// and the alternating direction method of multipliers (ADMM) 5.
     pub phase: u8,
     /// Current candidate in caller coordinates.
     pub point: Array1<f64>,
@@ -649,6 +663,10 @@ pub struct ProgramIteration {
     /// guarded or plain rules of the run. `None` for active-set records and when the tableau is
     /// not retained.
     pub tableau: Option<Array2<f64>>,
+    /// Homogeneous predictor-corrector diagnostics, only for phase 4.
+    pub interior_point: Option<QuadraticInteriorPointIteration>,
+    /// Splitting diagnostics, only for phase 5.
+    pub admm: Option<AdmmIteration>,
 }
 
 /// Separating certificate of an infeasible affine model.
@@ -709,10 +727,10 @@ pub struct InfeasibilityCandidate {
 /// `n_iterations`, `message`, and `elapsed_seconds`, which cover both runs.
 #[derive(Clone, Debug)]
 pub struct ProgramResult {
-    /// Finite candidate in caller coordinates. It can be infeasible when `success` is false.
+    /// Finite candidate in caller coordinates. See `feasible` for the primal check.
     pub point: Array1<f64>,
     /// Simplex: the tableau origin, which is the lower bound, or zero clipped to the upper bound
-    /// of a free coordinate. Active set: the start after clipping and any repair.
+    /// of a free coordinate. Other methods clip the start. Active set also repairs it if needed.
     pub initial_point: Array1<f64>,
     /// Active set: the simplex solve that repaired an infeasible start, in scaled displacement
     /// coordinates. Its certificates apply to `preparation_program`. `None` when no repair ran.
@@ -723,15 +741,27 @@ pub struct ProgramResult {
     pub objective_value: Option<f64>,
     /// Termination reason. History retention does not change it.
     pub status: OptimizationStatus,
-    /// True only for `Optimal` with verified feasibility and passing KKT checks. `Infeasible` and
-    /// `Unbounded` results are never successful.
+    /// True for a verified optimum or ADMM convergence. ADMM residual tolerances
+    /// can be looser than the primal check, so inspect `feasible` separately.
     pub success: bool,
     /// Feasibility of `point` in the caller model. `None` when simplex stopped during Phase I.
     pub feasible: Option<bool>,
     /// Human-readable numerical evidence and limitations.
     pub message: String,
-    /// Completed simplex pivots, or completed working-set changes and accepted steps.
+    /// Completed iterations, including any removed from history.
     pub n_iterations: usize,
+    /// Attempted predictor-corrector pairs or ADMM splitting steps and polishing solves.
+    /// Simplex and active set count their iterations separately and report zero here.
+    pub subproblems: usize,
+    /// Infinity norm of the primal residual in caller units, when available.
+    pub primal_residual: Option<f64>,
+    /// Infinity norm of the stationarity residual in caller units, when available.
+    pub dual_residual: Option<f64>,
+    /// Checked convex gap for an interior-point or polished ADMM optimum.
+    pub optimality_certificate: Option<QuadraticOptimalityCertificate>,
+    /// Verified improving direction without a verified feasible origin.
+    /// Only present for `DualInfeasible`.
+    pub dual_infeasibility_ray: Option<Array1<f64>>,
     /// Phase I simplex pivots, including the repair of an active-set start.
     pub phase_one_iterations: usize,
     /// Final artificial sum, when a Phase I was needed.
@@ -749,7 +779,9 @@ pub struct ProgramResult {
     pub upper_bound_multipliers: Array1<f64>,
     /// Tight-row mask, in the order caller inequalities, upper bounds of all coordinates, lower
     /// bounds of all coordinates. An infinite bound is never tight. A tight row can have a zero
-    /// multiplier.
+    /// multiplier. ADMM compares the absolute residual with its feasibility tolerance.
+    /// Interior point scales that tolerance by one plus the absolute right-hand side
+    /// and the sum of absolute row products. Both use the original row units.
     pub active_inequalities: Array1<bool>,
     /// KKT residuals of `point` and an optional objective lower bound.
     pub evidence: KktEvidence,
@@ -889,23 +921,87 @@ enum PhaseEnd {
     Numerical,
 }
 
-/// Minimize a linear program with the two-phase simplex method.
+/// Options that select the linear program algorithm.
+#[derive(Clone, Copy, Debug)]
+pub enum LinearProgramMethod<'a> {
+    /// Two-phase simplex.
+    Simplex(&'a SimplexOptions),
+    /// Homogeneous predictor-corrector method with a zero Hessian.
+    InteriorPoint(&'a QuadraticInteriorPointOptions),
+}
+
+impl<'a> From<&'a SimplexOptions> for LinearProgramMethod<'a> {
+    fn from(options: &'a SimplexOptions) -> Self {
+        Self::Simplex(options)
+    }
+}
+
+impl<'a> From<&'a QuadraticInteriorPointOptions> for LinearProgramMethod<'a> {
+    fn from(options: &'a QuadraticInteriorPointOptions) -> Self {
+        Self::InteriorPoint(options)
+    }
+}
+
+/// Options that select the convex quadratic program algorithm.
+#[derive(Clone, Copy, Debug)]
+pub enum QuadraticProgramMethod<'a> {
+    /// Active set with simplex start repair.
+    ActiveSet(&'a ActiveSetOptions),
+    /// Homogeneous predictor-corrector method.
+    InteriorPoint(&'a QuadraticInteriorPointOptions),
+    /// Alternating direction method of multipliers.
+    Admm(&'a AdmmOptions),
+}
+
+impl<'a> From<&'a ActiveSetOptions> for QuadraticProgramMethod<'a> {
+    fn from(options: &'a ActiveSetOptions) -> Self {
+        Self::ActiveSet(options)
+    }
+}
+
+impl<'a> From<&'a QuadraticInteriorPointOptions> for QuadraticProgramMethod<'a> {
+    fn from(options: &'a QuadraticInteriorPointOptions) -> Self {
+        Self::InteriorPoint(options)
+    }
+}
+
+impl<'a> From<&'a AdmmOptions> for QuadraticProgramMethod<'a> {
+    fn from(options: &'a AdmmOptions) -> Self {
+        Self::Admm(options)
+    }
+}
+
+/// Minimize a linear program with simplex or the interior-point method.
 ///
-/// The [module docs](self#two-phase-simplex) describe the tableau, the guarded and plain runs,
-/// and the endpoint checks that decide each status. No starting point is needed. A pivot-limit
-/// or numerical stop returns a result with `success` false.
+/// Pass a reference to [`SimplexOptions`] for the [two-phase method](self#two-phase-simplex).
+/// With [`QuadraticInteriorPointOptions`] the solver starts at zero clipped to the bounds
+/// and solves a quadratic program with a zero Hessian.
 ///
 /// # Errors
 ///
 /// Returns `InvalidInput` for an invalid program ([`LinearProgram::validate`]) or invalid
-/// options ([`SimplexOptions::validate`]). Returns `Numerical` when coordinate scaling moves a
+/// options. Returns `Numerical` when coordinate scaling moves a
 /// coefficient outside the floating-point range.
-pub fn solve_linear_program(
+pub fn solve_linear_program<'a>(
     program: &LinearProgram,
-    options: &SimplexOptions,
+    options: impl Into<LinearProgramMethod<'a>>,
 ) -> Result<ProgramResult> {
     let started = Instant::now();
     program.validate()?;
+    let options = match options.into() {
+        LinearProgramMethod::Simplex(options) => options,
+        LinearProgramMethod::InteriorPoint(options) => {
+            let n = program.linear.len();
+            let quadratic = QuadraticProgram {
+                quadratic: Array2::zeros((n, n)),
+                linear: program.linear.clone(),
+                constant: program.constant,
+                bounds: program.bounds.clone(),
+                constraints: program.constraints.clone(),
+            };
+            return solve_quadratic_program(&quadratic, Array1::zeros(n).view(), options);
+        }
+    };
     options.validate()?;
     let mut result = simplex_run(program, options, TableauRules::Guarded)?;
     if result.status == OptimizationStatus::NumericalError {
@@ -1147,23 +1243,42 @@ fn simplex_endpoint_evidence(
     dual_bound
 }
 
-/// Minimize a convex quadratic program with the active-set method.
+/// Minimize a convex quadratic program with the method selected by its options.
 ///
 /// `initial_point` is a finite vector with one entry per variable. It need not be feasible: the
-/// solver clips it to the bounds and repairs it with the simplex method. The
-/// [module docs](self#active-set-method) describe the iteration. An iteration-limit or numerical
-/// stop returns a result with `success` false.
+/// solver clips it to the bounds. Pass [`ActiveSetOptions`] by reference for the
+/// [active-set method](self#active-set-method) with simplex start repair.
+/// [`QuadraticInteriorPointOptions`] and [`AdmmOptions`] select methods that allow
+/// infeasible iterates. A linear program has a zero Hessian.
 ///
 /// # Errors
 ///
 /// Returns `InvalidInput` for an invalid program ([`QuadraticProgram::validate`]), including a
-/// program that is not numerically convex, invalid options ([`ActiveSetOptions::validate`]), or an
-/// `initial_point` with a wrong length or a non-finite entry. Returns `Numerical` when the Hessian
-/// `Q + Qᵀ` overflows.
-pub fn solve_quadratic_program(
+/// program that is not numerically convex, invalid options, or an
+/// `initial_point` with a wrong length or a non-finite entry. The active-set solver returns
+/// `Numerical` when the Hessian `Q + Qᵀ` overflows.
+pub fn solve_quadratic_program<'a>(
     program: &QuadraticProgram,
     initial_point: ArrayView1<'_, f64>,
-    options: &ActiveSetOptions,
+    options: impl Into<QuadraticProgramMethod<'a>>,
+) -> Result<ProgramResult> {
+    solve_quadratic_program_with_progress(program, initial_point, options, &mut |_| false)
+}
+
+/// Solve as [`solve_quadratic_program`] and inspect each completed quadratic iteration.
+///
+/// The callback sees every step, including those omitted from history. Returning
+/// `true` requests `Stopped` before a success can be reported. Simplex start
+/// repair has its own record in [`ProgramResult::preparation_result`].
+///
+/// # Errors
+///
+/// The same as [`solve_quadratic_program`].
+pub fn solve_quadratic_program_with_progress<'a>(
+    program: &QuadraticProgram,
+    initial_point: ArrayView1<'_, f64>,
+    options: impl Into<QuadraticProgramMethod<'a>>,
+    progress: &mut dyn FnMut(&ProgramIteration) -> bool,
 ) -> Result<ProgramResult> {
     let started = Instant::now();
     // These two checks are `program.validate()`. The second one also returns the symmetric part.
@@ -1174,11 +1289,20 @@ pub fn solve_quadratic_program(
         &program.constraints,
     )?;
     let n = program.linear.len();
-    let (q, minimum) = checked_quadratic(&program.quadratic, n)?;
-    options.validate()?;
     if initial_point.len() != n || initial_point.iter().any(|v| !v.is_finite()) {
         return invalid("initial_point must be a matching finite vector");
     }
+    let options = match options.into() {
+        QuadraticProgramMethod::ActiveSet(options) => options,
+        QuadraticProgramMethod::InteriorPoint(options) => {
+            return quadratic_interior_point::solve(program, initial_point, options, progress);
+        }
+        QuadraticProgramMethod::Admm(options) => {
+            return admm::solve(program, initial_point, options, progress);
+        }
+    };
+    let (q, minimum) = checked_quadratic(&program.quadratic, n)?;
+    options.validate()?;
     let h = &q * 2.0;
     if h.iter().any(|v| !v.is_finite()) {
         return Err(DesignOptError::Numerical(
@@ -1415,7 +1539,7 @@ pub fn solve_quadratic_program(
                         "The stationary working-set point failed its final optimality certificate."
                             .into();
                 }
-                retain_program_iteration(&mut result, options.retain_history, 3, &active, &[], 0.0);
+                active_iteration(&mut result, options.retain_history, &active, 0.0, progress);
                 break;
             }
         }
@@ -1556,14 +1680,15 @@ pub fn solve_quadratic_program(
         result.point = array(&x);
         result.objective_value =
             objective_value(&result.point, &program.linear, program.constant, Some(&q));
-        retain_program_iteration(
+        if active_iteration(
             &mut result,
             options.retain_history,
-            3,
             &active,
-            &[],
             step_size,
-        );
+            progress,
+        ) {
+            break;
+        }
     }
     result.point = array(&x);
     result.objective_value =
@@ -2591,6 +2716,8 @@ fn record_pivot(tableau: &Tableau, run: &mut SimplexRun<'_>, phase: u8, step: f6
         active_inequalities: Vec::new(),
         basis: tableau.basis.clone(),
         step_size: step,
+        interior_point: None,
+        admm: None,
         tableau: options
             .retain_tableau
             .then(|| Array2::from_shape_fn(rows.shape(), |(i, j)| rows[(i, j)])),
@@ -3209,6 +3336,11 @@ fn empty_result(n: usize, constraints: &LinearConstraints) -> ProgramResult {
         initial_point: Array1::zeros(n),
         preparation_result: None,
         preparation_program: None,
+        subproblems: 0,
+        primal_residual: None,
+        dual_residual: None,
+        optimality_certificate: None,
+        dual_infeasibility_ray: None,
         objective_value: None,
         status: OptimizationStatus::NumericalError,
         success: false,
@@ -4431,26 +4563,31 @@ fn solve_multipliers(
 }
 
 /// Retain one quadratic endpoint with its active rows, original objective, and step multiplier.
-fn retain_program_iteration(
+fn active_iteration(
     result: &mut ProgramResult,
     retain: bool,
-    phase: u8,
     active: &[usize],
-    basis: &[usize],
     step_size: f64,
-) {
-    if retain {
-        result.history.push(ProgramIteration {
-            iteration: result.n_iterations,
-            phase,
-            point: result.point.clone(),
-            objective_value: result.objective_value,
-            active_inequalities: active.to_vec(),
-            basis: basis.to_vec(),
-            step_size,
-            tableau: None,
-        });
+    progress: &mut dyn FnMut(&ProgramIteration) -> bool,
+) -> bool {
+    let iteration = ProgramIteration {
+        iteration: result.n_iterations,
+        phase: 3,
+        point: result.point.clone(),
+        objective_value: result.objective_value,
+        active_inequalities: active.to_vec(),
+        basis: Vec::new(),
+        step_size,
+        tableau: None,
+        interior_point: None,
+        admm: None,
+    };
+    if quadratic_evidence::record(result, iteration, retain, 1, None, progress) {
+        result.status = OptimizationStatus::Stopped;
+        result.message = "The progress callback requested a stop.".into();
+        return true;
     }
+    false
 }
 
 /// Options of the coefficient recovery and the sampled model validation of callback programs.

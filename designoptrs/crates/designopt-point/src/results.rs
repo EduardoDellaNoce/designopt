@@ -63,7 +63,10 @@ pub enum OptimizationStatus {
     BestFeasibleSelected,
     /// No feasible solution was obtained, or the method certified infeasibility.
     Infeasible,
-    /// The method established an improving ray without a finite objective lower bound.
+    /// A verified improving ray proves dual infeasibility. No feasible origin was verified.
+    /// The primal program may itself be infeasible. This status never indicates success.
+    DualInfeasible,
+    /// The method verified a feasible point and a ray along which the cost decreases without bound.
     Unbounded,
     /// No usable feasible step remained before the stationarity test passed, for example after a
     /// rejected line search, at the radius or damping limit, or for an infeasible subproblem. SLP
@@ -110,6 +113,7 @@ impl OptimizationStatus {
             Self::FinalFeasibilityFailed => "final_feasibility_failed",
             Self::BestFeasibleSelected => "best_feasible_selected",
             Self::Infeasible => "infeasible",
+            Self::DualInfeasible => "dual_infeasible",
             Self::Unbounded => "unbounded",
             Self::NoFeasibleStep => "no_feasible_step",
             Self::NoRepresentableProgress => "no_representable_progress",
