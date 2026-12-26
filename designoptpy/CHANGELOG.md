@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Recheck affine constraints from their coefficients when cancellation can hide a violation in `solve`.
+
 - Added six illustrated lessons on warm starts, conic constraints, integer cuts and relaxation bounds.
 
 - Prevent constraint backoff from extending verified bounds to a wider domain in sequential workflows.

@@ -88,8 +88,6 @@ from designoptpy.point.results import (
 class BranchAndBoundOptions(ImmutableArrayRecord):
     """Controls for :func:`branch_and_bound`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     node_selection : {"best-bound", "depth-first"}, default="best-bound"
@@ -170,8 +168,6 @@ class BranchAndBoundOptions(ImmutableArrayRecord):
 class BranchAndBoundIteration(IterationRecord):
     """One processed node and the best checked design so far.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     depth : int
@@ -206,8 +202,6 @@ class BranchAndBoundIteration(IterationRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class BranchAndBoundResult(OptimizationResult):
     """Best checked integer design and the evidence for the global gap.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     OPTIMAL requires a closed gap and no unresolved node. INFEASIBLE requires
     a Farkas certificate at every leaf. MAX_ITERATIONS means the node limit
@@ -507,8 +501,6 @@ def branch_and_bound(
     program: LinearProgram, *, options: BranchAndBoundOptions | None = None
 ) -> BranchAndBoundResult:
     """Minimize a linear objective with integer and continuous variables.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

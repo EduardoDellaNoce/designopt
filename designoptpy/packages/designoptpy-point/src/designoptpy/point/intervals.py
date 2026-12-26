@@ -3,8 +3,6 @@
 
 """Scalar intervals and Hessian eigenvalue bounds on a box.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Interval arithmetic encloses all results for independent choices of the operands.
 The same variable in different operands can widen the enclosure. For example,
 ``x * x`` can include negative values when ``x`` crosses zero. The power ``x**2``
@@ -69,8 +67,6 @@ def _scalar(value: float) -> float:
 @dataclass(frozen=True, slots=True)
 class Interval:
     """A closed scalar interval with an enclosure guarantee.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     The operators ``+``, ``-``, ``*`` and ``/`` accept intervals and real scalars.
     Integer powers use repeated squaring. The zeroth power is the constant polynomial
@@ -267,8 +263,6 @@ def _outward(lower: float, upper: float, rigorous: bool) -> Interval:
 class HessianBounds:
     """Limits on the eigenvalues of one symmetric Hessian.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     lower, upper : float
@@ -290,8 +284,6 @@ def hessian_eigenvalue_bounds(
     hessian: Sequence[Sequence[Interval]], *, dimension: int | None = None
 ) -> HessianBounds:
     """Bound all eigenvalues of a symmetric interval Hessian by Gershgorin's theorem.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
@@ -353,8 +345,6 @@ def estimate_hessian_bounds(
     values: Callable[[FloatArray], FloatArray], lower: ArrayLike, upper: ArrayLike
 ) -> tuple[HessianBounds, ...]:
     """Estimate Hessian eigenvalue ranges from finite differences at the box center.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

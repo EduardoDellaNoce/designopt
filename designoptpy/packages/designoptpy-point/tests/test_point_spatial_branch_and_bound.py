@@ -13,7 +13,7 @@ import pytest
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point.benchmarks import mixed_integer_nonlinear
 from designoptpy.point.intervals import Interval
-from designoptpy.point.methods.sequential_quadratic_programming import SqpOptions
+from designoptpy.point.methods.sequential_quadratic_programming import SqpIteration, SqpOptions
 from designoptpy.point.methods.spatial_branch_and_bound import (
     SpatialBranchAndBoundIteration,
     SpatialBranchAndBoundOptions,
@@ -78,6 +78,43 @@ def test_nonconvex_rows_and_signed_equalities_preserve_the_true_feasible_set() -
     assert not rows.equality.size
     assert result.local_runs[0].result.problem.constraints is problem.constraints
     assert not problem.evaluate_constraints([0]).feasible()[0]
+
+
+@pytest.mark.parametrize(
+    ("inequality", "equality", "relaxed", "original"),
+    [(None, 0, 4, 4), (3, None, 10, 10), (3, 1, 12, 12), (3, -1, 10, 8)],
+)
+def test_signed_multiplier_seeds_weight_the_correct_rows(
+    inequality: int | None, equality: int | None, relaxed: int, original: int
+) -> None:
+    """Only the negative nonlinear equality loses curvature when its shift cancels the quadratic."""
+    problem = OptimizationProblem.from_bounds(
+        lambda x: 2 * x[:, 0] ** 2,
+        [0, 0],
+        [-1, -1],
+        [1, 1],
+        linear_constraints=LinearConstraints(
+            2, equality_matrix=np.array([[0.0, 1.0]]), equality_rhs=np.zeros(1)
+        ),
+        constraints=NonlinearConstraints(
+            inequality=lambda x: x[:, 0] ** 2 - 0.125,
+            equality=lambda x: x[:, 0] + x[:, 0] ** 2,
+        ),
+    )
+    local = SqpOptions(
+        initial_inequality_multipliers=None if inequality is None else np.array([inequality]),
+        initial_equality_multipliers=None if equality is None else np.array([-9, equality]),
+    )
+    zero = Interval(0, 0)
+    result = spatial_branch_and_bound(
+        problem,
+        options=SpatialBranchAndBoundOptions(max_iterations=1, local_options=local),
+        interval_hessians=lambda box: [[[Interval(a, a), zero], [zero, zero]] for a in (4, 2, 2)],
+    )
+    for run, expected in ((result.relaxation_runs[0], relaxed), (result.local_runs[0], original)):
+        step = run.result.history[0]
+        assert isinstance(step, SqpIteration) and step.curvature_matrix is not None
+        assert step.curvature_matrix[0, 0] == pytest.approx(expected, abs=1e-6)
 
 
 def test_negative_equality_plane_can_prove_infeasibility() -> None:
@@ -234,7 +271,7 @@ def test_unrepresentable_linear_violation_leaves_feasibility_unknown() -> None:
     result = spatial_branch_and_bound(problem)
     assert result.status is OptimizationStatus.NUMERICAL_ERROR
     assert result.initial_objective_value == 1 and math.isnan(result.objective_value)
-    assert result.feasible is result.final_constraints is None
+    assert result.feasible is None and result.final_constraints is None
     assert not result.success and not result.bound_rigorous
 
 

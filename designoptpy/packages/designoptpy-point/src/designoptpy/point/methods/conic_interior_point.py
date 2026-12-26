@@ -100,8 +100,6 @@ from designoptpy.point.results import (
 class ConicInteriorPointOptions(ImmutableArrayRecord):
     """Control the homogeneous conic predictor-corrector method.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     max_iterations : int, default=100
@@ -163,8 +161,6 @@ class ConicInteriorPointOptions(ImmutableArrayRecord):
 class ConicInteriorPointIteration(IterationRecord):
     """One completed predictor-corrector pair in the conic embedding.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     primal_residual, dual_residual : float
@@ -191,8 +187,6 @@ class ConicInteriorPointIteration(IterationRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ConicProgrammingResult(OptimizationResult):
     """Solution candidate and evidence from :func:`solve_conic_program`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Only OPTIMAL is a success. It requires verified primal and dual witnesses
     and a closed objective gap within tolerance. The residuals use the rounded
@@ -386,8 +380,6 @@ def solve_conic_program(
     program: ConicProgram, *, options: ConicInteriorPointOptions | None = None
 ) -> ConicProgrammingResult:
     """Minimize a linear cost over equalities and a product of symmetric cones.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     The solver starts at zero with identity slacks and cone multipliers.
     Strict primal and dual feasibility suffice for strong duality. Weak

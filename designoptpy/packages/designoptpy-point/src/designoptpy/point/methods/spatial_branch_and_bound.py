@@ -69,6 +69,7 @@ from designoptpy.point.methods._spatial_relaxation import (
     _relax,
     _relaxed_derivatives,
     _shifts,
+    _signed_options,
 )
 from designoptpy.point.methods.constrained import JacobianFunction
 from designoptpy.point.problem import Bounds, ConstraintValues, OptimizationProblem
@@ -86,8 +87,6 @@ from designoptpy.point.results import (
 class SpatialBranchAndBoundOptions(_SearchOptions):
     """Controls for :func:`spatial_branch_and_bound`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     local_solver : {"sqp", "interior-point"}, default="sqp"
@@ -95,6 +94,8 @@ class SpatialBranchAndBoundOptions(_SearchOptions):
     local_options : SqpOptions | InteriorPointOptions | None, default=None
         Options of that solver, or None for its defaults. The outer options
         set the evaluation policy and row budget for the entire tree.
+        Supply initial multipliers in the original row order. The relaxation
+        splits each nonlinear equality multiplier between its two signs.
     absolute_gap, relative_gap : float, defaults 1e-5 and 1e-6
         Finite nonnegative gap limits. Either limit can close the search.
         Tradeoff: larger limits can save nodes but permit a larger objective error.
@@ -124,8 +125,6 @@ class SpatialBranchAndBoundOptions(_SearchOptions):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SpatialBranchAndBoundIteration(ConstrainedIteration):
     """One processed box and the best feasible observation, or the start before feasibility.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -157,8 +156,6 @@ class SpatialBranchAndBoundIteration(ConstrainedIteration):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SpatialBranchAndBoundResult(ConstrainedOptimizationResult):
     """Best feasible observation, or the initial design before feasibility.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -254,8 +251,6 @@ def spatial_branch_and_bound(
     interval_hessians: _IntervalHessians | None = None,
 ) -> SpatialBranchAndBoundResult:
     """Minimize a smooth, possibly nonconvex objective on a finite box.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
@@ -373,6 +368,7 @@ def _search(
         gi, he = linear_jacobians(problem, start)
         inequalities = witness.inequality.size - len(gi)
         equalities = witness.equality.size - len(he)
+        relaxed_options = _signed_options(options.local_options, witness, len(he))
         if jacobian_function is None:
             if inequalities or equalities:
                 rigorous = False
@@ -402,7 +398,7 @@ def _search(
             proposal = solve_relaxation(
                 replace(relaxed, bounds=probes),
                 solver=options.local_solver,
-                local_options=options.local_options,
+                local_options=relaxed_options,
                 gradient_function=gradient,
                 jacobian_function=jacobian,
             )

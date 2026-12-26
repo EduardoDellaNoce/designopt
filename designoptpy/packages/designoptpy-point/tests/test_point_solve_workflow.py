@@ -59,6 +59,8 @@ from designoptpy.point import (
     NonlinearBranchAndBoundResult,
     NonlinearConstraints,
     OptimizationProblem,
+    OuterApproximationOptions,
+    OuterApproximationResult,
     ParetoSearchOptions,
     ParticleSwarmOptions,
     PatternSearchOptions,
@@ -516,6 +518,72 @@ def test_stricter_return_tolerance_invalidates_the_incumbent_gap() -> None:
     assert strict.feasible is False and not strict.success
     assert strict.lower_bound == original.lower_bound
     assert strict.absolute_gap is strict.relative_gap is strict.heuristic_gap is None
+
+
+@pytest.mark.parametrize(
+    ("solver", "options"),
+    [
+        ("nonlinear-branch-and-bound", NonlinearBranchAndBoundOptions(max_iterations=1)),
+        ("outer-approximation", OuterApproximationOptions(max_iterations=1)),
+    ],
+)
+def test_affine_cancellation_cannot_qualify_the_cheaper_design(
+    solver: str, options: NonlinearBranchAndBoundOptions | OuterApproximationOptions
+) -> None:
+    """The stricter tolerance rejects a unit violation lost in the dot product."""
+    problem = OptimizationProblem.from_bounds(
+        lambda x: -x[:, 1],
+        [1, 0],
+        [1, 0],
+        [1, 1],
+        integer_variables=[0],
+        linear_constraints=LinearConstraints(
+            2, np.array([[1e16, 1]]), np.array([1e16]), tolerance=2.0
+        ),
+    )
+    strict = solve(problem, solver, options=options, return_constraint_tolerance=0.0)
+    assert isinstance(strict, (NonlinearBranchAndBoundResult, OuterApproximationResult))
+    assert strict.status is OptimizationStatus.INFEASIBLE
+    assert strict.feasible is False and not strict.success
+    assert strict.constraint_violation == 1.0
+    assert strict.final_constraints is not None and strict.final_constraints.inequality[0, 0] == 1.0
+    assert strict.heuristic_gap is None
+    selected = solve(
+        problem, solver, options=options, return_constraint_tolerance=0.0, return_best_feasible=True
+    )
+    assert isinstance(selected, OptimizationResult)
+    assert selected.status is OptimizationStatus.BEST_FEASIBLE_SELECTED
+    assert selected.feasible and selected.constraint_violation == 0.0
+    assert_allclose(selected.point, [1, 0])
+
+
+@pytest.mark.parametrize("budget", [None, EvaluationBudget(2)])
+def test_combined_qualification_keeps_an_exact_affine_rejection(
+    budget: EvaluationBudget | None,
+) -> None:
+    """Neither phase nor the workflow can erase a negative equality residual by cancellation."""
+    problem = OptimizationProblem.from_bounds(
+        lambda x: -x[:, 1],
+        [1, 1],
+        [1, 0],
+        [1, 1],
+        integer_variables=[0],
+        linear_constraints=LinearConstraints(
+            2, equality_matrix=np.array([[1e16, -1]]), equality_rhs=np.array([1e16]), tolerance=0.0
+        ),
+        evaluation_budget=budget,
+    )
+    result = solve(
+        problem,
+        "nonlinear-branch-and-bound",
+        options=NonlinearBranchAndBoundOptions(max_iterations=0),
+        refinement="outer-approximation",
+        refinement_options=OuterApproximationOptions(max_iterations=0),
+    )
+    assert isinstance(result, SequentialOptimizationResult)
+    for phase in (result.search_result, result.refinement_result, result):
+        assert phase.feasible is False and phase.constraint_violation == 1.0
+        assert phase.counts.constraints == 0
 
 
 def test_global_gap_needs_the_requested_domain_and_a_feasible_design() -> None:

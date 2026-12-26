@@ -51,8 +51,6 @@ from designoptpy.point.program_models import (
 class ConicInfeasibilityCertificate(ImmutableArrayRecord):
     """Separating multipliers for an infeasible conic program.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     equality_multipliers : FloatArray

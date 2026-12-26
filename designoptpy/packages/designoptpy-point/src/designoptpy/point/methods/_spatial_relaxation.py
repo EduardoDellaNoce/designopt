@@ -27,6 +27,11 @@ from designoptpy.point.intervals import (
 from designoptpy.point.methods._gradient import GradientFunction
 from designoptpy.point.methods._nonlinear_relaxation import linear_jacobians, tangent_bound
 from designoptpy.point.methods.constrained import JacobianFunction
+from designoptpy.point.methods.interior_point import InteriorPointOptions
+from designoptpy.point.methods.sequential_quadratic_programming import (
+    SqpOptions,
+    _initial_multipliers,
+)
 from designoptpy.point.problem import (
     Bounds,
     ConstraintValues,
@@ -36,6 +41,40 @@ from designoptpy.point.problem import (
 from designoptpy.point.results import ConstraintLinearization
 
 type _IntervalHessians = Callable[[tuple[Interval, ...]], Sequence[Sequence[Sequence[Interval]]]]
+
+
+def _signed_options(
+    options: SqpOptions | InteriorPointOptions | None,
+    rows: ConstraintValues,
+    linear_equalities: int,
+) -> SqpOptions | InteriorPointOptions | None:
+    """Split only the nonlinear equality seeds between the two signs of each row."""
+    if (
+        not isinstance(options, SqpOptions)
+        or rows.equality.size == linear_equalities
+        or (
+            options.initial_inequality_multipliers is None
+            and options.initial_equality_multipliers is None
+        )
+    ):
+        return options
+    inequality = _initial_multipliers(
+        options.initial_inequality_multipliers,
+        rows.inequality.size,
+        "initial_inequality_multipliers",
+    )
+    equality = _initial_multipliers(
+        options.initial_equality_multipliers, rows.equality.size, "initial_equality_multipliers"
+    )
+    # A signed multiplier m weights h as max(m, 0) h + max(-m, 0) (-h).
+    m = equality[linear_equalities:]
+    return replace(
+        options,
+        initial_inequality_multipliers=np.concatenate(
+            (inequality, np.maximum(m, 0), np.maximum(-m, 0))
+        ),
+        initial_equality_multipliers=equality[:linear_equalities] if linear_equalities else None,
+    )
 
 
 def _alpha(lower: float) -> float:

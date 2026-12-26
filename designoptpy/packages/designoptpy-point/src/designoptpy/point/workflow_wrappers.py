@@ -22,6 +22,7 @@ from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray, as_float_array
 from designoptpy.point._accounting import account_evaluations
+from designoptpy.point._linear_witness import linear_violation
 from designoptpy.point.adapters import (
     ScipyDifferentialEvolutionOptions,
     ScipyMinimizeOptions,
@@ -29,6 +30,7 @@ from designoptpy.point.adapters import (
     scipy_minimize,
 )
 from designoptpy.point.evaluation import EvaluationOptions
+from designoptpy.point.methods._nonlinear_relaxation import checked_linear_witness
 from designoptpy.point.methods._sequential_model import SequentialModelResult
 from designoptpy.point.methods.basin_hopping import BasinHoppingResult
 from designoptpy.point.methods.dividing_rectangles import DividingRectanglesResult
@@ -798,6 +800,26 @@ def _run_scalar_policies(
     if (
         isinstance(
             result,
+            (NonlinearBranchAndBoundResult, OuterApproximationResult, SpatialBranchAndBoundResult),
+        )
+        and return_constraint_tolerance is not None
+        and problem.linear_constraints is not None
+        and result.final_constraints is not None
+        and constraint_backoff == 0.0
+    ):
+        # A linear residual that passed the source tolerance can fail the return tolerance.
+        result = replace(
+            result,
+            final_constraints=checked_linear_witness(
+                problem.linear_constraints,
+                result.point,
+                result.final_constraints,
+                return_constraint_tolerance,
+            ),
+        )
+    if (
+        isinstance(
+            result,
             (
                 DividingRectanglesResult,
                 NonlinearBranchAndBoundResult,
@@ -1008,9 +1030,15 @@ def _phase_feasible(
     if not problem.has_constraints:
         return True
     try:
-        return bool(problem.evaluate_constraints(result.point).feasible(tolerance)[0])
+        passed = bool(problem.evaluate_constraints(result.point).feasible(tolerance)[0])
     except EvaluationBudgetExceededError:
         return None
+    linear = problem.linear_constraints
+    if linear is None or not passed:
+        return passed
+    return linear_violation(linear, result.point) <= (
+        linear.tolerance if tolerance is None else tolerance
+    )
 
 
 def _refinement_is_returned(
@@ -1368,6 +1396,11 @@ def _return_best_feasible(
     feasible = (
         np.isfinite(objectives) & residuals.feasible(tolerance) & problem.domain_contains(samples)
     )
+    linear = problem.linear_constraints
+    if linear is not None:
+        limit = linear.tolerance if tolerance is None else tolerance
+        for candidate in np.flatnonzero(feasible):
+            feasible[candidate] = linear_violation(linear, samples[candidate]) <= limit
     if not np.any(feasible):
         return result
     indices = np.flatnonzero(feasible)

@@ -1387,8 +1387,6 @@ class SimplexDualCertificate(ImmutableArrayRecord):
 class SimplexBasis(ImmutableArrayRecord):
     """Basic columns and nonbasic bound choices for a simplex warm start.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     The columns use the supplied design coordinates. Each row has a slack column.
     Inequality slacks are nonnegative. Equality slacks are fixed at zero so that
     a redundant equality can keep its own basic column.
@@ -1501,10 +1499,8 @@ class LinearProgrammingResult(OptimizationResult):
         Empty unless Phase I ended at an optimum with a positive sum of artificial variables.
         The simplex certificate uses the multipliers and contradiction of the last candidate.
     basis : SimplexBasis | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Reusable basis of a simplex optimum, when available. Independent of history retention.
     tableau : FloatArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Final constraint rows in supplied units, shape (m, n + m + 1).
         For the column order in :class:`SimplexBasis`, let M be the supplied rows
         with an identity matrix appended. The tableau is the solution of

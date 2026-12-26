@@ -98,8 +98,6 @@ from designoptpy.point.results import (
 class OuterApproximationOptions(_SearchOptions):
     """Controls for :func:`outer_approximation`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     assume_convex : bool, default=False
@@ -153,8 +151,6 @@ class OuterApproximationOptions(_SearchOptions):
 class OuterApproximationIteration(ConstrainedIteration):
     """One master solve and the best feasible design or, before feasibility, the start.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     master : BranchAndBoundResult
@@ -174,8 +170,6 @@ class OuterApproximationIteration(ConstrainedIteration):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class OuterApproximationResult(ConstrainedOptimizationResult):
     """Best feasible design or the start when no feasible design was found.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     OPTIMAL requires a checked global gap within tolerance. INFEASIBLE requires
     a checked empty master with valid cuts. With unchecked cuts, CONVERGED
@@ -412,8 +406,6 @@ def outer_approximation(
     jacobian_function: JacobianFunction | None = None,
 ) -> OuterApproximationResult:
     """Alternate fixed-integer nonlinear solves with a linear master.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

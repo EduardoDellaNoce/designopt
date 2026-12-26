@@ -103,8 +103,6 @@ def _symmetric_part(matrix: FloatArray) -> FloatArray:
 class NonnegativeCone:
     """Require each slack entry in the block to be nonnegative.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     dimension : int
@@ -130,8 +128,6 @@ class NonnegativeCone:
 class SecondOrderCone:
     """Require the first slack entry to equal or exceed the Euclidean norm of the rest.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     dimension : int
@@ -156,8 +152,6 @@ class SecondOrderCone:
 @dataclass(frozen=True, slots=True)
 class PositiveSemidefiniteCone:
     """Require the symmetric slack matrix to have only nonnegative eigenvalues.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -255,8 +249,6 @@ type _Cone = NonnegativeCone | SecondOrderCone | PositiveSemidefiniteCone
 @dataclass(frozen=True, slots=True, eq=False)
 class ConicProgram(ImmutableArrayRecord):
     """Minimize ``c @ x`` with ``A @ x == b`` and ``h - G @ x`` in a product of cones.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -413,7 +405,6 @@ class LinearProgram(ImmutableArrayRecord):
     equality_matrix, equality_rhs : FloatArray | None
         Finite rows E, shape (k, n), and right-hand sides d, shape (k,), of ``E @ x == d``.
     integer_variables : IntArray | None, default=None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Unique zero-based indices of variables restricted to integers, as in
         :class:`OptimizationProblem`. Each selected interval must contain an integer.
         None makes every variable continuous. The stored int64 array is then empty.
@@ -464,7 +455,6 @@ class LinearProgram(ImmutableArrayRecord):
         bounds : Bounds
             Design bounds with the dimension of the coefficients.
         integer_variables : IntArray | None, default=None
-            Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
             Variable indices as in :class:`LinearProgram`.
 
         Returns
@@ -521,16 +511,11 @@ class LinearProgram(ImmutableArrayRecord):
 
     @property
     def has_integer_variables(self) -> bool:
-        """Whether at least one variable must hold integer values.
-
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-        """
+        """Whether at least one variable must hold integer values."""
         return bool(np.asarray(self.integer_variables).size)
 
     def require_continuous(self, solver_name: str) -> None:
         """Check that the program can use a continuous solver.
-
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
         Parameters
         ----------

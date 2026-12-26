@@ -27,6 +27,7 @@ from typing import Concatenate, cast
 import numpy as np
 
 from designoptpy.core.arrays import BoolArray, FloatArray, as_float_array
+from designoptpy.point._linear_witness import linear_violation
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.problem import (
     ConstraintValues,
@@ -418,6 +419,20 @@ def account_evaluations[**P, R: OptimizationResult | MultiobjectiveOptimizationR
                     0.0 if evidence_excess is None else evidence_excess,
                 )
             )
+            # A workflow can recheck a solver witness or a returned phase with a
+            # different tolerance. A rounded dot product must not hide a violation
+            # found by the solver, even when the final query used fresh callbacks.
+            if (
+                "return_constraint_tolerance" in kwargs
+                and problem.linear_constraints is not None
+                and constraint_violation is not None
+            ):
+                source_tolerance = problem.linear_constraints.tolerance
+                exact = linear_violation(problem.linear_constraints, result.point)
+                feasible = feasible and exact <= (
+                    source_tolerance if tolerance is None else tolerance
+                )
+                constraint_violation = max(constraint_violation, exact)
             # Save the evaluation policy of the solver options, or the default policy when the
             # options define none. A result rebuilds its merit from this policy and its problem.
             controls = kwargs.get("options")

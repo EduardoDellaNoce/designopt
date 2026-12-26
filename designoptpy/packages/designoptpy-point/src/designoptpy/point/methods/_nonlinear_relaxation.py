@@ -22,6 +22,7 @@ import numpy as np
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
+from designoptpy.point._linear_witness import linear_residuals, linear_violation
 from designoptpy.point.evaluation import EvaluationOptions, ObjectiveEvaluator
 from designoptpy.point.methods._gap import _round_up
 from designoptpy.point.methods._gradient import GradientFunction
@@ -103,34 +104,11 @@ def linear_jacobians(
     return np.asarray(linear.inequality_matrix), np.asarray(linear.equality_matrix)
 
 
-def _linear_residuals(
-    source: LinearConstraints, point: FloatArray
-) -> tuple[list[Fraction], list[Fraction]]:
-    """Recompute linear rows from coefficients before cancellation can hide a violation."""
-    coordinates = [Fraction(float(x)) for x in point]
-
-    def evaluate(matrix: FloatArray, rhs: FloatArray) -> list[Fraction]:
-        residuals: list[Fraction] = []
-        for row, limit in zip(matrix, rhs, strict=True):
-            residual = -Fraction(float(limit))
-            for j in np.flatnonzero(row):
-                residual += Fraction(float(row[j])) * coordinates[j]
-            residuals.append(residual)
-        return residuals
-
-    return (
-        evaluate(np.asarray(source.inequality_matrix), np.asarray(source.inequality_rhs)),
-        evaluate(np.asarray(source.equality_matrix), np.asarray(source.equality_rhs)),
-    )
-
-
 def linear_feasible(linear_constraints: LinearConstraints | None, point: FloatArray) -> bool:
     """Check all supplied linear rows against their tolerance in exact arithmetic."""
     if linear_constraints is None:
         return True
-    inequality, equality = _linear_residuals(linear_constraints, point)
-    tolerance = linear_constraints.tolerance
-    return all(r <= tolerance for r in inequality) and all(abs(r) <= tolerance for r in equality)
+    return linear_violation(linear_constraints, point) <= linear_constraints.tolerance
 
 
 class LinearWitnessError(ArithmeticError):
@@ -138,7 +116,10 @@ class LinearWitnessError(ArithmeticError):
 
 
 def checked_linear_witness(
-    linear_constraints: LinearConstraints | None, point: FloatArray, witness: ConstraintValues
+    linear_constraints: LinearConstraints | None,
+    point: FloatArray,
+    witness: ConstraintValues,
+    tolerance: float | None = None,
 ) -> ConstraintValues:
     """Keep the original verdict unless exact linear arithmetic reveals a violation.
 
@@ -152,8 +133,9 @@ def checked_linear_witness(
     """
     if linear_constraints is None or not witness.feasible()[0]:
         return witness
-    inequality, equality = _linear_residuals(linear_constraints, point)
-    tolerance = linear_constraints.tolerance
+    inequality, equality = linear_residuals(linear_constraints, point)
+    if tolerance is None:
+        tolerance = linear_constraints.tolerance
     if all(r <= tolerance for r in inequality) and all(abs(r) <= tolerance for r in equality):
         return witness
 
@@ -289,7 +271,7 @@ def tangent_bound(
     ]
     exact = [Fraction(float(x)) for x in residuals]
     if linear_constraints is not None:
-        linear_i, linear_e = _linear_residuals(linear_constraints, point)
+        linear_i, linear_e = linear_residuals(linear_constraints, point)
         i = len(derivatives.inequality_jacobian)
         j = i + len(equality)
         exact[: len(linear_i)] = linear_i

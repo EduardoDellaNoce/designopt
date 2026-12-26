@@ -254,7 +254,6 @@ class SimplexIteration(IterationRecord):
         Phase I, and the scaled cost of the tableau variables z in Phase II, without the
         constant and the lower-bound shift. Dual pivots use the supplied cost without the constant.
     at_upper : BoolArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Upper bound choices as in :class:`SimplexBasis` after a dual pivot. None for cold starts.
     """
 
@@ -367,13 +366,11 @@ def simplex(
     options : SimplexOptions | None
         None uses ``SimplexOptions()``.
     warm_start : SimplexBasis | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         A previous result's basis for bounded dual simplex. Bounds and right-hand
         sides can change. New inequalities can follow the existing ones.
         The solver starts cold if the initial basis is absent, singular or dual infeasible,
         or if the first pivot is unreliable.
     integer_variables : array_like or None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Must be empty or None. The solver accepts only continuous programs.
 
     Returns

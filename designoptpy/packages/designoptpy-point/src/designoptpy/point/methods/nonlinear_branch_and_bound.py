@@ -96,8 +96,6 @@ from designoptpy.point.results import (
 class NonlinearBranchAndBoundOptions(_SearchOptions):
     """Controls for :func:`nonlinear_branch_and_bound`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     assume_convex : bool, default=False
@@ -144,8 +142,6 @@ class NonlinearBranchAndBoundOptions(_SearchOptions):
 class NonlinearBranchAndBoundIteration(ConstrainedIteration):
     """One completed node and the incumbent, or the initial design before feasibility.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     depth : int
@@ -171,8 +167,6 @@ class NonlinearBranchAndBoundIteration(ConstrainedIteration):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class NonlinearBranchAndBoundResult(ConstrainedOptimizationResult):
     """Best feasible design or, before feasibility, the initial design.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -255,8 +249,6 @@ def nonlinear_branch_and_bound(
     jacobian_function: JacobianFunction | None = None,
 ) -> NonlinearBranchAndBoundResult:
     """Search integer assignments with continuous nonlinear relaxations.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------
