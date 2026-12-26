@@ -41,6 +41,12 @@ Read [steepest_descent.py](steepest_descent.py) first.
 | [gradient_projection.py](gradient_projection.py) | How the first constraint sets the direction and the second limits the step. |
 | [quadratic_approximation.py](quadratic_approximation.py) | Why reciprocal and quadratic models with the same initial slope lead to different steps. |
 | [powell_conjugate_directions.py](powell_conjugate_directions.py) | How a coordinate sweep gives Powell a direction along a tilted valley. |
+| [interior_point.py](interior_point.py) | How a smaller barrier weight moves the minimum toward the bound. |
+| [trust_region_sqp.py](trust_region_sqp.py) | How two perpendicular steps share one trust radius. |
+| [filter_sqp.py](filter_sqp.py) | Why a filter can reject a cheaper trial when the constraint violation is too large. |
+| [generalized_reduced_gradient.py](generalized_reduced_gradient.py) | How a Newton correction returns a tangent step to a curved constraint. |
+| [reduced_hessian_sqp.py](reduced_hessian_sqp.py) | How two slopes reveal the curvature along a feasible line. |
+| [cobyqa.py](cobyqa.py) | How five samples determine a quadratic model and a correction before the first trial. |
 | [cobyla.py](cobyla.py) | How reducing the constraint violation leaves room to lower the cost in one step. |
 | [uobyqa.py](uobyqa.py) | Why a sixth sample away from both axes determines the mixed curvature. |
 | [newuoa.py](newuoa.py) | How the previous fit supplies curvature that the current samples cannot determine. |
@@ -68,6 +74,8 @@ Read [steepest_descent.py](steepest_descent.py) first.
 | [cma_restarts.py](cma_restarts.py) | How population sizes and evaluation counts change after each CMA-ES restart. |
 | [cma_covariance.py](cma_covariance.py) | Why diagonal covariance cannot rotate a sampling ellipse along a tilted valley. |
 | [conservative_mma.py](conservative_mma.py) | Why a constraint model needs more curvature before the solver accepts a trial. |
+| [quadratic_interior_point.py](quadratic_interior_point.py) | Why a tangent prediction misses part of the slack and multiplier product. |
+| [admm.py](admm.py) | Why polishing can raise the cost and still give a better solution. |
 | [programming_solver_demos.py](programming_solver_demos.py) | The linear, quadratic, SLP, SQP, and moving-asymptotes solvers on hand-derived programs. |
 | [pareto_survival.py](pareto_survival.py) | How three survival rules choose five designs from the same Pareto front. |
 | [adaptive_geometry.py](adaptive_geometry.py) | How a new neighbor changes a Pareto survival score. |
