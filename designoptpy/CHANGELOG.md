@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added `stogo` with two random local starts per box. Its sampled slopes do not certify optimality.
+- Added `esch` with 40 parents, 60 offspring and bounded Cauchy mutation. Existing solver defaults are unchanged.
+
 - Recheck affine constraints from their coefficients when cancellation can hide a violation in `solve`.
 
 - Added six illustrated lessons on warm starts, conic constraints, integer cuts and relaxation bounds.

@@ -77,6 +77,8 @@ from designoptpy.point import (
     SlpOptions,
     SpectralProjectedGradientOptions,
     SqpOptions,
+    StogoOptions,
+    StogoResult,
     SubplexOptions,
     TruncatedNewtonOptions,
     TrustRegionOptions,
@@ -328,6 +330,7 @@ def test_unconstrained_interpolation_methods_use_unbounded_coordinates(
                 local_options=NelderMeadOptions(max_iterations=1),
             ),
         ),
+        ("stogo", StogoOptions(rng=4, max_iterations=1, local_max_iterations=1)),
         (
             "basin-hopping",
             BasinHoppingOptions(
@@ -359,7 +362,8 @@ def test_logged_local_runs_restore_caller_callbacks(
     options: SimulatedAnnealingOptions
     | BasinHoppingOptions
     | MultistartOptions
-    | SimplicialHomologyOptions,
+    | SimplicialHomologyOptions
+    | StogoOptions,
 ) -> None:
     """Inspecting local endpoints after a logged run must not charge the finished search."""
     problem = OptimizationProblem.from_bounds(
@@ -372,7 +376,13 @@ def test_logged_local_runs_restore_caller_callbacks(
     result = solve(problem, solver, options=options, log_evaluations=True)
     assert isinstance(
         result,
-        (SimulatedAnnealingResult, BasinHoppingResult, MultistartResult, SimplicialHomologyResult),
+        (
+            SimulatedAnnealingResult,
+            BasinHoppingResult,
+            MultistartResult,
+            SimplicialHomologyResult,
+            StogoResult,
+        ),
     )
     assert result.local_runs and not result.success
     for run in result.local_runs:
@@ -1078,7 +1088,7 @@ def test_recovery_has_an_independent_hard_callback_budget() -> None:
 
 
 @pytest.mark.parametrize(
-    "solver", ["simulated-annealing", "basin-hopping", "multistart", "simplicial-homology"]
+    "solver", ["simulated-annealing", "basin-hopping", "multistart", "simplicial-homology", "esch"]
 )
 def test_best_feasible_selection_needs_an_observed_merit(solver: str) -> None:
     """An unevaluated start cannot replace a budget stop even if it satisfies every constraint."""

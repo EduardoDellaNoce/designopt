@@ -56,6 +56,7 @@ from designoptpy.point.methods.spatial_branch_and_bound import (
     SpatialBranchAndBoundResult,
     _restore_spatial_callbacks,
 )
+from designoptpy.point.methods.stogo import StogoResult
 from designoptpy.point.methods.trust_region_sqp import TrustRegionSqpResult
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import (
@@ -548,6 +549,7 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
             BasinHoppingResult,
             MultistartResult,
             SimplicialHomologyResult,
+            StogoResult,
             NonlinearBranchAndBoundResult,
             SpatialBranchAndBoundResult,
         ),

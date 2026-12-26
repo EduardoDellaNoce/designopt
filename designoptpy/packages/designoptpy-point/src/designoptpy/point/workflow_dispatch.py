@@ -445,6 +445,12 @@ _SOLVERS = (
         "designoptpy.point.methods.dividing_rectangles.DividingRectanglesOptions",
     ),
     SolverSpec(
+        "esch",
+        "designoptpy.point.methods.esch.esch",
+        "designoptpy.point.methods.esch.EschOptions",
+        integers=True,
+    ),
+    SolverSpec(
         "controlled-random-search",
         "designoptpy.point.methods.controlled_random_search.controlled_random_search",
         "designoptpy.point.methods.controlled_random_search.ControlledRandomSearchOptions",
@@ -475,6 +481,11 @@ _SOLVERS = (
         "simulated-annealing",
         "designoptpy.point.methods.simulated_annealing.simulated_annealing",
         "designoptpy.point.methods.simulated_annealing.SimulatedAnnealingOptions",
+    ),
+    SolverSpec(
+        "stogo",
+        "designoptpy.point.methods.stogo.stogo",
+        "designoptpy.point.methods.stogo.StogoOptions",
     ),
     SolverSpec(
         "basin-hopping",

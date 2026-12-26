@@ -228,6 +228,7 @@ from designoptpy.point.methods.dogbox import (
     DogboxOptions,
     dogbox,
 )
+from designoptpy.point.methods.esch import EschIteration, EschOptions, esch
 from designoptpy.point.methods.feasible_directions import (
     FeasibleDirectionsIteration,
     FeasibleDirectionsOptions,
@@ -496,6 +497,7 @@ from designoptpy.point.methods.stochastic_ranking_evolution_strategy import (
     StochasticRankingEvolutionStrategyOptions,
     stochastic_ranking_evolution_strategy,
 )
+from designoptpy.point.methods.stogo import StogoIteration, StogoOptions, StogoResult, stogo
 from designoptpy.point.methods.strength_pareto_evolution import (
     StrengthParetoEvolutionIteration,
     StrengthParetoEvolutionOptions,
@@ -687,6 +689,8 @@ __all__ = [
     "EquationOptions",
     "EquationProblem",
     "EquationResult",
+    "EschIteration",
+    "EschOptions",
     "EvaluationBudget",
     "EvaluationBudgetExceededError",
     "EvaluationOptions",
@@ -857,6 +861,9 @@ __all__ = [
     "StochasticProblem",
     "StochasticRankingEvolutionStrategyIteration",
     "StochasticRankingEvolutionStrategyOptions",
+    "StogoIteration",
+    "StogoOptions",
+    "StogoResult",
     "StrengthParetoEvolutionIteration",
     "StrengthParetoEvolutionOptions",
     "StrongWolfeOptions",
@@ -917,6 +924,7 @@ __all__ = [
     "dividing_rectangles",
     "dogbox",
     "epsilon_constraint_problem",
+    "esch",
     "estimate_hessian_bounds",
     "evaluate_optimization_constraint",
     "expected_improvement",
@@ -1028,6 +1036,7 @@ __all__ = [
     "steepest_descent",
     "stochastic_gradient",
     "stochastic_ranking_evolution_strategy",
+    "stogo",
     "strength_pareto_evolution",
     "strong_wolfe_search",
     "subplex",

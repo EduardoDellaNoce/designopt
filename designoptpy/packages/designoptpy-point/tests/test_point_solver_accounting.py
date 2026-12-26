@@ -32,6 +32,7 @@ from designoptpy.point import (
     basin_hopping,
     controlled_random_search,
     describe_solver,
+    esch,
     multiobjective_bayesian_optimization,
     multistart,
     natural_evolution_strategy,
@@ -41,6 +42,7 @@ from designoptpy.point import (
     simulated_annealing,
     solve,
     stochastic_ranking_evolution_strategy,
+    stogo,
     tree_parzen_estimator,
 )
 from designoptpy.point.adapters import ScipyMinimizeOptions, scipy_minimize
@@ -524,6 +526,8 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         tree_parzen_estimator,
         random_forest_optimization,
         controlled_random_search,
+        stogo,
+        esch,
         stochastic_ranking_evolution_strategy,
         natural_evolution_strategy,
         artificial_bee_colony,
@@ -567,6 +571,8 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         "tree_parzen_estimator",
         "random_forest_optimization",
         "controlled_random_search",
+        "stogo",
+        "esch",
         "stochastic_ranking_evolution_strategy",
         "natural_evolution_strategy",
         "artificial_bee_colony",
