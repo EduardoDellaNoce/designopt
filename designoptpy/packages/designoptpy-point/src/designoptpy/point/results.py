@@ -1384,6 +1384,62 @@ class SimplexDualCertificate(ImmutableArrayRecord):
 
 
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
+class SimplexBasis(ImmutableArrayRecord):
+    """Basic columns and nonbasic bound choices for a simplex warm start.
+
+    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+
+    The columns use the supplied design coordinates. Each row has a slack column.
+    Inequality slacks are nonnegative. Equality slacks are fixed at zero so that
+    a redundant equality can keep its own basic column.
+
+    Attributes
+    ----------
+    columns : IntArray
+        One distinct basic column per tableau row, shape (m,). Indices start at zero.
+        The n design columns come first, then the inequality and equality slacks.
+    at_upper : BoolArray
+        Shape (n,). True selects the upper bound of a nonbasic design variable.
+        False selects the lower bound, or zero when that bound is infinite.
+        Basic variables have False entries.
+    inequality_count : int
+        Number of inequality rows, from zero to m.
+
+    Raises
+    ------
+    TypeError, ValueError
+        A column, bound choice or row count is invalid.
+    """
+
+    columns: IntArray
+    at_upper: BoolArray
+    inequality_count: int
+
+    def __post_init__(self) -> None:
+        """Check column indices and distinguish basic variables from bound choices."""
+        columns = np.asarray(self.columns)
+        upper = np.asarray(self.at_upper)
+        validate_integer(self.inequality_count, "inequality_count", minimum=0)
+        if self.inequality_count > columns.size:
+            raise ValueError("inequality_count exceeds the number of basic columns.")
+        if upper.ndim != 1 or upper.dtype.kind != "b" or not upper.size:
+            raise ValueError("at_upper must be a nonempty vector of booleans.")
+        if (
+            columns.ndim != 1
+            or columns.dtype.kind not in "iu"
+            or np.any(columns < 0)
+            or np.any(columns >= columns.size + upper.size)
+            or np.unique(columns).size != columns.size
+        ):
+            raise ValueError("columns must contain distinct integer indices in range.")
+        if np.any(upper[columns[columns < upper.size]]):
+            raise ValueError("at_upper must be False for basic columns.")
+        object.__setattr__(self, "columns", columns.astype(np.int64, copy=False))
+        object.__setattr__(self, "at_upper", upper)
+        ImmutableArrayRecord.__post_init__(self)
+
+
+@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class LinearProgrammingResult(OptimizationResult):
     """Result of a linear program, with slacks, phase statuses, and verification evidence.
 
@@ -1444,6 +1500,17 @@ class LinearProgrammingResult(OptimizationResult):
         Phase I multiplier candidates in the order the solver built them, zero to two entries.
         Empty unless Phase I ended at an optimum with a positive sum of artificial variables.
         The simplex certificate uses the multipliers and contradiction of the last candidate.
+    basis : SimplexBasis | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Reusable basis of a simplex optimum, when available. Independent of history retention.
+    tableau : FloatArray | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Final constraint rows in supplied units, shape (m, n + m + 1).
+        For the column order in :class:`SimplexBasis`, let M be the supplied rows
+        with an identity matrix appended. The tableau is the solution of
+        ``M[:, basis.columns] @ tableau = [M, rhs]``. The last column still includes
+        contributions from nonbasic variables at nonzero bounds. None when the basis
+        or the numerical solve is unavailable, or tableau retention is off.
     """
 
     slack_values: FloatArray
@@ -1460,6 +1527,8 @@ class LinearProgrammingResult(OptimizationResult):
     primal_residual: float | None = None
     dual_residual: float | None = None
     infeasibility_candidates: tuple[InfeasibilityCandidate, ...] = ()
+    basis: SimplexBasis | None = None
+    tableau: FloatArray | None = None
 
 
 # The Bayesian and sampling results live here, not in their method modules, so the accounting

@@ -1,18 +1,18 @@
 # Copyright 2026 Eduardo Rodrigues Della Noce
 # SPDX-License-Identifier: MIT OR Apache-2.0
 
-"""Dense two-phase simplex method for linear programs, with every pivot kept for inspection.
+"""Dense primal and dual simplex methods for linear programs.
 
 A linear program (LP) minimizes ``c @ x + constant`` subject to ``A @ x <= b``, ``E @ x == d``,
 and ``lower <= x <= upper``. The simplex method stores it as a tableau: a coefficient table of the
 constraint rows and the objective row. A basis selects one variable per row, whose value the row
-then determines; the other (nonbasic) variables are zero. A pivot is one Gauss--Jordan
+then determines once the other (nonbasic) variables are set. A pivot is one Gauss--Jordan
 elimination step. It exchanges one basic variable for a nonbasic one and keeps the rows
 equivalent. This solver keeps dense tableaus, so it suits teaching and small or badly scaled
 programs that need a certified status. For large programs, use :func:`solve_linear_program`.
 
-Tableau construction
---------------------
+Cold starts
+-----------
 1. Each coordinate is divided by its bound width (:func:`_simplex_coordinate_scale`) and then
    shifted by its scaled lower bound, so that the tableau variables ``z = x / s - lower / s`` are
    nonnegative. Each bounded coordinate then moves over a unit range, so the pivot rule compares
@@ -28,8 +28,8 @@ Tableau construction
    step pivots the remaining artificial variables out of the basis, or deletes a redundant row.
    Phase II minimizes the original objective.
 
-Pivot rules
------------
+Cold pivot rules
+----------------
 A reduced cost is the objective change per unit increase of a nonbasic variable. The ratio test
 finds the row that first blocks this increase. A pivot enters only a column whose reduced cost is
 material: large relative to the largest reduced cost, or large enough that the step that the
@@ -62,7 +62,25 @@ textbook variable split. A finite upper bound u of a free coordinate becomes the
 columns of one coordinate are exact negatives, and row operations keep them so. Both parts cannot
 be basic together, so one part of each pair is zero, and the map back is exact. Saved tableaus and
 bases belong to the split problem: the x_minus columns follow the design columns, and the
-free-coordinate upper rows follow the supplied inequality rows.
+free-coordinate upper rows follow the supplied inequality rows. The final basis and constraint
+tableau on the result instead use the supplied coordinates.
+
+Bounded dual simplex
+--------------------
+A change to a bound or a right-hand side can make the old solution infeasible.
+It preserves the reduced costs of the basis. A warm start uses Dantzig's upper-bounding
+technique. Nonbasic variables stay at their lower or upper bounds. An upper-bound variable
+can only decrease, which reverses its column and reduced cost in the ratio test. A nonbasic
+variable without a lower bound can also move down from zero.
+
+The dual simplex starts with nonnegative reduced costs in every available direction.
+It selects a basic variable outside its bounds. Dantzig takes the largest violation.
+Bland takes the lowest basic column index. A candidate direction must move that
+variable toward the violated bound. The dual ratio test minimizes the reduced cost per
+unit of repair. This keeps all other directional reduced costs nonnegative. The leaving
+variable stays at the violated bound. The entering variable can cross its opposite bound
+and leave on a later pivot. If no direction can help, the row proposes a separating
+certificate. The same independent checks qualify cold and warm solutions.
 
 Certified statuses
 ------------------
@@ -98,6 +116,9 @@ True
 >>> bool(np.isclose(result.objective_value, -2.0, atol=1e-10))
 True
 >>> final_pivot = result.history[-1]
+>>> child = simplex([-1.0], 0.0, None, None, None, None, [0.0], [1.0], warm_start=result.basis)
+>>> child.success and child.n_iterations == 0
+True
 """
 
 from __future__ import annotations
@@ -139,6 +160,7 @@ from designoptpy.point.results import (
     IterationRecord,
     LinearProgrammingResult,
     OptimizationStatus,
+    SimplexBasis,
     SimplexDualCertificate,
 )
 
@@ -158,18 +180,19 @@ class SimplexOptions(ImmutableArrayRecord):
         threshold of a reduced cost (:func:`_improving_columns`), the allowance of a ratio tie,
         and the accuracy of the primal feasibility check and of the dual certificate.
     pivot_rule : {'dantzig', 'bland'}, default="dantzig"
-        Entering and leaving rule (module, Pivot rules). Tradeoff: the Dantzig rule usually
+        Entering and leaving rule (module, Cold pivot rules and Bounded dual simplex).
+        Tradeoff: the Dantzig rule usually
         needs fewer pivots, but it can cycle on a degenerate problem. The Bland rule cannot
         cycle in exact arithmetic, but it can need more pivots. Rounding limits both guarantees.
     retain_tableau : bool, default=True
-        True keeps the full tableau after each pivot in its :class:`SimplexIteration`; False
-        keeps ``tableau=None``. Tradeoff: one tableau holds about ``rows * columns`` numbers.
+        True keeps each pivot tableau and the final constraint tableau.
+        Tradeoff: one tableau holds about ``rows * columns`` numbers.
     history_limit : int | None, default=None
         Keep only this many of the newest pivot records, at least 0, with their absolute
         iteration numbers. Zero keeps no record, and the solver then builds none. None keeps
         all.
 
-    Neither retention control changes the pivots, ``n_iterations``, the statuses, or the result.
+    Neither retention control changes the pivots, ``n_iterations``, or the statuses.
 
     Raises
     ------
@@ -208,8 +231,9 @@ class SimplexIteration(IterationRecord):
     """One completed pivot.
 
     ``point`` and ``objective_value`` use the caller's coordinates and objective. The other fields
-    describe the scaled tableau (module, Tableau construction); with a free coordinate, the
-    tableau of the split problem (module, Free coordinates). Indices start at 0.
+    describe the scaled tableau for cold starts, including the split of free coordinates.
+    Dual pivots use the supplied coordinates and :class:`SimplexBasis` column order.
+    Indices start at 0.
 
     Attributes
     ----------
@@ -228,7 +252,10 @@ class SimplexIteration(IterationRecord):
     tableau_objective : float
         Objective of the current phase in tableau units: the sum of the artificial variables in
         Phase I, and the scaled cost of the tableau variables z in Phase II, without the
-        constant and the lower-bound shift.
+        constant and the lower-bound shift. Dual pivots use the supplied cost without the constant.
+    at_upper : BoolArray | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Upper bound choices as in :class:`SimplexBasis` after a dual pivot. None for cold starts.
     """
 
     tableau: FloatArray | None
@@ -237,6 +264,7 @@ class SimplexIteration(IterationRecord):
     leaving_row: int
     basis: IntArray
     tableau_objective: float
+    at_upper: BoolArray | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -314,9 +342,10 @@ def simplex(
     upper: ArrayLike | None,
     *,
     options: SimplexOptions | None = None,
+    warm_start: SimplexBasis | None = None,
     integer_variables: ArrayLike | None = None,
 ) -> LinearProgrammingResult:
-    """Solve a linear program with the dense two-phase simplex method.
+    """Solve a linear program with the dense simplex method.
 
     The module docstring explains the method, the certificates, and their limits.
 
@@ -337,6 +366,12 @@ def simplex(
         Upper bounds, finite or +inf. None or an empty array means +inf.
     options : SimplexOptions | None
         None uses ``SimplexOptions()``.
+    warm_start : SimplexBasis | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        A previous result's basis for bounded dual simplex. Bounds and right-hand
+        sides can change. New inequalities can follow the existing ones.
+        The solver starts cold if the initial basis is absent, singular or dual infeasible,
+        or if the first pivot is unreliable.
     integer_variables : array_like or None
         Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Must be empty or None. The solver accepts only continuous programs.
@@ -355,16 +390,20 @@ def simplex(
         - ``feasible`` is the primal check of the candidate whenever Phase II ran, whatever the
           status, and None when Phase I or the cleanup stopped first.
         - ``initial_point`` is the lower-bound corner, with 0 (clipped to the upper bound) for a
-          free coordinate. ``counts.subproblems`` is 2 when Phase I is needed, else 1.
+          free coordinate. A warm start reports its initial basic design clipped to the bounds.
+          ``counts.subproblems`` is 2 when Phase I is needed, else 1.
 
     Raises
     ------
-    ValueError
+    TypeError, ValueError
         A coefficient, the constant, or a bound is outside its domain, a shape does not agree,
-        the coordinate scaling leaves the float64 range, or a variable is declared integer.
+        the coordinate scaling leaves the float64 range, the basis dimensions are incompatible,
+        or a variable is declared integer.
     """
 
     _require_continuous_program(integer_variables, "simplex")
+    if warm_start is not None and not isinstance(warm_start, SimplexBasis):
+        raise TypeError("warm_start must be a SimplexBasis or None.")
     simplex_options = SimplexOptions() if options is None else options
     coefficients = as_float_array(linear, name="linear").reshape(-1)
     if coefficients.size == 0 or not np.all(np.isfinite(coefficients)):
@@ -392,6 +431,7 @@ def simplex(
             bounds,
             free,
             simplex_options,
+            warm_start,
         )
     return _dense_two_phase_simplex(
         coefficients,
@@ -402,6 +442,7 @@ def simplex(
         equality_values,
         bounds,
         simplex_options,
+        warm_start=warm_start,
     )
 
 
@@ -478,6 +519,7 @@ def _solve_split_problem(
     bounds: Bounds,
     free: BoolArray,
     options: SimplexOptions,
+    warm_start: SimplexBasis | None,
 ) -> LinearProgrammingResult:
     """Solve a linear program with free coordinates through the split of the module docstring.
 
@@ -500,6 +542,8 @@ def _solve_split_problem(
         Mask of the free coordinates, shape (n_variables,), with at least one True entry.
     options : SimplexOptions
         Solver options.
+    warm_start : SimplexBasis | None
+        Basis in the supplied coordinates.
 
     Returns
     -------
@@ -535,13 +579,16 @@ def _solve_split_problem(
             bounds,
             split_map,
         ),
+        warm_start,
     )
     candidate = split_map @ split.point
     # The split tableau origin maps to x = 0 for a free coordinate, which can lie above a
     # negative upper bound. Clip it, so the reported start lies inside the supplied bounds.
     initial = bounds.clip(split_map @ split.initial_point)[0]
     history = tuple(
-        replace(
+        record
+        if isinstance(record, SimplexIteration) and record.at_upper is not None
+        else replace(
             record,
             point=split_map @ record.point,
             objective_value=float(linear @ (split_map @ record.point) + constant),
@@ -596,6 +643,7 @@ def _dense_two_phase_simplex(
     bounds: Bounds,
     options: SimplexOptions,
     caller: _CallerModel | None = None,
+    warm_start: SimplexBasis | None = None,
 ) -> LinearProgrammingResult:
     """Solve a linear program with finite lower bounds by the steps of the module docstring.
 
@@ -616,6 +664,8 @@ def _dense_two_phase_simplex(
     caller : _CallerModel | None
         Supplied problem of a split solve, which decides an infeasibility or unboundedness claim.
         None means that this model is the supplied problem.
+    warm_start : SimplexBasis | None
+        Basis in the supplied coordinates.
 
     Returns
     -------
@@ -732,7 +782,9 @@ def _dense_two_phase_simplex(
     dual_certificate: SimplexDualCertificate | None = None
     unbounded_ray: FloatArray | None = None
 
-    if artificial_count:
+    redundant_equalities: list[int] = []
+    dual = None if warm_start is None else _bounded_dual(supplied, constant, warm_start, options)
+    if dual is None and artificial_count:
         cost = np.zeros(variable_count)
         cost[first_artificial:] = 1.0
         tableau = _canonical_tableau(tableau, cost, basis)
@@ -830,6 +882,10 @@ def _dense_two_phase_simplex(
                         _keep_newest_records(history, options.history_limit)
                     pivot_count += 1
                 elif np.all(np.abs(tableau[row, :first_artificial]) <= options.tolerance):
+                    # The dropped artificial column identifies the redundant equality.
+                    redundant_equalities.append(
+                        int(basis[row]) - first_artificial - int(np.count_nonzero(violated))
+                    )
                     tableau = np.delete(tableau, row, axis=0)
                     basis = np.delete(basis, row)
                 else:
@@ -842,13 +898,26 @@ def _dense_two_phase_simplex(
     objective_unit = 1.0
     objective_scale = 1.0
     if status is OptimizationStatus.OPTIMAL:
-        cost = np.zeros(tableau.shape[1] - 1)
+        cost = np.zeros(first_artificial)
         transformed_linear = linear * coordinate_scale
         if not np.all(np.isfinite(transformed_linear)):
             raise ValueError("simplex objective scaling exceeds finite precision.")
         objective_scale = float(np.max(np.abs(transformed_linear))) or 1.0
         objective_unit = 1.0 / objective_scale
         cost[:dimension] = transformed_linear / objective_scale
+    initial = bounds.lower.copy()
+    if dual is not None:
+        history = dual.history
+        pivot_count = dual.pivot_count
+        status = phase_two_status = dual.status
+        message = dual.message
+        infeasibility_certificate = dual.certificate
+        initial = _split_values(supplied.bounds.clip(dual.initial)[0], supplied)
+        candidate = _split_values(dual.point, supplied)
+        values = candidate / coordinate_scale - scaled_lower
+        # Reinsert upper-bound rows so both paths use the same dual certificate.
+        basis = _certificate_basis(dual.basis, supplied)
+    elif status is OptimizationStatus.OPTIMAL:
         tableau = _canonical_tableau(tableau, cost, basis)
         phase_two_controls = replace(options, max_iterations=options.max_iterations - pivot_count)
 
@@ -886,9 +955,10 @@ def _dense_two_phase_simplex(
         pivot_count += phase_two.pivot_count
         phase_two_status = phase_two.status
         status, message = phase_two.status, phase_two.message
-    values = _tableau_values(tableau, basis)
-    # Undo the shift, then the scale: x = (z + lower / s) * s stays finite for every finite bound.
-    candidate = (values[:dimension] + scaled_lower) * coordinate_scale
+    if dual is None:
+        values = _tableau_values(tableau, basis)
+        # Undo the shift, then the scale to keep finite bounds finite.
+        candidate = (values[:dimension] + scaled_lower) * coordinate_scale
     # Every Phase II end reports its primal check in ``feasible``; a stop in Phase I or the
     # artificial-basis cleanup leaves it unavailable (None).
     feasible: bool | None = None
@@ -918,17 +988,18 @@ def _dense_two_phase_simplex(
                 status = phase_two_status = OptimizationStatus.NUMERICAL_ERROR
                 message = claim_failure
         if status is OptimizationStatus.OPTIMAL:
-            reduced = tableau[-1, :-1]
-            # Check primal feasibility and dual feasibility before declaring an optimum.
-            # No nonbasic column may keep a material improving reduced cost, and the
-            # canonical objective row must have zero reduced costs for basis variables.
-            if failure is None and (
-                _improving_columns(tableau, basis, options.tolerance, objective_unit).size
-                or np.any(np.abs(reduced[basis]) > options.tolerance)
+            # The bounded solve checks directional reduced costs at each iteration.
+            if (
+                dual is None
+                and failure is None
+                and (
+                    _improving_columns(tableau, basis, options.tolerance, objective_unit).size
+                    or np.any(np.abs(tableau[-1, basis]) > options.tolerance)
+                )
             ):
                 failure = "The final simplex tableau failed dual optimality verification."
             if failure is None:
-                failure, dual_certificate = _simplex_optimality_message(
+                verification = (
                     original_coefficients,
                     original_rhs,
                     cost,
@@ -938,6 +1009,18 @@ def _dense_two_phase_simplex(
                     inequality_count,
                     options.tolerance,
                 )
+                failure, dual_certificate = _simplex_optimality_message(*verification)
+                if failure is not None and dual is not None and basis.size == original_rhs.size:
+                    # Near-zero least-squares multipliers can leave a negative residual
+                    # on a column with no upper bound. Test a direct solve independently.
+                    try:
+                        direct = np.linalg.solve(original_coefficients[:, basis].T, cost[basis])
+                    except np.linalg.LinAlgError:
+                        pass
+                    else:
+                        failure, dual_certificate = _simplex_optimality_message(
+                            *verification, multipliers=direct
+                        )
             if failure is not None:
                 status, message = OptimizationStatus.NUMERICAL_ERROR, failure
     objective_value = float(linear @ candidate + constant)
@@ -983,7 +1066,7 @@ def _dense_two_phase_simplex(
     problem = typed_program_to_problem(
         program,
         name="dense_two_phase_simplex",
-        initial_design=bounds.lower,
+        initial_design=initial,
         tolerance=options.tolerance,
     )
     # A bound gap beyond the float64 range, such as upper - x on [-1e308, 1e308], rounds to +inf.
@@ -995,6 +1078,14 @@ def _dense_two_phase_simplex(
                 bounds.upper - candidate,
             )
         )
+    final_basis = None
+    final_tableau = None
+    if status is OptimizationStatus.OPTIMAL:
+        final_basis = (
+            dual.basis if dual is not None else _caller_basis(basis, redundant_equalities, supplied)
+        )
+        if final_basis is not None and options.retain_tableau:
+            final_tableau = _caller_tableau(supplied, final_basis.columns)
     return LinearProgrammingResult(
         problem=problem,
         point=candidate,
@@ -1004,8 +1095,8 @@ def _dense_two_phase_simplex(
         message=message,
         n_iterations=pivot_count,
         counts=EvaluationCounts(subproblems=2 if phase_one_status is not None else 1),
-        initial_point=bounds.lower.copy(),
-        initial_objective_value=float(linear @ bounds.lower + constant),
+        initial_point=initial,
+        initial_objective_value=float(linear @ initial + constant),
         history=tuple(history),
         feasible=feasible,
         # Report slack in the shared caller layout: inequality rows, then x - lower and
@@ -1021,6 +1112,286 @@ def _dense_two_phase_simplex(
         unbounded_ray=unbounded_ray,
         infeasibility_certificate=infeasibility_certificate,
         infeasibility_candidates=infeasibility_candidates,
+        basis=final_basis,
+        tableau=final_tableau,
+    )
+
+
+def _upper_columns(model: _CallerModel) -> IntArray:
+    """Return original design indices in the order of the added upper-bound rows."""
+    free = ~np.isfinite(model.bounds.lower)
+    finite = np.isfinite(model.bounds.upper)
+    return np.concatenate((np.flatnonzero(free & finite), np.flatnonzero(~free & finite)))
+
+
+def _caller_basis(
+    basis: IntArray, redundant_equalities: list[int], model: _CallerModel
+) -> SimplexBasis | None:
+    """Remove split columns and bound rows from the cold basis.
+
+    An upper row has only two possible basic variables, its design column and its slack.
+    If the slack is nonbasic, the design column becomes a nonbasic at its upper bound.
+    """
+    n, dimension = model.split_map.shape
+    count = model.inequality_rhs.size
+    upper = _upper_columns(model)
+    at_upper = np.zeros(n, dtype=bool)
+    upper_slacks = dimension + count + np.arange(upper.size)
+    at_upper[upper] = ~np.isin(upper_slacks, basis)
+    original = np.concatenate((np.arange(n), np.flatnonzero(~np.isfinite(model.bounds.lower))))
+    design = original[basis[basis < dimension]]
+    slacks = basis[(basis >= dimension) & (basis < dimension + count)] - dimension
+    redundant = np.asarray(redundant_equalities, dtype=np.int64)
+    columns = np.concatenate((design[~at_upper[design]], n + slacks, n + count + redundant))
+    if (
+        np.any(redundant < 0)
+        or columns.size != count + model.equality_rhs.size
+        or np.unique(columns).size != columns.size
+    ):
+        return None
+    return SimplexBasis(columns=columns, at_upper=at_upper, inequality_count=count)
+
+
+def _certificate_basis(basis: SimplexBasis, model: _CallerModel) -> IntArray:
+    """Restore the cold tableau column indices for the independent certificate solve."""
+    n, dimension = model.split_map.shape
+    columns = basis.columns
+    design = columns[columns < n]
+    slacks = columns[(columns >= n) & (columns < n + basis.inequality_count)] - n
+    upper = _upper_columns(model)
+    upper_slacks = dimension + basis.inequality_count + np.arange(upper.size)
+    # Either part of a free column gives the same dual equation up to a sign.
+    upper_basis = np.where(basis.at_upper[upper], upper, upper_slacks)
+    return np.concatenate((design, dimension + slacks, upper_basis))
+
+
+def _split_values(point: FloatArray, model: _CallerModel) -> FloatArray:
+    """Represent a supplied point in the nonnegative split used by the cold certificate."""
+    free = ~np.isfinite(model.bounds.lower)
+    design = point.copy()
+    design[free] = np.maximum(0.0, design[free])
+    return np.concatenate((design, np.maximum(0.0, -point[free])))
+
+
+def _caller_tableau(model: _CallerModel, columns: IntArray) -> FloatArray | None:
+    """Solve for constraint rows in supplied units, without accumulated pivot error."""
+    rows = np.vstack((model.inequality_matrix, model.equality_matrix))
+    rhs = np.concatenate((model.inequality_rhs, model.equality_rhs))
+    augmented = np.column_stack((rows, np.eye(rhs.size), rhs))
+    try:
+        with np.errstate(over="ignore", invalid="ignore"):
+            result = np.linalg.solve(augmented[:, columns], augmented)
+    except np.linalg.LinAlgError:
+        return None
+    return result if np.all(np.isfinite(result)) else None
+
+
+@dataclass(frozen=True, slots=True)
+class _BoundedSolve:
+    """A dual simplex candidate before the independent primal and dual checks."""
+
+    basis: SimplexBasis
+    initial: FloatArray
+    point: FloatArray
+    history: list[SimplexIteration]
+    pivot_count: int
+    status: OptimizationStatus
+    message: str
+    certificate: InfeasibilityCertificate | None
+
+
+def _dual_contradiction(row: FloatArray, model: _CallerModel) -> InfeasibilityCertificate | None:
+    """Test the signed inverse-basis row of a blocked basic variable against the model."""
+    count = model.inequality_rhs.size
+    inequality = np.maximum(row[:count], 0.0)
+    equality = row[count:]
+    for left, right in (_short_multipliers(inequality, equality), (inequality, equality)):
+        contradiction, _ = _verified_contradiction(left, right, model)
+        if contradiction is not None:
+            return InfeasibilityCertificate(
+                inequality_multipliers=left,
+                equality_multipliers=right,
+                contradiction=contradiction,
+            )
+    return None
+
+
+def _bounded_dual(
+    model: _CallerModel, constant: float, start: SimplexBasis, options: SimplexOptions
+) -> _BoundedSolve | None:
+    """Restore primal feasibility by dual pivots on the supplied box.
+
+    A singular or dual-infeasible starting basis declines the warm start before any pivot.
+    Later failures keep the pivot count and diagnostics.
+    """
+    n = model.linear.size
+    count = model.inequality_rhs.size
+    equalities = model.equality_rhs.size
+    extra = count - start.inequality_count
+    if (
+        n != start.at_upper.size
+        or extra < 0
+        or equalities != start.columns.size - start.inequality_count
+    ):
+        raise ValueError("warm_start must match the variables, equalities and prior inequalities.")
+
+    # Each new inequality gets a basic slack. Equality slacks move past the new columns.
+    columns = start.columns.copy()
+    columns[columns >= n + start.inequality_count] += extra
+    columns = np.concatenate((columns, n + np.arange(start.inequality_count, count)))
+    rows = _caller_tableau(model, columns)
+    if rows is None:
+        return None
+    lower = np.concatenate((model.bounds.lower, np.zeros(count + equalities)))
+    upper = np.concatenate((model.bounds.upper, np.full(count, np.inf), np.zeros(equalities)))
+    cost = np.concatenate((model.linear, np.zeros(count + equalities)))
+    tableau = _canonical_tableau(rows, cost, columns)
+    at_upper = np.concatenate((start.at_upper, np.zeros(count + equalities, dtype=bool)))
+    at_upper &= np.isfinite(upper)
+    at_upper |= ~np.isfinite(lower) & (upper < 0.0)
+    at_upper[columns] = False
+
+    def bounded_values() -> FloatArray:
+        """Substitute nonbasic bounds into the rows to recover basic values."""
+        values = np.where(at_upper, upper, np.where(np.isfinite(lower), lower, 0.0))
+        values[columns] = 0.0
+        values[columns] = _compensated_products(tableau[:-1], np.r_[-values, 1.0])
+        return values
+
+    values = bounded_values()
+    if not np.all(np.isfinite(tableau)) or not np.all(np.isfinite(values)):
+        return None
+    initial = values[:n].copy()
+    scale = _simplex_coordinate_scale(model.bounds)
+    units = np.concatenate(
+        (
+            scale,
+            np.abs(model.inequality_matrix) @ scale,
+            np.abs(model.equality_matrix) @ scale,
+        )
+    )
+    pivot_count = 0
+    history: list[SimplexIteration] = []
+    certificate = None
+    status = OptimizationStatus.NUMERICAL_ERROR
+    message = "A dual simplex pivot lost numerical accuracy."
+    while True:
+        if not np.all(np.isfinite(values)):
+            break
+        nonbasic = np.ones(cost.size, dtype=bool)
+        nonbasic[columns] = False
+        increase = nonbasic & (values < upper)
+        decrease = nonbasic & (values > lower)
+        reduced = -tableau[-1, :-1]
+        # A small unit cost can buy a large improvement on a wide interval.
+        # Only the terms of this column can cancel in its reduced cost.
+        with np.errstate(over="ignore", invalid="ignore"):
+            terms = np.abs(cost) + np.abs(cost[columns]) @ np.abs(tableau[:-1, :-1])
+        if not np.all(np.isfinite(terms)):
+            if pivot_count == 0:
+                return None
+            message = "The dual reduced-cost scale exceeds finite precision."
+            break
+        margin = options.tolerance * terms
+        if np.any((increase & (reduced < -margin)) | (decrease & (reduced > margin))):
+            if pivot_count == 0:
+                return None
+            message = "A dual simplex pivot lost dual feasibility."
+            break
+
+        # Dantzig takes the largest violation. Bland takes the lowest basic column index.
+        below = lower[columns] - values[columns]
+        above = values[columns] - upper[columns]
+        violation = np.maximum(below, above)
+        allowance = options.tolerance * np.maximum(units[columns], np.abs(values[columns]))
+        violated = np.flatnonzero(violation > allowance)
+        if not violated.size:
+            status = OptimizationStatus.OPTIMAL
+            message = "The bounded dual simplex restored primal feasibility."
+            break
+        priority = columns if options.pivot_rule == "bland" else -violation
+        leaving = int(violated[np.argmin(priority[violated])])
+        sign = 1.0 if below[leaving] > 0 else -1.0
+
+        # Increasing column j changes the leaving variable by -tableau[leaving, j].
+        # A nonbasic at its upper bound must decrease, reversing both rate and cost.
+        rate = -sign * tableau[leaving, :-1]
+        eligible = np.flatnonzero((increase & (rate > 0)) | (decrease & (rate < 0)))
+        if not eligible.size:
+            inverse_row = tableau[leaving, n:-1]
+            certificate = _dual_contradiction(sign * inverse_row, model)
+            if certificate is None:
+                message = "The blocked dual simplex row failed the separating certificate check."
+            else:
+                status = OptimizationStatus.INFEASIBLE
+                message = "A blocked dual simplex row proved infeasibility."
+            break
+        if pivot_count >= options.max_iterations:
+            status = OptimizationStatus.MAX_ITERATIONS
+            message = "The maximum number of dual simplex pivots was reached."
+            break
+        with np.errstate(over="ignore"):
+            ratios = np.maximum(0.0, reduced[eligible] / rate[eligible])
+        best = int(np.argmin(ratios))
+        if not np.isfinite(ratios[best]):
+            message = "The dual ratio exceeds finite precision."
+            break
+        entering = int(eligible[best])
+        # A basis solve can turn a zero into a small entry of either sign.
+        # Compare with this column, so rescaling the variable rescales the test.
+        column_scale = float(np.max(np.abs(tableau[:-1, entering])))
+        if abs(rate[entering]) <= np.sqrt(np.finfo(float).eps) * column_scale:
+            if pivot_count == 0:
+                return None
+            # The leaving row may prove infeasibility even when cancellation
+            # left a tiny coefficient. Check the original rows before deciding.
+            certificate = _dual_contradiction(sign * tableau[leaving, n:-1], model)
+            if certificate is not None:
+                status = OptimizationStatus.INFEASIBLE
+                message = "A blocked dual simplex row proved infeasibility."
+            else:
+                message = "A dual simplex pivot was too small relative to its column."
+            break
+        try:
+            tableau = _pivot_tableau(tableau, leaving, entering)
+        except FloatingPointError as error:
+            message = str(error)
+            break
+        at_upper[columns[leaving]] = sign < 0.0
+        at_upper[entering] = False
+        columns[leaving] = entering
+        # Reprice from the current basis. Updating the old prices can leave a
+        # nonzero reduced cost even when every contributing term is now zero.
+        tableau = _canonical_tableau(tableau[:-1], cost, columns)
+        pivot_count += 1
+        values = bounded_values()
+        if options.history_limit != 0:
+            objective = float(model.linear @ values[:n])
+            history.append(
+                SimplexIteration(
+                    iteration=pivot_count,
+                    point=values[:n],
+                    objective_value=objective + constant,
+                    tableau=tableau if options.retain_tableau else None,
+                    phase=2,
+                    entering_variable=entering,
+                    leaving_row=leaving,
+                    basis=columns,
+                    tableau_objective=objective,
+                    at_upper=at_upper[:n],
+                )
+            )
+            _keep_newest_records(history, options.history_limit)
+
+    return _BoundedSolve(
+        SimplexBasis(columns=columns, at_upper=at_upper[:n], inequality_count=count),
+        initial,
+        values[:n],
+        history,
+        pivot_count,
+        status,
+        message,
+        certificate,
     )
 
 
@@ -1566,6 +1937,8 @@ def _simplex_optimality_message(
     limits: FloatArray,
     inequality_count: int,
     tolerance: float,
+    *,
+    multipliers: FloatArray | None = None,
 ) -> tuple[str | None, SimplexDualCertificate]:
     """Run the dual certificate; return its failure message (None when it passes) and evidence.
 
@@ -1594,6 +1967,8 @@ def _simplex_optimality_message(
         Number of inequality rows, which own the slack columns.
     tolerance : float
         Nonnegative relative tolerance.
+    multipliers : FloatArray | None
+        Alternate dual candidate, one multiplier per row. None uses the refined basis solve.
 
     Returns
     -------
@@ -1602,7 +1977,7 @@ def _simplex_optimality_message(
     certificate : SimplexDualCertificate
         Evidence of the check, also when it failed.
     """
-    dual = _basis_dual(coefficients, basis, cost)
+    dual = _basis_dual(coefficients, basis, cost) if multipliers is None else multipliers.copy()
     dimension = point.size
     slack_signs = np.diag(coefficients[:inequality_count, dimension:])
     invalid_sign = dual[:inequality_count] * slack_signs > 0.0
