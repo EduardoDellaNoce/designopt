@@ -973,6 +973,7 @@ pub fn gradient_projection_with_callbacks(
             )?);
         }
         let record = ConstrainedIteration {
+            diagnostics: None,
             iteration,
             point: next.point.clone(),
             objective_value: next.objective,

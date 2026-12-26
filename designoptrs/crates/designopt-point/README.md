@@ -80,8 +80,12 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 | Bayesian optimization | `bayesian::bayesian_optimization` | Expensive objectives: a Gaussian-process model chooses each evaluation. |
 | SQP, SLP, method of moving asymptotes | `constrained` | Smooth nonlinear constraints. Conservative MMA supports reciprocal and quadratic models. |
 | Feasible directions and gradient projection | `feasible_directions`, `gradient_projection` | Start inside inequalities or restore active constraints after a tangent step. |
+| Primal-dual interior point | `interior_point` | Follow the log barrier with inertia corrections and a feasibility restoration phase. |
+| Trust-region and filter SQP | `trust_region_sqp`, `filter_sqp` | Split the step into normal and tangential parts or keep a filter of cost and violation pairs. |
+| Reduced-space methods | `reduced_hessian_sqp`, `generalized_reduced_gradient` | Use a dense basis to work in fewer coordinates. The reduced-gradient method restores feasibility at each accepted step. |
+| Nonlinear quadratic interpolation | `cobyqa` | Fit objective and constraint models without derivatives. |
 | Penalty, barrier, augmented Lagrangian | `constrained` | Constraints turned into a merit function for an inner unconstrained solver. |
-| Linear and quadratic programs | `programming` | Linear constraints with a linear or convex quadratic objective. |
+| Linear and quadratic programs | `programming` | Use simplex for linear programs or the active set for convex quadratic programs. Both also accept `QuadraticInteriorPointOptions`. Use `AdmmOptions` for quadratic splitting. |
 | Nonlinear least squares | `least_squares`, `trust_region_reflective`, `dogbox` | Fit residuals with a robust loss. Compare reflected steps with rectangular trust regions near bounds. |
 | Linear least squares | `linear_least_squares` | Fit a matrix model with nonnegative or bounded coefficients. |
 | Square equations | `powell_hybrid`, `broyden` | Find a root. A stationary residual above tolerance gives no success. |

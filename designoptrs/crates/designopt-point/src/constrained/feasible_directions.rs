@@ -673,6 +673,7 @@ pub fn feasible_directions_with_callbacks(
                 })
                 .transpose()?;
             let record = ConstrainedIteration {
+                diagnostics: None,
                 iteration,
                 point: current.point.clone(),
                 objective_value: current.objective,

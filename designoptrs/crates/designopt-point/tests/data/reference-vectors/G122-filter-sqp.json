@@ -1,0 +1,190 @@
+{
+  "description": "FilterSqpOptions and filter_sqp on f(x)=x^2/2 with (1-x)^2(1+x) <= 0 and exact derivatives. A stored pair blocks or admits the second trial. Compare an interrupted observation and invalid sigma too. Decisions and counts are exact. Absolute tolerance 1e-14 covers rounding in the step and reduction ratio.",
+  "cases": [
+    {
+      "initial_design": [
+        0.0
+      ],
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        2.0
+      ],
+      "max_iterations": 2,
+      "violation_reduction": 0.75,
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 2,
+      "point": [
+        1.0
+      ],
+      "objective_value": 0.5,
+      "filter_entries": [
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "restoration_count": 0,
+      "counts": {
+        "objective": 3,
+        "constraints": 4,
+        "gradient": 2,
+        "hessian": 0,
+        "subproblems": 3
+      },
+      "history": [
+        {
+          "point": [
+            1.0
+          ],
+          "trial_point": [
+            1.0
+          ],
+          "step_type": "h",
+          "radius": 1.0,
+          "trial_objective": 0.5,
+          "trial_violation": 0.0,
+          "accepted": true,
+          "filter_size": 1,
+          "predicted_reduction": -0.5,
+          "reduction_ratio": {
+            "state": "unavailable"
+          }
+        },
+        {
+          "point": [
+            1.0
+          ],
+          "trial_point": [
+            0.5
+          ],
+          "step_type": "f",
+          "radius": 2.0,
+          "trial_objective": 0.125,
+          "trial_violation": 0.375,
+          "accepted": false,
+          "filter_size": 1,
+          "predicted_reduction": 0.25,
+          "reduction_ratio": 1.5
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0.0
+      ],
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        2.0
+      ],
+      "max_iterations": 2,
+      "violation_reduction": 0.5,
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 2,
+      "point": [
+        0.5
+      ],
+      "objective_value": 0.125,
+      "filter_entries": [
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "restoration_count": 0,
+      "counts": {
+        "objective": 3,
+        "constraints": 4,
+        "gradient": 3,
+        "hessian": 0,
+        "subproblems": 3
+      },
+      "history": [
+        {
+          "point": [
+            1.0
+          ],
+          "trial_point": [
+            1.0
+          ],
+          "step_type": "h",
+          "radius": 1.0,
+          "trial_objective": 0.5,
+          "trial_violation": 0.0,
+          "accepted": true,
+          "filter_size": 1,
+          "predicted_reduction": -0.5,
+          "reduction_ratio": {
+            "state": "unavailable"
+          }
+        },
+        {
+          "point": [
+            0.5
+          ],
+          "trial_point": [
+            0.5
+          ],
+          "step_type": "f",
+          "radius": 2.0,
+          "trial_objective": 0.125,
+          "trial_violation": 0.375,
+          "accepted": true,
+          "filter_size": 1,
+          "predicted_reduction": 0.25,
+          "reduction_ratio": 1.5
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        0.0
+      ],
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        2.0
+      ],
+      "max_iterations": 2,
+      "violation_reduction": 0.5,
+      "max_evaluations": 3,
+      "status": "max_evaluations",
+      "success": false,
+      "n_iterations": 0,
+      "point": [
+        0.0
+      ],
+      "objective_value": 0.0,
+      "filter_entries": [],
+      "restoration_count": 0,
+      "counts": {
+        "objective": 2,
+        "constraints": 1,
+        "gradient": 1,
+        "hessian": 0,
+        "subproblems": 1
+      },
+      "history": []
+    },
+    {
+      "initial_design": [
+        0.0
+      ],
+      "lower": [
+        0.0
+      ],
+      "upper": [
+        2.0
+      ],
+      "max_iterations": 2,
+      "sigma": 1.0,
+      "error": "sigma must be strictly between zero and one."
+    }
+  ]
+}

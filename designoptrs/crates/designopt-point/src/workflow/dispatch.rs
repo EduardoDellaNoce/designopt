@@ -21,6 +21,7 @@ use crate::basin_hopping::{BasinHoppingOptions, BasinHoppingResult, basin_hoppin
 use crate::bayesian::{BayesianOptimizationResult, BayesianOptions, bayesian_optimization};
 use crate::bobyqa::{BobyqaOptions, BobyqaResult, bobyqa};
 use crate::cobyla::{CobylaOptions, CobylaResult, cobyla};
+use crate::cobyqa::{CobyqaOptions, cobyqa_with_budget};
 use crate::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedOptimizationResult,
     ConstraintCallback, ConstraintResiduals, DEFAULT_CONSTRAINT_TOLERANCE, FeasibleStartOptions,
@@ -33,6 +34,10 @@ use crate::dividing_rectangles::{
     DividingRectanglesOptions, DividingRectanglesResult, dividing_rectangles,
 };
 use crate::feasible_directions::{FeasibleDirectionsOptions, feasible_directions_with_callbacks};
+use crate::filter_sqp::{FilterSqpOptions, filter_sqp_with_callbacks};
+use crate::generalized_reduced_gradient::{
+    GeneralizedReducedGradientOptions, generalized_reduced_gradient_with_callbacks,
+};
 use crate::gradient_methods::{
     ConjugateGradientOptions, GradientCallbacks, GradientMethodHooks, GradientMethodOptions,
     GradientOptimizationResult, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions,
@@ -43,6 +48,7 @@ use crate::gradient_projection::{GradientProjectionOptions, gradient_projection_
 use crate::implicit_filtering::{
     ImplicitFilteringOptions, ImplicitFilteringResult, implicit_filtering_with_budget,
 };
+use crate::interior_point::{InteriorPointOptions, interior_point_with_callbacks};
 use crate::interpolation::InterpolationResult;
 use crate::lincoa::{LincoaOptions, LincoaResult, lincoa};
 use crate::multistart::{MultistartOptions, MultistartResult, multistart};
@@ -64,6 +70,7 @@ use crate::powell_conjugate_directions::{
     PowellConjugateDirectionsOptions, PowellConjugateDirectionsResult,
     powell_conjugate_directions_with_budget,
 };
+use crate::reduced_hessian_sqp::{ReducedHessianSqpOptions, reduced_hessian_sqp_with_callbacks};
 use crate::simulated_annealing::{
     SimulatedAnnealingOptions, SimulatedAnnealingResult, simulated_annealing,
 };
@@ -78,6 +85,7 @@ use crate::truncated_newton::{
 use crate::trust_region::{
     TrustRegionOptions, TrustRegionResult, trust_region, trust_region_with_constraints,
 };
+use crate::trust_region_sqp::{TrustRegionSqpOptions, trust_region_sqp_with_callbacks};
 use crate::uobyqa::{UobyqaOptions, UobyqaResult, uobyqa};
 use crate::{
     ConstrainedPatternSearchOptions, ConstrainedPatternSearchResult, EvaluationCounts,
@@ -248,6 +256,18 @@ pub enum PointSolver {
     MovingAsymptotes(MovingAsymptotesOptions),
     /// Feasible directions from a feasible start with inequalities only, `"feasible-directions"`.
     FeasibleDirections(FeasibleDirectionsOptions),
+    /// Primal-dual interior point with a logarithmic barrier, `"interior-point"`.
+    InteriorPoint(InteriorPointOptions),
+    /// Trust-region sequential quadratic programming with normal and tangential steps, `"trust-region-sqp"`.
+    TrustRegionSqp(TrustRegionSqpOptions),
+    /// Filter acceptance by constraint violation or objective improvement, `"filter-sqp"`.
+    FilterSqp(FilterSqpOptions),
+    /// Reduced-Hessian sequential quadratic programming with a dense working basis, `"reduced-hessian-sqp"`.
+    ReducedHessianSqp(ReducedHessianSqpOptions),
+    /// Generalized reduced gradient with Newton restoration, `"generalized-reduced-gradient"`.
+    GeneralizedReducedGradient(GeneralizedReducedGradientOptions),
+    /// Constrained quadratic approximation without derivatives, `"cobyqa"`.
+    Cobyqa(CobyqaOptions),
     /// Gradient projection with active-set restoration, `"gradient-projection"`.
     GradientProjection(GradientProjectionOptions),
     /// Coordinate pattern search, `"pattern-search"`. Without constraints it runs the box-only search.
@@ -318,6 +338,12 @@ impl PointSolver {
             Self::AugmentedLagrangian(_) => "augmented-lagrangian",
             Self::MovingAsymptotes(_) => "mma",
             Self::FeasibleDirections(_) => "feasible-directions",
+            Self::InteriorPoint(_) => "interior-point",
+            Self::TrustRegionSqp(_) => "trust-region-sqp",
+            Self::FilterSqp(_) => "filter-sqp",
+            Self::ReducedHessianSqp(_) => "reduced-hessian-sqp",
+            Self::GeneralizedReducedGradient(_) => "generalized-reduced-gradient",
+            Self::Cobyqa(_) => "cobyqa",
             Self::GradientProjection(_) => "gradient-projection",
             Self::PatternSearch(_) => "pattern-search",
             Self::NelderMead(_) => "nelder-mead",
@@ -372,6 +398,12 @@ impl PointSolver {
                     "pattern-search",
                     "nelder-mead",
                     "feasible-directions",
+                    "interior-point",
+                    "trust-region-sqp",
+                    "filter-sqp",
+                    "reduced-hessian-sqp",
+                    "generalized-reduced-gradient",
+                    "cobyqa",
                     "gradient-projection",
                     "truncated-newton",
                     "spectral-projected-gradient",
@@ -415,6 +447,16 @@ impl PointSolver {
                 Some("feasible-directions") => {
                     Self::FeasibleDirections(FeasibleDirectionsOptions::default())
                 }
+                Some("interior-point") => Self::InteriorPoint(InteriorPointOptions::default()),
+                Some("trust-region-sqp") => Self::TrustRegionSqp(TrustRegionSqpOptions::default()),
+                Some("filter-sqp") => Self::FilterSqp(FilterSqpOptions::default()),
+                Some("reduced-hessian-sqp") => {
+                    Self::ReducedHessianSqp(ReducedHessianSqpOptions::default())
+                }
+                Some("generalized-reduced-gradient") => {
+                    Self::GeneralizedReducedGradient(GeneralizedReducedGradientOptions::default())
+                }
+                Some("cobyqa") => Self::Cobyqa(CobyqaOptions::default()),
                 Some("gradient-projection") => {
                     Self::GradientProjection(GradientProjectionOptions::default())
                 }
@@ -541,6 +583,12 @@ impl PointSolver {
                 | Self::TruncatedNewton(_)
                 | Self::SpectralProjectedGradient(_)
                 | Self::FeasibleDirections(_)
+                | Self::InteriorPoint(_)
+                | Self::TrustRegionSqp(_)
+                | Self::FilterSqp(_)
+                | Self::ReducedHessianSqp(_)
+                | Self::GeneralizedReducedGradient(_)
+                | Self::Cobyqa(_)
                 | Self::GradientProjection(_)
                 | Self::Cobyla(_)
                 | Self::Uobyqa(_)
@@ -671,6 +719,12 @@ impl PointSolver {
             Self::AugmentedLagrangian(options) => options.validate(),
             Self::MovingAsymptotes(options) => options.validate(),
             Self::FeasibleDirections(options) => options.validate(),
+            Self::InteriorPoint(options) => options.validate(),
+            Self::TrustRegionSqp(options) => options.validate(),
+            Self::FilterSqp(options) => options.validate(),
+            Self::ReducedHessianSqp(options) => options.validate(),
+            Self::GeneralizedReducedGradient(options) => options.validate(),
+            Self::Cobyqa(options) => options.validate(),
             Self::GradientProjection(options) => options.validate(),
             Self::PatternSearch(options) => options.search.validate(),
             Self::NelderMead(options) => options.validate(),
@@ -1926,6 +1980,94 @@ fn run_native(
                     constraints,
                     &options,
                     &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::InteriorPoint(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                interior_point_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::TrustRegionSqp(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                trust_region_sqp_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::FilterSqp(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                filter_sqp_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::ReducedHessianSqp(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                reduced_hessian_sqp_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::GeneralizedReducedGradient(options) => {
+            let mut options = options.clone();
+            options.common.max_evaluations = capped(options.common.max_evaluations, remaining);
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                generalized_reduced_gradient_with_callbacks(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    &options,
+                    &mut ConstrainedCallbacks::default(),
+                    None,
+                )
+            })?
+        }
+        PointSolver::Cobyqa(options) => {
+            run_constrained(problem, |objective, start, bounds, constraints| {
+                cobyqa_with_budget(
+                    objective,
+                    start,
+                    bounds,
+                    constraints,
+                    options,
+                    remaining,
                     None,
                 )
             })?

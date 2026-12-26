@@ -42,7 +42,10 @@ pub mod constrained;
 pub use accounting::{
     EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger, EvaluationReservation,
 };
-pub use constrained::{feasible_directions, gradient_projection};
+pub use constrained::{
+    cobyqa, feasible_directions, filter_sqp, generalized_reduced_gradient, gradient_projection,
+    interior_point, reduced_hessian_sqp, trust_region_sqp,
+};
 mod bounds;
 pub use bounds::PointBounds;
 pub mod differentiation;

@@ -674,9 +674,18 @@ mod local_merit; // Merit runs and final qualification of the local gradient met
 pub(crate) use local_merit::{
     CoreOutcome, MeritRecords, minimize_merit, minimize_merit_with_records,
 };
+pub mod barrier;
+pub(crate) mod byrd_omojokun;
+pub mod cobyqa;
 pub mod feasible_directions;
+pub mod filter_sqp;
+pub mod generalized_reduced_gradient;
 pub mod gradient_projection;
+pub mod interior_point;
 mod mma_subproblem;
+mod reduced_basis;
+pub mod reduced_hessian_sqp;
+pub mod trust_region_sqp;
 pub use mma_subproblem::{
     MmaSubproblem, MmaSubproblemContext, MmaSubproblemOptions, MmaSubproblemResult,
     MmaSubproblemSelection, MmaSubproblemSolver, mma_subproblem,
@@ -692,6 +701,8 @@ pub struct ConstrainedCallbacks<'a> {
     pub gradient: Option<&'a mut dyn Gradient>,
     /// Physical inequality and equality Jacobians, including optional counted residual context.
     pub jacobian: Option<&'a mut dyn ConstraintJacobian>,
+    /// Hessian of the Lagrangian at the design and current inequality and equality multipliers.
+    pub lagrangian_hessian: Option<&'a mut barrier::LagrangianHessian<'a>>,
     /// Explicit SQP Hessian. It replaces [`SqpHessian::FiniteDifferences`]. SQP rejects it with
     /// [`SqpHessian::DampedBfgs`], which never calls it.
     pub hessian: Option<&'a mut dyn Hessian>,
@@ -728,16 +739,24 @@ pub struct ConstrainedCallbacks<'a> {
 
 impl ConstrainedCallbacks<'_> {
     /// Report whether a named control is used by a constrained method, or None for an unknown control.
-    /// Method names are `penalty`, `barrier`, `augmented-lagrangian`, `feasible-start`, `slp`, `sqp`,
-    /// `mma`, `feasible-directions` and `gradient-projection`. The penalty function selects the barrier formula.
+    /// Use the workflow method name or `feasible-start`, `penalty` or `barrier`.
     /// Callers select the method separately and ignore absent controls before querying this rule.
     /// This query performs no model work and leaves host type checks and error types to each adapter.
     pub fn supports_control(method: &str, control: &str) -> Option<bool> {
         Some(match control {
-            "gradient" | "jacobian" => method != "feasible-start",
+            "gradient" | "jacobian" => !matches!(method, "feasible-start" | "cobyqa"),
+            "lagrangian_hessian" => matches!(method, "interior-point" | "trust-region-sqp"),
             "convergence" | "convergence_tolerance" => !matches!(
                 method,
-                "feasible-start" | "feasible-directions" | "gradient-projection"
+                "feasible-start"
+                    | "feasible-directions"
+                    | "gradient-projection"
+                    | "interior-point"
+                    | "trust-region-sqp"
+                    | "filter-sqp"
+                    | "reduced-hessian-sqp"
+                    | "generalized-reduced-gradient"
+                    | "cobyqa"
             ),
             "hessian" | "hessian_model" | "quadratic_solver" | "line_search" => method == "sqp",
             "linear_solver" | "move_limits" => method == "slp",
@@ -2054,9 +2073,29 @@ impl AugmentedLagrangianOptions {
     }
 }
 
+/// Evidence for the step taken by a constrained solver.
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(untagged)]
+pub enum ConstrainedDiagnostics {
+    /// Constrained quadratic approximation without derivatives.
+    Cobyqa(cobyqa::CobyqaDiagnostics),
+    /// Reduced-Hessian sequential quadratic programming with a dense working basis.
+    ReducedHessianSqp(reduced_hessian_sqp::ReducedHessianSqpDiagnostics),
+    /// Trust-region sequential quadratic programming with normal and tangential steps.
+    TrustRegionSqp(trust_region_sqp::TrustRegionSqpDiagnostics),
+    /// Primal-dual interior point with a logarithmic barrier.
+    InteriorPoint(interior_point::InteriorPointDiagnostics),
+    /// Filter acceptance by constraint violation or objective improvement.
+    FilterSqp(filter_sqp::FilterSqpDiagnostics),
+    /// Generalized reduced gradient with Newton restoration.
+    GeneralizedReducedGradient(generalized_reduced_gradient::GeneralizedReducedGradientDiagnostics),
+}
+
 /// Store one original-model endpoint and its constrained optimality evidence.
 #[derive(Clone, Debug)]
 pub struct ConstrainedIteration {
+    /// Method-specific evidence for the current step, when recorded.
+    pub diagnostics: Option<Box<ConstrainedDiagnostics>>,
     /// Actual stationarity acceptance threshold when measured.
     pub stationarity_threshold: Option<f64>,
     /// Barrier gap; absent outside barrier continuation.
@@ -2168,6 +2207,18 @@ pub type ConstrainedProgressCallback<'a> = dyn FnMut(&ConstrainedIteration) -> b
 /// Return original numerical evidence separately from transformed subproblem convergence.
 #[derive(Clone, Debug)]
 pub struct ConstrainedOptimizationResult {
+    /// Primal and dual residuals for the original problem at the final barrier iterate.
+    pub barrier_kkt: Option<barrier::BarrierKkt>,
+    /// Final filter optimality evidence, when available.
+    pub filter_sqp_kkt: Option<filter_sqp::FilterSqpKkt>,
+    /// Final set of violation and cost pairs that exclude dominated trials.
+    pub filter_entries: Vec<filter_sqp::FilterEntry>,
+    /// Number of filter restoration steps.
+    pub restoration_count: usize,
+    /// Final trust-region radius for trust-region sequential quadratic programming.
+    pub radius: Option<f64>,
+    /// Last available ratio of actual to predicted merit reduction.
+    pub reduction_ratio: Option<f64>,
     /// Algorithm status, promoted to Infeasible when completed evidence invalidates convergence.
     /// A denied final observation preserves the nominal status here.
     pub solver_status: OptimizationStatus,
@@ -4204,6 +4255,12 @@ fn finish(
         stationarity: norm,
         stationarity_evidence: None,
         kkt: None,
+        barrier_kkt: None,
+        filter_sqp_kkt: None,
+        filter_entries: Vec::new(),
+        restoration_count: 0,
+        radius: None,
+        reduction_ratio: None,
         complementarity: comp,
         inequality_multipliers: inequality,
         equality_multipliers: equality,
@@ -4394,6 +4451,7 @@ pub fn penalty_barrier_with_callbacks(
                 && gap.is_none_or(|g| g <= options.duality_gap_tolerance);
             let inner_status = inner.status();
             let record = ConstrainedIteration {
+                diagnostics: None,
                 gradient_record: None,
                 constraint_jacobian_record: None,
                 hessian_record: None,
@@ -4708,6 +4766,7 @@ fn augmented_lagrangian_impl(
         let old = current.as_ref().expect("accepted endpoint").objective;
         let inner_status = inner.status();
         let record = ConstrainedIteration {
+            diagnostics: None,
             gradient_record: None,
             constraint_jacobian_record: None,
             hessian_record: None,
@@ -6850,6 +6909,7 @@ fn slp_impl(
             step,
         };
         let record = ConstrainedIteration {
+            diagnostics: None,
             gradient_record: derivative_records.0,
             constraint_jacobian_record: derivative_records.1,
             hessian_record: None,
@@ -7745,6 +7805,7 @@ fn sqp_impl(
             equality_weights: ew.clone(),
         };
         let record = ConstrainedIteration {
+            diagnostics: None,
             gradient_record: derivative_records.0,
             constraint_jacobian_record: derivative_records.1,
             hessian_record,
@@ -8442,6 +8503,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
                 })
             });
             let record = ConstrainedIteration {
+                diagnostics: None,
                 gradient_record: None,
                 constraint_jacobian_record: None,
                 hessian_record: None,
@@ -8913,6 +8975,7 @@ pub fn method_of_moving_asymptotes_with_callbacks(
             )? && feasible
         };
         let record = ConstrainedIteration {
+            diagnostics: None,
             gradient_record: derivative_records.0,
             constraint_jacobian_record: derivative_records.1,
             hessian_record: None,

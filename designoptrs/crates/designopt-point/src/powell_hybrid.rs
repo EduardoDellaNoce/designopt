@@ -162,7 +162,11 @@ fn norm(x: &Array1<f64>) -> f64 {
 }
 
 /// Trace the dogleg in scaled free coordinates without forming normal equations.
-fn dogleg(model: &Array2<f64>, residuals: &Array1<f64>, radius: f64) -> Option<Array1<f64>> {
+pub(crate) fn dogleg(
+    model: &Array2<f64>,
+    residuals: &Array1<f64>,
+    radius: f64,
+) -> Option<Array1<f64>> {
     if model.iter().any(|x| !x.is_finite()) {
         return None;
     }

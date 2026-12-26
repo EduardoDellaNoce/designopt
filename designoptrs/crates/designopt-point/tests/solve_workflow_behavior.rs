@@ -650,6 +650,12 @@ fn local_methods_respect_an_empty_ledger() {
         "implicit-filtering",
         "feasible-directions",
         "gradient-projection",
+        "interior-point",
+        "trust-region-sqp",
+        "filter-sqp",
+        "reduced-hessian-sqp",
+        "generalized-reduced-gradient",
+        "cobyqa",
     ] {
         let solver = PointSolver::from_name(name).unwrap();
         assert_eq!(solver.as_str(), name);

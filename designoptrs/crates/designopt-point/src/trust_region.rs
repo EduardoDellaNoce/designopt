@@ -1449,7 +1449,7 @@ fn trust_region_counted(
 }
 
 /// Return the symmetric rank-one correction to the model, or None for a skipped update.
-fn sr1_update(
+pub(crate) fn sr1_update(
     model: &Array2<f64>,
     step: &Array1<f64>,
     change: &Array1<f64>,

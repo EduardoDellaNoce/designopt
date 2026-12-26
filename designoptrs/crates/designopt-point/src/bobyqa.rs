@@ -225,7 +225,7 @@ fn norm(x: &Array1<f64>) -> f64 {
 }
 
 /// Keep bound contacts exact even when adding a displacement loses low bits.
-fn bounded_point(
+pub(crate) fn bounded_point(
     center: &Array1<f64>,
     step: &Array1<f64>,
     lower: &Array1<f64>,
@@ -513,7 +513,7 @@ fn cauchy(
 }
 
 /// Compare the best interpolation line with the two constrained Cauchy steps.
-fn altmov(
+pub(crate) fn altmov(
     models: &InterpolationSet,
     index: usize,
     radius: f64,

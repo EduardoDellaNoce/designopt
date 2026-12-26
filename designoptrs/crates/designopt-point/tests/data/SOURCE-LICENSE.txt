@@ -263,6 +263,26 @@ Each entry names the source functions and the native test that reads the file.
 - G119-lincoa.json: lincoa on (x - 0.3)^2 + (y - 0.7)^2 under x <= 0.1 and x + y <= 0.4.
   Test active_set_and_geometry_match_designoptpy in lincoa.rs.
 
+The following vectors use designoptpy.point at 3e8062db. Each compares
+the steps of a deterministic solve in the original problem units.
+
+- G120-interior-point.json: interior_point.
+  Test matches_designoptpy_steps_and_counted_rows in interior_point.rs.
+- G121-trust-region-sqp.json: trust_region_sqp.
+  Test matches_designoptpy_steps_and_counted_rows in trust_region_sqp.rs.
+- G122-filter-sqp.json: filter_sqp.
+  Test filter_sqp_matches_designoptpy in filter_sqp.rs.
+- G123-reduced-hessian-sqp.json: reduced_hessian_sqp.
+  Test bound_release_and_interrupted_trial_match_designoptpy in reduced_hessian_sqp.rs.
+- G124-generalized-reduced-gradient.json: generalized_reduced_gradient.
+  Test restored_steps_match_designoptpy in generalized_reduced_gradient.rs.
+- G125-cobyqa.json: cobyqa.
+  Test first_correction_matches_designoptpy in cobyqa.rs.
+- G126-quadratic-interior-point.json: solve_quadratic_program with method="interior-point".
+  Test predictor_corrector_matches_designoptpy in quadratic_interior_point.rs.
+- G127-admm.json: solve_quadratic_program with method="admm".
+  Test splitting_and_polishing_match_designoptpy in admm.rs.
+
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in
 agreement without the Python source tree.
