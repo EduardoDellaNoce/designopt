@@ -4,6 +4,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added `cobyqa` for derivative-free quadratic modeling of nonlinear constraints, with a default initial radius of one.
 - Added `generalized_reduced_gradient` with Newton corrections and a default initial step of one.
 - Added `reduced_hessian_sqp` with dense basis solves and limited-memory curvature updates.
 - Added `interior_point` for nonlinear constraints with a monotone barrier update by default.
