@@ -51,26 +51,8 @@ Step guard. Every new point must be finite, and each scaled residual must stay w
 tangent step. A failed guard stops the run with NUMERICAL_ERROR at the last checked point. The
 guard makes ``feasible=True`` a checked fact for every returned iterate.
 
-Optimality certificate. A stationary point with valid multiplier signs is only a candidate. The
-solver checks its primal feasibility and then a convex duality gap. With multipliers
-``lambda >= 0`` and mu, the Lagrangian ``L(z) = q(z) + lambda @ (A @ z - b) + mu @ (E @ z - e)``
-satisfies ``L(z) <= q(z)`` at every feasible z. With ``z = x + d``, the residuals
-``r = A @ x - b`` and ``s = E @ x - e``, and the Lagrangian gradient
-``rho = H @ x + c + A.T @ lambda + E.T @ mu``::
-
-    L(z) = q(x) + lambda @ r + mu @ s + rho @ d + 0.5 * d @ H @ d.
-
-A lower bound ``m <= 0`` of the last two terms over the box gives a lower bound of every feasible
-objective. The duality gap is ``q(x)`` minus that bound, ``-lambda @ r - mu @ s - m``. At a
-feasible x, ``-lambda @ r`` and ``-m`` are both at least zero, so they cannot cancel: a multiplier
-on an inactive row always enlarges the gap. The bound m is the larger of two values: the box
-support of rho, and the positive-curvature minimum ``-0.5 * sum(c_k**2 / h_k)`` plus the box
-support of the zero-curvature part of rho. Here ``c_k`` are the components of rho along the
-eigenvectors with eigenvalues ``h_k > 0``. The box support of a vector v is the smallest value of
-``v @ d`` over the box; it is minus infinity when the box is unbounded in a descent direction.
-Each entry of rho within the KKT residual tolerance counts as zero, because the rounding of large
-cancelling terms would otherwise become a false gap. A finite gap within tolerance certifies the
-candidate; :class:`QuadraticOptimalityCertificate` holds the evidence.
+The final primal and duality-gap checks are described in
+:mod:`designoptpy.point.methods._quadratic_evidence`.
 
 Examples
 --------
@@ -87,13 +69,26 @@ True
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from typing import Literal
 
 import numpy as np
 from numpy.typing import ArrayLike
 from scipy.linalg import lapack, svd
 
-from designoptpy.core.arrays import BoolArray, FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_array
+from designoptpy.core.choices import parse_choice
 from designoptpy.core.validation import validate_integer
+from designoptpy.point.methods._quadratic_evidence import (
+    QuadraticOptimalityCertificate,
+    QuadraticProgrammingResult,
+    _quadratic_feasibility_message,
+    _quadratic_optimality_message,
+)
+from designoptpy.point.methods.admm import AdmmOptions, _solve_admm
+from designoptpy.point.methods.quadratic_interior_point import (
+    QuadraticInteriorPointOptions,
+    _solve_interior_point,
+)
 from designoptpy.point.methods.simplex import SimplexOptions, simplex
 from designoptpy.point.problem import _normalize_real_fields
 from designoptpy.point.program_models import (
@@ -106,9 +101,15 @@ from designoptpy.point.results import (
     EvaluationCounts,
     IterationRecord,
     LinearProgrammingResult,
-    OptimizationResult,
     OptimizationStatus,
 )
+
+__all__ = [
+    "ActiveSetOptions",
+    "QuadraticOptimalityCertificate",
+    "QuadraticProgrammingResult",
+    "solve_quadratic_program",
+]
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -190,72 +191,6 @@ class ActiveSetOptions(ImmutableArrayRecord):
         ImmutableArrayRecord.__post_init__(self)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
-class QuadraticOptimalityCertificate(ImmutableArrayRecord):
-    """Evidence of the final convex optimality certificate of a QP candidate.
-
-    The module docstring derives the duality gap and the bound m.
-
-    Attributes
-    ----------
-    primal_feasible : bool
-        Whether the candidate passed the primal feasibility check.
-    minimum_change_bound : float | None
-        The bound m, at most 0; ``-inf`` when the box gives no finite bound. None when the primal
-        check failed.
-    duality_gap : float | None
-        Gap in caller objective units. None when the primal check failed or the gap is not finite.
-    dual_lower_bound : float | None
-        ``objective_value - duality_gap``, a lower bound of every feasible objective, constant
-        included. None when ``duality_gap`` is None.
-    certified : bool
-        True when the candidate passed the primal check and the gap test.
-    """
-
-    primal_feasible: bool
-    minimum_change_bound: float | None
-    duality_gap: float | None
-    dual_lower_bound: float | None
-    certified: bool
-
-
-@dataclass(frozen=True, slots=True, kw_only=True, eq=False)
-class QuadraticProgrammingResult(OptimizationResult):
-    """Result of :func:`solve_quadratic_program`, with the active-set evidence.
-
-    The multipliers are in the caller's coefficient units. The inequality fields hold the caller's
-    rows first, then the upper-bound rows, then the lower-bound rows.
-
-    Attributes
-    ----------
-    inequality_multipliers : FloatArray
-        Inequality multipliers, shape (n_inequalities + 2 * n_variables,).
-    equality_multipliers : FloatArray
-        Equality multipliers, shape (n_equalities,).
-    active_inequalities : BoolArray
-        Mask of the inequality rows in the final working set, same shape as
-        ``inequality_multipliers``.
-    preparation_iterations : int
-        Phase I pivots of the start repair; 0 when the clipped start was feasible. A failed repair
-        keeps its pivot count here, with ``n_iterations=0``.
-    preparation_result : LinearProgrammingResult | None
-        Simplex result of the start repair, with its status and pivot history, also for a failed
-        repair. Its problem is the zero-objective displacement problem in scaled units. None when
-        the clipped start was feasible.
-    optimality_certificate : QuadraticOptimalityCertificate | None
-        Final certificate. Present whenever the iteration reached a candidate optimum and the
-        check ran: it certified the candidate (OPTIMAL) or rejected it (NUMERICAL_ERROR). None for
-        a failed start repair, MAX_ITERATIONS, UNBOUNDED, and a failed step guard or tangent solve.
-    """
-
-    inequality_multipliers: FloatArray
-    equality_multipliers: FloatArray
-    active_inequalities: BoolArray
-    preparation_iterations: int = 0
-    preparation_result: LinearProgrammingResult | None = None
-    optimality_certificate: QuadraticOptimalityCertificate | None = None
-
-
 class _FeasibilityError(Exception):
     """Failed start repair, with its status, pivot count, and simplex result."""
 
@@ -277,12 +212,14 @@ def solve_quadratic_program(
     program: QuadraticProgram,
     initial_design: ArrayLike,
     *,
-    options: ActiveSetOptions | None = None,
+    method: Literal["active-set", "interior-point", "admm"] = "active-set",
+    options: ActiveSetOptions | QuadraticInteriorPointOptions | AdmmOptions | None = None,
 ) -> QuadraticProgrammingResult:
-    """Minimize a convex quadratic program with the active-set method from one initial design.
+    """Minimize a convex quadratic program from one initial design.
 
-    The module docstring describes the start repair, the iteration, the step guard, and the final
-    certificate.
+    A linear program is a quadratic program with zero Hessian. For both, the
+    active-set method repairs an infeasible start. The homogeneous interior-point
+    method can start outside the affine constraints.
 
     Parameters
     ----------
@@ -290,38 +227,55 @@ def solve_quadratic_program(
         Convex quadratic coefficients, affine constraints, and bounds.
     initial_design : array_like
         One finite initial design, shape (n_variables,) or (1, n_variables).
-    options : ActiveSetOptions | None
-        None uses ``ActiveSetOptions()``.
+    method : {"active-set", "interior-point", "admm"}, default="active-set"
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Choose the working-set iteration, the homogeneous predictor-corrector method,
+        or the alternating direction method of multipliers (ADMM).
+    options : ActiveSetOptions | QuadraticInteriorPointOptions | AdmmOptions | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Options for the selected method. None uses that method's defaults.
 
     Returns
     -------
     QuadraticProgrammingResult
         Returned design, objective, multipliers, working set, and termination evidence.
-        :class:`~designoptpy.point.OptimizationStatus` defines each status. Only OPTIMAL is a
-        success. A failed start repair returns the clipped start with the repair status
+        OPTIMAL requires a verified certificate. ADMM also reports success for CONVERGED
+        when both residuals pass at the returned design. The tolerances do not bound solution
+        error and can allow ``feasible=False`` under the stricter certificate check.
+        A failed active-set start repair returns the clipped start with the repair status
         (INFEASIBLE, MAX_ITERATIONS, or NUMERICAL_ERROR), ``n_iterations=0``, and
-        ``feasible=False``. Every other result has ``feasible=True``, except a candidate that fails
-        the primal check of the final certificate.
+        ``feasible=False``. The interior-point method checks feasibility at the returned
+        point. Its ``counts.subproblems`` counts attempted predictor-corrector pairs.
+        ADMM counts attempted splitting steps and the optional polishing solve as subproblems.
 
     Raises
     ------
     TypeError
-        ``options`` is not ActiveSetOptions or None.
+        ``method`` is not text or ``options`` has the wrong type for the method.
     ValueError
-        The initial design has another dimension or is not finite, or the coordinate scaling
-        leaves the float64 range.
+        The method is unknown, the initial design has another dimension or is not finite,
+        or the coordinate scaling leaves the float64 range.
     """
 
-    if options is not None and not isinstance(options, ActiveSetOptions):
-        raise TypeError("options must be ActiveSetOptions or None.")
-    options = ActiveSetOptions() if options is None else options
+    method = parse_choice(method, ("active-set", "interior-point", "admm"), name="method")
     dimension = program.bounds.dimension
-    program_inequality, program_inequality_rhs, program_equality, program_equality_rhs = (
-        _constraints(program)
-    )
     initial = as_float_array(initial_design, name="initial_design").reshape(-1)
     if initial.size != dimension or not np.all(np.isfinite(initial)):
         raise ValueError("initial_design has incompatible dimension.")
+    if method == "interior-point":
+        if options is not None and not isinstance(options, QuadraticInteriorPointOptions):
+            raise TypeError("options must be QuadraticInteriorPointOptions or None.")
+        return _solve_interior_point(program, initial, options or QuadraticInteriorPointOptions())
+    if method == "admm":
+        if options is not None and not isinstance(options, AdmmOptions):
+            raise TypeError("options must be AdmmOptions or None.")
+        return _solve_admm(program, initial, options or AdmmOptions())
+    if options is not None and not isinstance(options, ActiveSetOptions):
+        raise TypeError("options must be ActiveSetOptions or None.")
+    options = ActiveSetOptions() if options is None else options
+    program_inequality, program_inequality_rhs, program_equality, program_equality_rhs = (
+        _constraints(program)
+    )
     try:
         start, preparation_iterations, preparation_result = _repair_feasible_start(
             program, initial, options
@@ -905,177 +859,6 @@ def _multiplier_sign_violation(
     with np.errstate(over="ignore"):
         severity = np.max(contribution / denominator[None, :], axis=1)
     return int(np.argmax(severity))
-
-
-def _quadratic_feasibility_message(
-    current: FloatArray,
-    lower: FloatArray,
-    upper: FloatArray,
-    inequalities: FloatArray,
-    inequality_rhs: FloatArray,
-    equalities: FloatArray,
-    equality_rhs: FloatArray,
-    tolerance: float,
-) -> str | None:
-    """Return the failure message of the primal check of the final certificate, or None.
-
-    The candidate must be finite. A bound passes within ``tolerance * (1 + |bound| + |x|)``. An
-    inequality residual ``a @ x - b`` passes when it is at most
-    ``tolerance * (1 + |b| + |a| @ |x|)``, and an equality residual when its magnitude is at most
-    that allowance: rounding error grows with the magnitude of the summed terms. Only this check can
-    make an apparent optimum report ``feasible=False``; a failed gap alone keeps ``feasible=True``.
-
-    Parameters
-    ----------
-    current : FloatArray
-        Candidate in scaled coordinates, shape (n_variables,).
-    lower, upper : FloatArray
-        Scaled bounds, shape (n_variables,); infinite entries are allowed.
-    inequalities, inequality_rhs : FloatArray
-        Scaled inequality rows, shape (n_inequalities, n_variables), and right-hand sides.
-    equalities, equality_rhs : FloatArray
-        Scaled equality rows, shape (n_equalities, n_variables), and right-hand sides.
-    tolerance : float
-        Relative tolerance, at least 0.
-
-    Returns
-    -------
-    str | None
-        Message for a nonfinite candidate or a violated bound or row, or None when all pass.
-    """
-    if not np.all(np.isfinite(current)):
-        return "The quadratic candidate contains nonfinite values."
-    if np.any(current < lower - tolerance * (1.0 + np.abs(lower) + np.abs(current))) or np.any(
-        current > upper + tolerance * (1.0 + np.abs(upper) + np.abs(current))
-    ):
-        return "The quadratic candidate violates a bound."
-    # A row with an infinite right-hand side has an infinite allowance and residual -inf.
-    if np.any(
-        inequalities @ current - inequality_rhs
-        > tolerance * (1.0 + np.abs(inequality_rhs) + np.abs(inequalities) @ np.abs(current))
-    ):
-        return "The quadratic candidate violates an inequality constraint."
-    if np.any(
-        np.abs(equalities @ current - equality_rhs)
-        > tolerance * (1.0 + np.abs(equality_rhs) + np.abs(equalities) @ np.abs(current))
-    ):
-        return "The quadratic candidate violates an equality constraint."
-    return None
-
-
-def _quadratic_optimality_message(
-    hessian: FloatArray,
-    linear: FloatArray,
-    current: FloatArray,
-    lower: FloatArray,
-    upper: FloatArray,
-    inequalities: FloatArray,
-    inequality_rhs: FloatArray,
-    equalities: FloatArray,
-    equality_rhs: FloatArray,
-    inequality_multipliers: FloatArray,
-    equality_multipliers: FloatArray,
-    tolerance: float,
-) -> tuple[str | None, QuadraticOptimalityCertificate]:
-    """Return the gap failure message (None when the gap passes) and the certificate evidence.
-
-    The module docstring derives the gap. The caller runs :func:`_quadratic_feasibility_message`
-    first, so ``current`` is primal feasible. In scaled coordinates the objective is
-    ``q(x) = 0.5 * x @ hessian @ x + linear @ x``. The gap passes when it is finite and
-    ``|gap| <= tolerance * max(1, |q(x)|)``.
-
-    Parameters
-    ----------
-    hessian : FloatArray
-        Symmetric positive semidefinite Hessian, shape (n_variables, n_variables).
-    linear : FloatArray
-        Linear coefficients, shape (n_variables,).
-    current : FloatArray
-        Candidate design, shape (n_variables,).
-    lower, upper : FloatArray
-        Bounds, shape (n_variables,); infinite entries are allowed.
-    inequalities, inequality_rhs, equalities, equality_rhs : FloatArray
-        Constraint rows and right-hand sides.
-    inequality_multipliers, equality_multipliers : FloatArray
-        Multiplier estimates. Negative inequality multipliers count as zero.
-    tolerance : float
-        Relative tolerance, at least 0.
-
-    Returns
-    -------
-    message : str | None
-        Message for an excessive or nonfinite gap, or None when the gap passes.
-    certificate : QuadraticOptimalityCertificate
-        Evidence with ``primal_feasible=True``. ``dual_lower_bound`` is None here; the solver
-        fills it in caller units.
-    """
-    # 1. Residuals at the primal-feasible candidate.
-    inequality_residual = inequalities @ current - inequality_rhs
-    equality_residual = equalities @ current - equality_rhs
-    # 2. Lagrangian gradient with nonnegative inequality multipliers.
-    positive_multipliers = np.maximum(inequality_multipliers, 0.0)
-    gradient = hessian @ current + linear
-    residual = (
-        gradient + inequalities.T @ positive_multipliers + equalities.T @ equality_multipliers
-    )
-    residual_scale = (
-        np.abs(hessian) @ np.abs(current)
-        + np.abs(linear)
-        + np.abs(inequalities.T) @ positive_multipliers
-        + np.abs(equalities.T) @ np.abs(equality_multipliers)
-    )
-    # Entries within the KKT residual tolerance are stationary.
-    residual = np.where(np.abs(residual) <= tolerance * residual_scale, 0.0, residual)
-    linear_bound = _quadratic_box_support(residual, current, lower, upper)
-    eigenvalues, eigenvectors = np.linalg.eigh(hessian)
-    positive_curvature = eigenvalues > 0.0
-    components = eigenvectors.T @ residual
-    with np.errstate(over="ignore", divide="ignore", under="ignore"):
-        range_bound = -0.5 * np.sum(
-            (components[positive_curvature] / np.sqrt(eigenvalues[positive_curvature])) ** 2
-        )
-    null_residual = eigenvectors[:, ~positive_curvature] @ components[~positive_curvature]
-    quadratic_bound = float(range_bound) + _quadratic_box_support(
-        null_residual, current, lower, upper
-    )
-    minimum_change_bound = max(linear_bound, quadratic_bound)
-    # Rows with an infinite right-hand side carry zero multipliers and no complementarity term.
-    finite_inequalities = np.isfinite(inequality_rhs)
-    gap = float(
-        -(positive_multipliers[finite_inequalities] @ inequality_residual[finite_inequalities])
-        - equality_multipliers @ equality_residual
-        - minimum_change_bound
-    )
-    value = float(0.5 * current @ hessian @ current + linear @ current)
-    certified = bool(np.isfinite(gap) and abs(gap) <= tolerance * max(1.0, abs(value)))
-    certificate = QuadraticOptimalityCertificate(
-        primal_feasible=True,
-        minimum_change_bound=float(minimum_change_bound),
-        duality_gap=gap if np.isfinite(gap) else None,
-        dual_lower_bound=None,
-        certified=certified,
-    )
-    if not certified:
-        return "The quadratic primal/dual objective gap exceeds tolerance.", certificate
-    return None, certificate
-
-
-def _quadratic_box_support(
-    residual: FloatArray, current: FloatArray, lower: FloatArray, upper: FloatArray
-) -> float:
-    """Return ``min(residual @ (x - current))`` over the box, or ``-inf`` when it is unbounded.
-
-    A positive coefficient moves to its lower bound and a negative coefficient to its upper bound.
-    The value is at most 0 when ``current`` lies inside the box.
-    """
-    positive = residual > 0.0
-    negative = residual < 0.0
-    if np.any(positive & ~np.isfinite(lower)) or np.any(negative & ~np.isfinite(upper)):
-        return -np.inf
-    return float(
-        residual[positive] @ (lower[positive] - current[positive])
-        + residual[negative] @ (upper[negative] - current[negative])
-    )
 
 
 def _repair_feasible_start(

@@ -14,9 +14,9 @@ from numpy.testing import assert_allclose
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point.adapters import ScipyMinimizeOptions, scipy_minimize
 from designoptpy.point.coefficients import ProgramCoefficients
+from designoptpy.point.methods._quadratic_evidence import _quadratic_optimality_message
 from designoptpy.point.methods.active_set import (
     ActiveSetOptions,
-    _quadratic_optimality_message,
     _satisfies_stationarity,
     solve_quadratic_program,
 )

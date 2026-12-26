@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added `DUAL_INFEASIBLE` for a verified improving direction without a verified feasible point.
+- Added `interior-point` to `solve_quadratic_program` and `LPBackendOptions`. Active set and HiGHS remain the defaults.
+- Added `method="admm"` to `solve_quadratic_program`, with adaptive penalties and polishing enabled by default.
 - Added Hock–Schittkowski problems 71, 72, 76, 100 and 106 with reference designs and active constraints.
 
 - Fixed Moré–Sorensen steps when nearby eigenvalues mask a solution at the singular shift.

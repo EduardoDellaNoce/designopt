@@ -179,12 +179,14 @@ class OptimizationStatus(StrEnum):
       These budgets are independent of the evaluation budget. Not a success.
     - EVALUATIONS_COMPLETED: a sampling sweep or fixed schedule finished before a budget limit
       or objective threshold stopped the run. Both ``success`` and ``budget_exhausted`` are False.
-    - INFEASIBLE: the run returned no feasible design. It proves infeasibility only with a
-      simplex certificate: ``LinearProgrammingResult.infeasibility_certificate``, also in the
-      ``preparation_result`` of a quadratic program. That field names the linear program routes
-      without a certificate. Other solvers report INFEASIBLE, for example, when their convergence
-      test passed at an infeasible design.
-    - UNBOUNDED: the objective decreases without bound.
+    - INFEASIBLE: the run returned no feasible design. Only a checked infeasibility
+      certificate proves that no feasible design exists. A quadratic program can also
+      carry this certificate in its linear ``preparation_result``.
+    - DUAL_INFEASIBLE: a checked direction proves that the dual program is infeasible.
+      The solver has no verified feasible point for the original program. This result
+      does not establish unboundedness. ``success`` is False.
+    - UNBOUNDED: the objective decreases without bound. A native certificate requires
+      both a verified feasible point and an improving direction.
     - NO_FEASIBLE_STEP: the method found no acceptable step before its stationarity test passed,
       or its subproblem returned a zero step while its stopping rule failed (SLP and MMA).
       Bayesian optimization also reports it when no unevaluated design was left to acquire. It
@@ -237,6 +239,7 @@ class OptimizationStatus(StrEnum):
     REJECTED_DESIGN = "rejected_design"
     FINAL_FEASIBILITY_FAILED = "final_feasibility_failed"
     INFEASIBLE = "infeasible"
+    DUAL_INFEASIBLE = "dual_infeasible"
     UNBOUNDED = "unbounded"
     NUMERICAL_ERROR = "numerical_error"
     NO_FEASIBLE_STEP = "no_feasible_step"
@@ -1381,11 +1384,8 @@ class SimplexDualCertificate(ImmutableArrayRecord):
 class LinearProgrammingResult(OptimizationResult):
     """Result of a linear program, with slacks, phase statuses, and verification evidence.
 
-    An external linear program adapter can return this record without a pivot trace; every
-    evidence field then keeps its unavailable default. Every linear program solver of this
-    package uses one slack layout, so results of the HiGHS adapter and of the simplex can be
-    compared entry by entry. Phase I of the simplex seeks a feasible basis; Phase II minimizes
-    the objective.
+    All linear program solvers use the same slack layout. HiGHS returns no pivot trace or
+    certificate. Phase I of simplex seeks a feasible basis. Phase II minimizes the objective.
 
     The multipliers satisfy ``linear + A.T @ inequality_multipliers + E.T @
     equality_multipliers - mu_lower + mu_upper = 0`` with nonnegative inequality multipliers,
@@ -1404,7 +1404,7 @@ class LinearProgrammingResult(OptimizationResult):
         Termination of Phase I and of Phase II. None when the solver skipped that phase (Phase
         I when no artificial variable is needed), did not reach it (Phase II after a Phase I or
         cleanup that did not end at a feasible basis), or reports no separate phase result
-        (HiGHS).
+        (HiGHS and the interior-point method).
     inequality_multipliers : FloatArray | None
         Caller-unit multipliers of the supplied inequality rows, shape (n_inequalities,), from
         the dual certificate. None when the dual certificate did not run, a multiplier of the
@@ -1419,22 +1419,31 @@ class LinearProgrammingResult(OptimizationResult):
     duality_gap : float | None
         ``objective_value - dual_lower_bound``; None with ``dual_lower_bound``.
     dual_certificate : SimplexDualCertificate | None
-        Evidence of the dual certificate in internal units, also when the certificate failed.
-        None when it did not run: the run did not reach an optimal-looking Phase II tableau
-        that passed the primal and reduced-cost checks.
+        Simplex evidence in internal units, including failed checks. Only simplex runs this
+        check, after a Phase II tableau passes the primal and reduced-cost checks.
     unbounded_ray : FloatArray | None
         Recession direction in supplied coordinates, shape (n_variables,), that passed the check
         on the supplied model. Present only for status UNBOUNDED.
     infeasibility_certificate : InfeasibilityCertificate | None
-        Verified separating multipliers. Present only for status INFEASIBLE, and only when the
-        simplex proved it. Two other routes report INFEASIBLE without a certificate:
+        Separating multipliers verified by simplex or the interior-point method.
+        Only available for INFEASIBLE. Two routes report INFEASIBLE without a certificate:
         :func:`~designoptpy.point.solve_linear_program` maps the HiGHS status, and
         :func:`~designoptpy.point.optimization_linear_programming` rejects the returned design
         by its callback check.
+    dual_infeasibility_ray : FloatArray | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Verified improving direction in supplied coordinates, shape (n_variables,),
+        when the solver has no verified feasible point.
+    primal_residual : float | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Infinity norm of the primal residual in caller units, when available.
+    dual_residual : float | None
+        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
+        Infinity norm of the dual residual in caller units, when available.
     infeasibility_candidates : tuple[InfeasibilityCandidate, ...]
         Phase I multiplier candidates in the order the solver built them, zero to two entries.
         Empty unless Phase I ended at an optimum with a positive sum of artificial variables.
-        A certificate equals the multipliers and the contradiction of the last candidate.
+        The simplex certificate uses the multipliers and contradiction of the last candidate.
     """
 
     slack_values: FloatArray
@@ -1447,6 +1456,9 @@ class LinearProgrammingResult(OptimizationResult):
     dual_certificate: SimplexDualCertificate | None = None
     unbounded_ray: FloatArray | None = None
     infeasibility_certificate: InfeasibilityCertificate | None = None
+    dual_infeasibility_ray: FloatArray | None = None
+    primal_residual: float | None = None
+    dual_residual: float | None = None
     infeasibility_candidates: tuple[InfeasibilityCandidate, ...] = ()
 
 
