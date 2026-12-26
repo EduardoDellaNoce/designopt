@@ -4,6 +4,7 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added six examples of grid refinement, model-based trial selection and Hyperband promotions.
 - Preserved small expected improvements when a large prediction uncertainty offsets a tiny tail probability.
 - Reported numerical failure when every sampled hypervolume gain rounds to zero despite a positive total.
 - Added `MultiFidelityProblem` with separate limits on rows and cumulative resource charges.

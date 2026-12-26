@@ -134,6 +134,12 @@ After the tutorials, continue with the topic that you need.
 | [cobyqa](src/bin/cobyqa.rs) | Use five samples to predict constraint curvature and correct a trial. |
 | [quadratic_interior_point](src/bin/quadratic_interior_point.rs) | See the product term that corrects the affine predictor. |
 | [admm](src/bin/admm.rs) | See how polishing repairs a bound violation after a residual test passes. |
+| [simplicial_homology_global_optimization](src/bin/simplicial_homology_global_optimization.rs) | See how a finer grid changes the starts of local searches. |
+| [radial_basis_optimization](src/bin/radial_basis_optimization.rs) | Balance predicted merit against distance from earlier observations. |
+| [tree_parzen_estimator](src/bin/tree_parzen_estimator.rs) | Rank integer designs by the ratio of two bin probabilities. |
+| [random_forest_optimization](src/bin/random_forest_optimization.rs) | Compare the probability of improvement with the expected gain. |
+| [successive_halving](src/bin/successive_halving.rs) | Trace promotions and resource charges through three Hyperband brackets. |
+| [multiobjective_bayesian_optimization](src/bin/multiobjective_bayesian_optimization.rs) | Compare the predicted gain in area with the area a new cost pair adds. |
 | [implicit_filtering](src/bin/implicit_filtering.rs) | Check how a change of scale affects a stencil near a local minimum. |
 | [proximal_gradient](src/bin/proximal_gradient.rs) | Follow an accelerated step and its restart after the objective rises. |
 | [stochastic_gradient](src/bin/stochastic_gradient.rs) | Compare the mean batch loss during an epoch with the full loss at its end. |
