@@ -362,6 +362,15 @@ class _InterpolationSet:
             if np.hypot.reduce(point - self.origin) > radius:
                 point = np.nextafter(point, self.origin)
             actual = point - self.origin
+            length = np.hypot.reduce(actual)
+            if length > radius:
+                # The ball solve itself can overshoot by several rounding units.
+                # Leave room for the coordinate sum and the norm calculation.
+                factor = (radius / length) * (1.0 - 4 * step.size * np.finfo(float).eps)
+                point = np.nextafter(self.origin + factor * actual, self.origin)
+                actual = point - self.origin
+                if np.hypot.reduce(actual) > radius:
+                    raise FloatingPointError("The geometry step exceeds the radius.")
             if np.hypot.reduce(actual - step) > np.sqrt(np.finfo(float).eps) * radius:
                 raise FloatingPointError("Rounding changed the geometry step.")
             return point

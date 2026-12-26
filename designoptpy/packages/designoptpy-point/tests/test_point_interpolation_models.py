@@ -146,6 +146,15 @@ def test_large_previous_curvature_cannot_erase_the_observations() -> None:
         models.fit(np.array([0.0, 1.0, 0.0, 1.0]), np.diag([1e18, 0.0]))
 
 
+def test_geometry_step_stays_inside_the_ball_after_rounding() -> None:
+    """The ball solver's tolerance must not enlarge the geometry radius."""
+    samples = np.array([[0.0], [1.0], [2.0]])
+    models = _InterpolationSet(samples, samples[0])
+    point = models.geometry_point(0, 0.1)
+    assert abs(point[0]) <= 0.1
+    assert point[0] == pytest.approx(-0.1)
+
+
 def test_geometry_step_smaller_than_coordinate_spacing_is_reported() -> None:
     """Rounding an absolute coordinate must not move the replacement outside the ball."""
     origin = np.array([1e8])

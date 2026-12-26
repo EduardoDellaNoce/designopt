@@ -74,6 +74,7 @@ pub mod dogbox;
 pub mod equations;
 pub mod goal_attainment;
 pub mod implicit_filtering;
+mod interpolation_models;
 pub mod least_squares;
 pub mod linear_least_squares;
 pub mod local_run;

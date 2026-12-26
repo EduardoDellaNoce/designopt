@@ -84,6 +84,15 @@ use crate::differentiation::{
 use crate::evaluation::{CountedObjective, CountedScalar};
 use crate::{EvaluationCounts, EvaluationOptions, Gradient, Objective, OptimizationStatus};
 
+/// Return the verified displacement for a quadratic interpolation model on a ball.
+pub(crate) fn more_sorensen_step(
+    hessian: &Array2<f64>,
+    gradient: &Array1<f64>,
+    radius: f64,
+) -> Option<Array1<f64>> {
+    more_sorensen::more_sorensen_step(hessian, gradient, radius).map(|solution| solution.step)
+}
+
 /// Choose the source of trust-region curvature.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]

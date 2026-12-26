@@ -248,6 +248,8 @@ Each entry names the source functions and the native test that reads the file.
   Test payoff_line_matches_designoptpy in normal_boundary_intersection.rs.
 - G113-goal-attainment.json: minimax_problem, goal_attainment_problem and goal_outcomes.
   Test goal_attainment_matches_designoptpy in goal_attainment.rs.
+- G114-interpolation-models.json: _InterpolationSet in _interpolation_models.py at 6ed6bec2.
+  Test models_match_designoptpy in unit/interpolation_models.rs.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in
