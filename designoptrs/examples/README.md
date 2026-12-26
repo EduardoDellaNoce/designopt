@@ -126,6 +126,14 @@ After the tutorials, continue with the topic that you need.
 | [newuoa](src/bin/newuoa.rs) | Compare a fresh fit with the curvature retained after a sample changes. |
 | [bobyqa](src/bin/bobyqa.rs) | Trace the model step to a bound and along it to the trial point. |
 | [lincoa](src/bin/lincoa.rs) | See how infeasible samples help predict a minimum on a linear constraint. |
+| [interior_point](src/bin/interior_point.rs) | Follow the minimum as the logarithmic barrier weakens. |
+| [trust_region_sqp](src/bin/trust_region_sqp.rs) | Fit a normal step and a tangential step inside one trust region. |
+| [filter_sqp](src/bin/filter_sqp.rs) | Compare two filter decisions for the same trial point. |
+| [reduced_hessian_sqp](src/bin/reduced_hessian_sqp.rs) | Learn the curvature along an equality constraint from two slopes. |
+| [generalized_reduced_gradient](src/bin/generalized_reduced_gradient.rs) | Correct a tangent prediction with one Newton step. |
+| [cobyqa](src/bin/cobyqa.rs) | Use five samples to predict constraint curvature and correct a trial. |
+| [quadratic_interior_point](src/bin/quadratic_interior_point.rs) | See the product term that corrects the affine predictor. |
+| [admm](src/bin/admm.rs) | See how polishing repairs a bound violation after a residual test passes. |
 | [implicit_filtering](src/bin/implicit_filtering.rs) | Check how a change of scale affects a stencil near a local minimum. |
 | [proximal_gradient](src/bin/proximal_gradient.rs) | Follow an accelerated step and its restart after the objective rises. |
 | [stochastic_gradient](src/bin/stochastic_gradient.rs) | Compare the mean batch loss during an epoch with the full loss at its end. |
