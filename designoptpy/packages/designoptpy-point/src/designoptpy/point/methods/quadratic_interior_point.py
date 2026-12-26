@@ -383,16 +383,12 @@ def _solve_interior_point(
 
         # A small embedding residual only identifies a candidate. The original
         # program must supply the certificate, independently of the step equations.
-        if state.kappa <= state.tau and dual <= options.tolerance * max(
+        optimal_candidate = state.kappa <= state.tau and dual <= options.tolerance * max(
             cost_scale, float(np.max(dual_size))
-        ):
-            check = _quadratic_certificate(program, point, inequality, signed, options.tolerance)
-            if check.certified:
-                certificate = check
-                status = OptimizationStatus.OPTIMAL
-                message = "Primal feasibility and the quadratic duality gap passed."
-                break
-        if state.tau <= options.tolerance * state.kappa:
+        )
+        ray_candidate = state.tau <= options.tolerance * state.kappa
+        # A verified contradiction rules out even a point within the feasibility tolerance.
+        if optimal_candidate or ray_candidate:
             contradiction = _primal_infeasibility(
                 program,
                 state.z[: matrix.shape[0]] / row_scale[: matrix.shape[0]],
@@ -402,6 +398,14 @@ def _solve_interior_point(
                 status = OptimizationStatus.INFEASIBLE
                 message = "A verified combination of the constraints contradicts the bounds."
                 break
+        if optimal_candidate:
+            check = _quadratic_certificate(program, point, inequality, signed, options.tolerance)
+            if check.certified:
+                certificate = check
+                status = OptimizationStatus.OPTIMAL
+                message = "Primal feasibility and the quadratic duality gap passed."
+                break
+        if ray_candidate:
             ray = _dual_infeasibility(program, state.x)
             if ray is not None:
                 if _verified_origin(program, point, ray):

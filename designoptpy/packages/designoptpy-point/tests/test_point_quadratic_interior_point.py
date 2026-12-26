@@ -94,6 +94,24 @@ def test_small_equality_row_keeps_its_feasibility_scale() -> None:
     assert_allclose(result.point, [1.0], rtol=1e-8)
 
 
+def test_verified_contradiction_precedes_tolerance_based_optimality() -> None:
+    """A narrow conflict must defeat apparent optimality through both public entry points."""
+    bounds = Bounds(np.full(1, -np.inf), np.full(1, np.inf))
+    rows = np.array([[1.0], [-1.0]])
+    limits = np.array([0.0, -1e-10])
+    linear = LinearProgram(np.zeros(1), 0.0, bounds, rows, limits)
+    quadratic = QuadraticProgram(np.zeros((1, 1)), np.zeros(1), 0.0, bounds, rows, limits)
+    lp = solve_linear_program(linear, options=LPBackendOptions(method="interior-point"))
+    qp = solve_quadratic_program(quadratic, [0.0], method="interior-point")
+    for result in (lp, qp):
+        assert result.status is OptimizationStatus.INFEASIBLE
+        assert not result.success and not result.feasible
+        proof = result.infeasibility_certificate
+        assert proof is not None and proof.contradiction > 0.0
+        assert proof.inequality_multipliers[0] == proof.inequality_multipliers[1]
+    assert qp.optimality_certificate is None
+
+
 def test_infeasible_free_variable_needs_exact_cancellation() -> None:
     """Opposing rows on a free variable must produce a checked positive contradiction."""
     program = LinearProgram(
