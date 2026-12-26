@@ -181,7 +181,9 @@ def _draw(
             fontsize=14,
             bbox=label_background,
         )
-    plane.text(7.1, 10, f"Initial area {initial_area:g}", ha="center", va="center", color=blue)
+    plane.text(
+        7.1, 10, f"Initial area {initial_area:g}", ha="center", va="center", color=blue, fontsize=14
+    )
     plane.plot(*reference, "D", color=ink, ms=9, mec="white", mew=1.2)
     plane.text(10.75, 11.25, "Reference (11, 11)", color=ink, ha="right", bbox=label_background)
 
