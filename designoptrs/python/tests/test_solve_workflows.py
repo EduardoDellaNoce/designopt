@@ -15,6 +15,12 @@ from designoptrs.contracts import (
 SHARED_DETAILS: dict[SolverName, str] = {
     "feasible-directions": "constrained",
     "gradient-projection": "constrained",
+    "interior-point": "constrained",
+    "trust-region-sqp": "constrained",
+    "filter-sqp": "constrained",
+    "reduced-hessian-sqp": "constrained",
+    "generalized-reduced-gradient": "constrained",
+    "cobyqa": "constrained",
     "sqp": "constrained",
     "slp": "constrained",
     "augmented-lagrangian": "constrained",

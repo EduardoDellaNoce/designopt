@@ -107,21 +107,16 @@ class QuadraticProgrammingResult(OptimizationResult):
         Certificate for the returned design when the final gap check ran.
         Only a certified candidate gives OPTIMAL.
     primal_residual : float | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Infinity norm of the primal residual in caller units. None when unavailable.
     dual_residual : float | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Infinity norm of the stationarity residual in caller units. None when unavailable.
     infeasibility_certificate : InfeasibilityCertificate | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Verified separating multipliers for INFEASIBLE. A failed active-set start
         repair stores its evidence in ``preparation_result`` instead.
     dual_infeasibility_ray : FloatArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Verified direction of decreasing cost and zero curvature, shape (n_variables,).
         Without a verified feasible origin, this gives DUAL_INFEASIBLE.
     unbounded_ray : FloatArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Direction of the verified ray from ``point``, shape (n_variables,), for
         UNBOUNDED when available. The active-set method does not retain its direction.
     """

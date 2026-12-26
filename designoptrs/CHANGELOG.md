@@ -4,6 +4,19 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added eight runnable figures for constrained solvers and convex programs.
+- Added progress callbacks for interior-point linear programs and all quadratic program methods in the language interfaces.
+- Added `interior-point` for smooth constraints with positive slack variables.
+- Added `trust-region-sqp` for normal and tangential steps inside a shared radius.
+- Added `filter-sqp` for trial acceptance by objective and constraint violation.
+- Added `reduced-hessian-sqp` with dense working bases and elastic subproblems.
+- Added `generalized-reduced-gradient` with Newton feasibility restoration.
+- Added `cobyqa` for quadratic models of nonlinear constraints without derivatives.
+- Added the interior-point method for linear and convex quadratic programs. Simplex and active set remain the defaults.
+- Added ADMM for convex quadratic programs with polishing enabled by default.
+- Added `dual_infeasible` for a verified improving direction without a verified feasible point.
+- Added the Hock–Schittkowski reference cases 71, 72, 76, 100 and 106.
+
 - Added runnable figures that explain interpolation, retained curvature and constrained steps in five derivative-free solvers.
 - Added `cobyla` for constrained search with linear interpolation.
 - Added `uobyqa` for unconstrained search with a full quadratic model.

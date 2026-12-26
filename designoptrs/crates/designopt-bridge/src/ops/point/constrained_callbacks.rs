@@ -99,6 +99,7 @@ pub(super) fn with_callbacks<T>(
                     "gradient",
                     "jacobian",
                     "hessian",
+                    "lagrangian_hessian",
                     "hessian_model",
                     "linear_solver",
                     "quadratic_solver",
@@ -142,6 +143,7 @@ pub(super) fn with_callbacks<T>(
             get("gradient")?,
             get("jacobian")?,
             get("hessian")?,
+            get("lagrangian_hessian")?,
             get("linear_solver")?,
             get("quadratic_solver")?,
             get("line_search")?,
@@ -158,6 +160,7 @@ pub(super) fn with_callbacks<T>(
         gradient,
         jacobian,
         hessian,
+        lagrangian,
         linear,
         quadratic,
         line,
@@ -219,6 +222,16 @@ pub(super) fn with_callbacks<T>(
             })
         },
     );
+    let mut lagrangian_provider =
+        |point: ArrayView1<'_, f64>,
+         inequality: ArrayView1<'_, f64>,
+         equality: ArrayView1<'_, f64>| {
+            callbacks.call::<Array2<f64>>(
+                lagrangian.as_ref().expect("Lagrangian Hessian supplied"),
+                vec![point.value(), inequality.value(), equality.value()],
+                None,
+            )
+        };
     let mut linear_solver = |program: &LinearProgram, options: &SimplexOptions| {
         callbacks.call::<ProgramResult>(
             linear.as_ref().expect("supplied linear solver"),
@@ -316,6 +329,9 @@ pub(super) fn with_callbacks<T>(
             .map(|_| &mut constraint_derivative as &mut dyn ConstraintJacobian),
         hessian: hessian.as_ref().map(|_| &mut second as &mut dyn Hessian),
         hessian_model,
+        lagrangian_hessian: lagrangian
+            .as_ref()
+            .map(|_| &mut lagrangian_provider as &mut barrier::LagrangianHessian<'_>),
         linear_solver: linear
             .as_ref()
             .map(|_| &mut linear_solver as &mut dyn LinearSubproblemSolver),

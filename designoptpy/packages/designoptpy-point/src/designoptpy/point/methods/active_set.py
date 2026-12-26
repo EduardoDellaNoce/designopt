@@ -228,11 +228,9 @@ def solve_quadratic_program(
     initial_design : array_like
         One finite initial design, shape (n_variables,) or (1, n_variables).
     method : {"active-set", "interior-point", "admm"}, default="active-set"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Choose the working-set iteration, the homogeneous predictor-corrector method,
         or the alternating direction method of multipliers (ADMM).
     options : ActiveSetOptions | QuadraticInteriorPointOptions | AdmmOptions | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Options for the selected method. None uses that method's defaults.
 
     Returns

@@ -34,8 +34,6 @@ LagrangianHessian = Callable[[FloatArray, FloatArray, FloatArray], FloatArray]
 class BarrierKkt(ImmutableArrayRecord):
     """First-order Karush-Kuhn-Tucker (KKT) residuals of the slack formulation.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     The error uses the largest of the primal, scaled dual and scaled complementarity
     residuals. Following Wächter and Biegler (2006), the latter two divisors are
     at least one. They grow with the mean absolute multiplier divided by 100.

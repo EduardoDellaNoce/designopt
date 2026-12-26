@@ -21,6 +21,78 @@ fn arguments(positional: Vec<Value>, keywords: Vec<(&str, Value)>) -> Value {
         ),
     ])
 }
+struct StopProgram;
+impl HostCallback for StopProgram {
+    /// Stop on the first live predictor-corrector or splitting step.
+    fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
+        let step = &args.as_list().unwrap()[0];
+        assert_eq!(required(step, "iteration").as_usize().unwrap(), 1);
+        Ok(Value::Bool(true))
+    }
+}
+
+/// A bound optimum needs a certificate and the diagnostics of the selected method.
+#[test]
+fn quadratic_method_evidence_survives_the_bridge() {
+    let registry = Registry::standard();
+    let matrix = Value::RealArray {
+        shape: vec![1, 1],
+        data: vec![1.0],
+    };
+    let model = registry
+        .new_object(
+            "QuadraticProgram",
+            &arguments(
+                vec![matrix, vector(&[-4.0]), vector(&[-3.0]), vector(&[1.0])],
+                vec![],
+            ),
+        )
+        .unwrap()
+        .object;
+    for (name, key) in [("interior-point", "interior_point"), ("admm", "admm")] {
+        let options = Value::Record(vec![("retain_history".into(), Value::Bool(true))]);
+        let result = registry
+            .call(
+                "solve_quadratic_program",
+                &arguments(
+                    vec![Value::Object(model.clone()), vector(&[0.0])],
+                    vec![("method", Value::Text(name.into())), ("options", options)],
+                ),
+            )
+            .unwrap()
+            .value;
+        assert_eq!(required(&result, "status").as_text().unwrap(), "optimal");
+        assert!(
+            required(required(&result, "optimality_certificate"), "certified")
+                .as_bool()
+                .unwrap()
+        );
+        let history = required(&result, "history").as_list().unwrap();
+        let stopped = registry
+            .call(
+                "solve_quadratic_program",
+                &arguments(
+                    vec![Value::Object(model.clone()), vector(&[0.0])],
+                    vec![
+                        ("method", Value::Text(name.into())),
+                        ("progress", Value::Callback(CallbackCell::new(StopProgram))),
+                    ],
+                ),
+            )
+            .unwrap()
+            .value;
+        assert_eq!(required(&stopped, "status").as_text().unwrap(), "stopped");
+        assert!(!required(&stopped, "success").as_bool().unwrap());
+        let step = required(&history[0], key);
+        assert!(
+            required(step, "primal_residual")
+                .as_real()
+                .unwrap()
+                .is_finite()
+        );
+    }
+}
+
 /// Build a rank-one owned real input, including an empty vector.
 fn vector(data: &[f64]) -> Value {
     Value::RealArray {
@@ -1209,6 +1281,12 @@ fn solve_runs_each_native_solver_kind_with_its_options_record() {
         ("implicit-filtering", Value::None, "implicit-filtering"),
         ("feasible-directions", Value::None, "constrained"),
         ("gradient-projection", Value::None, "constrained"),
+        ("interior-point", Value::None, "constrained"),
+        ("trust-region-sqp", Value::None, "constrained"),
+        ("filter-sqp", Value::None, "constrained"),
+        ("reduced-hessian-sqp", Value::None, "constrained"),
+        ("generalized-reduced-gradient", Value::None, "constrained"),
+        ("cobyqa", Value::None, "constrained"),
         (
             "pattern-search",
             Value::None,

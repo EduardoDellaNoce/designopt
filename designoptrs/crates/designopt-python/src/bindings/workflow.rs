@@ -115,6 +115,12 @@ const SOLVER_NAMES: &[&str] = &[
     "lincoa",
     "implicit-filtering",
     "feasible-directions",
+    "interior-point",
+    "trust-region-sqp",
+    "filter-sqp",
+    "reduced-hessian-sqp",
+    "generalized-reduced-gradient",
+    "cobyqa",
     "gradient-projection",
     "nelder-mead",
     "dividing-rectangles",
@@ -217,6 +223,26 @@ pub(super) fn point_solver(
         Some("feasible-directions") => PointSolver::FeasibleDirections(
             super::constrained::feasible_directions_options(options)?,
         ),
+        Some("interior-point") => {
+            PointSolver::InteriorPoint(super::constrained::interior_point_options(options)?)
+        }
+        Some("trust-region-sqp") => {
+            PointSolver::TrustRegionSqp(super::constrained::trust_region_sqp_options(options)?)
+        }
+        Some("filter-sqp") => {
+            PointSolver::FilterSqp(super::constrained::filter_sqp_options(options)?)
+        }
+        Some("reduced-hessian-sqp") => PointSolver::ReducedHessianSqp(
+            super::constrained::reduced_hessian_sqp_options(options)?,
+        ),
+        Some("generalized-reduced-gradient") => PointSolver::GeneralizedReducedGradient(
+            super::constrained::generalized_reduced_gradient_options(options)?,
+        ),
+        Some("cobyqa") => PointSolver::Cobyqa(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::cobyqa_options,
+        )?),
         Some("gradient-projection") => PointSolver::GradientProjection(
             super::constrained::gradient_projection_options(options)?,
         ),
@@ -799,8 +825,9 @@ pub(super) fn solve_result_to_python<'py>(
 /// - `backoff_tolerance` (float or None): residual tolerance of the tightened problem. Default
 ///   None, the smallest back-off divided by 10. It needs a positive back-off.
 ///
-/// Options records: `sqp`, `slp`, `augmented-lagrangian`, `mma`, `feasible-directions`
-/// and `gradient-projection` take the options of
+/// Options records: `sqp`, `slp`, `augmented-lagrangian`, `mma`, `feasible-directions`,
+/// `gradient-projection`, `interior-point`, `trust-region-sqp`, `filter-sqp`, `reduced-hessian-sqp`,
+/// `generalized-reduced-gradient` and `cobyqa` take the options of
 /// `optimize_constrained` (an optional `common` dictionary plus the method keys). `pattern-search`
 /// takes the options of `pattern_search_with_constraints`. `nelder-mead`, `subplex`,
 /// `cobyla`, `uobyqa`, `newuoa`, `bobyqa`, `lincoa`,

@@ -111,8 +111,6 @@ from designoptpy.point.results import (
 class FilterSqpOptions(ImmutableArrayRecord):
     """Options for :func:`filter_sqp`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     max_iterations : int, default=200
@@ -216,8 +214,6 @@ class FilterSqpOptions(ImmutableArrayRecord):
 class FilterSqpKkt(ImmutableArrayRecord):
     """Karush-Kuhn-Tucker residuals at the current design using step model multipliers.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     primal_residual : float
@@ -247,8 +243,6 @@ class FilterSqpKkt(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class FilterSqpIteration(ConstrainedIteration):
     """One filter trial and the design kept after it.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -295,8 +289,6 @@ class FilterSqpIteration(ConstrainedIteration):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class FilterSqpResult(ConstrainedOptimizationResult):
     """Result of :func:`filter_sqp` with its final filter and first-order evidence.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     CONVERGED requires feasibility, the native Karush-Kuhn-Tucker tests and
     independent stationarity verification. STALLED means verification failed.
@@ -404,8 +396,6 @@ def filter_sqp(
     jacobian_function: JacobianFunction | None = None,
 ) -> FilterSqpResult:
     """Minimize a smooth objective with trust-region sequential quadratic programming.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

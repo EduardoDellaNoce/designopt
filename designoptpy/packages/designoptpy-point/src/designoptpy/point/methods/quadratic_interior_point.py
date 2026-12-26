@@ -3,8 +3,6 @@
 
 """Homogeneous primal-dual interior-point method for convex quadratic programs.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Write the objective as ``0.5 * x @ P @ x + q @ x``, omitting its constant.
 Thus ``P = 2 * program.quadratic``. Stack the inequalities, finite bounds and
 equalities as ``A @ x + s = b``. Each inequality has a nonnegative slack s
@@ -82,8 +80,6 @@ from designoptpy.point.results import (
 class QuadraticInteriorPointOptions(ImmutableArrayRecord):
     """Control the homogeneous predictor-corrector method.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     max_iterations : int, default=100
@@ -139,8 +135,6 @@ class QuadraticInteriorPointOptions(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class QuadraticInteriorPointIteration(IterationRecord):
     """One completed predictor-corrector pair in the homogeneous embedding.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------

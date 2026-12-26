@@ -3,8 +3,6 @@
 
 """Alternating direction method of multipliers (ADMM) for convex quadratic programs.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Write the objective as ``0.5 * x @ P @ x + q @ x + constant``, with positive semidefinite
 ``P = 2 * program.quadratic``. Stack the equalities, inequalities and bounded coordinates
 as ``lower <= A @ x <= upper``. An equality has coincident limits. ADMM splits the problem
@@ -80,8 +78,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class AdmmOptions(ImmutableArrayRecord):
     """Controls for the alternating direction method of multipliers.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -166,8 +162,6 @@ class AdmmOptions(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class AdmmIteration(IterationRecord):
     """One completed splitting step before any polishing.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------

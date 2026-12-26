@@ -6,6 +6,8 @@ use crate::{
     Param, ParamKind as K, Registry, Value,
 };
 use designopt_point::PatternSearchOptions;
+use designopt_point::cobyqa::{CobyqaOptions, cobyqa};
+use designopt_point::constrained::barrier::MuStrategy;
 use designopt_point::constrained::feasible_directions::{
     FeasibleDirectionsDiagnostics, FeasibleDirectionsOptions, FeasibleDirectionsVariant,
     feasible_directions_with_callbacks,
@@ -16,11 +18,48 @@ use designopt_point::constrained::gradient_projection::{
 };
 use designopt_point::constrained::*;
 use designopt_point::differentiation::CoordinateControl;
+use designopt_point::filter_sqp::{FilterSqpOptions, filter_sqp_with_callbacks};
+use designopt_point::generalized_reduced_gradient::{
+    GeneralizedReducedGradientOptions, generalized_reduced_gradient_with_callbacks,
+};
 use designopt_point::gradient_methods::QuasiNewtonOptions;
+use designopt_point::interior_point::{InteriorPointOptions, interior_point_with_callbacks};
+use designopt_point::reduced_hessian_sqp::{
+    ReducedHessianSqpOptions, reduced_hessian_sqp_with_callbacks,
+};
+use designopt_point::trust_region_sqp::{TrustRegionSqpOptions, trust_region_sqp_with_callbacks};
 use ndarray::{Array1, ArrayView1};
 use std::rc::Rc;
 evidence_record!(CustomInnerResult);
+evidence_record!(barrier::BarrierKkt);
+evidence_record!(filter_sqp::FilterEntry);
+evidence_record!(filter_sqp::FilterSqpKkt);
+evidence_record!(interior_point::InteriorPointDiagnostics, evaluation);
+evidence_record!(trust_region_sqp::TrustRegionSqpDiagnostics, evaluation);
+evidence_record!(filter_sqp::FilterSqpDiagnostics, evaluation);
+evidence_record!(
+    reduced_hessian_sqp::ReducedHessianSqpDiagnostics,
+    evaluation
+);
+evidence_record!(
+    generalized_reduced_gradient::GeneralizedReducedGradientDiagnostics,
+    evaluation
+);
+evidence_record!(cobyqa::CobyqaDiagnostics);
+impl ToValue for ConstrainedDiagnostics {
+    fn value(&self) -> Value {
+        match self {
+            Self::InteriorPoint(step) => step.value(),
+            Self::TrustRegionSqp(step) => step.value(),
+            Self::FilterSqp(step) => step.value(),
+            Self::ReducedHessianSqp(step) => step.value(),
+            Self::GeneralizedReducedGradient(step) => step.value(),
+            Self::Cobyqa(step) => step.value(),
+        }
+    }
+}
 value_record!(ConstrainedIteration {
+    diagnostics,
     stationarity_threshold,
     duality_gap,
     slp,
@@ -50,6 +89,12 @@ value_record!(ConstrainedIteration {
     elapsed_seconds
 });
 value_record!(ConstrainedOptimizationResult {
+    barrier_kkt,
+    filter_sqp_kkt,
+    filter_entries,
+    restoration_count,
+    radius,
+    reduction_ratio,
     solver_status,
     observation_witness,
     initial_objective_value,
@@ -439,6 +484,97 @@ const FEASIBLE_STEP_KEYS: &[&str] = &[
     "retain_derivatives",
     "retain_evaluations",
 ];
+
+named_enum!(MuStrategy { "monotone" => Monotone, "adaptive" => Adaptive });
+named_enum!(interior_point::InteriorPointHessian {"exact"=>Exact,"bfgs"=>Bfgs,"lbfgs"=>Lbfgs});
+named_enum!(trust_region_sqp::TrustRegionSqpHessian {"exact"=>Exact,"bfgs"=>Bfgs,"sr1"=>Sr1});
+
+/// Read controls common to smooth constrained methods over each solver's native defaults.
+macro_rules! smooth_options {
+    ($ty:ident, $name:literal, $($field:ident),+ $(,)?) => {
+        impl FromValue for $ty {
+            fn read(value:&Value)->BridgeResult<Self>{
+                let mut options=Self::default();
+                for (name,value) in Args::options(value,$name,&method_keys(&[$(stringify!($field)),+],&[FEASIBLE_STEP_KEYS]))? {
+                    match name.as_str(){
+                        "common" => options.common=common(value,options.common)?,
+                        $(stringify!($field)=>options.$field=FromValue::read(value)?,)+
+                        "tolerance"=>options.tolerance=FromValue::read(value)?,
+                        "stationarity"=>options.stationarity=FromValue::read(value)?,
+                        "typical_x"=>options.typical_x=FromValue::read(value)?,
+                        "use_relative_step_size"=>options.use_relative_step_size=FromValue::read(value)?,
+                        "evaluation_batch_size"=>options.evaluation_batch_size=FromValue::read(value)?,
+                        "gradient_relative_points"=>options.gradient_relative_points=FromValue::read(value)?,
+                        "jacobian_relative_points"=>options.jacobian_relative_points=FromValue::read(value)?,
+                        "retain_derivatives"=>options.retain_derivatives=FromValue::read(value)?,
+                        "retain_evaluations"=>options.retain_evaluations=FromValue::read(value)?,
+                        _=>unreachable!("validated smooth solver option"),
+                    }
+                }
+                Ok(options)
+            }
+        }
+    };
+}
+
+smooth_options!(
+    InteriorPointOptions,
+    "interior-point",
+    mu_strategy,
+    initial_mu,
+    hessian,
+    memory,
+    bound_push,
+    constraint_tolerance,
+    complementarity_tolerance,
+    hessian_step,
+    hessian_relative_points,
+    two_probe_mixed_derivatives
+);
+smooth_options!(
+    TrustRegionSqpOptions,
+    "trust-region-sqp",
+    mu_strategy,
+    initial_mu,
+    hessian,
+    initial_radius,
+    minimum_radius,
+    maximum_radius,
+    bound_push,
+    constraint_tolerance,
+    complementarity_tolerance,
+    hessian_step,
+    hessian_relative_points,
+    two_probe_mixed_derivatives
+);
+smooth_options!(
+    FilterSqpOptions,
+    "filter-sqp",
+    initial_radius,
+    minimum_radius,
+    maximum_radius,
+    violation_reduction,
+    objective_margin,
+    sigma,
+    quadratic_program_options
+);
+smooth_options!(
+    ReducedHessianSqpOptions,
+    "reduced-hessian-sqp",
+    memory,
+    elastic_weight,
+    max_qp_iterations,
+    max_backtracks
+);
+smooth_options!(
+    GeneralizedReducedGradientOptions,
+    "generalized-reduced-gradient",
+    newton_tolerance,
+    initial_step,
+    max_backtracks,
+    max_restorations
+);
+option_record!(CobyqaOptions,"cobyqa" {initial_radius,final_radius,n_interpolation_points,max_iterations,max_evaluations,retain_history,history_stride,history_limit,retain_model});
 
 impl FromValue for FeasibleDirectionsOptions {
     fn read(value: &Value) -> BridgeResult<Self> {
@@ -1127,6 +1263,12 @@ fn residual_violation(object: &ObjectRef, _: &mut CallContext) -> BridgeResult<V
 /// `designopt_core::choice_names`.
 const CONSTRAINED_METHOD_NAMES: &[&str] = &[
     "feasible-directions",
+    "interior-point",
+    "trust-region-sqp",
+    "filter-sqp",
+    "reduced-hessian-sqp",
+    "generalized-reduced-gradient",
+    "cobyqa",
     "gradient-projection",
     "slp",
     "sqp",
@@ -1159,6 +1301,12 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     // the method does not read.
     enum MethodOptions {
         FeasibleDirections(FeasibleDirectionsOptions),
+        InteriorPoint(InteriorPointOptions),
+        TrustRegionSqp(TrustRegionSqpOptions),
+        FilterSqp(FilterSqpOptions),
+        ReducedHessianSqp(ReducedHessianSqpOptions),
+        GeneralizedReducedGradient(GeneralizedReducedGradientOptions),
+        Cobyqa(CobyqaOptions),
         GradientProjection(GradientProjectionOptions),
         AugmentedLagrangian(AugmentedLagrangianOptions),
         Slp(SlpOptions),
@@ -1170,6 +1318,24 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         "feasible-directions" => {
             MethodOptions::FeasibleDirections(FeasibleDirectionsOptions::read(&settings_value)?)
         }
+        "interior-point" => {
+            MethodOptions::InteriorPoint(InteriorPointOptions::read(&settings_value)?)
+        }
+        "trust-region-sqp" => {
+            MethodOptions::TrustRegionSqp(TrustRegionSqpOptions::read(&settings_value)?)
+        }
+        "filter-sqp" => MethodOptions::FilterSqp(FilterSqpOptions::read(&settings_value)?),
+        "reduced-hessian-sqp" => {
+            MethodOptions::ReducedHessianSqp(ReducedHessianSqpOptions::read(&settings_value)?)
+        }
+        "generalized-reduced-gradient" => MethodOptions::GeneralizedReducedGradient(
+            GeneralizedReducedGradientOptions::read(&settings_value)?,
+        ),
+        "cobyqa" => MethodOptions::Cobyqa(super::subplex::options_from_value(
+            Some(&settings_value),
+            &callbacks,
+            |o: &mut CobyqaOptions, evaluation| o.evaluation = evaluation,
+        )?),
         "gradient-projection" => {
             MethodOptions::GradientProjection(GradientProjectionOptions::read(&settings_value)?)
         }
@@ -1209,7 +1375,18 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
         |_: ArrayView1<'_, f64>| ConstraintResiduals::new(Array1::zeros(0), Array1::zeros(0));
     let mut nonlinear = match residual.as_mut() {
         Some(residual) => nonlinear_constraints(args, residual)?,
-        None if matches!(method, "feasible-directions" | "gradient-projection") => {
+        None if matches!(
+            method,
+            "feasible-directions"
+                | "gradient-projection"
+                | "interior-point"
+                | "trust-region-sqp"
+                | "filter-sqp"
+                | "reduced-hessian-sqp"
+                | "generalized-reduced-gradient"
+                | "cobyqa"
+        ) =>
+        {
             reject_unused_tolerances(args)?;
             apply_nonfinite_policy(args, NonlinearConstraints::bound_only(&mut empty))?
         }
@@ -1235,6 +1412,61 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
                 &mut nonlinear,
                 options,
                 hooks,
+                progress,
+            ),
+            MethodOptions::InteriorPoint(options) => interior_point_with_callbacks(
+                &mut scalar,
+                initial.view(),
+                &domain,
+                &mut nonlinear,
+                options,
+                hooks,
+                progress,
+            ),
+            MethodOptions::TrustRegionSqp(options) => trust_region_sqp_with_callbacks(
+                &mut scalar,
+                initial.view(),
+                &domain,
+                &mut nonlinear,
+                options,
+                hooks,
+                progress,
+            ),
+            MethodOptions::FilterSqp(options) => filter_sqp_with_callbacks(
+                &mut scalar,
+                initial.view(),
+                &domain,
+                &mut nonlinear,
+                options,
+                hooks,
+                progress,
+            ),
+            MethodOptions::ReducedHessianSqp(options) => reduced_hessian_sqp_with_callbacks(
+                &mut scalar,
+                initial.view(),
+                &domain,
+                &mut nonlinear,
+                options,
+                hooks,
+                progress,
+            ),
+            MethodOptions::GeneralizedReducedGradient(options) => {
+                generalized_reduced_gradient_with_callbacks(
+                    &mut scalar,
+                    initial.view(),
+                    &domain,
+                    &mut nonlinear,
+                    options,
+                    hooks,
+                    progress,
+                )
+            }
+            MethodOptions::Cobyqa(options) => cobyqa(
+                &mut scalar,
+                initial.view(),
+                &domain,
+                &mut nonlinear,
+                options,
                 progress,
             ),
             MethodOptions::GradientProjection(options) => gradient_projection_with_callbacks(
@@ -1523,7 +1755,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, moving asymptotes, feasible-directions or gradient-projection. The last two methods accept constraints=None for bounds alone. Their callbacks record accepts gradient and jacobian. Feasible directions accepts only inequalities. Each step reports feasible_directions or gradient_projection diagnostics. Projection returns kkt residuals and multipliers when available. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row); None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula (squared penalty, natural-log barrier, squared equality penalty). The quasi-newton inner_options accept the quasi-newton keys of the optimize_gradient options (not evaluation) over the inner defaults. common.difference_scheme selects the iteration stencil: central (default) or one-sided, which halves the probe rows with O(h) error and keeps the steps, so iterates and statuses can change (see the native DifferenceScheme). For MMA, globalization='conservative' retries underestimated rows up to max_inner_iterations times (default 30). The default 'none' solves one subproblem. Use approximation='quadratic' with conservative globalization for the coupled dual solve. The default 'mma' keeps reciprocal terms. The moving_asymptotes record reports objective_change, feasible, inner_iterations, rho, and monotonicity_verified. Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
+        "Select native penalty, barrier, augmented Lagrangian, SLP, SQP, moving asymptotes, feasible-directions, gradient-projection, interior-point, trust-region-sqp, filter-sqp, reduced-hessian-sqp, generalized-reduced-gradient or cobyqa. The last eight methods accept constraints=None for bounds alone. With hessian='exact', interior-point and trust-region-sqp accept callbacks.lagrangian_hessian(x, inequality_multipliers, equality_multipliers) for the dense Hessian of the Lagrangian. Feasible directions and gradient projection accept gradient and jacobian callbacks. Feasible directions accepts only inequalities. Their steps report feasible_directions or gradient_projection diagnostics. Projection returns kkt residuals and multipliers when available. Preserve original physical callbacks, shared budgets, separate inner merit counts, solver_status, feasible=None, retained witnesses, and diagnostics. Scalar derivative/inner scopes expose point.objective; Jacobian scopes expose point.constraints. With vectorized=True the objective and constraints receive one matrix of design rows per call; the objective returns one value per row and the constraints return one residual reply per row. Derivative stencils and inner generations then form one call per channel. callbacks.convergence receives one state record {iteration, point, starting_point, objective_value, starting_objective_value, tolerance, constraints} and returns a Boolean stop request. The common options accept objective_relative_tolerance, gradient_relative_points, jacobian_relative_points, typical_x, use_relative_step_size, evaluation_batch_size, retain_derivative_records, retain_derivatives, and retain_inner_results; penalty and barrier accept equality_penalty_function (a host transform of the equality residual row); None for penalty_function, barrier_function, or equality_penalty_function keeps the native formula (squared penalty, natural-log barrier, squared equality penalty). The quasi-newton inner_options accept the quasi-newton keys of the optimize_gradient options (not evaluation) over the inner defaults. common.difference_scheme selects the iteration stencil: central (default) or one-sided, which halves the probe rows with O(h) error and keeps the steps, so iterates and statuses can change (see the native DifferenceScheme). For MMA, globalization='conservative' retries underestimated rows up to max_inner_iterations times (default 30). The default 'none' solves one subproblem. Use approximation='quadratic' with conservative globalization for the coupled dual solve. The default 'mma' keeps reciprocal terms. The moving_asymptotes record reports objective_change, feasible, inner_iterations, rho, and monotonicity_verified. Results report constraint_violation and stationarity_evidence; iterations report augmented_lagrangian, linearization, and the optional derivative records.",
         solve,
     );
     add(

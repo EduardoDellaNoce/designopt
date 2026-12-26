@@ -64,8 +64,6 @@ def hock_schittkowski(number: int) -> ReferenceMinimum[OptimizationProblem]:
     Parameters
     ----------
     number : int
-        Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (problems
-        71, 72, 76, 100 and 106). This contract can change in DesignOptPy alone.
         Problem 1, 3-10, 12, 14, 15, 18, 22, 24, 26, 28-30, 37, 71, 72, 76, 100 or 106.
 
     Returns

@@ -1431,14 +1431,11 @@ class LinearProgrammingResult(OptimizationResult):
         :func:`~designoptpy.point.optimization_linear_programming` rejects the returned design
         by its callback check.
     dual_infeasibility_ray : FloatArray | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Verified improving direction in supplied coordinates, shape (n_variables,),
         when the solver has no verified feasible point.
     primal_residual : float | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Infinity norm of the primal residual in caller units, when available.
     dual_residual : float | None
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         Infinity norm of the dual residual in caller units, when available.
     infeasibility_candidates : tuple[InfeasibilityCandidate, ...]
         Phase I multiplier candidates in the order the solver built them, zero to two entries.

@@ -84,7 +84,10 @@ The box comes from finite samples. It does not certify that every design inside 
 | Explore basins | `simulated_annealing`, `basin_hopping`, `multistart` | Compare uphill moves, local endpoints or filtered starts under one evaluation budget. |
 | Global search | `optimize_population`, `covariance_matrix_adaptation` | Try adaptive differential evolution, mixed-integer operators or covariance adaptation with restarts. |
 | Nonlinear constraints | `optimize_constrained` | Inequality and equality residuals. Use feasible directions for inequalities, gradient projection for active constraints or conservative quadratic models for moving asymptotes. Penalty, barrier, augmented Lagrangian and sequential programming methods are also available. |
-| Linear and quadratic programs | `solve_linear_program`, `solve_quadratic_program` | Known linear or convex quadratic structure. The result keeps the optimality evidence. |
+| Smooth nonlinear steps | `optimize_constrained` | Choose `interior-point` for a log barrier, `trust-region-sqp` for split steps, or `filter-sqp` to compare cost with violation. |
+| Reduced-space steps | `optimize_constrained` | Use `reduced-hessian-sqp` for dense working sets or `generalized-reduced-gradient` for feasibility restoration. |
+| Nonlinear interpolation | `optimize_constrained("cobyqa", ...)` | Build quadratic constraint models without derivatives. |
+| Linear and quadratic programs | `solve_linear_program`, `solve_quadratic_program` | Use `method="interior-point"` for either program. Quadratic programs also accept `method="admm"`. Check the certificate separately from the splitting residuals. |
 | Nonlinear least squares | `optimize_least_squares` | Fit residuals with a robust loss. Compare reflected steps with rectangular trust regions near bounds. |
 | Linear least squares | `nonnegative_least_squares`, `bounded_least_squares` | Fit a matrix model with nonnegative or bounded coefficients. |
 | Square equations | `powell_hybrid`, `broyden` | Find a root. A stationary residual above tolerance gives no success. |

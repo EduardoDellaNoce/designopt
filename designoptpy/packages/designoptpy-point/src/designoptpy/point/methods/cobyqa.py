@@ -84,8 +84,6 @@ from designoptpy.point.results import (
 class CobyqaOptions(ImmutableArrayRecord):
     """Controls for :func:`cobyqa`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     initial_radius : float, default=1.0
@@ -156,8 +154,6 @@ class CobyqaOptions(ImmutableArrayRecord):
 class CobyqaIteration(ConstrainedIteration):
     """One COBYQA decision and the center after the decision.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Model rows start with the objective, then equalities, then inequalities.
     There are m model rows and n free coordinates. Steps use only free coordinates.
 
@@ -209,8 +205,6 @@ def cobyqa(
     problem: OptimizationProblem, *, options: CobyqaOptions | None = None
 ) -> ConstrainedOptimizationResult:
     """Minimize a smooth constrained objective by quadratic interpolation.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

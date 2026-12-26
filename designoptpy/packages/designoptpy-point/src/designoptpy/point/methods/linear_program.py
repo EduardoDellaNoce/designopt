@@ -104,7 +104,6 @@ class LPBackendOptions(ImmutableArrayRecord):
     max_iterations : int | None, default=100
         Iteration limit, at least 0. None uses the selected solver's default.
     method : {'highs', 'highs-ds', 'highs-ipm', 'interior-point'}, default="highs"
-        Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
         ``'highs'`` lets HiGHS choose. ``'highs-ds'`` is the dual simplex method, which changes
         the basis while it keeps dual feasibility. ``'highs-ipm'`` selects the HiGHS
         interior-point method. ``'interior-point'`` selects the native homogeneous method.

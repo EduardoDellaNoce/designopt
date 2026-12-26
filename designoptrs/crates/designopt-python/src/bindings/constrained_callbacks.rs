@@ -139,6 +139,7 @@ pub(super) fn with_callbacks<T>(
                     "gradient"
                         | "jacobian"
                         | "hessian"
+                        | "lagrangian_hessian"
                         | "hessian_model"
                         | "linear_solver"
                         | "quadratic_solver"
@@ -189,6 +190,7 @@ pub(super) fn with_callbacks<T>(
             get("gradient")?,
             get("jacobian")?,
             get("hessian")?,
+            get("lagrangian_hessian")?,
             get("linear_solver")?,
             get("quadratic_solver")?,
             get("line_search")?,
@@ -205,6 +207,7 @@ pub(super) fn with_callbacks<T>(
         gradient,
         jacobian,
         hessian,
+        lagrangian,
         linear,
         quadratic,
         line,
@@ -276,6 +279,23 @@ pub(super) fn with_callbacks<T>(
             }
         },
     );
+    let mut lagrangian_provider =
+        |point: ArrayView1<'_, f64>,
+         inequality: ArrayView1<'_, f64>,
+         equality: ArrayView1<'_, f64>| {
+            let callback = lagrangian.as_ref().expect("Lagrangian Hessian supplied");
+            match callback
+                .call1((
+                    point.to_owned().into_pyarray(py),
+                    inequality.to_owned().into_pyarray(py),
+                    equality.to_owned().into_pyarray(py),
+                ))
+                .and_then(|v| v.extract::<RealArray2>())
+            {
+                Ok(matrix) => Ok(matrix.0),
+                Err(error) => callback_failure(errors, error),
+            }
+        };
     let mut linear_solver = |program: &LinearProgram, options: &SimplexOptions| {
         let result = simplex_options_to_python(py, options)
             .and_then(|options| {
@@ -423,6 +443,9 @@ pub(super) fn with_callbacks<T>(
             None
         },
         hessian_model,
+        lagrangian_hessian: lagrangian
+            .as_ref()
+            .map(|_| &mut lagrangian_provider as &mut barrier::LagrangianHessian<'_>),
         linear_solver: if linear.is_some() {
             Some(&mut linear_solver)
         } else {
@@ -747,6 +770,7 @@ const OPTIMIZATION_STATUS_NAMES: &[&str] = &[
     "best_feasible_selected",
     "infeasible",
     "unbounded",
+    "dual_infeasible",
     "no_feasible_step",
     "no_representable_progress",
     "stalled",
@@ -777,6 +801,7 @@ fn optimization_status_from_python(value: &Bound<'_, PyAny>) -> PyResult<Optimiz
         Some("final_feasibility_failed") => Ok(OptimizationStatus::FinalFeasibilityFailed),
         Some("best_feasible_selected") => Ok(OptimizationStatus::BestFeasibleSelected),
         Some("infeasible") => Ok(OptimizationStatus::Infeasible),
+        Some("dual_infeasible") => Ok(OptimizationStatus::DualInfeasible),
         Some("unbounded") => Ok(OptimizationStatus::Unbounded),
         Some("no_feasible_step") => Ok(OptimizationStatus::NoFeasibleStep),
         Some("no_representable_progress") => Ok(OptimizationStatus::NoRepresentableProgress),
@@ -825,6 +850,69 @@ fn kkt_evidence_from_python(value: &Bound<'_, PyAny>) -> PyResult<KktEvidence> {
 fn program_iteration_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramIteration> {
     let dictionary = value.cast::<PyDict>()?;
     Ok(ProgramIteration {
+        interior_point: omissible(dictionary, "interior_point")?
+            .map(|record| -> PyResult<_> {
+                let values = record.cast::<PyDict>()?;
+                Ok(QuadraticInteriorPointIteration {
+                    primal_residual: super::scalars::checked_extract(&required(
+                        values,
+                        "primal_residual",
+                    )?)?,
+                    dual_residual: super::scalars::checked_extract(&required(
+                        values,
+                        "dual_residual",
+                    )?)?,
+                    tau: super::scalars::checked_extract(&required(values, "tau")?)?,
+                    kappa: super::scalars::checked_extract(&required(values, "kappa")?)?,
+                    complementarity: super::scalars::checked_extract(&required(
+                        values,
+                        "complementarity",
+                    )?)?,
+                    centering: super::scalars::checked_extract(&required(values, "centering")?)?,
+                    step_length: super::scalars::checked_extract(&required(
+                        values,
+                        "step_length",
+                    )?)?,
+                    subproblems: super::scalars::checked_extract(&required(
+                        values,
+                        "subproblems",
+                    )?)?,
+                    elapsed_seconds: super::scalars::checked_extract(&required(
+                        values,
+                        "elapsed_seconds",
+                    )?)?,
+                })
+            })
+            .transpose()?,
+        admm: omissible(dictionary, "admm")?
+            .map(|record| -> PyResult<_> {
+                let values = record.cast::<PyDict>()?;
+                Ok(AdmmIteration {
+                    rho: super::scalars::checked_extract(&required(values, "rho")?)?,
+                    primal_residual: super::scalars::checked_extract(&required(
+                        values,
+                        "primal_residual",
+                    )?)?,
+                    dual_residual: super::scalars::checked_extract(&required(
+                        values,
+                        "dual_residual",
+                    )?)?,
+                    primal_limit: super::scalars::checked_extract(&required(
+                        values,
+                        "primal_limit",
+                    )?)?,
+                    dual_limit: super::scalars::checked_extract(&required(values, "dual_limit")?)?,
+                    subproblems: super::scalars::checked_extract(&required(
+                        values,
+                        "subproblems",
+                    )?)?,
+                    elapsed_seconds: super::scalars::checked_extract(&required(
+                        values,
+                        "elapsed_seconds",
+                    )?)?,
+                })
+            })
+            .transpose()?,
         iteration: super::scalars::checked_extract(&required(dictionary, "iteration")?)?,
         phase: u8::try_from(super::scalars::checked_extract::<usize>(&required(
             dictionary, "phase",
@@ -889,6 +977,43 @@ fn infeasibility_certificate_from_python(
 fn program_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramResult> {
     let dictionary = value.cast::<PyDict>()?;
     Ok(ProgramResult {
+        optimality_certificate: omissible(dictionary, "optimality_certificate")?
+            .map(|record| -> PyResult<_> {
+                let values = record.cast::<PyDict>()?;
+                Ok(QuadraticOptimalityCertificate {
+                    primal_feasible: super::scalars::checked_extract(&required(
+                        values,
+                        "primal_feasible",
+                    )?)?,
+                    minimum_change_bound: super::scalars::checked_extract(&required(
+                        values,
+                        "minimum_change_bound",
+                    )?)?,
+                    duality_gap: super::scalars::checked_extract(&required(
+                        values,
+                        "duality_gap",
+                    )?)?,
+                    dual_lower_bound: super::scalars::checked_extract(&required(
+                        values,
+                        "dual_lower_bound",
+                    )?)?,
+                    certified: super::scalars::checked_extract(&required(values, "certified")?)?,
+                })
+            })
+            .transpose()?,
+        subproblems: omissible(dictionary, "subproblems")?
+            .map(|v| super::scalars::checked_extract(&v))
+            .transpose()?
+            .unwrap_or_default(),
+        primal_residual: omissible(dictionary, "primal_residual")?
+            .map(|v| super::scalars::checked_extract(&v))
+            .transpose()?,
+        dual_residual: omissible(dictionary, "dual_residual")?
+            .map(|v| super::scalars::checked_extract(&v))
+            .transpose()?,
+        dual_infeasibility_ray: omissible(dictionary, "dual_infeasibility_ray")?
+            .map(|v| v.extract::<RealArray1>().map(|a| a.0))
+            .transpose()?,
         point: required(dictionary, "point")?.extract::<RealArray1>()?.0,
         initial_point: required(dictionary, "initial_point")?
             .extract::<RealArray1>()?

@@ -107,8 +107,6 @@ from designoptpy.point.results import (
 class InteriorPointOptions(ImmutableArrayRecord):
     """Controls for :func:`interior_point`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     mu_strategy : {"monotone", "adaptive"}, default="monotone"
@@ -231,8 +229,6 @@ class InteriorPointOptions(ImmutableArrayRecord):
 class InteriorPointIteration(ConstrainedIteration):
     """One filter search with the accepted endpoint or unchanged design.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     mu : float
@@ -270,8 +266,6 @@ class InteriorPointIteration(ConstrainedIteration):
 class InteriorPointResult(ConstrainedOptimizationResult):
     """Result of :func:`interior_point`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     kkt : BarrierKkt | None
@@ -293,8 +287,6 @@ def interior_point(
     hessian_function: LagrangianHessian | None = None,
 ) -> InteriorPointResult:
     """Minimize a smooth objective with a primal-dual filter line search.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

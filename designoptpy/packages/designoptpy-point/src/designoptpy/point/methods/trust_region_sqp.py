@@ -103,8 +103,6 @@ from designoptpy.point.results import (
 class TrustRegionSqpOptions(ImmutableArrayRecord):
     """Controls for :func:`trust_region_sqp`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     mu_strategy : {"monotone", "adaptive"}, default="monotone"
@@ -236,8 +234,6 @@ class TrustRegionSqpOptions(ImmutableArrayRecord):
 class TrustRegionSqpIteration(ConstrainedIteration):
     """One trial and the design retained after its merit test.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     mu : float
@@ -283,8 +279,6 @@ class TrustRegionSqpIteration(ConstrainedIteration):
 class TrustRegionSqpResult(ConstrainedOptimizationResult):
     """Result of :func:`trust_region_sqp`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     kkt : BarrierKkt | None
@@ -312,8 +306,6 @@ def trust_region_sqp(
     hessian_function: LagrangianHessian | None = None,
 ) -> TrustRegionSqpResult:
     """Minimize a smooth objective with trust-region sequential quadratic programming.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

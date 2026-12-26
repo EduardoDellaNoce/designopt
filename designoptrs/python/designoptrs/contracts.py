@@ -661,8 +661,289 @@ class InfeasibilityCertificate(TypedDict):
     equality_multipliers: FloatArray
     contradiction: float
 
+class QuadraticInteriorPointOptions(TypedDict, total=False):
+    """Set the predictor-corrector tolerance and boundary fraction."""
+    max_iterations: int
+    tolerance: float
+    step_fraction: float
+    history_stride: int
+    history_limit: int | None
+    retain_history: bool
+    print_progress: bool
+
+class AdmmOptions(TypedDict, total=False):
+    """Set the splitting penalties, residual limits and polishing policy."""
+    max_iterations: int
+    rho: float
+    adaptive_rho: bool
+    sigma: float
+    relaxation: float
+    absolute_tolerance: float
+    relative_tolerance: float
+    polish: bool
+    tolerance: float
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+    print_progress: bool
+
+class QuadraticInteriorPointIteration(TypedDict):
+    """Inspect the homogeneous model and the accepted step."""
+    primal_residual: float
+    dual_residual: float
+    tau: float
+    kappa: float
+    complementarity: float
+    centering: float
+    step_length: float
+    subproblems: int
+    elapsed_seconds: float
+
+class AdmmIteration(TypedDict):
+    """Compare the primal and dual residuals with both stopping thresholds."""
+    rho: float
+    primal_residual: float
+    dual_residual: float
+    primal_limit: float
+    dual_limit: float
+    subproblems: int
+    elapsed_seconds: float
+
+class QuadraticOptimalityCertificate(TypedDict):
+    """Inspect the verified lower bound and duality gap."""
+    primal_feasible: bool
+    minimum_change_bound: float | None
+    duality_gap: float | None
+    dual_lower_bound: float | None
+    certified: bool
+
+class InteriorPointOptions(TypedDict, total=False):
+    """Primal-dual interior point with a logarithmic barrier."""
+    common: ConstrainedCommonOptions
+    mu_strategy: Literal['monotone', 'adaptive']
+    initial_mu: float
+    hessian: Literal['exact', 'bfgs', 'lbfgs']
+    memory: int
+    bound_push: float
+    tolerance: float
+    constraint_tolerance: float
+    complementarity_tolerance: float
+    stationarity: StationarityOptions
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    hessian_step: float
+    hessian_relative_points: ArrayLike | None
+    two_probe_mixed_derivatives: bool
+    retain_evaluations: bool
+    retain_derivatives: bool
+
+class TrustRegionSqpOptions(TypedDict, total=False):
+    """Trust-region sequential quadratic programming with normal and tangential steps."""
+    common: ConstrainedCommonOptions
+    mu_strategy: Literal['monotone', 'adaptive']
+    initial_mu: float
+    hessian: Literal['exact', 'bfgs', 'sr1']
+    initial_radius: float
+    minimum_radius: float
+    maximum_radius: float
+    bound_push: float
+    tolerance: float
+    constraint_tolerance: float
+    complementarity_tolerance: float
+    stationarity: StationarityOptions
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    hessian_step: float
+    hessian_relative_points: ArrayLike | None
+    two_probe_mixed_derivatives: bool
+    retain_evaluations: bool
+    retain_derivatives: bool
+
+class FilterSqpOptions(TypedDict, total=False):
+    """Filter acceptance by constraint violation or objective improvement."""
+    common: ConstrainedCommonOptions
+    tolerance: float
+    initial_radius: float
+    minimum_radius: float
+    maximum_radius: float
+    violation_reduction: float
+    objective_margin: float
+    sigma: float
+    stationarity: StationarityOptions
+    quadratic_program_options: ActiveSetOptions
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    retain_evaluations: bool
+    retain_derivatives: bool
+
+class ReducedHessianSqpOptions(TypedDict, total=False):
+    """Reduced-Hessian sequential quadratic programming with a dense working basis."""
+    common: ConstrainedCommonOptions
+    tolerance: float
+    memory: int
+    elastic_weight: float
+    max_qp_iterations: int
+    max_backtracks: int
+    stationarity: StationarityOptions
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    retain_evaluations: bool
+    retain_derivatives: bool
+
+class GeneralizedReducedGradientOptions(TypedDict, total=False):
+    """Generalized reduced gradient with Newton restoration."""
+    common: ConstrainedCommonOptions
+    tolerance: float
+    newton_tolerance: float
+    initial_step: float
+    max_backtracks: int
+    max_restorations: int
+    stationarity: StationarityOptions
+    typical_x: CoordinateControl
+    use_relative_step_size: bool
+    evaluation_batch_size: int | None
+    gradient_relative_points: ArrayLike | None
+    jacobian_relative_points: ArrayLike | None
+    retain_evaluations: bool
+    retain_derivatives: bool
+
+class CobyqaOptions(TypedDict, total=False):
+    """Constrained quadratic approximation without derivatives."""
+    initial_radius: float
+    final_radius: float
+    n_interpolation_points: int | None
+    max_iterations: int
+    max_evaluations: int
+    evaluation: EvaluationOptions
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+    retain_model: bool
+
+class InteriorPointDiagnostics(TypedDict):
+    """Inspect one interior point step."""
+    mu: float
+    delta_w: float
+    delta_c: float
+    inertia_corrections: list[list[float]]
+    primal_step: float
+    dual_step: float
+    acceptance: str
+    restoration: bool
+    kkt: BarrierKkt
+    evaluation: ObjectiveEvaluation | None
+
+class TrustRegionSqpDiagnostics(TypedDict):
+    """Inspect one trust region sqp step."""
+    mu: float
+    radius: float
+    normal_step: FloatArray
+    tangential_step: FloatArray
+    scale: FloatArray
+    step_fraction: float
+    penalty: float
+    predicted_reduction: float
+    reduction_ratio: float | None
+    accepted: bool
+    kkt: BarrierKkt
+    evaluation: ObjectiveEvaluation | None
+
+class FilterSqpDiagnostics(TypedDict):
+    """Inspect one filter sqp step."""
+    starting_point: FloatArray
+    trial_point: FloatArray
+    trial_objective: float
+    trial_violation: float
+    radius: float
+    step_type: Literal['f', 'h', 'restoration']
+    predicted_reduction: float | None
+    reduction_ratio: float | None
+    accepted: bool
+    filter_size: int
+    restoration_count: int
+    kkt: FilterSqpKkt | None
+    evaluation: ObjectiveEvaluation | None
+
+class ReducedHessianSqpDiagnostics(TypedDict):
+    """Inspect one reduced hessian sqp step."""
+    basic: list[int]
+    superbasic: list[int]
+    nonbasic: list[int]
+    qp_iterations: int
+    elastic_weights: FloatArray
+    elastic_variables: FloatArray
+    multipliers: FloatArray
+    penalties: FloatArray
+    step_length: float
+    optimality_residual: float | None
+    evaluation: ObjectiveEvaluation | None
+
+class GeneralizedReducedGradientDiagnostics(TypedDict):
+    """Inspect one generalized reduced gradient step."""
+    basic: list[int]
+    superbasic: list[int]
+    slacks: FloatArray
+    reduced_gradient_norm: float | None
+    newton_iterations: int
+    basis_changes: int
+    step_length: float
+    evaluation: ObjectiveEvaluation | None
+
+class CobyqaDiagnostics(TypedDict):
+    """Inspect one cobyqa step."""
+    radius: float
+    trust_radius: float
+    step_kind: Literal['trust-region', 'geometry', 'recenter', 'reduce-radius', 'converged']
+    penalty: float
+    normal_step: FloatArray | None
+    tangential_step: FloatArray | None
+    trial_point: FloatArray | None
+    predicted_reduction: float | None
+    reduction_ratio: float | None
+    accepted: bool
+    model_center: FloatArray
+    interpolation_points: FloatArray | None
+    model_gradients: FloatArray | None
+    model_hessians: FloatArray | None
+
+class BarrierKkt(TypedDict):
+    """Measure primal, dual and complementarity errors for the barrier method."""
+    primal: float
+    dual: float
+    complementarity: float
+    scaled_error: float
+    barrier_error: float
+
+class FilterSqpKkt(TypedDict):
+    """Inspect residuals and multipliers for the original filter problem."""
+    primal_residual: float
+    stationarity_residual: float
+    dual_residual: float
+    complementarity_residual: float
+    inequality_multipliers: FloatArray
+    equality_multipliers: FloatArray
+    lower_multipliers: FloatArray
+    upper_multipliers: FloatArray
+
+class FilterEntry(TypedDict):
+    """Pair a constraint violation with its objective value."""
+    violation: float
+    objective: float
+
 class ProgramIteration(TypedDict):
-    """Describe one completed simplex pivot or attempted quadratic working-set step."""
+    """Describe one simplex pivot, working-set step, predictor-corrector pair or splitting step."""
     iteration: int
     phase: int
     point: FloatArray
@@ -671,12 +952,14 @@ class ProgramIteration(TypedDict):
     basis: list[int]
     step_size: float
     tableau: FloatArray | None
+    interior_point: QuadraticInteriorPointIteration | None
+    admm: AdmmIteration | None
 
 class ProgramResult(TypedDict):
     """Return the original-model candidate and independent numerical optimality or failure evidence."""
     point: FloatArray
     objective_value: float | None
-    status: Literal['optimal', 'max_iterations', 'infeasible', 'unbounded', 'no_representable_progress', 'numerical_error']
+    status: Literal['optimal', 'converged', 'stopped', 'max_iterations', 'infeasible', 'unbounded', 'dual_infeasible', 'no_representable_progress', 'numerical_error']
     success: bool
     feasible: bool | None
     message: str
@@ -690,6 +973,11 @@ class ProgramResult(TypedDict):
     active_inequalities: BoolArray
     evidence: KktEvidence
     unbounded_ray: FloatArray | None
+    dual_infeasibility_ray: FloatArray | None
+    optimality_certificate: QuadraticOptimalityCertificate | None
+    subproblems: int
+    primal_residual: float | None
+    dual_residual: float | None
     infeasibility_certificate: InfeasibilityCertificate | None
     minimum_scaled_eigenvalue: float | None
     elapsed_seconds: float
@@ -858,6 +1146,7 @@ class ConstrainedIteration(TypedDict):
     approximation_result: MmaSubproblemResult | None
     moving_asymptotes: MovingAsymptotesDiagnostics | None
     gradient_projection: GradientProjectionDiagnostics | None
+    diagnostics: InteriorPointDiagnostics | TrustRegionSqpDiagnostics | FilterSqpDiagnostics | ReducedHessianSqpDiagnostics | GeneralizedReducedGradientDiagnostics | CobyqaDiagnostics | None
     feasible_directions: FeasibleDirectionsDiagnostics | None
     counts: EvaluationCounts
     elapsed_seconds: float
@@ -904,8 +1193,14 @@ class ConstrainedOptimizationResult(TypedDict):
     constraint_violation: float | None
     stationarity_evidence: StationarityEvidence | None
     kkt: GradientProjectionKkt | None
+    barrier_kkt: BarrierKkt | None
+    filter_sqp_kkt: FilterSqpKkt | None
+    filter_entries: list[FilterEntry]
+    restoration_count: int
+    radius: float | None
+    reduction_ratio: float | None
 
-ConstrainedMethod: TypeAlias = Literal['penalty', 'barrier', 'augmented-lagrangian', 'slp', 'sqp', 'mma', 'feasible-directions', 'gradient-projection']
+ConstrainedMethod: TypeAlias = Literal['penalty', 'barrier', 'augmented-lagrangian', 'slp', 'sqp', 'mma', 'feasible-directions', 'gradient-projection', 'interior-point', 'trust-region-sqp', 'filter-sqp', 'reduced-hessian-sqp', 'generalized-reduced-gradient', 'cobyqa']
 ConstraintCallback: TypeAlias = Callable[[FloatArray], 'ConstraintResiduals']
 ConstrainedProgress: TypeAlias = Callable[[ConstrainedIteration], bool]
 
@@ -1970,7 +2265,7 @@ class GradientLineSearchGenerator(Protocol):
 
 MeritLineSearch: TypeAlias = Callable[[FloatArray, FloatArray, float], CustomLineSearchChoice | CustomLineSearchGenerator]
 CustomLineSearch: TypeAlias = Callable[[FloatArray, FloatArray, float], CustomLineSearchChoice | CustomLineSearchGenerator | GradientLineSearchGenerator]
-OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'no_feasible_step', 'no_representable_progress', 'stalled', 'residual_stationary', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected', 'max_model_fits', 'max_acquisition_rows']
+OptimizationStatus: TypeAlias = Literal['converged', 'optimal', 'objective_threshold', 'max_iterations', 'max_evaluations', 'infeasible', 'unbounded', 'dual_infeasible', 'no_feasible_step', 'no_representable_progress', 'stalled', 'residual_stationary', 'stopped', 'numerical_error', 'evaluations_completed', 'no_finite_candidate', 'final_objective_threshold_failed', 'rejected_design', 'final_feasibility_failed', 'best_feasible_selected', 'max_model_fits', 'max_acquisition_rows']
 
 class AugmentedLagrangianOptions(TypedDict, total=False):
     """Options of the Powell-Hestenes-Rockafellar augmented Lagrangian method.
@@ -3903,6 +4198,7 @@ class ConstrainedCallbacks(TypedDict, total=False):
     gradient: ScalarDerivativeProvider | None
     jacobian: ConstraintJacobianProvider | None
     hessian: ScalarDerivativeProvider | None
+    lagrangian_hessian: Callable[[FloatArray, FloatArray, FloatArray], ArrayLike] | None
     hessian_model: Literal['lagrangian', 'objective'] | None
     linear_solver: Callable[[LinearProgram, SimplexOptions], ProgramResult] | None
     quadratic_solver: Callable[[QuadraticProgram, FloatArray, ActiveSetOptions], ProgramResult] | None
@@ -3974,7 +4270,7 @@ class ConstrainedPatternSearchResult(TypedDict):
 if TYPE_CHECKING:
     from ._native import BayesianSurrogate, FeasibilityModel
 
-SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'feasible-directions', 'gradient-projection', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
+SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'feasible-directions', 'gradient-projection', 'interior-point', 'trust-region-sqp', 'filter-sqp', 'reduced-hessian-sqp', 'generalized-reduced-gradient', 'cobyqa', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
 
 class PopulationSolverOptions(TypedDict, total=False):
     """Options record of a population solver of solve: method options, domain policies, and the seed (default 0)."""
@@ -4000,7 +4296,7 @@ class GradientSolverOptions(TypedDict, total=False):
     options: LocalOptions | ConjugateGradientOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions | TruncatedNewtonOptions | SpectralProjectedGradientOptions
     evaluation: EvaluationOptions
 
-SolveOptions: TypeAlias = 'DividingRectanglesOptions | SimulatedAnnealingOptions | BasinHoppingOptions | MultistartOptions | SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | SubplexOptions | CobylaOptions | UobyqaOptions | NewuoaOptions | BobyqaOptions | LincoaOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
+SolveOptions: TypeAlias = 'DividingRectanglesOptions | SimulatedAnnealingOptions | BasinHoppingOptions | MultistartOptions | SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | InteriorPointOptions | TrustRegionSqpOptions | FilterSqpOptions | ReducedHessianSqpOptions | GeneralizedReducedGradientOptions | CobyqaOptions | SubplexOptions | CobylaOptions | UobyqaOptions | NewuoaOptions | BobyqaOptions | LincoaOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
 
 class ObjectiveLog(TypedDict):
     """Retained objective calls of solve: one design matrix and one value vector per call, in call order."""

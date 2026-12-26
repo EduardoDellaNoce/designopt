@@ -3,8 +3,10 @@
 
 use super::{RealArray1, RealArray2, native_error};
 use designopt_point::programming::{
-    ActiveSetOptions, LinearConstraints, LinearProgram, PivotRule, ProgramBounds, ProgramResult,
-    QuadraticProgram, SimplexOptions, TangentBasis, solve_linear_program, solve_quadratic_program,
+    ActiveSetOptions, AdmmOptions, LinearConstraints, LinearProgram, PivotRule, ProgramBounds,
+    ProgramIteration, ProgramResult, QuadraticInteriorPointOptions, QuadraticProgram,
+    SimplexOptions, TangentBasis, solve_linear_interior_point_with_progress, solve_linear_program,
+    solve_quadratic_program_with_progress,
 };
 use numpy::{IntoPyArray, PyArray1, PyArray2};
 use pyo3::exceptions::PyValueError;
@@ -193,6 +195,23 @@ pub(super) fn result_to_python<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let dictionary = PyDict::new(py);
     dictionary.set_item("point", result.point.into_pyarray(py))?;
+    dictionary.set_item("subproblems", result.subproblems)?;
+    dictionary.set_item("primal_residual", result.primal_residual)?;
+    dictionary.set_item("dual_residual", result.dual_residual)?;
+    dictionary.set_item(
+        "dual_infeasibility_ray",
+        result
+            .dual_infeasibility_ray
+            .map(|ray| ray.into_pyarray(py)),
+    )?;
+    dictionary.set_item(
+        "optimality_certificate",
+        result
+            .optimality_certificate
+            .as_ref()
+            .map(|cert| super::point_records::record(py, cert, &[]))
+            .transpose()?,
+    )?;
     dictionary.set_item("initial_point", result.initial_point.into_pyarray(py))?;
     dictionary.set_item(
         "preparation_program",
@@ -286,31 +305,132 @@ pub(super) fn result_to_python<'py>(
     dictionary.set_item("elapsed_seconds", result.elapsed_seconds)?;
     let history = PyList::empty(py);
     for record in result.history {
-        let item = PyDict::new(py);
-        item.set_item("iteration", record.iteration)?;
-        item.set_item("phase", record.phase)?;
-        item.set_item("point", record.point.into_pyarray(py))?;
-        item.set_item("objective_value", record.objective_value)?;
-        item.set_item("active_inequalities", record.active_inequalities)?;
-        item.set_item("basis", record.basis)?;
-        item.set_item("step_size", record.step_size)?;
-        item.set_item(
-            "tableau",
-            record.tableau.map(|tableau| tableau.into_pyarray(py)),
-        )?;
-        history.append(item)?;
+        history.append(iteration_to_python(py, record)?)?;
     }
     dictionary.set_item("history", history)?;
     Ok(dictionary)
 }
 
-/// Solve a linear program with the two-phase simplex method.
+/// Materialize the same independent arrays for history and live progress.
+fn iteration_to_python(py: Python<'_>, record: ProgramIteration) -> PyResult<Bound<'_, PyDict>> {
+    let item = PyDict::new(py);
+    item.set_item("iteration", record.iteration)?;
+    item.set_item("phase", record.phase)?;
+    item.set_item("point", record.point.into_pyarray(py))?;
+    item.set_item("objective_value", record.objective_value)?;
+    item.set_item("active_inequalities", record.active_inequalities)?;
+    item.set_item("basis", record.basis)?;
+    item.set_item("step_size", record.step_size)?;
+    item.set_item(
+        "tableau",
+        record.tableau.map(|tableau| tableau.into_pyarray(py)),
+    )?;
+    item.set_item(
+        "interior_point",
+        record
+            .interior_point
+            .as_ref()
+            .map(|r| super::point_records::record(py, r, &[]))
+            .transpose()?,
+    )?;
+    item.set_item(
+        "admm",
+        record
+            .admm
+            .as_ref()
+            .map(|r| super::point_records::record(py, r, &[]))
+            .transpose()?,
+    )?;
+    Ok(item)
+}
+
+/// Stop on a host error and propagate the original exception before returning a result.
+fn observe_program<'py>(
+    py: Python<'py>,
+    progress: Option<&Bound<'py, PyAny>>,
+    solve: impl FnOnce(
+        &mut dyn FnMut(&ProgramIteration) -> bool,
+    ) -> designopt_core::Result<ProgramResult>,
+) -> PyResult<Bound<'py, PyDict>> {
+    let mut failure = None;
+    let result = solve(&mut |record| {
+        let Some(callback) = progress else {
+            return false;
+        };
+        let response = iteration_to_python(py, record.clone())
+            .and_then(|item| callback.call1((item,)))
+            .and_then(|value| super::scalars::checked_extract::<bool>(&value));
+        match response {
+            Ok(stop) => stop,
+            Err(error) => {
+                failure = Some(error);
+                true
+            }
+        }
+    });
+    if let Some(error) = failure {
+        return Err(error);
+    }
+    result_to_python(py, result.map_err(native_error)?)
+}
+
+/// Read scalar method controls with the same type checks as the active-set solver.
+macro_rules! program_options {
+    ($reader:ident, $ty:ident, $($field:ident),+ $(,)?) => {
+        fn $reader(options: Option<&Bound<'_,PyDict>>) -> PyResult<$ty> {
+            let mut settings=$ty::default();
+            if let Some(options)=options {
+                for (key,value) in options {
+                    let name:String=key.extract()?;
+                    match name.as_str() {
+                        $(stringify!($field)=>settings.$field=super::scalars::checked_extract(&value)?,)+
+                        _=>return Err(PyValueError::new_err(format!("unknown {} option: {name}",stringify!($ty)))),
+                    }
+                }
+            }
+            Ok(settings)
+        }
+    };
+}
+program_options!(
+    interior_options,
+    QuadraticInteriorPointOptions,
+    max_iterations,
+    tolerance,
+    step_fraction,
+    history_stride,
+    history_limit,
+    retain_history,
+    print_progress
+);
+program_options!(
+    admm_options,
+    AdmmOptions,
+    max_iterations,
+    rho,
+    adaptive_rho,
+    sigma,
+    relaxation,
+    absolute_tolerance,
+    relative_tolerance,
+    polish,
+    tolerance,
+    retain_history,
+    history_stride,
+    history_limit,
+    print_progress
+);
+
+/// Solve a linear program with simplex or the interior-point method.
 ///
 /// Success needs numerical primal and dual qualification. A limit, infeasibility, unboundedness,
 /// and uncertain arithmetic each give their own status.
 ///
 /// Parameters:
 /// - `program` (`LinearProgram`): the model.
+/// - `method` (str): `simplex` (default) or `interior-point`. The latter solves the
+///   quadratic program with zero curvature and accepts `QuadraticInteriorPointOptions`.
+/// - `progress(record)` for `interior-point` receives every step. True requests a stop.
 /// - `options` (dict or None): the fields of the native `SimplexOptions` (designopt-point), which
 ///   documents their meanings and defaults: `pivot_rule` ("dantzig" or "bland"), `max_iterations`,
 ///   `feasibility_tolerance`, `optimality_tolerance`, `retain_history`, `retain_tableau` (copy the
@@ -326,27 +446,51 @@ pub(super) fn result_to_python<'py>(
 ///
 /// Raises:
 /// - `ValueError`: an unknown option key or an invalid pivot rule.
-#[pyfunction(name = "solve_linear_program", signature = (program, *, options=None))]
+#[pyfunction(name = "solve_linear_program", signature = (program, *, options=None, method="simplex", progress=None))]
 fn py_linear<'py>(
     py: Python<'py>,
     program: &PyLinearProgram,
     options: Option<&Bound<'py, PyDict>>,
+    method: &str,
+    progress: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let settings = simplex_options(options, SimplexOptions::default())?;
-    result_to_python(
-        py,
-        solve_linear_program(&program.inner, &settings).map_err(native_error)?,
-    )
+    match designopt_core::choice!(method, ["simplex", "interior-point"]) {
+        Some("simplex") => {
+            if progress.is_some() {
+                return Err(PyValueError::new_err(
+                    "linear program progress requires method='interior-point'",
+                ));
+            }
+            let settings = simplex_options(options, SimplexOptions::default())?;
+            result_to_python(
+                py,
+                solve_linear_program(&program.inner, &settings).map_err(native_error)?,
+            )
+        }
+        Some("interior-point") => {
+            let settings = interior_options(options)?;
+            observe_program(py, progress, |observer| {
+                solve_linear_interior_point_with_progress(&program.inner, &settings, observer)
+            })
+        }
+        _ => Err(PyValueError::new_err(
+            "method must be simplex or interior-point",
+        )),
+    }
 }
 
-/// Solve a convex quadratic program with an active-set method.
+/// Solve a convex quadratic program with the selected method.
 ///
 /// The solver can repair the feasibility of the start with the simplex method. A feasible point
 /// alone is not a success.
 ///
 /// Parameters:
 /// - `program` (`QuadraticProgram`): the model.
+/// - `method` (str): `active-set` (default), `interior-point` or `admm`.
+///   The last two accept `QuadraticInteriorPointOptions` or `AdmmOptions`, respectively.
+///   ADMM residual convergence alone does not bound the solution error.
 /// - `initial_point` (1D array of float): a finite start, one value per variable.
+/// - `progress(record)` receives every quadratic step, including steps omitted from history. True requests a stop.
 /// - `options` (dict or None): the fields of the native `ActiveSetOptions` (designopt-point), which
 ///   documents their meanings and defaults: `max_iterations`, `feasibility_max_iterations`,
 ///   `feasibility_tolerance`, `optimality_tolerance`, `rank_tolerance`, `lagrange_tolerance`,
@@ -357,19 +501,39 @@ fn py_linear<'py>(
 ///
 /// Raises:
 /// - `ValueError`: invalid input or an unknown option key.
-#[pyfunction(name = "solve_quadratic_program", signature = (program, initial_point, *, options=None))]
+#[pyfunction(name = "solve_quadratic_program", signature = (program, initial_point, *, options=None, method="active-set", progress=None))]
 fn py_quadratic<'py>(
     py: Python<'py>,
     program: &PyQuadraticProgram,
     initial_point: RealArray1,
     options: Option<&Bound<'py, PyDict>>,
+    method: &str,
+    progress: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    let settings = active_set_options(options)?;
-    result_to_python(
-        py,
-        solve_quadratic_program(&program.inner, initial_point.as_array(), &settings)
-            .map_err(native_error)?,
-    )
+    let initial = initial_point.as_array();
+    match designopt_core::choice!(method, ["active-set", "interior-point", "admm"]) {
+        Some("active-set") => {
+            let settings = active_set_options(options)?;
+            observe_program(py, progress, |observer| {
+                solve_quadratic_program_with_progress(&program.inner, initial, &settings, observer)
+            })
+        }
+        Some("interior-point") => {
+            let settings = interior_options(options)?;
+            observe_program(py, progress, |observer| {
+                solve_quadratic_program_with_progress(&program.inner, initial, &settings, observer)
+            })
+        }
+        Some("admm") => {
+            let settings = admm_options(options)?;
+            observe_program(py, progress, |observer| {
+                solve_quadratic_program_with_progress(&program.inner, initial, &settings, observer)
+            })
+        }
+        _ => Err(PyValueError::new_err(
+            "method must be active-set, interior-point or admm",
+        )),
+    }
 }
 
 /// Read a simplex options mapping over `base`; `solve_linear_program` documents the keys.

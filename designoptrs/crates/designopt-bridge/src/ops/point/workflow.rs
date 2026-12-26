@@ -201,6 +201,12 @@ const SOLVER_NAMES: &[&str] = &[
     "lincoa",
     "implicit-filtering",
     "feasible-directions",
+    "interior-point",
+    "trust-region-sqp",
+    "filter-sqp",
+    "reduced-hessian-sqp",
+    "generalized-reduced-gradient",
+    "cobyqa",
     "gradient-projection",
     "nelder-mead",
     "dividing-rectangles",
@@ -236,7 +242,8 @@ const SOLVER_NAMES: &[&str] = &[
 ///
 /// The options record mirrors the payload of the `PointSolver` variant, with one rule for every
 /// name. `sqp`, `slp`, `augmented-lagrangian`, `mma`, `feasible-directions`, `gradient-projection`,
-/// `pattern-search`, `powell-conjugate-directions`, `subplex`, `cobyla`, `uobyqa`, `newuoa`, `bobyqa`, `lincoa`, `implicit-filtering`, `nelder-mead`,
+/// `interior-point`, `trust-region-sqp`, `filter-sqp`, `reduced-hessian-sqp`,
+/// `generalized-reduced-gradient`, `cobyqa`, `pattern-search`, `powell-conjugate-directions`, `subplex`, `cobyla`, `uobyqa`, `newuoa`, `bobyqa`, `lincoa`, `implicit-filtering`, `nelder-mead`,
 /// `dividing-rectangles`, `simulated-annealing`, `basin-hopping` and `multistart` take their
 /// native options record directly. A `common` record of the first four starts from the common
 /// defaults of that method, as in `optimize_constrained`. The seeded and policy-carrying variants
@@ -336,6 +343,28 @@ pub(super) fn point_solver(
         Some("feasible-directions") => PointSolver::FeasibleDirections(record_or_default::<
             designopt_point::feasible_directions::FeasibleDirectionsOptions,
         >(record)?),
+        Some("interior-point") => PointSolver::InteriorPoint(record_or_default::<
+            designopt_point::interior_point::InteriorPointOptions,
+        >(record)?),
+        Some("trust-region-sqp") => PointSolver::TrustRegionSqp(record_or_default::<
+            designopt_point::trust_region_sqp::TrustRegionSqpOptions,
+        >(record)?),
+        Some("filter-sqp") => PointSolver::FilterSqp(record_or_default::<
+            designopt_point::filter_sqp::FilterSqpOptions,
+        >(record)?),
+        Some("reduced-hessian-sqp") => PointSolver::ReducedHessianSqp(record_or_default::<
+            designopt_point::reduced_hessian_sqp::ReducedHessianSqpOptions,
+        >(record)?),
+        Some("generalized-reduced-gradient") => {
+            PointSolver::GeneralizedReducedGradient(record_or_default::<
+                designopt_point::generalized_reduced_gradient::GeneralizedReducedGradientOptions,
+            >(record)?)
+        }
+        Some("cobyqa") => PointSolver::Cobyqa(super::subplex::options_from_value(
+            record,
+            callbacks,
+            |o: &mut designopt_point::cobyqa::CobyqaOptions, evaluation| o.evaluation = evaluation,
+        )?),
         Some("gradient-projection") => PointSolver::GradientProjection(record_or_default::<
             designopt_point::gradient_projection::GradientProjectionOptions,
         >(record)?),
@@ -952,7 +981,7 @@ fn optimize_score(args: &Args, context: &mut CallContext) -> BridgeResult<Value>
 /// Expand to the shared documentation of the solver selection, for `concat!` in the operation docs.
 macro_rules! solver_doc {
     () => {
-        "solver is one native name (default sqp; DesignOptPy defaults to its SciPy adapter, which has no native analog): sqp, slp, augmented-lagrangian, mma, feasible-directions, gradient-projection, pattern-search, nelder-mead, subplex, cobyla, uobyqa, newuoa, bobyqa, lincoa, implicit-filtering, powell-conjugate-directions, truncated-newton, spectral-projected-gradient, dividing-rectangles, simulated-annealing, basin-hopping, multistart, controlled-random-search, stochastic-ranking-evolution-strategy, natural-evolution-strategy, artificial-bee-colony, ant-colony, differential-evolution, particle-swarm, genetic-algorithm, covariance-matrix-adaptation, sampling, bayesian, steepest-descent, conjugate-gradient, quasi-newton, modified-newton, limited-memory-bfgs, or trust-region. options mirrors the native variant: the options record itself for sqp, slp (sequential options), augmented-lagrangian, mma, feasible-directions, gradient-projection, pattern-search (constrained pattern-search options), nelder-mead, powell-conjugate-directions, subplex, cobyla, uobyqa, newuoa, bobyqa, lincoa, implicit-filtering, dividing-rectangles, simulated-annealing, basin-hopping, multistart, where a common record of the constrained methods starts from the common defaults of that method (as in optimize_constrained); {options, feasibility, seed=0} for the population methods (options as in optimize_population_domain, feasibility as in optimize_population_domain, with its evaluation key); {options, direct, feasibility, points=None, seed=0} for sampling; {options, seed=0} for bayesian (options as in bayesian_optimization); {options, evaluation} for the gradient methods (options as in optimize_gradient, limited_memory_bfgs, truncated_newton, spectral_projected_gradient or trust_region without evaluation; evaluation an EvaluationOptions record). An options record may not carry an evaluation budget; the workflow owns it."
+        "solver is one native name (default sqp; DesignOptPy defaults to its SciPy adapter, which has no native analog): sqp, slp, augmented-lagrangian, mma, feasible-directions, gradient-projection, interior-point, trust-region-sqp, filter-sqp, reduced-hessian-sqp, generalized-reduced-gradient, cobyqa, pattern-search, nelder-mead, subplex, cobyla, uobyqa, newuoa, bobyqa, lincoa, implicit-filtering, powell-conjugate-directions, truncated-newton, spectral-projected-gradient, dividing-rectangles, simulated-annealing, basin-hopping, multistart, controlled-random-search, stochastic-ranking-evolution-strategy, natural-evolution-strategy, artificial-bee-colony, ant-colony, differential-evolution, particle-swarm, genetic-algorithm, covariance-matrix-adaptation, sampling, bayesian, steepest-descent, conjugate-gradient, quasi-newton, modified-newton, limited-memory-bfgs, or trust-region. options mirrors the native variant: the options record itself for sqp, slp (sequential options), augmented-lagrangian, mma, feasible-directions, gradient-projection, interior-point, trust-region-sqp, filter-sqp, reduced-hessian-sqp, generalized-reduced-gradient, cobyqa, pattern-search (constrained pattern-search options), nelder-mead, powell-conjugate-directions, subplex, cobyla, uobyqa, newuoa, bobyqa, lincoa, implicit-filtering, dividing-rectangles, simulated-annealing, basin-hopping, multistart, where a common record of the constrained methods starts from the common defaults of that method (as in optimize_constrained); {options, feasibility, seed=0} for the population methods (options as in optimize_population_domain, feasibility as in optimize_population_domain, with its evaluation key); {options, direct, feasibility, points=None, seed=0} for sampling; {options, seed=0} for bayesian (options as in bayesian_optimization); {options, evaluation} for the gradient methods (options as in optimize_gradient, limited_memory_bfgs, truncated_newton, spectral_projected_gradient or trust_region without evaluation; evaluation an EvaluationOptions record). An options record may not carry an evaluation budget; the workflow owns it."
     };
 }
 

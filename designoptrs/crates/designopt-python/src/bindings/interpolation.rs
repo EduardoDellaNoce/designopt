@@ -44,6 +44,20 @@ macro_rules! options_reader {
     };
 }
 
+use designopt_point::cobyqa::CobyqaOptions;
+options_reader!(
+    cobyqa_options,
+    CobyqaOptions,
+    initial_radius,
+    final_radius,
+    n_interpolation_points,
+    max_iterations,
+    max_evaluations,
+    retain_history,
+    history_stride,
+    history_limit,
+    retain_model
+);
 options_reader!(
     cobyla_options,
     CobylaOptions,

@@ -86,8 +86,6 @@ from designoptpy.point.results import (
 class GeneralizedReducedGradientOptions(ImmutableArrayRecord):
     """Controls for :func:`generalized_reduced_gradient`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     tolerance : float, default=1e-6
@@ -183,8 +181,6 @@ class GeneralizedReducedGradientOptions(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class GeneralizedReducedGradientIteration(ConstrainedIteration):
     """One restoration, reduced search or stationarity candidate.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -421,8 +417,6 @@ def generalized_reduced_gradient(
     jacobian_function: JacobianFunction | None = None,
 ) -> ConstrainedOptimizationResult:
     """Minimize a smooth objective with the generalized reduced gradient method.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

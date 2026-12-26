@@ -96,8 +96,6 @@ from designoptpy.point.results import (
 class ReducedHessianSqpOptions(ImmutableArrayRecord):
     """Controls for :func:`reduced_hessian_sqp`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     tolerance : float, default=1e-6
@@ -194,8 +192,6 @@ class ReducedHessianSqpOptions(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class ReducedHessianSqpIteration(ConstrainedIteration):
     """One major iteration of reduced-Hessian sequential quadratic programming.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -497,8 +493,6 @@ def reduced_hessian_sqp(
     jacobian_function: JacobianFunction | None = None,
 ) -> ConstrainedOptimizationResult:
     """Minimize a smooth objective with dense reduced-Hessian sequential quadratic programming.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

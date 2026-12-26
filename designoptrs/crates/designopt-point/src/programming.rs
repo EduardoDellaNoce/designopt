@@ -991,15 +991,7 @@ pub fn solve_linear_program<'a>(
     let options = match options.into() {
         LinearProgramMethod::Simplex(options) => options,
         LinearProgramMethod::InteriorPoint(options) => {
-            let n = program.linear.len();
-            let quadratic = QuadraticProgram {
-                quadratic: Array2::zeros((n, n)),
-                linear: program.linear.clone(),
-                constant: program.constant,
-                bounds: program.bounds.clone(),
-                constraints: program.constraints.clone(),
-            };
-            return solve_quadratic_program(&quadratic, Array1::zeros(n).view(), options);
+            return solve_linear_interior_point_with_progress(program, options, &mut |_| false);
         }
     };
     options.validate()?;
@@ -1024,6 +1016,30 @@ pub fn solve_linear_program<'a>(
     }
     result.elapsed_seconds = started.elapsed().as_secs_f64();
     Ok(result)
+}
+
+/// Solve a linear program with the interior-point method and observe each step.
+///
+/// The observer sees every predictor-corrector pair, even without retained history.
+/// Returning true requests a stop.
+///
+/// # Errors
+/// Returns the validation and numerical errors of [`solve_quadratic_program_with_progress`].
+pub fn solve_linear_interior_point_with_progress(
+    program: &LinearProgram,
+    options: &QuadraticInteriorPointOptions,
+    progress: &mut dyn FnMut(&ProgramIteration) -> bool,
+) -> Result<ProgramResult> {
+    program.validate()?;
+    let n = program.linear.len();
+    let quadratic = QuadraticProgram {
+        quadratic: Array2::zeros((n, n)),
+        linear: program.linear.clone(),
+        constant: program.constant,
+        bounds: program.bounds.clone(),
+        constraints: program.constraints.clone(),
+    };
+    solve_quadratic_program_with_progress(&quadratic, Array1::zeros(n).view(), options, progress)
 }
 
 /// Run the two-phase simplex once with one set of tableau rules, and qualify its endpoint.
