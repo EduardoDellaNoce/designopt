@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added `generalized_reduced_gradient` with Newton corrections and a default initial step of one.
+- Added `reduced_hessian_sqp` with dense basis solves and limited-memory curvature updates.
 - Added `interior_point` for nonlinear constraints with a monotone barrier update by default.
 - Added `trust_region_sqp` with separate normal and tangential steps and a default initial radius of one.
 - Added `filter_sqp` with a filter for objective and constraint improvements and a default initial radius of one.
