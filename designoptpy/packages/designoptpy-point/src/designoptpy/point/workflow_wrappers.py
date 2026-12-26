@@ -31,7 +31,9 @@ from designoptpy.point.adapters import (
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.methods.basin_hopping import BasinHoppingResult
 from designoptpy.point.methods.dividing_rectangles import DividingRectanglesResult
+from designoptpy.point.methods.filter_sqp import FilterSqpResult
 from designoptpy.point.methods.gradient_projection import GradientProjectionResult
+from designoptpy.point.methods.interior_point import InteriorPointResult
 from designoptpy.point.methods.multistart import MultistartResult
 from designoptpy.point.methods.pattern_search import PatternSearchResult
 from designoptpy.point.methods.scalarized_pareto_front import (
@@ -39,6 +41,7 @@ from designoptpy.point.methods.scalarized_pareto_front import (
     _restore_scalarized_callbacks,
 )
 from designoptpy.point.methods.simulated_annealing import SimulatedAnnealingResult
+from designoptpy.point.methods.trust_region_sqp import TrustRegionSqpResult
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import (
     DEFAULT_CONSTRAINT_TOLERANCE,
@@ -1330,7 +1333,10 @@ def _return_best_feasible(
         selected = replace(selected, best_run_index=None)
     if isinstance(selected, DividingRectanglesResult):
         selected = replace(selected, lower_bound=None, gap=None)
-    if isinstance(selected, GradientProjectionResult):
+    if isinstance(
+        selected,
+        (GradientProjectionResult, InteriorPointResult, FilterSqpResult, TrustRegionSqpResult),
+    ):
         selected = replace(selected, kkt=None)
     if isinstance(selected, ConstrainedOptimizationResult):
         selected = replace(selected, stationarity_evidence=None)

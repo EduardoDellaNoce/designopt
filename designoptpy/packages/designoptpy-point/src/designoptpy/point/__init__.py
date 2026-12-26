@@ -93,6 +93,7 @@ from designoptpy.point.line_search import (
     golden_section_search,
     strong_wolfe_search,
 )
+from designoptpy.point.methods._barrier import BarrierKkt
 from designoptpy.point.methods._gradient import (
     GradientFunction,
     LineSearch,
@@ -106,6 +107,7 @@ from designoptpy.point.methods.active_set import (
     QuadraticProgrammingResult,
     solve_quadratic_program,
 )
+from designoptpy.point.methods.admm import AdmmIteration, AdmmOptions
 from designoptpy.point.methods.ant_colony import (
     AntColonyIteration,
     AntColonyOptions,
@@ -160,6 +162,7 @@ from designoptpy.point.methods.cobyla import (
     CobylaOptions,
     cobyla,
 )
+from designoptpy.point.methods.cobyqa import CobyqaIteration, CobyqaOptions, cobyqa
 from designoptpy.point.methods.conjugate_gradient import (
     ConjugacyCoefficientFunction,
     conjugate_gradient,
@@ -210,10 +213,22 @@ from designoptpy.point.methods.feasible_directions import (
     FeasibleDirectionsOptions,
     feasible_directions,
 )
+from designoptpy.point.methods.filter_sqp import (
+    FilterSqpIteration,
+    FilterSqpKkt,
+    FilterSqpOptions,
+    FilterSqpResult,
+    filter_sqp,
+)
 from designoptpy.point.methods.gauss_newton import (
     GaussNewtonIteration,
     GaussNewtonOptions,
     gauss_newton,
+)
+from designoptpy.point.methods.generalized_reduced_gradient import (
+    GeneralizedReducedGradientIteration,
+    GeneralizedReducedGradientOptions,
+    generalized_reduced_gradient,
 )
 from designoptpy.point.methods.genetic_algorithm import (
     GeneticAlgorithmOptions,
@@ -250,6 +265,12 @@ from designoptpy.point.methods.implicit_filtering import (
     ImplicitFilteringIteration,
     ImplicitFilteringOptions,
     implicit_filtering,
+)
+from designoptpy.point.methods.interior_point import (
+    InteriorPointIteration,
+    InteriorPointOptions,
+    InteriorPointResult,
+    interior_point,
 )
 from designoptpy.point.methods.levenberg_marquardt import (
     LevenbergMarquardtIteration,
@@ -353,7 +374,16 @@ from designoptpy.point.methods.proximal_gradient import (
     ProximalGradientResult,
     proximal_gradient,
 )
+from designoptpy.point.methods.quadratic_interior_point import (
+    QuadraticInteriorPointIteration,
+    QuadraticInteriorPointOptions,
+)
 from designoptpy.point.methods.quasi_newton import quasi_newton
+from designoptpy.point.methods.reduced_hessian_sqp import (
+    ReducedHessianSqpIteration,
+    ReducedHessianSqpOptions,
+    reduced_hessian_sqp,
+)
 from designoptpy.point.methods.sampling_optimization import (
     SamplingOptions,
     sampling_optimization,
@@ -432,6 +462,12 @@ from designoptpy.point.methods.trust_region_reflective import (
     TrustRegionReflectiveOptions,
     trust_region_reflective,
 )
+from designoptpy.point.methods.trust_region_sqp import (
+    TrustRegionSqpIteration,
+    TrustRegionSqpOptions,
+    TrustRegionSqpResult,
+    trust_region_sqp,
+)
 from designoptpy.point.methods.uobyqa import (
     UobyqaIteration,
     UobyqaOptions,
@@ -504,6 +540,8 @@ from designoptpy.point.workflow_wrappers import backed_off_bounds, nonlinear_con
 __all__ = [
     "AcquisitionOptimizerOutput",
     "ActiveSetOptions",
+    "AdmmIteration",
+    "AdmmOptions",
     "AntColonyIteration",
     "AntColonyOptions",
     "ApproximateWolfeOptions",
@@ -513,6 +551,7 @@ __all__ = [
     "AugmentedLagrangianOptions",
     "AugmentedLagrangianResult",
     "BacktrackingOptions",
+    "BarrierKkt",
     "BasinHoppingIteration",
     "BasinHoppingOptions",
     "BasinHoppingResult",
@@ -533,6 +572,8 @@ __all__ = [
     "BunchKaufmanFactorization",
     "CobylaIteration",
     "CobylaOptions",
+    "CobyqaIteration",
+    "CobyqaOptions",
     "CoefficientProbeOptions",
     "CompositeProblem",
     "ConjugacyCoefficientFunction",
@@ -568,12 +609,18 @@ __all__ = [
     "FeasibleDirectionsIteration",
     "FeasibleDirectionsOptions",
     "FeasibleStartOptions",
+    "FilterSqpIteration",
+    "FilterSqpKkt",
+    "FilterSqpOptions",
+    "FilterSqpResult",
     "GaussNewtonIteration",
     "GaussNewtonOptions",
     "GaussianBasisName",
     "GaussianKernelName",
     "GaussianProcess",
     "GaussianProcessPrediction",
+    "GeneralizedReducedGradientIteration",
+    "GeneralizedReducedGradientOptions",
     "GeneticAlgorithmOptions",
     "GoldenSectionOptions",
     "GradientFunction",
@@ -591,6 +638,9 @@ __all__ = [
     "ImplicitFilteringOptions",
     "InfeasibilityCandidate",
     "InfeasibilityCertificate",
+    "InteriorPointIteration",
+    "InteriorPointOptions",
+    "InteriorPointResult",
     "LPBackendOptions",
     "LeastSquaresOptions",
     "LeastSquaresProblem",
@@ -656,10 +706,14 @@ __all__ = [
     "ProximalGradientIteration",
     "ProximalGradientOptions",
     "ProximalGradientResult",
+    "QuadraticInteriorPointIteration",
+    "QuadraticInteriorPointOptions",
     "QuadraticOptimalityCertificate",
     "QuadraticProgram",
     "QuadraticProgrammingResult",
     "QuasiNewtonOptions",
+    "ReducedHessianSqpIteration",
+    "ReducedHessianSqpOptions",
     "SamplingOptions",
     "SamplingResult",
     "ScalarizationOptions",
@@ -703,6 +757,9 @@ __all__ = [
     "TrustRegionReflectiveIteration",
     "TrustRegionReflectiveOptions",
     "TrustRegionResult",
+    "TrustRegionSqpIteration",
+    "TrustRegionSqpOptions",
+    "TrustRegionSqpResult",
     "UobyqaIteration",
     "UobyqaOptions",
     "absolute_move_limits",
@@ -728,6 +785,7 @@ __all__ = [
     "bunch_kaufman",
     "chebyshev_problem",
     "cobyla",
+    "cobyqa",
     "conjugate_gradient",
     "controlled_random_search",
     "covariance_matrix_adaptation",
@@ -744,6 +802,7 @@ __all__ = [
     "expected_improvement",
     "extract_program_coefficients_symbolic",
     "feasible_directions",
+    "filter_sqp",
     "finite_difference_gradient",
     "finite_difference_gradient_and_hessian",
     "finite_difference_hessian",
@@ -751,6 +810,7 @@ __all__ = [
     "fit_bayesian_model",
     "fletcher_reeves_coefficient",
     "gauss_newton",
+    "generalized_reduced_gradient",
     "genetic_algorithm",
     "goal_attainment_problem",
     "goal_outcomes",
@@ -764,6 +824,7 @@ __all__ = [
     "hypervolume_evolution",
     "ideal_point",
     "implicit_filtering",
+    "interior_point",
     "inverse_barrier",
     "inverse_fitness",
     "is_negligible_step",
@@ -814,6 +875,7 @@ __all__ = [
     "prox_nonnegative",
     "proximal_gradient",
     "quasi_newton",
+    "reduced_hessian_sqp",
     "reference_directions",
     "relative_move_limits",
     "roulette_wheel_selection",
@@ -844,6 +906,7 @@ __all__ = [
     "trust_region",
     "trust_region_reflective",
     "trust_region_secular_equation",
+    "trust_region_sqp",
     "typed_program_to_problem",
     "uniform_mutation",
     "uobyqa",

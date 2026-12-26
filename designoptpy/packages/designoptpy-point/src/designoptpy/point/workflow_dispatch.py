@@ -251,6 +251,42 @@ _SOLVERS = (
         local=True,
     ),
     SolverSpec(
+        "interior-point",
+        "designoptpy.point.methods.interior_point.interior_point",
+        "designoptpy.point.methods.interior_point.InteriorPointOptions",
+        local=True,
+    ),
+    SolverSpec(
+        "filter-sqp",
+        "designoptpy.point.methods.filter_sqp.filter_sqp",
+        "designoptpy.point.methods.filter_sqp.FilterSqpOptions",
+        local=True,
+    ),
+    SolverSpec(
+        "generalized-reduced-gradient",
+        "designoptpy.point.methods.generalized_reduced_gradient.generalized_reduced_gradient",
+        "designoptpy.point.methods.generalized_reduced_gradient.GeneralizedReducedGradientOptions",
+        local=True,
+    ),
+    SolverSpec(
+        "trust-region-sqp",
+        "designoptpy.point.methods.trust_region_sqp.trust_region_sqp",
+        "designoptpy.point.methods.trust_region_sqp.TrustRegionSqpOptions",
+        local=True,
+    ),
+    SolverSpec(
+        "reduced-hessian-sqp",
+        "designoptpy.point.methods.reduced_hessian_sqp.reduced_hessian_sqp",
+        "designoptpy.point.methods.reduced_hessian_sqp.ReducedHessianSqpOptions",
+        local=True,
+    ),
+    SolverSpec(
+        "cobyqa",
+        "designoptpy.point.methods.cobyqa.cobyqa",
+        "designoptpy.point.methods.cobyqa.CobyqaOptions",
+        local=True,
+    ),
+    SolverSpec(
         "gradient-projection",
         "designoptpy.point.methods.gradient_projection.gradient_projection",
         "designoptpy.point.methods.gradient_projection.GradientProjectionOptions",

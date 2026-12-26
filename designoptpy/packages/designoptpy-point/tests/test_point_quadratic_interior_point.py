@@ -67,7 +67,7 @@ def test_linear_program_reports_caller_units_and_slacks() -> None:
     program = LinearProgram(
         np.array([-1.0, -2.0]),
         5.0,
-        Bounds([0.0, 0.0], [np.inf, np.inf]),
+        Bounds(np.zeros(2), np.full(2, np.inf)),
         np.array([[1.0, 1.0], [0.0, 2.0]]),
         np.array([3.0, 4.0]),
     )
@@ -85,7 +85,7 @@ def test_small_equality_row_keeps_its_feasibility_scale() -> None:
     program = LinearProgram(
         np.zeros(1),
         0.0,
-        Bounds([-np.inf], [np.inf]),
+        Bounds(np.full(1, -np.inf), np.full(1, np.inf)),
         equality_matrix=np.array([[1e-14]]),
         equality_rhs=np.array([1e-14]),
     )
@@ -99,7 +99,7 @@ def test_infeasible_free_variable_needs_exact_cancellation() -> None:
     program = LinearProgram(
         np.ones(1),
         0.0,
-        Bounds([-np.inf], [np.inf]),
+        Bounds(np.full(1, -np.inf), np.full(1, np.inf)),
         np.array([[1.0], [-1.0]]),
         np.array([0.0, -1.0]),
     )
@@ -117,7 +117,7 @@ def test_unboundedness_requires_a_verified_origin() -> None:
         np.diag([1.0, 0.0]),
         np.array([0.0, -1.0]),
         0.0,
-        Bounds([-np.inf, -np.inf], [np.inf, np.inf]),
+        Bounds(np.full(2, -np.inf), np.full(2, np.inf)),
         equality_matrix=np.array([[1.0, 0.0]]),
         equality_rhs=np.ones(1),
     )

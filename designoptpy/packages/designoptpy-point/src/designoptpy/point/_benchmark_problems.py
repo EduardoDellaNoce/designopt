@@ -326,7 +326,9 @@ def hock_schittkowski(number: int) -> ReferenceMinimum[OptimizationProblem]:
 
         def cost76(x: FloatArray) -> FloatArray:
             a, b, c, d = x.T
-            return a**2 + 0.5 * b**2 + c**2 + 0.5 * d**2 - a * c + c * d - a - 3 * b + c - d
+            return np.asarray(
+                a**2 + 0.5 * b**2 + c**2 + 0.5 * d**2 - a * c + c * d - a - 3 * b + c - d
+            )
 
         return case(
             cost76,
@@ -343,7 +345,7 @@ def hock_schittkowski(number: int) -> ReferenceMinimum[OptimizationProblem]:
 
         def cost100(x: FloatArray) -> FloatArray:
             a, b, c, d, e, f, g = x.T
-            return (
+            return np.asarray(
                 (a - 10) ** 2
                 + 5 * (b - 12) ** 2
                 + c**4

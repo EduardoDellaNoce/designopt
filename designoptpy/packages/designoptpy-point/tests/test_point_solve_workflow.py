@@ -27,17 +27,21 @@ from designoptpy.point import (
     BayesianOptions,
     BobyqaOptions,
     CobylaOptions,
+    CobyqaOptions,
     CovarianceMatrixAdaptationOptions,
     DividingRectanglesOptions,
     DividingRectanglesResult,
     DogboxOptions,
     FeasibleDirectionsOptions,
     FeasibleStartOptions,
+    FilterSqpOptions,
     GaussNewtonOptions,
+    GeneralizedReducedGradientOptions,
     GeneticAlgorithmOptions,
     GradientProjectionOptions,
     GradientProjectionResult,
     ImplicitFilteringOptions,
+    InteriorPointOptions,
     LeastSquaresProblem,
     LevenbergMarquardtOptions,
     LimitedMemoryBFGSOptions,
@@ -57,6 +61,7 @@ from designoptpy.point import (
     PatternSearchOptions,
     PowellConjugateDirectionsOptions,
     QuasiNewtonOptions,
+    ReducedHessianSqpOptions,
     SamplingOptions,
     SequentialOptimizationResult,
     SimulatedAnnealingOptions,
@@ -68,6 +73,7 @@ from designoptpy.point import (
     TruncatedNewtonOptions,
     TrustRegionOptions,
     TrustRegionReflectiveOptions,
+    TrustRegionSqpOptions,
     UobyqaOptions,
     backed_off_bounds,
     describe_solver,
@@ -209,6 +215,12 @@ def _quasi_newton_pair(
         ("truncated-newton", TruncatedNewtonOptions()),
         ("spectral-projected-gradient", SpectralProjectedGradientOptions()),
         ("feasible-directions", FeasibleDirectionsOptions()),
+        ("interior-point", InteriorPointOptions()),
+        ("filter-sqp", FilterSqpOptions()),
+        ("generalized-reduced-gradient", GeneralizedReducedGradientOptions()),
+        ("trust-region-sqp", TrustRegionSqpOptions()),
+        ("reduced-hessian-sqp", ReducedHessianSqpOptions()),
+        ("cobyqa", CobyqaOptions()),
         ("gradient-projection", GradientProjectionOptions()),
         ("powell-conjugate-directions", PowellConjugateDirectionsOptions()),
         ("cobyla", CobylaOptions()),
@@ -229,6 +241,12 @@ def test_named_box_methods_find_known_minimum(
     | TruncatedNewtonOptions
     | SpectralProjectedGradientOptions
     | FeasibleDirectionsOptions
+    | InteriorPointOptions
+    | FilterSqpOptions
+    | GeneralizedReducedGradientOptions
+    | TrustRegionSqpOptions
+    | ReducedHessianSqpOptions
+    | CobyqaOptions
     | GradientProjectionOptions
     | PowellConjugateDirectionsOptions
     | CobylaOptions

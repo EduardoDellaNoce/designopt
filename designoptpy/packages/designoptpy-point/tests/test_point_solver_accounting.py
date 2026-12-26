@@ -38,6 +38,7 @@ from designoptpy.point.methods.augmented_lagrangian import augmented_lagrangian
 from designoptpy.point.methods.bayesian_optimization import BayesianOptions, bayesian_optimization
 from designoptpy.point.methods.bobyqa import bobyqa
 from designoptpy.point.methods.cobyla import cobyla
+from designoptpy.point.methods.cobyqa import cobyqa
 from designoptpy.point.methods.conjugate_gradient import conjugate_gradient
 from designoptpy.point.methods.covariance_matrix_adaptation import (
     CovarianceMatrixAdaptationOptions,
@@ -48,9 +49,12 @@ from designoptpy.point.methods.differential_evolution import (
     differential_evolution,
 )
 from designoptpy.point.methods.feasible_directions import feasible_directions
+from designoptpy.point.methods.filter_sqp import filter_sqp
+from designoptpy.point.methods.generalized_reduced_gradient import generalized_reduced_gradient
 from designoptpy.point.methods.genetic_algorithm import GeneticAlgorithmOptions, genetic_algorithm
 from designoptpy.point.methods.gradient_projection import gradient_projection
 from designoptpy.point.methods.implicit_filtering import implicit_filtering
+from designoptpy.point.methods.interior_point import interior_point
 from designoptpy.point.methods.limited_memory_bfgs import (
     LimitedMemoryBFGSOptions,
     limited_memory_bfgs,
@@ -65,6 +69,7 @@ from designoptpy.point.methods.particle_swarm import ParticleSwarmOptions, parti
 from designoptpy.point.methods.penalty_barrier import penalty_barrier
 from designoptpy.point.methods.powell_conjugate_directions import powell_conjugate_directions
 from designoptpy.point.methods.quasi_newton import quasi_newton
+from designoptpy.point.methods.reduced_hessian_sqp import reduced_hessian_sqp
 from designoptpy.point.methods.sampling_optimization import SamplingOptions, sampling_optimization
 from designoptpy.point.methods.sequential_linear_programming import (
     SlpOptions,
@@ -78,6 +83,7 @@ from designoptpy.point.methods.steepest_descent import steepest_descent
 from designoptpy.point.methods.subplex import subplex
 from designoptpy.point.methods.truncated_newton import truncated_newton
 from designoptpy.point.methods.trust_region import TrustRegionOptions, trust_region
+from designoptpy.point.methods.trust_region_sqp import trust_region_sqp
 from designoptpy.point.methods.uobyqa import uobyqa
 from designoptpy.point.options import (
     ConjugateGradientOptions,
@@ -423,6 +429,12 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         implicit_filtering,
         subplex,
         feasible_directions,
+        interior_point,
+        filter_sqp,
+        generalized_reduced_gradient,
+        trust_region_sqp,
+        reduced_hessian_sqp,
+        cobyqa,
         gradient_projection,
         truncated_newton,
         spectral_projected_gradient,
@@ -456,6 +468,12 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         "implicit_filtering",
         "subplex",
         "feasible_directions",
+        "interior_point",
+        "filter_sqp",
+        "generalized_reduced_gradient",
+        "trust_region_sqp",
+        "reduced_hessian_sqp",
+        "cobyqa",
         "gradient_projection",
         "truncated_newton",
         "spectral_projected_gradient",
