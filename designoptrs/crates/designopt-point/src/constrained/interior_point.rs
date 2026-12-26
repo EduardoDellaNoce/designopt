@@ -34,9 +34,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::barrier::{
-    BarrierKkt, MuStrategy, barrier_fraction, barrier_kkt, bound_rows, factor_kkt,
+    BarrierKkt, MuStrategy, SlackRows, barrier_fraction, barrier_kkt, bound_rows, factor_kkt,
     fraction_to_boundary, lagrangian_hessian, max_abs, mehrotra_probe, push_inside, reduce_mu,
-    slack_jacobian, slack_residual,
 };
 use super::{
     ConstrainedCallbacks, ConstrainedDiagnostics, ConstrainedIteration,
@@ -251,16 +250,22 @@ struct Restoration {
     mu: f64,
 }
 
-fn residual(current: &ModelPoint, primal: &Array1<f64>, n: usize, restoring: bool) -> Array1<f64> {
-    let mut c = slack_residual(&current.residuals, primal, n);
+fn residual(
+    selection: &SlackRows,
+    current: &ModelPoint,
+    primal: &Array1<f64>,
+    n: usize,
+    restoring: bool,
+) -> Result<Array1<f64>> {
+    let mut c = selection.residual(&current.residuals, primal, n)?;
     if restoring {
-        let start = n + current.residuals.inequality.len();
         let r = c.len();
+        let start = primal.len() - 2 * r;
         for i in 0..r {
             c[i] += primal[start + r + i] - primal[start + i];
         }
     }
-    c
+    Ok(c)
 }
 
 fn barrier_objective(
@@ -302,6 +307,7 @@ fn filter_search(
     current: &ModelPoint,
     primal: &Array1<f64>,
     free: &[usize],
+    selection: &SlackRows,
     restore: Option<&Restoration>,
     entries: &mut Vec<(f64, f64)>,
     mu: f64,
@@ -313,7 +319,7 @@ fn filter_search(
 ) -> Result<Option<Trial>> {
     let n = free.len();
     let distances = rows.dot(primal) - rhs;
-    let theta = residual(current, primal, n, restore.is_some())
+    let theta = residual(selection, current, primal, n, restore.is_some())?
         .mapv(f64::abs)
         .sum();
     let phi = barrier_objective(current, primal, &distances, mu, restore);
@@ -349,10 +355,15 @@ fn filter_search(
                 };
                 observation
             };
-            let c = residual(&candidate, &trial, n, restore.is_some());
+            if candidate.rejected() {
+                alpha *= 0.5;
+                correction = None;
+                continue;
+            }
+            let c = residual(selection, &candidate, &trial, n, restore.is_some())?;
             let violation = c.mapv(f64::abs).sum();
             let objective = barrier_objective(&candidate, &trial, &gaps, mu, restore);
-            if objective.is_finite() && violation.is_finite() && candidate.objective.is_finite() {
+            if objective.is_finite() && violation.is_finite() {
                 let switch = slope < 0.
                     && theta <= 1e-4
                     && (alpha * -slope) * (-slope).powf(0.1) > theta.powf(2.3);
@@ -478,6 +489,12 @@ impl Curvature {
 /// be violated. Infinite and fixed bounds are allowed. Use
 /// [NonlinearConstraints::bound_only] without residuals. The progress callback
 /// sees each completed iteration. Returning true stops before a convergence claim.
+///
+/// With [rejection](NonlinearConstraints::with_rejection), negative-infinite
+/// inequalities have no slacks and their multipliers are zero. The set of
+/// these rows must stay constant after the interior start. A change at an
+/// otherwise admissible trial makes the Newton model invalid and returns
+/// [OptimizationStatus::NumericalError].
 ///
 /// The result holds the last accepted design and the original residuals.
 /// Convergence requires the KKT tests, physical feasibility and independent
@@ -611,8 +628,7 @@ pub fn interior_point_with_callbacks(
         .filter(|&j| bounds.lower()[j] < bounds.upper()[j])
         .collect();
     let n = free.len();
-    let m = initial.residuals.inequality.len();
-    let r = m + initial.residuals.equality.len();
+    let physical_count = initial.residuals.inequality.len();
     let mut completed = 0;
     let mut initial_gradient = None;
     let mut latest: Option<(Array1<f64>, ModelDerivatives)> = None;
@@ -655,10 +671,10 @@ pub fn interior_point_with_callbacks(
             }
             current = interior;
         }
-        let slacks = current
-            .residuals
-            .inequality
-            .mapv(|v| (-v).max(options.bound_push));
+        let selection = SlackRows::new(&current.residuals);
+        let slacks = selection.initial_slacks(&current.residuals, options.bound_push);
+        let m = slacks.len();
+        let r = m + current.residuals.equality.len();
         let mut primal = concatenate![Axis(0), current.point.select(Axis(0), &free), slacks];
         let (mut rows, mut rhs) = bound_rows(bounds, &free, m);
         let mut y = Array1::<f64>::zeros(r);
@@ -710,8 +726,8 @@ pub fn interior_point_with_callbacks(
             let (origin, derivatives) = latest
                 .as_ref()
                 .expect("the current linearization was just stored");
-            let c = residual(&current, &primal, n, restoring);
-            let mut jacobian = slack_jacobian(derivatives, &free);
+            let c = residual(&selection, &current, &primal, n, restoring)?;
+            let mut jacobian = selection.jacobian(derivatives, &free);
             let mut gradient = concatenate![
                 Axis(0),
                 derivatives.objective.select(Axis(0), &free),
@@ -729,11 +745,15 @@ pub fn interior_point_with_callbacks(
             }
             let mut dual = &gradient + &jacobian.t().dot(&y) - rows.t().dot(&z);
             let mut kkt = barrier_kkt(&c, &dual, &distances, &y, &z, mu)?;
+            let full_y = selection.expand(&y);
             let feasible = current.residuals.feasible(&calls.constraints.tolerances)?;
             if !restoring {
                 evidence = Some(kkt);
-                inequality_multipliers =
-                    Some(y.slice_axis(Axis(0), Slice::from(..m)).mapv(|v| v.max(0.)));
+                inequality_multipliers = Some(
+                    full_y
+                        .slice_axis(Axis(0), Slice::from(..physical_count))
+                        .mapv(|v| v.max(0.)),
+                );
                 if feasible
                     && kkt.meets_tolerances(
                         options.tolerance,
@@ -746,7 +766,7 @@ pub fn interior_point_with_callbacks(
             } else if kkt.scaled_error <= options.tolerance
                 && !feasible
                 && current.residuals.violation() > options.constraint_tolerance
-                && violation_stationary(bounds, &current, derivatives, &y, options.tolerance)
+                && violation_stationary(bounds, &current, derivatives, &full_y, options.tolerance)
             {
                 infeasible_candidate = true;
                 return Ok(Infeasible);
@@ -761,7 +781,7 @@ pub fn interior_point_with_callbacks(
                     &mut calls,
                     &current,
                     bounds,
-                    &y,
+                    &full_y,
                     check.derivatives.sweep(
                         &hessian_step,
                         options.hessian_relative_points.as_ref(),
@@ -782,7 +802,7 @@ pub fn interior_point_with_callbacks(
             } else if let Some((old_point, old)) = previous {
                 // Use the newest multipliers at both ends of a secant.
                 let dx = (origin - old_point).select(Axis(0), &free);
-                let (ineq, eq) = y.view().split_at(Axis(0), m);
+                let (ineq, eq) = full_y.view().split_at(Axis(0), physical_count);
                 let mut change = (&derivatives.inequality - &old.inequality).t().dot(&ineq)
                     + (&derivatives.equality - &old.equality).t().dot(&eq);
                 if !restoring {
@@ -848,6 +868,7 @@ pub fn interior_point_with_callbacks(
                 &current,
                 &primal,
                 &free,
+                &selection,
                 restore.as_ref(),
                 &mut entries,
                 mu,
@@ -948,7 +969,8 @@ pub fn interior_point_with_callbacks(
 
             // 5. Restore feasibility with positive elastic variables, using the same loop.
             if let Some(saved) = &restore {
-                let theta = slack_residual(&current.residuals, &primal, n)
+                let theta = selection
+                    .residual(&current.residuals, &primal, n)?
                     .mapv(f64::abs)
                     .sum();
                 let (original_rows, original_rhs) = bound_rows(bounds, &free, m);

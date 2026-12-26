@@ -153,6 +153,78 @@ fn published_minima_and_active_sets() -> Result<()> {
     Ok(())
 }
 
+/// An omitted inequality keeps its physical row and has zero multiplier in the Hessian.
+#[test]
+fn inactive_inequality_preserves_callback_order_and_witness() -> Result<()> {
+    let mut rows = |x: ArrayView1<'_, f64>| {
+        ConstraintResiduals::new(array![f64::NEG_INFINITY, x[0].powi(2) - 1.], array![])
+    };
+    let mut constraints =
+        NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?.with_rejection();
+    let mut hessian = |_: ArrayView1<'_, f64>, y: ArrayView1<'_, f64>, _: ArrayView1<'_, f64>| {
+        assert_eq!(y.len(), 2);
+        assert_eq!(y[0], 0.);
+        Ok(array![[2. + 2. * y[1]]])
+    };
+    let result = interior_point_with_callbacks(
+        &mut |x: ArrayView1<'_, f64>| Ok((x[0] - 2.).powi(2)),
+        array![0.5].view(),
+        &PointBounds::new(array![-3.], array![3.])?,
+        &mut constraints,
+        &InteriorPointOptions::default(),
+        &mut ConstrainedCallbacks {
+            lagrangian_hessian: Some(&mut hessian),
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert!(result.success && (result.point[0] - 1.).abs() < 1e-6);
+    assert!(result.counts.analytic_hessian.unwrap() > 0);
+    assert_eq!(
+        result.final_constraints.unwrap().inequality[0],
+        f64::NEG_INFINITY
+    );
+    assert_eq!(
+        result.stationarity_evidence.unwrap().active_inequalities,
+        array![false, true]
+    );
+    assert!(result.history.iter().all(|record| {
+        record.constraints.inequality[0] == f64::NEG_INFINITY
+            && step(record).kkt.scaled_error.is_finite()
+    }));
+    Ok(())
+}
+
+/// A finite row that lacks a slack must stop the search before accepting its trial.
+#[test]
+fn newly_finite_row_keeps_the_last_accepted_design() -> Result<()> {
+    let mut rows = |x: ArrayView1<'_, f64>| {
+        let g = if x[0] < 0.5 {
+            f64::NEG_INFINITY
+        } else {
+            x[0] - 1.
+        };
+        ConstraintResiduals::new(array![g], array![])
+    };
+    let mut constraints =
+        NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?.with_rejection();
+    let result = interior_point(
+        &mut |x: ArrayView1<'_, f64>| Ok((x[0] - 2.).powi(2)),
+        array![0.].view(),
+        &PointBounds::unbounded(1)?,
+        &mut constraints,
+        &InteriorPointOptions::default(),
+        None,
+    )?;
+    assert_eq!(result.status, OptimizationStatus::NumericalError);
+    assert!(!result.success && result.point == array![0.]);
+    assert_eq!(
+        result.final_constraints.unwrap().inequality[0],
+        f64::NEG_INFINITY
+    );
+    Ok(())
+}
+
 /// Duplicate equality gradients require a negative dual diagonal.
 #[test]
 fn dependent_equalities_converge_with_regularization() -> Result<()> {

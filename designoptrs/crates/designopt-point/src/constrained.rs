@@ -151,6 +151,7 @@ pub enum NonfiniteModelPolicy {
     /// Treat a positive-infinite objective or residual and an infinite equality as a rejected design.
     /// A rejected design returns a status and keeps the accepted design.
     /// Treat a negative-infinite inequality as inactive.
+    /// Interior point, trust-region SQP and COBYQA require the same rows to stay inactive throughout the solve.
     /// NaN and a negative-infinite objective stay errors.
     Reject,
 }

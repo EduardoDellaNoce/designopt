@@ -131,6 +131,7 @@ impl CobyqaOptions {
 ///
 /// Model rows start with the objective, then equalities, then inequalities.
 /// The models have m rows and n free coordinates.
+/// A uniformly inactive inequality has zero gradient and Hessian.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct CobyqaDiagnostics {
     /// Resolution before the step.
@@ -172,6 +173,16 @@ struct Sample {
 }
 
 impl Sample {
+    /// An inactive inequality can use zero model derivatives only while all samples agree.
+    fn same_inactive_rows(&self, other: &Self) -> bool {
+        self.value
+            .residuals
+            .inequality
+            .iter()
+            .zip(&other.value.residuals.inequality)
+            .all(|(&a, &b)| (a == f64::NEG_INFINITY) == (b == f64::NEG_INFINITY))
+    }
+
     fn rank(&self, penalty: f64) -> Option<(f64, f64)> {
         let merit = self.value.objective + penalty * self.violation;
         merit.is_finite().then_some((merit, self.violation))
@@ -204,7 +215,15 @@ fn observe(
     )?
     .objective;
     let rows = &value.residuals;
-    let residuals = Array1::from_iter(rows.equality.iter().chain(&rows.inequality).copied());
+    // Fit zero data for inactive rows. Keep the original residual for
+    // the witness and the active set, where zero would mean a binding row.
+    let residuals = Array1::from_iter(
+        rows.equality.iter().copied().chain(
+            rows.inequality
+                .iter()
+                .map(|&g| if g == f64::NEG_INFINITY { 0. } else { g }),
+        ),
+    );
     let violation = violation(&residuals, rows.equality.len());
     Ok(Some(Sample {
         value,
@@ -390,10 +409,12 @@ impl Linearization {
             rows[(m + i, i)] = -1.;
             rows[(m + n + i, i)] = 1.;
         }
+        let original = &center.value.residuals;
         let offsets = Array1::from_iter(
-            center
-                .residuals
+            original
+                .equality
                 .iter()
+                .chain(&original.inequality)
                 .chain(lower)
                 .copied()
                 .chain(upper.iter().map(|&u| -u)),
@@ -613,6 +634,9 @@ fn fit_models(
 /// infinite or fixed. Use [`NonlinearConstraints::bound_only`] for a box
 /// without residuals. The progress callback sees every completed iteration
 /// and can stop the run before the resolution test.
+/// With [`super::NonfiniteModelPolicy::Reject`], a negative-infinite inequality
+/// stays inactive. A row that switches between finite and negative-infinite
+/// values cannot support interpolation and gives `NumericalError`.
 ///
 /// The returned objective excludes the adaptive penalty. Convergence needs
 /// a feasible design and a short or failed step at the final resolution,
@@ -727,6 +751,9 @@ pub(crate) fn cobyqa_with_budget(
             let Some(sample) = observe(&mut calls, &expand(row), &options.evaluation)? else {
                 break 'search OptimizationStatus::MaxEvaluations;
             };
+            if !sample.same_inactive_rows(&samples[center]) {
+                break 'search OptimizationStatus::NumericalError;
+            }
             let Some(rank) = sample.rank(penalty) else {
                 break 'search OptimizationStatus::NumericalError;
             };
@@ -906,6 +933,10 @@ pub(crate) fn cobyqa_with_budget(
                 else {
                     break 'search OptimizationStatus::MaxEvaluations;
                 };
+                // A final short trial has no subsequent fit to detect a changed row.
+                if !sample.same_inactive_rows(&samples[center]) {
+                    break 'search OptimizationStatus::NumericalError;
+                }
                 let (Some(before), Some(after)) =
                     (samples[center].rank(penalty), sample.rank(penalty))
                 else {

@@ -30,9 +30,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use super::barrier::{
-    BarrierKkt, MuStrategy, barrier_fraction, barrier_kkt, bound_rows, factor_kkt,
+    BarrierKkt, MuStrategy, SlackRows, barrier_fraction, barrier_kkt, bound_rows, factor_kkt,
     fraction_to_boundary, lagrangian_hessian, max_abs, mehrotra_probe, push_inside, reduce_mu,
-    slack_jacobian, slack_residual,
 };
 use super::byrd_omojokun::{merit_prediction, normal_step, tangential_step};
 use super::{
@@ -276,6 +275,10 @@ fn multipliers(jacobian: &Array2<f64>, gradient: &Array1<f64>) -> Result<Array1<
 /// [NonlinearConstraints::bound_only] without residuals. The progress callback
 /// sees each completed iteration. Returning true stops before a convergence claim.
 ///
+/// With [rejection](NonlinearConstraints::with_rejection), negative-infinite
+/// inequalities at the interior start have no slack. A change in this set
+/// on a nonrejected trial gives [OptimizationStatus::NumericalError].
+///
 /// The result holds the last accepted design and the original residuals.
 /// Convergence requires the KKT tests, physical feasibility and independent
 /// first-order verification. An infeasible stationary candidate
@@ -407,8 +410,7 @@ pub fn trust_region_sqp_with_callbacks(
         .filter(|&j| bounds.lower()[j] < bounds.upper()[j])
         .collect();
     let n = free.len();
-    let m = initial.residuals.inequality.len();
-    let r = m + initial.residuals.equality.len();
+    let inequality_count = initial.residuals.inequality.len();
     let mut completed = 0;
     let mut initial_gradient = None;
     let mut latest: Option<(Array1<f64>, ModelDerivatives)> = None;
@@ -453,7 +455,10 @@ pub fn trust_region_sqp_with_callbacks(
             }
             current = interior;
         }
-        let slacks = current.residuals.inequality.mapv(|v| (-v).max(1.));
+        let selection = SlackRows::new(&current.residuals);
+        let slacks = selection.initial_slacks(&current.residuals, 1.);
+        let m = slacks.len();
+        let r = m + current.residuals.equality.len();
         let mut primal = concatenate![Axis(0), current.point.select(Axis(0), &free), slacks];
         let (rows, rhs) = bound_rows(bounds, &free, m);
         let mut y = Array1::<f64>::zeros(r);
@@ -513,8 +518,8 @@ pub fn trust_region_sqp_with_callbacks(
             let (origin, derivatives) = latest
                 .as_ref()
                 .expect("the current linearization was just stored");
-            let c = slack_residual(&current.residuals, &primal, n);
-            let jacobian = slack_jacobian(derivatives, &free);
+            let c = selection.residual(&current.residuals, &primal, n)?;
+            let jacobian = selection.jacobian(derivatives, &free);
             let gradient = concatenate![
                 Axis(0),
                 derivatives.objective.select(Axis(0), &free),
@@ -531,8 +536,12 @@ pub fn trust_region_sqp_with_callbacks(
             let mut kkt = barrier_kkt(&c, &dual, &distances, &y, &z, mu)?;
             let feasible = current.residuals.feasible(&calls.constraints.tolerances)?;
             evidence = Some(kkt);
-            inequality_multipliers =
-                Some(y.slice_axis(Axis(0), Slice::from(..m)).mapv(|v| v.max(0.)));
+            let full_y = selection.expand(&y);
+            inequality_multipliers = Some(
+                full_y
+                    .slice_axis(Axis(0), Slice::from(..inequality_count))
+                    .mapv(|v| v.max(0.)),
+            );
             if feasible
                 && kkt.meets_tolerances(
                     options.tolerance,
@@ -551,7 +560,7 @@ pub fn trust_region_sqp_with_callbacks(
                     &mut calls,
                     &current,
                     bounds,
-                    &y,
+                    &full_y,
                     check.derivatives.sweep(
                         &hessian_step,
                         options.hessian_relative_points.as_ref(),
@@ -572,7 +581,7 @@ pub fn trust_region_sqp_with_callbacks(
             } else if let Some((old_point, old)) = previous {
                 // Use the newest multipliers at both ends of a secant.
                 let dx = (origin - old_point).select(Axis(0), &free);
-                let (ineq, eq) = y.view().split_at(Axis(0), m);
+                let (ineq, eq) = full_y.view().split_at(Axis(0), inequality_count);
                 let mut change = (&derivatives.inequality - &old.inequality).t().dot(&ineq)
                     + (&derivatives.equality - &old.equality).t().dot(&eq);
                 change += &(&derivatives.objective - &old.objective);
@@ -676,7 +685,7 @@ pub fn trust_region_sqp_with_callbacks(
                 if !trial.rejected() {
                     let improvement = norm
                         - stable_norm(
-                            &(slack_residual(&trial.residuals, &candidate, n) * &weights),
+                            &(selection.residual(&trial.residuals, &candidate, n)? * &weights),
                         );
                     let actual = current.objective - trial.objective
                         + mu * (&trial_distances / &distances).mapv(f64::ln).sum()
@@ -798,20 +807,17 @@ pub fn trust_region_sqp_with_callbacks(
             if !accepted && radius < options.minimum_radius {
                 // Check the projected gradient of squared physical violation
                 // before reporting an infeasible stationary candidate.
-                let violation = concatenate![
-                    Axis(0),
-                    current.residuals.inequality.mapv(|v| v.max(0.)),
-                    current.residuals.equality
-                ];
-                let slope = jacobian
-                    .slice_axis(Axis(1), Slice::from(..n))
-                    .t()
-                    .dot(&violation);
+                let positive = current.residuals.inequality.mapv(|v| v.max(0.));
+                let equality = &current.residuals.equality;
+                let violation = max_abs(&positive).max(max_abs(equality));
+                let slope = (derivatives.inequality.t().dot(&positive)
+                    + derivatives.equality.t().dot(equality))
+                .select(Axis(0), &free);
                 if slope.iter().any(|v| !v.is_finite()) {
                     return Ok(NumericalError);
                 }
                 if !feasible
-                    && max_abs(&violation) > options.constraint_tolerance
+                    && violation > options.constraint_tolerance
                     && free.iter().enumerate().all(|(j, &i)| {
                         let projected =
                             (primal[j] - slope[j]).clamp(bounds.lower()[i], bounds.upper()[i]);

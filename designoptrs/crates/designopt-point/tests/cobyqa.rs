@@ -133,6 +133,72 @@ fn first_correction_matches_designoptpy() -> Result<()> {
     Ok(())
 }
 
+/// A negative-infinite row must leave the finite constraint and the original witness intact.
+#[test]
+fn inactive_inequality_has_zero_model_derivatives() -> Result<()> {
+    let mut rows = |x: ArrayView1<'_, f64>| {
+        ConstraintResiduals::new(array![f64::NEG_INFINITY, x[0] - 0.5], array![])
+    };
+    let mut constraints =
+        NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?.with_rejection();
+    let result = cobyqa(
+        &mut |x: ArrayView1<'_, f64>| Ok(-x[0]),
+        array![0.].view(),
+        &PointBounds::new(array![-2.], array![2.])?,
+        &mut constraints,
+        &CobyqaOptions {
+            retain_model: true,
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert!(result.success && (result.point[0] - 0.5).abs() < 1e-6);
+    assert_eq!(result.rejected_evaluations, 0);
+    assert_eq!(
+        result.final_constraints.unwrap().inequality[0],
+        f64::NEG_INFINITY
+    );
+    let model = diagnostics(&result.history[0]);
+    assert_eq!(model.model_gradients.as_ref().unwrap()[(1, 0)], 0.);
+    assert_eq!(model.model_hessians.as_ref().unwrap()[(1, 0, 0)], 0.);
+    Ok(())
+}
+
+/// A finite row at the final short trial invalidates an otherwise inactive model.
+#[test]
+fn final_trial_cannot_hide_a_changed_inequality() -> Result<()> {
+    let mut rows = |x: ArrayView1<'_, f64>| {
+        let g = if (x[0] - 0.25).abs() < 0.1 {
+            -1.
+        } else {
+            f64::NEG_INFINITY
+        };
+        ConstraintResiduals::new(array![g], array![])
+    };
+    let mut constraints =
+        NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?.with_rejection();
+    let result = cobyqa(
+        &mut |x: ArrayView1<'_, f64>| Ok((x[0] - 0.25).powi(2)),
+        array![0.].view(),
+        &PointBounds::new(array![-2.], array![2.])?,
+        &mut constraints,
+        &CobyqaOptions {
+            final_radius: 1.,
+            ..Default::default()
+        },
+        None,
+    )?;
+    assert_eq!(result.status, OptimizationStatus::NumericalError);
+    assert!(!result.success);
+    assert_eq!(result.counts.constraints, 4);
+    assert_eq!(result.point, array![0.]);
+    assert_eq!(
+        result.final_constraints.unwrap().inequality[0],
+        f64::NEG_INFINITY
+    );
+    Ok(())
+}
+
 /// A denied residual evaluation leaves the complete witness of the retained sample intact.
 #[test]
 fn partial_trial_preserves_the_observation() -> Result<()> {

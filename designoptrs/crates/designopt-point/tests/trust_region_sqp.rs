@@ -164,6 +164,71 @@ fn published_minima_and_active_sets() -> Result<()> {
     Ok(())
 }
 
+/// An inactive inequality keeps its witness with or without a finite neighbor.
+#[test]
+fn inactive_inequality_preserves_the_physical_rows() -> Result<()> {
+    for (limited, minimum) in [(false, 2.), (true, 1.)] {
+        let mut rows = |x: ArrayView1<'_, f64>| {
+            let g = if limited {
+                x[0] - 1.
+            } else {
+                f64::NEG_INFINITY
+            };
+            ConstraintResiduals::new(array![f64::NEG_INFINITY, g], array![])
+        };
+        let mut constraints =
+            NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?.with_rejection();
+        let result = trust_region_sqp(
+            &mut |x: ArrayView1<'_, f64>| Ok((x[0] - 2.).powi(2)),
+            array![0.].view(),
+            &PointBounds::unbounded(1)?,
+            &mut constraints,
+            &TrustRegionSqpOptions::default(),
+            None,
+        )?;
+        assert!(result.success && (result.point[0] - minimum).abs() < 1e-6);
+        assert_eq!(
+            result.final_constraints.unwrap().inequality[0],
+            f64::NEG_INFINITY
+        );
+        assert_eq!(
+            result.stationarity_evidence.unwrap().active_inequalities,
+            array![false, limited]
+        );
+        assert!(result.history.iter().all(|record| {
+            record.constraints.inequality[0] == f64::NEG_INFINITY
+                && step(record).scale.iter().all(|v| v.is_finite())
+        }));
+    }
+    Ok(())
+}
+
+/// A trial cannot ignore a newly finite inequality missing from the slack model.
+#[test]
+fn inactive_row_becoming_finite_stops_before_acceptance() -> Result<()> {
+    let mut rows = |x: ArrayView1<'_, f64>| {
+        let g = if x[0] < 0.5 { f64::NEG_INFINITY } else { 1. };
+        ConstraintResiduals::new(array![g], array![])
+    };
+    let mut constraints =
+        NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?.with_rejection();
+    let result = trust_region_sqp(
+        &mut |x: ArrayView1<'_, f64>| Ok((x[0] - 2.).powi(2)),
+        array![0.].view(),
+        &PointBounds::unbounded(1)?,
+        &mut constraints,
+        &TrustRegionSqpOptions::default(),
+        None,
+    )?;
+    assert_eq!(result.status, OptimizationStatus::NumericalError);
+    assert!(!result.success && result.point == array![0.]);
+    assert_eq!(
+        result.final_constraints.unwrap().inequality[0],
+        f64::NEG_INFINITY
+    );
+    Ok(())
+}
+
 /// Rank-deficient equalities can require a pure normal step against the objective.
 #[test]
 fn normal_step_can_raise_the_objective() -> Result<()> {

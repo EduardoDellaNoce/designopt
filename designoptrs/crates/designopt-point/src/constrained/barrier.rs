@@ -18,7 +18,7 @@ use crate::evaluation::CountedObjective;
 use crate::factorization::{BunchKaufmanFactorization, bunch_kaufman};
 use designopt_core::{DesignOptError, Result};
 use nalgebra::{DMatrix, SVD};
-use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, concatenate};
+use ndarray::{Array1, Array2, ArrayView1, ArrayView2, Axis, Slice};
 
 /// Return the symmetric Lagrangian Hessian at a design with the given multipliers.
 ///
@@ -213,33 +213,90 @@ pub(super) fn bound_rows(
     (rows, rhs)
 }
 
-pub(super) fn slack_residual(
-    values: &ConstraintResiduals,
-    primal: &Array1<f64>,
-    n: usize,
-) -> Array1<f64> {
-    let mut residual = concatenate![Axis(0), values.inequality, values.equality];
-    for i in 0..values.inequality.len() {
-        residual[i] += primal[n + i];
-    }
-    residual
+/// Only finite inequalities contribute slacks, bound multipliers and barrier terms.
+/// The physical model keeps the original row order, including inactive inequalities.
+pub(super) struct SlackRows {
+    indices: Vec<usize>,
+    physical_count: usize,
 }
 
-pub(super) fn slack_jacobian(derivatives: &ModelDerivatives, free: &[usize]) -> Array2<f64> {
-    let m = derivatives.inequality.nrows();
-    let mut jacobian = Array2::zeros((m + derivatives.equality.nrows(), free.len() + m));
-    for (i, mut row) in jacobian.rows_mut().into_iter().enumerate() {
-        let source = if i < m {
-            row[free.len() + i] = 1.;
-            derivatives.inequality.row(i)
-        } else {
-            derivatives.equality.row(i - m)
-        };
-        for (k, &j) in free.iter().enumerate() {
-            row[k] = source[j];
+impl SlackRows {
+    pub(super) fn new(values: &ConstraintResiduals) -> Self {
+        Self {
+            indices: values
+                .inequality
+                .iter()
+                .enumerate()
+                .filter_map(|(i, v)| v.is_finite().then_some(i))
+                .collect(),
+            physical_count: values.inequality.len(),
         }
     }
-    jacobian
+
+    pub(super) fn initial_slacks(&self, values: &ConstraintResiduals, push: f64) -> Array1<f64> {
+        Array1::from_iter(
+            self.indices
+                .iter()
+                .map(|&i| (-values.inequality[i]).max(push)),
+        )
+    }
+
+    pub(super) fn residual(
+        &self,
+        values: &ConstraintResiduals,
+        primal: &Array1<f64>,
+        n: usize,
+    ) -> Result<Array1<f64>> {
+        // A newly finite row has no slack in this system. A newly inactive row
+        // has no finite residual. Neither can use the current linearization.
+        let finite = values
+            .inequality
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.is_finite().then_some(i));
+        if !self.indices.iter().copied().eq(finite) {
+            return Err(DesignOptError::Numerical(
+                "The set of finite inequality rows changed during the barrier solve.".into(),
+            ));
+        }
+        let slack_rows = self
+            .indices
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| values.inequality[i] + primal[n + k]);
+        Ok(Array1::from_iter(
+            slack_rows.chain(values.equality.iter().copied()),
+        ))
+    }
+
+    pub(super) fn jacobian(&self, derivatives: &ModelDerivatives, free: &[usize]) -> Array2<f64> {
+        let m = self.indices.len();
+        let mut jacobian = Array2::zeros((m + derivatives.equality.nrows(), free.len() + m));
+        for (i, mut row) in jacobian.rows_mut().into_iter().enumerate() {
+            let source = if i < m {
+                row[free.len() + i] = 1.;
+                derivatives.inequality.row(self.indices[i])
+            } else {
+                derivatives.equality.row(i - m)
+            };
+            for (k, &j) in free.iter().enumerate() {
+                row[k] = source[j];
+            }
+        }
+        jacobian
+    }
+
+    /// Restore zero multipliers for inactive inequalities ahead of the equality block.
+    pub(super) fn expand(&self, y: &Array1<f64>) -> Array1<f64> {
+        let (inequality, equality) = y.view().split_at(Axis(0), self.indices.len());
+        let mut full = Array1::zeros(self.physical_count + equality.len());
+        for (&i, &v) in self.indices.iter().zip(inequality) {
+            full[i] = v;
+        }
+        full.slice_axis_mut(Axis(0), Slice::from(self.physical_count..))
+            .assign(&equality);
+        full
+    }
 }
 
 pub(super) fn barrier_fraction(mu: f64) -> f64 {
@@ -454,7 +511,17 @@ pub(super) fn lagrangian_hessian(
                     return Ok(None);
                 };
                 for (delta, row) in deltas.iter_mut().zip(rows) {
-                    *delta += (&row.inequality - &value.residuals.inequality).dot(&inequality);
+                    let mut change = row.inequality;
+                    for (probe, &base) in change.iter_mut().zip(&value.residuals.inequality) {
+                        if base == f64::NEG_INFINITY && *probe == f64::NEG_INFINITY {
+                            *probe = 0.;
+                        } else if probe.is_finite() && base.is_finite() {
+                            *probe -= base;
+                        } else {
+                            return Ok(None);
+                        }
+                    }
+                    *delta += change.dot(&inequality);
                     *delta += (&row.equality - &value.residuals.equality).dot(&equality);
                 }
             }
