@@ -23,7 +23,10 @@
 //! - Interpolation without derivatives: [`uobyqa`] and [`newuoa`] for unconstrained search,
 //!   [`bobyqa`] for bounds, [`lincoa`] for affine rows, and [`cobyla`] for general constraints.
 //!   See [`interpolation`] for the shared result.
-//! - Expensive objectives: [`bayesian`].
+//! - Grid refinement and local search with [`simplicial_homology_global_optimization`].
+//! - Expensive objectives with [`bayesian`], [`radial_basis_optimization`],
+//!   [`tree_parzen_estimator`], [`random_forest_optimization`] or [`multiobjective_bayesian_optimization`].
+//! - Increasing resources with [`multi_fidelity`] and [`successive_halving`].
 //! - Several objectives: [`scalarization`], [`multiobjective`] and [`hypervolume`].
 //! - Solver selection and mapped problems: [`workflow`].
 //! - Support: [`accounting`] (one row budget for all callbacks), [`differentiation`], [`merit`],
@@ -63,12 +66,23 @@ pub mod hypervolume;
 mod limited_memory_bfgs;
 pub mod line_search;
 pub mod merit;
+pub mod multi_fidelity;
 pub mod multiobjective;
+pub mod multiobjective_bayesian_optimization;
 pub mod multistart;
 pub mod nelder_mead;
+mod parzen;
 pub mod pattern_search;
+mod radial_basis;
+pub mod radial_basis_optimization;
+pub mod random_forest_optimization;
+mod regression_forest;
 mod results;
+pub mod sequential_model;
+pub mod simplicial_homology_global_optimization;
+pub mod successive_halving;
 pub mod trajectory;
+pub mod tree_parzen_estimator;
 pub mod trust_region;
 
 pub mod benchmarks;
@@ -123,6 +137,7 @@ pub use local_run::LocalRunRecord;
 pub use merit::{
     EvaluationOptions, ObjectiveEvaluation, ObjectiveEvaluationBatch, ObjectiveEvaluator,
 };
+pub use multi_fidelity::{MultiFidelityCounts, MultiFidelityProblem};
 pub use normal_boundary_intersection::normal_boundary_intersection_problem;
 pub use pattern_search::{
     ConstrainedPatternSearchIteration, ConstrainedPatternSearchOptions,

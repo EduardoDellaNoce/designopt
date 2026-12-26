@@ -36,7 +36,7 @@ fn latent_prediction(
 ///
 /// `erfc` keeps full relative accuracy in both tails, so no cancellation from `1 - Phi(-z)`
 /// occurs. Every real value is valid; `z = -inf` gives 0 and `z = +inf` gives 1.
-fn standard_normal_cdf(z: f64) -> f64 {
+pub(crate) fn standard_normal_cdf(z: f64) -> f64 {
     0.5 * libm::erfc(-z / std::f64::consts::SQRT_2)
 }
 
@@ -165,11 +165,9 @@ fn standard_normal_pdf(z: f64) -> f64 {
 /// the deterministic limit without NaN. No absolute cutoff in objective units is used, because
 /// such a cutoff would depend on the objective scale.
 ///
-/// The clamp at zero is exact. For `z = I / s` below about -37, the two terms are subnormal
-/// numbers of almost equal size and opposite sign, and the exact value is smaller than their
-/// rounding error: at `z = -38.4` their sum is `-1.24e-322`. The true value is nonnegative, so
-/// only a result below the rounding error of the two terms changes, and it becomes zero. A NaN
-/// score stays NaN, so the solver check still reports it.
+/// For a large negative standardized gain, the two Gaussian terms nearly cancel.
+/// The calculation combines the logarithmic tail factor with the deviation before
+/// exponentiation. This preserves measurable gains even when the density rounds to zero.
 ///
 /// # Errors
 ///
@@ -187,20 +185,53 @@ pub fn expected_improvement(
             .mean()
             .iter()
             .zip(prediction.standard_deviation())
-            .map(|(&mean, &deviation)| {
-                let improvement = current_best - mean - exploration;
-                if deviation > 0.0 {
-                    let z = improvement / deviation;
-                    let value =
-                        improvement * standard_normal_cdf(z) + deviation * standard_normal_pdf(z);
-                    // The exact value is nonnegative; this removes a negative rounding residue of
-                    // the far tail. `f64::max` would also turn NaN into zero.
-                    if value < 0.0 { 0.0 } else { value }
-                } else {
-                    improvement.max(0.0)
-                }
-            }),
+            .map(|(&mean, &deviation)| expected_gain(current_best, mean, deviation, exploration)),
     ))
+}
+
+/// Three finite terms fit after division by four. Expected gain scales
+/// with both the mean improvement and its standard deviation.
+pub(crate) fn expected_gain(best: f64, mean: f64, deviation: f64, exploration: f64) -> f64 {
+    let delta = best - mean - exploration;
+    if delta.is_infinite() {
+        let scaled = best / 4.0 - mean / 4.0 - exploration / 4.0;
+        // Restore the original deviation before rounding a subnormal gain.
+        if deviation > 0.0 && scaled < -6.0 * (deviation / 4.0) {
+            (deviation.ln() + normal_tail(-scaled / (deviation / 4.0)).1).exp()
+        } else {
+            4.0 * normal_improvement(scaled, deviation / 4.0)
+        }
+    } else {
+        normal_improvement(delta, deviation)
+    }
+}
+
+/// For a shortfall t, Laplace's continued fraction gives the Mills ratio
+/// Phi(-t) / phi(t) = 1 / (t + tail). Thus 1 - t * ratio = tail / (t + tail).
+/// The latter form keeps the small positive difference without cancellation.
+pub(crate) fn normal_tail(t: f64) -> (f64, f64) {
+    let mut tail = 0.0;
+    for k in (1..=24).rev() {
+        tail = f64::from(k) / (t + tail);
+    }
+    let log_probability = -0.5 * (t * t + std::f64::consts::TAU.ln()) - (t + tail).ln();
+    (log_probability, log_probability + tail.ln())
+}
+
+/// Expected positive part of a normal gain with this mean and standard deviation.
+pub(crate) fn normal_improvement(improvement: f64, deviation: f64) -> f64 {
+    if deviation > 0.0 {
+        let z = improvement / deviation;
+        if z < -6.0 {
+            // The density can underflow before multiplication by a large deviation.
+            return (deviation.ln() + normal_tail(-z).1).exp();
+        }
+        let value = improvement * standard_normal_cdf(z) + deviation * standard_normal_pdf(z);
+        // Clamp negative rounding residues without turning NaN into zero.
+        if value < 0.0 { 0.0 } else { value }
+    } else {
+        improvement.max(0.0)
+    }
 }
 
 /// Return the probability of improvement (PI) for minimization at each row of `points`.

@@ -1,0 +1,205 @@
+{
+  "description": "successive_halving with fixed x = 2 and cost x + resource. Resources 1 to 9, reduction factor 3. Compare rung schedules, charges and status exactly.",
+  "cases": [
+    {
+      "brackets": "single",
+      "resource_budget": 0,
+      "status": "max_evaluations",
+      "objective": 0,
+      "resource": 0.0,
+      "rungs": []
+    },
+    {
+      "brackets": "single",
+      "resource_budget": 10,
+      "status": "max_evaluations",
+      "objective": 9,
+      "resource": 9.0,
+      "rungs": [
+        {
+          "bracket": 2,
+          "rung": 0,
+          "planned_size": 9,
+          "rows": 9,
+          "resource": 1.0
+        }
+      ]
+    },
+    {
+      "brackets": "hyperband",
+      "resource_budget": 26,
+      "status": "max_evaluations",
+      "objective": 12,
+      "resource": 18.0,
+      "rungs": [
+        {
+          "bracket": 2,
+          "rung": 0,
+          "planned_size": 9,
+          "rows": 9,
+          "resource": 1.0
+        },
+        {
+          "bracket": 2,
+          "rung": 1,
+          "planned_size": 3,
+          "rows": 3,
+          "resource": 3.0
+        }
+      ]
+    },
+    {
+      "brackets": "hyperband",
+      "resource_budget": 78,
+      "status": "max_evaluations",
+      "objective": 22,
+      "resource": 78.0,
+      "rungs": [
+        {
+          "bracket": 2,
+          "rung": 0,
+          "planned_size": 9,
+          "rows": 9,
+          "resource": 1.0
+        },
+        {
+          "bracket": 2,
+          "rung": 1,
+          "planned_size": 3,
+          "rows": 3,
+          "resource": 3.0
+        },
+        {
+          "bracket": 2,
+          "rung": 2,
+          "planned_size": 1,
+          "rows": 1,
+          "resource": 9.0
+        },
+        {
+          "bracket": 1,
+          "rung": 0,
+          "planned_size": 5,
+          "rows": 5,
+          "resource": 3.0
+        },
+        {
+          "bracket": 1,
+          "rung": 1,
+          "planned_size": 1,
+          "rows": 1,
+          "resource": 9.0
+        },
+        {
+          "bracket": 0,
+          "rung": 0,
+          "planned_size": 3,
+          "rows": 3,
+          "resource": 9.0
+        }
+      ]
+    },
+    {
+      "brackets": "hyperband",
+      "resource_budget": 79,
+      "status": "evaluations_completed",
+      "objective": 22,
+      "resource": 78.0,
+      "rungs": [
+        {
+          "bracket": 2,
+          "rung": 0,
+          "planned_size": 9,
+          "rows": 9,
+          "resource": 1.0
+        },
+        {
+          "bracket": 2,
+          "rung": 1,
+          "planned_size": 3,
+          "rows": 3,
+          "resource": 3.0
+        },
+        {
+          "bracket": 2,
+          "rung": 2,
+          "planned_size": 1,
+          "rows": 1,
+          "resource": 9.0
+        },
+        {
+          "bracket": 1,
+          "rung": 0,
+          "planned_size": 5,
+          "rows": 5,
+          "resource": 3.0
+        },
+        {
+          "bracket": 1,
+          "rung": 1,
+          "planned_size": 1,
+          "rows": 1,
+          "resource": 9.0
+        },
+        {
+          "bracket": 0,
+          "rung": 0,
+          "planned_size": 3,
+          "rows": 3,
+          "resource": 9.0
+        }
+      ]
+    },
+    {
+      "brackets": "hyperband",
+      "resource_budget": 100,
+      "status": "evaluations_completed",
+      "objective": 22,
+      "resource": 78.0,
+      "rungs": [
+        {
+          "bracket": 2,
+          "rung": 0,
+          "planned_size": 9,
+          "rows": 9,
+          "resource": 1.0
+        },
+        {
+          "bracket": 2,
+          "rung": 1,
+          "planned_size": 3,
+          "rows": 3,
+          "resource": 3.0
+        },
+        {
+          "bracket": 2,
+          "rung": 2,
+          "planned_size": 1,
+          "rows": 1,
+          "resource": 9.0
+        },
+        {
+          "bracket": 1,
+          "rung": 0,
+          "planned_size": 5,
+          "rows": 5,
+          "resource": 3.0
+        },
+        {
+          "bracket": 1,
+          "rung": 1,
+          "planned_size": 1,
+          "rows": 1,
+          "resource": 9.0
+        },
+        {
+          "bracket": 0,
+          "rung": 0,
+          "planned_size": 3,
+          "rows": 3,
+          "resource": 9.0
+        }
+      ]
+    }
+  ]
+}

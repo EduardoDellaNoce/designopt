@@ -1,0 +1,54 @@
+{
+  "description": "multiobjective_bayesian_optimization with costs (x,2-x) over integers 0 to 2. Initial observations at 1 and 2, reference (3,3). Two EHVI iterations, trial batch size 3, fixed hyperparameters. Forced endpoints leave at most one trial. Compare gains within 1e-10, other values exactly.",
+  "cases": [
+    {
+      "max_evaluations": 2,
+      "status": "max_evaluations",
+      "objective": 2,
+      "model_fits": 0,
+      "acquisition_rows": 0,
+      "final_hypervolume": 5.0,
+      "history": []
+    },
+    {
+      "max_evaluations": 3,
+      "status": "max_evaluations",
+      "objective": 3,
+      "model_fits": 2,
+      "acquisition_rows": 1,
+      "final_hypervolume": 6.0,
+      "history": [
+        {
+          "trial_points": [
+            [
+              0.0
+            ]
+          ],
+          "predicted_improvement": [
+            0.4169282307317975
+          ]
+        }
+      ]
+    },
+    {
+      "max_evaluations": 4,
+      "status": "no_feasible_step",
+      "objective": 3,
+      "model_fits": 2,
+      "acquisition_rows": 1,
+      "final_hypervolume": 6.0,
+      "history": [
+        {
+          "trial_points": [
+            [
+              0.0
+            ]
+          ],
+          "predicted_improvement": [
+            0.4169282307317975
+          ]
+        }
+      ]
+    }
+  ]
+}

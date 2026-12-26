@@ -4,6 +4,15 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Preserved small expected improvements when a large prediction uncertainty offsets a tiny tail probability.
+- Reported numerical failure when every sampled hypervolume gain rounds to zero despite a positive total.
+- Added `MultiFidelityProblem` with separate limits on rows and cumulative resource charges.
+- Added `simplicial_homology_global_optimization` with grid refinement and local Nelder-Mead searches.
+- Added `radial_basis_optimization` with global and local trials by default.
+- Added `tree_parzen_estimator` with joint density kernels by default.
+- Added `random_forest_optimization` with a uniform draw every fifth iteration by default.
+- Added `successive_halving` with all Hyperband brackets by default.
+- Added `multiobjective_bayesian_optimization` with ParEGO by default and optional expected hypervolume improvement.
 - Added `pool_size_stable` for a stable count of candidate minima without a convergence claim.
 
 - Added eight runnable figures for constrained solvers and convex programs.

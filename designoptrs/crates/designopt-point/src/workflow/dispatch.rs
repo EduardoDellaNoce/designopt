@@ -70,7 +70,17 @@ use crate::powell_conjugate_directions::{
     PowellConjugateDirectionsOptions, PowellConjugateDirectionsResult,
     powell_conjugate_directions_with_budget,
 };
+use crate::radial_basis_optimization::{
+    RadialBasisIteration, RadialBasisOptions, radial_basis_optimization,
+};
+use crate::random_forest_optimization::{
+    RandomForestIteration, RandomForestOptions, random_forest_optimization,
+};
 use crate::reduced_hessian_sqp::{ReducedHessianSqpOptions, reduced_hessian_sqp_with_callbacks};
+use crate::sequential_model::SequentialModelResult;
+use crate::simplicial_homology_global_optimization::{
+    SimplicialHomologyOptions, SimplicialHomologyResult, simplicial_homology_global_optimization,
+};
 use crate::simulated_annealing::{
     SimulatedAnnealingOptions, SimulatedAnnealingResult, simulated_annealing,
 };
@@ -79,6 +89,9 @@ use crate::spectral_projected_gradient::{
     spectral_projected_gradient_with_budget,
 };
 use crate::subplex::{SubplexOptions, SubplexResult, subplex_with_budget};
+use crate::tree_parzen_estimator::{
+    TreeParzenEstimatorIteration, TreeParzenEstimatorOptions, tree_parzen_estimator,
+};
 use crate::truncated_newton::{
     TruncatedNewtonOptions, TruncatedNewtonResult, truncated_newton_with_budget,
 };
@@ -105,7 +118,7 @@ pub struct PointProblem<'model, 'constraint> {
     /// Optional residuals with their tolerances and nonfinite policy.
     /// [`NonlinearConstraints::from_linear`] preserves explicit affine rows for LINCOA.
     pub constraints: Option<&'model mut NonlinearConstraints<'constraint>>,
-    /// Design bounds. Population, sampling, direct search, MMA, and Bayesian solvers
+    /// Design bounds. Population, sampling, direct search, MMA, Bayesian and sequential model solvers
     /// need finite bounds.
     pub bounds: PointBounds,
     /// Zero or more start rows, one design per row. Local solvers and CMA-ES require exactly one row.
@@ -229,6 +242,14 @@ pub struct GradientSolver<O> {
 pub enum PointSolver {
     /// Dividing rectangles, `"dividing-rectangles"`.
     DividingRectangles(DividingRectanglesOptions),
+    /// Simplicial homology global optimization, `"simplicial-homology"`.
+    SimplicialHomology(SimplicialHomologyOptions),
+    /// Radial basis interpolation search, `"radial-basis"`.
+    RadialBasis(RadialBasisOptions),
+    /// Tree-structured Parzen estimator, `"tree-parzen"`.
+    TreeParzenEstimator(TreeParzenEstimatorOptions),
+    /// Random forest search, `"random-forest"`.
+    RandomForest(RandomForestOptions),
     /// Simulated annealing, `"simulated-annealing"`.
     SimulatedAnnealing(SimulatedAnnealingOptions),
     /// Basin hopping, `"basin-hopping"`.
@@ -363,6 +384,10 @@ impl PointSolver {
             Self::CovarianceMatrixAdaptation(_) => "covariance-matrix-adaptation",
             Self::Sampling(_) => "sampling",
             Self::DividingRectangles(_) => "dividing-rectangles",
+            Self::SimplicialHomology(_) => "simplicial-homology",
+            Self::RadialBasis(_) => "radial-basis",
+            Self::TreeParzenEstimator(_) => "tree-parzen",
+            Self::RandomForest(_) => "random-forest",
             Self::SimulatedAnnealing(_) => "simulated-annealing",
             Self::BasinHopping(_) => "basin-hopping",
             Self::Multistart(_) => "multistart",
@@ -421,6 +446,10 @@ impl PointSolver {
                     "covariance-matrix-adaptation",
                     "sampling",
                     "dividing-rectangles",
+                    "simplicial-homology",
+                    "radial-basis",
+                    "tree-parzen",
+                    "random-forest",
                     "simulated-annealing",
                     "basin-hopping",
                     "multistart",
@@ -490,6 +519,10 @@ impl PointSolver {
                 }
                 Some("sampling") => Self::Sampling(SamplingSolver::default()),
                 Some("dividing-rectangles") => Self::DividingRectangles(Default::default()),
+                Some("simplicial-homology") => Self::SimplicialHomology(Default::default()),
+                Some("radial-basis") => Self::RadialBasis(Default::default()),
+                Some("tree-parzen") => Self::TreeParzenEstimator(Default::default()),
+                Some("random-forest") => Self::RandomForest(Default::default()),
                 Some("simulated-annealing") => Self::SimulatedAnnealing(Default::default()),
                 Some("basin-hopping") => Self::BasinHopping(Default::default()),
                 Some("multistart") => Self::Multistart(Default::default()),
@@ -525,6 +558,10 @@ impl PointSolver {
                 | Self::GeneticAlgorithm(_)
                 | Self::Sampling(_)
                 | Self::Bayesian(_)
+                | Self::SimplicialHomology(_)
+                | Self::RadialBasis(_)
+                | Self::TreeParzenEstimator(_)
+                | Self::RandomForest(_)
                 | Self::DividingRectangles(_)
                 | Self::Multistart(_)
                 | Self::ControlledRandomSearch(_)
@@ -543,6 +580,8 @@ impl PointSolver {
                 | Self::GeneticAlgorithm(_)
                 | Self::Sampling(_)
                 | Self::ControlledRandomSearch(_)
+                | Self::TreeParzenEstimator(_)
+                | Self::RandomForest(_)
                 | Self::ArtificialBeeColony(_)
         )
     }
@@ -614,6 +653,42 @@ impl PointSolver {
             Self::Newuoa(options) => crate::newuoa::validate_problem(problem, options)?,
             _ => self.check_options()?,
         }
+        let initial_count = match self {
+            Self::RadialBasis(options) => {
+                crate::sequential_model::validate_batch(
+                    "candidate_count",
+                    options.candidate_count,
+                    bounds.dimension(),
+                )?;
+                Some(options.initial_evaluations)
+            }
+            Self::RandomForest(options) => {
+                crate::sequential_model::validate_batch(
+                    "random_candidates",
+                    options.random_candidates,
+                    bounds.dimension(),
+                )?;
+                Some(options.initial_evaluations)
+            }
+            Self::TreeParzenEstimator(options) => {
+                crate::sequential_model::validate_batch(
+                    "n_candidates",
+                    options.n_candidates,
+                    bounds.dimension(),
+                )?;
+                crate::parzen::validate_parzen_bounds(
+                    &bounds.finite_box()?,
+                    &problem.integer_variables,
+                )?;
+                Some(options.n_startup)
+            }
+            _ => None,
+        };
+        if initial_count.is_some_and(|count| start_rows > count) {
+            return input_error(format!(
+                "{name} requires all starts to fit the initial batch"
+            ));
+        }
         // Without explicit points, the start rows become the initial samples.
         if let Self::Sampling(solver) = self
             && solver.points.is_none()
@@ -645,6 +720,10 @@ impl PointSolver {
         };
         match self {
             Self::DividingRectangles(options) => options.validate(),
+            Self::SimplicialHomology(options) => options.validate(),
+            Self::RadialBasis(options) => options.validate(),
+            Self::TreeParzenEstimator(options) => options.validate(),
+            Self::RandomForest(options) => options.validate(),
             Self::SimulatedAnnealing(options) => options.validate(),
             Self::BasinHopping(options) => options.validate(),
             Self::Multistart(options) => options.validate(),
@@ -914,6 +993,14 @@ impl ReturnedPhase {
 pub enum SolverDetails {
     /// Dividing rectangles.
     DividingRectangles(Box<DividingRectanglesResult>),
+    /// Simplicial homology global optimization.
+    SimplicialHomology(Box<SimplicialHomologyResult>),
+    /// Radial basis interpolation search.
+    RadialBasis(Box<SequentialModelResult<RadialBasisIteration>>),
+    /// Tree-structured Parzen estimator.
+    TreeParzenEstimator(Box<SequentialModelResult<TreeParzenEstimatorIteration>>),
+    /// Random forest search.
+    RandomForest(Box<SequentialModelResult<RandomForestIteration>>),
     /// Simulated annealing.
     SimulatedAnnealing(Box<SimulatedAnnealingResult>),
     /// Basin hopping.
@@ -1240,10 +1327,10 @@ impl Default for WorkflowOptions {
 ///   coordinates that repeat or exceed the dimension;
 /// - a local solver, simulated annealing, basin hopping, natural evolution or CMA-ES without one start row;
 /// - integer coordinates outside differential evolution, particle swarm, the genetic algorithm,
-///   sampling, controlled random search or artificial bee colony;
+///   sampling, controlled random search, artificial bee colony, tree Parzen or random forest;
 /// - a Lipschitz certificate in a phase with positive `constraint_backoff`;
 /// - SLP, augmented Lagrangian, or MMA without a nonlinear constraint;
-/// - a population, sampling, direct search, MMA, or Bayesian solver with an
+/// - a population, sampling, direct search, MMA, Bayesian or sequential model solver with an
 ///   infinite bound;
 /// - an `evaluation_ledger` in the solver options, or `BruteForceOptions::initial_designs`:
 ///   `solve` owns them;
@@ -2336,6 +2423,60 @@ fn run_native(
             envelope.details = SolverDetails::DividingRectangles(Box::new(result));
             envelope
         }
+        PointSolver::SimplicialHomology(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = simplicial_homology_global_optimization(problem, &options, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::SimplicialHomology(Box::new(result));
+            envelope
+        }
+        PointSolver::RadialBasis(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            sequential_envelope(
+                radial_basis_optimization(problem, &options, None)?,
+                SolverDetails::RadialBasis,
+            )
+        }
+        PointSolver::TreeParzenEstimator(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            sequential_envelope(
+                tree_parzen_estimator(problem, &options, None)?,
+                SolverDetails::TreeParzenEstimator,
+            )
+        }
+        PointSolver::RandomForest(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            sequential_envelope(
+                random_forest_optimization(problem, &options, None)?,
+                SolverDetails::RandomForest,
+            )
+        }
         PointSolver::SimulatedAnnealing(options) => {
             let mut options = options.clone();
             if let Some(limit) = remaining {
@@ -2899,6 +3040,30 @@ fn local_envelope(
     envelope.message = message.to_owned();
     envelope.n_iterations = n_iterations;
     envelope.counts = counts;
+    envelope
+}
+
+/// Keep the observation and its measured constraints together in the workflow.
+fn sequential_envelope<I>(
+    result: SequentialModelResult<I>,
+    details: fn(Box<SequentialModelResult<I>>) -> SolverDetails,
+) -> SolveResult {
+    let mut envelope = local_envelope(
+        &result.point,
+        result.objective_value,
+        result.status,
+        result.solver_status,
+        result.success,
+        result.feasible,
+        &result.message,
+        result.n_iterations,
+        result.counts,
+    );
+    envelope.initial_point = result.initial_point.clone();
+    envelope.initial_objective_value = result.initial_objective_value;
+    envelope.constraint_violation = result.constraint_violation;
+    envelope.final_constraints = result.final_constraints.clone();
+    envelope.details = details(Box::new(result));
     envelope
 }
 

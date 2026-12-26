@@ -4636,7 +4636,7 @@ pub fn brute_force_sampling_with_callbacks(
 }
 
 /// Validated represented integer intervals, independent of callback lifetimes.
-struct IntegerDomain {
+pub(crate) struct IntegerDomain {
     intervals: Vec<(usize, f64, f64)>,
     projection: IntegerProjection,
 }
@@ -4655,7 +4655,7 @@ impl IntegerDomain {
     }
 
     /// Check finite-box integer intervals independently of a scalar or vector objective callback.
-    fn from_parts(
+    pub(crate) fn from_parts(
         bounds: &DesignBox,
         integer_variables: &[usize],
         projection: IntegerProjection,
@@ -4683,7 +4683,11 @@ impl IntegerDomain {
     }
 
     /// Copy a finite box proposal, round integer coordinates, and clip to the admissible integer intervals.
-    fn project(&self, point: ArrayView1<'_, f64>, bounds: &DesignBox) -> Result<Array1<f64>> {
+    pub(crate) fn project(
+        &self,
+        point: ArrayView1<'_, f64>,
+        bounds: &DesignBox,
+    ) -> Result<Array1<f64>> {
         if point.len() != bounds.dimension() || point.iter().any(|x| !x.is_finite()) {
             return Err(DesignOptError::Numerical(
                 "domain projection requires finite dimension-matched proposals".into(),
@@ -4704,7 +4708,7 @@ impl IntegerDomain {
     }
 
     /// Verify one already projected finite point against original box and represented integer restrictions.
-    fn contains(&self, point: ArrayView1<'_, f64>, bounds: &DesignBox) -> bool {
+    pub(crate) fn contains(&self, point: ArrayView1<'_, f64>, bounds: &DesignBox) -> bool {
         point.len() == bounds.dimension()
             && point
                 .iter()
@@ -4716,7 +4720,7 @@ impl IntegerDomain {
     }
 
     /// Return true when every continuous coordinate is fixed and each integer interval has one value.
-    fn is_fixed(&self, bounds: &DesignBox) -> bool {
+    pub(crate) fn is_fixed(&self, bounds: &DesignBox) -> bool {
         (0..bounds.dimension()).all(|i| {
             self.intervals
                 .iter()
@@ -5512,7 +5516,7 @@ fn evaluate_channels<T>(
 ///
 /// A vector objective that accepts row batches receives a nonempty matrix in one call, which is one
 /// callback batch. Otherwise each row is one call and one batch. Return one unchecked vector per row.
-fn multiobjective_channel(
+pub(crate) fn multiobjective_channel(
     objective: &mut dyn MultiObjective,
     points: ArrayView2<'_, f64>,
     reservation: &mut EvaluationReservation,

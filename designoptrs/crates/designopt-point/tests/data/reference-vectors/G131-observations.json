@@ -1,0 +1,83 @@
+{
+  "description": "radial_basis_optimization, tree_parzen_estimator and random_forest_optimization with cost x^2 on [0,1]. Start with three supplied observations in order 1, 0.25, 0.75 and stop before drawing random trials. Compare all fields exactly.",
+  "cases": [
+    {
+      "max_evaluations": 0,
+      "status": "max_evaluations",
+      "point": [
+        1.0
+      ],
+      "observed_points": [],
+      "observed_values": [],
+      "objective": 0,
+      "model_fits": 0,
+      "acquisition_rows": 0
+    },
+    {
+      "max_evaluations": 1,
+      "status": "max_evaluations",
+      "point": [
+        1.0
+      ],
+      "observed_points": [
+        [
+          1.0
+        ]
+      ],
+      "observed_values": [
+        1.0
+      ],
+      "objective": 1,
+      "model_fits": 0,
+      "acquisition_rows": 0
+    },
+    {
+      "max_evaluations": 2,
+      "status": "max_evaluations",
+      "point": [
+        0.25
+      ],
+      "observed_points": [
+        [
+          1.0
+        ],
+        [
+          0.25
+        ]
+      ],
+      "observed_values": [
+        1.0,
+        0.0625
+      ],
+      "objective": 2,
+      "model_fits": 0,
+      "acquisition_rows": 0
+    },
+    {
+      "max_evaluations": 3,
+      "status": "max_evaluations",
+      "point": [
+        0.25
+      ],
+      "observed_points": [
+        [
+          1.0
+        ],
+        [
+          0.25
+        ],
+        [
+          0.75
+        ]
+      ],
+      "observed_values": [
+        1.0,
+        0.0625,
+        0.5625
+      ],
+      "objective": 3,
+      "model_fits": 0,
+      "acquisition_rows": 0
+    }
+  ]
+}

@@ -99,11 +99,6 @@ pub(super) fn result_to_python<'py>(
     Ok(fields)
 }
 
-type GlobalSolver<O, I, R> = fn(
-    &mut PointProblem<'_, '_>,
-    &O,
-    Option<&mut (dyn FnMut(&I) -> bool + '_)>,
-) -> designopt_core::Result<R>;
 type Reader<'py, O> = fn(Python<'py>, Option<&Bound<'py, PyDict>>, &ErrorSlot) -> PyResult<O>;
 type Converter<'py, T, O> = fn(Python<'py>, &T, &O) -> PyResult<Bound<'py, PyDict>>;
 
@@ -126,7 +121,11 @@ pub(super) fn solve_global<'py, D: Dimension, O, I, R>(
     vectorized: bool,
     read_options: Reader<'py, O>,
     iteration: Converter<'py, I, O>,
-    solver: GlobalSolver<O, I, R>,
+    solver: impl FnOnce(
+        &mut PointProblem<'_, '_>,
+        &O,
+        Option<&mut (dyn FnMut(&I) -> bool + '_)>,
+    ) -> designopt_core::Result<R>,
     convert: Converter<'py, R, O>,
 ) -> PyResult<Bound<'py, PyDict>> {
     for (name, callback) in [

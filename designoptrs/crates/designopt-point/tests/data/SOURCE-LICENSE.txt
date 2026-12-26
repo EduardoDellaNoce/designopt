@@ -282,6 +282,14 @@ the steps of a deterministic solve in the original problem units.
   Test predictor_corrector_matches_designoptpy in quadratic_interior_point.rs.
 - G127-admm.json: solve_quadratic_program with method="admm".
   Test splitting_and_polishing_match_designoptpy in admm.rs.
+- G130-simplicial-homology.json: simplicial_homology_global_optimization.
+  Test simplicial_homology_matches_designoptpy in simplicial_homology.rs.
+- G131-observations.json: radial_basis_optimization, tree_parzen_estimator and random_forest_optimization.
+  Test startup_observations_match_designoptpy in sequential_model.rs.
+- G134-successive-halving.json: successive_halving.
+  Test successive_halving_matches_reference_vector in successive_halving.rs.
+- G135-multiobjective-bayesian.json: multiobjective_bayesian_optimization.
+  Test g135_multiobjective_bayesian_reference in multiobjective_bayesian_optimization.rs.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

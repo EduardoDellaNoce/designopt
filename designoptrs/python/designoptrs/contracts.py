@@ -4270,7 +4270,7 @@ class ConstrainedPatternSearchResult(TypedDict):
 if TYPE_CHECKING:
     from ._native import BayesianSurrogate, FeasibilityModel
 
-SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'feasible-directions', 'gradient-projection', 'interior-point', 'trust-region-sqp', 'filter-sqp', 'reduced-hessian-sqp', 'generalized-reduced-gradient', 'cobyqa', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
+SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'feasible-directions', 'gradient-projection', 'interior-point', 'trust-region-sqp', 'filter-sqp', 'reduced-hessian-sqp', 'generalized-reduced-gradient', 'cobyqa', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'simplicial-homology', 'radial-basis', 'tree-parzen', 'random-forest', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
 
 class PopulationSolverOptions(TypedDict, total=False):
     """Options record of a population solver of solve: method options, domain policies, and the seed (default 0)."""
@@ -4296,7 +4296,7 @@ class GradientSolverOptions(TypedDict, total=False):
     options: LocalOptions | ConjugateGradientOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions | TruncatedNewtonOptions | SpectralProjectedGradientOptions
     evaluation: EvaluationOptions
 
-SolveOptions: TypeAlias = 'DividingRectanglesOptions | SimulatedAnnealingOptions | BasinHoppingOptions | MultistartOptions | SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | InteriorPointOptions | TrustRegionSqpOptions | FilterSqpOptions | ReducedHessianSqpOptions | GeneralizedReducedGradientOptions | CobyqaOptions | SubplexOptions | CobylaOptions | UobyqaOptions | NewuoaOptions | BobyqaOptions | LincoaOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
+SolveOptions: TypeAlias = 'DividingRectanglesOptions | SimulatedAnnealingOptions | BasinHoppingOptions | MultistartOptions | SimplicialHomologyOptions | RadialBasisOptimizationOptions | TreeParzenEstimatorOptions | RandomForestOptions | SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | InteriorPointOptions | TrustRegionSqpOptions | FilterSqpOptions | ReducedHessianSqpOptions | GeneralizedReducedGradientOptions | CobyqaOptions | SubplexOptions | CobylaOptions | UobyqaOptions | NewuoaOptions | BobyqaOptions | LincoaOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
 
 class ObjectiveLog(TypedDict):
     """Retained objective calls of solve: one design matrix and one value vector per call, in call order."""
@@ -4554,12 +4554,341 @@ class MultistartResult(TypedDict):
     estimated_unseen_minima: float | None
     elapsed_seconds: float
 
-SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart']
+class MultiFidelityCounts(EvaluationCounts):
+    """Count callback work and the full resource charge for each evaluated row."""
+    resource: float
+
+class SimplicialHomologyOptions(TypedDict, total=False):
+    """Choose the first grid, local search and optional pool stability stop."""
+    initial_subdivisions: int
+    stable_iterations: int | None
+    max_iterations: int
+    max_evaluations: int
+    local_solver: SolverName
+    local_options: SolveOptions | None
+    candidate_tolerance: float
+    constraint_selection: ConstraintSelection
+    evaluation: EvaluationOptions
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+    retain_evaluations: bool
+
+class SimplicialHomologyIteration(TypedDict):
+    """Record the grid resolution, candidate count and actual local starts."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    evaluation: ObjectiveEvaluation | None
+    subdivisions: int
+    vertex_count: int
+    pool_size: int
+    stable_iterations: int
+    starts: FloatArray
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class SimplicialHomologyResult(TypedDict):
+    """Keep the best outer observation and the local runs grouped by endpoint."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    budget_exhausted: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    history: list[SimplicialHomologyIteration]
+    local_runs: list[LocalRunRecord]
+    candidate_indices: list[int]
+    candidates: list[LocalRunRecord]
+
+class RadialBasisOptimizationOptions(TypedDict, total=False):
+    """Choose the candidate pool and the size of the initial sample."""
+    candidates: Literal['global-local', 'dycors']
+    initial_evaluations: int
+    candidate_count: int
+    perturbation_scale: float
+    max_iterations: int
+    max_evaluations: int
+    seed: int
+    evaluation: EvaluationOptions
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+
+class RadialBasisIteration(TypedDict):
+    """Compare interpolation errors and the weight given to predicted merit."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    trial_point: FloatArray
+    trial_value: float
+    loo_errors: FloatArray
+    prediction_weight: float
+    perturbation_probability: float
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class RadialBasisResult(TypedDict):
+    """Keep observed merits and radial basis model selection evidence."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    observed_points: FloatArray
+    observed_values: FloatArray
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    budget_exhausted: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    model_fits: int
+    acquisition_rows: int
+    elapsed_seconds: float
+    history: list[RadialBasisIteration]
+    initial_rng_state: ChaChaGeneratorState
+
+class TreeParzenEstimatorOptions(TypedDict, total=False):
+    """Set the rank split and choose joint or independent density kernels."""
+    gamma: float
+    n_startup: int
+    n_candidates: int
+    multivariate: bool
+    max_evaluations: int
+    max_iterations: int
+    evaluation: EvaluationOptions
+    seed: int
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+    retain_candidates: bool
+
+class TreeParzenEstimatorIteration(TypedDict):
+    """Identify the split, trial index and optional candidate log ratios."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    ranked_indices: list[int]
+    split_index: int
+    candidate_points: FloatArray | None
+    log_ratios: FloatArray | None
+    trial_index: int
+    trial_point: FloatArray
+    trial_value: float
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class TreeParzenEstimatorResult(TypedDict):
+    """Keep observed merits and the history of density comparisons."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    observed_points: FloatArray
+    observed_values: FloatArray
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    budget_exhausted: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    model_fits: int
+    acquisition_rows: int
+    elapsed_seconds: float
+    history: list[TreeParzenEstimatorIteration]
+    initial_rng_state: ChaChaGeneratorState
+
+class RandomForestOptions(TypedDict, total=False):
+    """Control the forest size, local search and frequency of uniform trials."""
+    initial_evaluations: int
+    n_trees: int
+    random_candidates: int
+    local_starts: int
+    local_steps: int
+    random_interval: int
+    max_iterations: int
+    max_evaluations: int
+    evaluation: EvaluationOptions
+    seed: int
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+
+class RandomForestIteration(TypedDict):
+    """Identify the winning proposal and any forest predictions used to choose it."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    trial_point: FloatArray
+    trial_value: float
+    source: Literal['pool', 'local', 'random']
+    predicted_mean: float | None
+    predicted_standard_deviation: float | None
+    expected_improvement: float | None
+    acquisition_rows: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class RandomForestResult(TypedDict):
+    """Keep observed merits and distinguish model fits from random draws."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    observed_points: FloatArray
+    observed_values: FloatArray
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    budget_exhausted: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    model_fits: int
+    acquisition_rows: int
+    elapsed_seconds: float
+    history: list[RandomForestIteration]
+    initial_rng_state: ChaChaGeneratorState
+
+class SuccessiveHalvingOptions(TypedDict, total=False):
+    """Configure all Hyperband brackets or one successive halving schedule."""
+    brackets: Literal['single', 'hyperband']
+    reduction_factor: int
+    n_designs: int | None
+    max_iterations: int | None
+    max_evaluations: int | None
+    seed: int
+    history_stride: int
+    history_limit: int | None
+
+class SuccessiveHalvingIteration(TypedDict):
+    """Compare the planned and evaluated designs at one resource level."""
+    iteration: int
+    bracket: int
+    rung: int
+    resource: float
+    planned_size: int
+    designs: FloatArray
+    values: FloatArray
+    point: FloatArray
+    objective_value: float
+    counts: MultiFidelityCounts
+    elapsed_seconds: float
+
+class SuccessiveHalvingResult(TypedDict):
+    """Keep every evaluated rung and the selected design at the highest resource reached."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    budget_exhausted: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: MultiFidelityCounts
+    elapsed_seconds: float
+    rungs: list[SuccessiveHalvingIteration]
+    history: list[SuccessiveHalvingIteration]
+    initial_rng_state: ChaChaGeneratorState | None
+
+class MultiobjectiveBayesianOptions(TypedDict, total=False):
+    """Select ParEGO or expected hypervolume improvement for a multiobjective search."""
+    acquisition: Literal['parego', 'ehvi']
+    initial_evaluations: int
+    trial_batch_size: int
+    max_iterations: int
+    max_evaluations: int | None
+    evaluation_budget: EvaluationBudget | None
+    augmentation: float
+    hypervolume_reference_point: ArrayLike | None
+    monte_carlo_samples: int | None
+    fit_hyperparameters: bool
+    retain_surrogates: bool
+    history_stride: int
+    history_limit: int | None
+
+class MultiobjectiveBayesianIteration(TypedDict):
+    """Keep predicted gains and the observed tradeoffs after one trial."""
+    iteration: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    front_change: float
+    stall_iterations: int
+    offspring: FloatArray
+    offspring_objectives: FloatArray
+    population: FloatArray
+    population_objectives: FloatArray
+    population_violations: FloatArray
+    nondominated: BoolArray
+    pareto_designs: FloatArray
+    pareto_objectives: FloatArray
+    hypervolume: float | None
+    acquisition: Literal['parego', 'ehvi']
+    weights: FloatArray | None
+    trial_points: FloatArray
+    predicted_improvement: FloatArray
+    surrogates: list[BayesianSurrogate]
+    log_marginal_likelihoods: FloatArray
+    training_sample_count: int
+
+class MultiobjectiveBayesianResult(TypedDict):
+    """Report the final population, feasible front and model work."""
+    pareto_designs: FloatArray
+    pareto_objectives: FloatArray
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    budget_exhausted: bool
+    qualification_available: bool
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    history: list[MultiobjectiveBayesianIteration]
+    final_population: FloatArray
+    final_population_objectives: FloatArray
+    final_population_constraints: list[ConstraintResiduals] | None
+    initial_rng_state: ChaChaGeneratorState | None
+    hypervolume_reference_point: FloatArray | None
+    final_hypervolume: float | None
+    model_fits: int
+    acquisition_rows: int
+    method: Literal['multiobjective-bayesian-optimization']
+    seed: int
+    random_algorithm: str
+
+SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'simplicial-homology', 'radial-basis', 'tree-parzen', 'random-forest']
 
 class SolverDetails(TypedDict):
     """Native record of the solver of one solve phase; result is None for a two-phase solve (sequential)."""
     kind: SolverDetailsKind
-    result: DividingRectanglesResult | SimulatedAnnealingResult | BasinHoppingResult | MultistartResult | ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | TruncatedNewtonResult | SpectralProjectedGradientResult | PowellConjugateDirectionsResult | SubplexResult | CobylaResult | UobyqaResult | NewuoaResult | BobyqaResult | LincoaResult | ImplicitFilteringResult | None
+    result: DividingRectanglesResult | SimulatedAnnealingResult | BasinHoppingResult | MultistartResult | SimplicialHomologyResult | RadialBasisResult | TreeParzenEstimatorResult | RandomForestResult | ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | TruncatedNewtonResult | SpectralProjectedGradientResult | PowellConjugateDirectionsResult | SubplexResult | CobylaResult | UobyqaResult | NewuoaResult | BobyqaResult | LincoaResult | ImplicitFilteringResult | None
 
 class SolveResult(TypedDict):
     """Return one solve envelope. Success requires a feasible design and a successful solver status.

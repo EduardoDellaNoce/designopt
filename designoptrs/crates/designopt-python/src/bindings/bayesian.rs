@@ -191,7 +191,7 @@ fn prediction_to_python<'py>(
 /// creating Python thread.
 #[pyclass(name = "BayesianSurrogate", unsendable, module = "designoptrs")]
 pub(super) struct PyBayesianSurrogate {
-    model: Rc<dyn SurrogateModel>,
+    pub(super) model: Rc<dyn SurrogateModel>,
 }
 
 impl PyBayesianSurrogate {

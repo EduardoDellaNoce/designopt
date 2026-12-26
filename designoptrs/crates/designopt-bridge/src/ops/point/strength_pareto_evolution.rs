@@ -6,8 +6,8 @@
 use super::support::*;
 use crate::{Args, BridgeError, BridgeResult, CallContext, Param, ParamKind as K, Registry, Value};
 use designopt_point::population::{
-    FeasibleParetoResult, ParetoProblem, StrengthParetoEvolutionIteration,
-    StrengthParetoEvolutionOptions, strength_pareto_evolution,
+    ParetoProblem, StrengthParetoEvolutionIteration, StrengthParetoEvolutionOptions,
+    strength_pareto_evolution,
 };
 use ndarray::{Array2, ArrayView2};
 use rand::SeedableRng;
@@ -50,21 +50,21 @@ pub(super) const PARAMETERS: &[Param] = &[
     k("vectorized", K::Bool, "False"),
 ];
 
-type EvolutionSolver<O, I> = for<'a> fn(
+type EvolutionSolver<O, I, R> = for<'a> fn(
     &mut ParetoProblem<'_, '_>,
     Option<ArrayView2<'_, f64>>,
     &mut ChaCha8Rng,
     &O,
     Option<&mut (dyn FnMut(&I) -> bool + 'a)>,
-) -> designopt_core::Result<FeasibleParetoResult<I>>;
+) -> designopt_core::Result<R>;
 
 /// Preserve callback failures, including an exception from a progress observer.
-pub(super) fn solve<O, I: ToValue>(
+pub(super) fn solve<O, I: ToValue, R: ToValue>(
     args: &Args,
     context: &mut CallContext,
     method: &str,
     settings: &O,
-    solver: EvolutionSolver<O, I>,
+    solver: EvolutionSolver<O, I, R>,
 ) -> BridgeResult<Value> {
     let bounds = design_box(args.required("bounds")?)?;
     let initial = optional::<Array2<f64>>(args, "initial")?;

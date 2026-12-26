@@ -55,7 +55,7 @@ pub(super) fn solve_global<O, I: ToValue, R: ToValue>(
     let domain = bounds(args.required("bounds")?)?;
     let initial_design = if let Some(point) = args.get("initial_point") {
         Array1::read(point)?.insert_axis(Axis(0))
-    } else if let Some(rows) = args.get("initial_design") {
+    } else if let Some(rows) = args.optional("initial_design") {
         super::workflow::design_rows(rows)?
     } else {
         Array2::zeros((0, domain.dimension()))
@@ -89,7 +89,7 @@ pub(super) fn solve_global<O, I: ToValue, R: ToValue>(
         constraints: constraints.as_mut(),
         bounds: domain,
         initial_design,
-        integer_variables: Vec::new(),
+        integer_variables: optional::<Vec<usize>>(args, "integer_variables")?.unwrap_or_default(),
         evaluation_budget: Default::default(),
     };
     let progress = args

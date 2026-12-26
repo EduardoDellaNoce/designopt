@@ -1,0 +1,52 @@
+{
+  "description": "simplicial_homology_global_optimization on [0,1] x {7} x [0,1]. Minimize sign*(x0-x2)^2+0.1*x0 from [0,7,0]. One grid with one subdivision and zero local iterations. Compare starts, counts and status exactly.",
+  "cases": [
+    {
+      "sign": 1,
+      "max_evaluations": 100,
+      "status": "max_iterations",
+      "history": [
+        {
+          "vertex_count": 4,
+          "pool_size": 1,
+          "starts": [
+            [
+              0.0,
+              7.0,
+              0.0
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "sign": -1,
+      "max_evaluations": 100,
+      "status": "max_iterations",
+      "history": [
+        {
+          "vertex_count": 4,
+          "pool_size": 2,
+          "starts": [
+            [
+              0.0,
+              7.0,
+              1.0
+            ],
+            [
+              1.0,
+              7.0,
+              0.0
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "sign": 1,
+      "max_evaluations": 3,
+      "status": "max_evaluations",
+      "history": []
+    }
+  ]
+}

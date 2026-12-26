@@ -81,6 +81,10 @@ The box comes from finite samples. It does not certify that every design inside 
 | Derivative-free local search | `pattern_search`, `nelder_mead`, `subplex`, `implicit_filtering` | Compare mesh adaptive polls, simplex subspaces and shrinking stencils. |
 | Line minimization | `brent_search`, `powell_conjugate_directions` | Find a minimum along one direction or update a set of directions. |
 | Partition a box | `dividing_rectangles` | Select promising boxes. A global gap requires a valid Lipschitz constant. |
+| Grid search with local refinement | `simplicial_homology_global_optimization` | Compare neighboring vertices on a low-dimensional grid. A stable number of minima gives a heuristic stop. |
+| Model-based search | `radial_basis_optimization`, `tree_parzen_estimator`, `random_forest_optimization` | Rank trials by interpolation, density ratios or predicted improvement. The last two accept integer variables. |
+| Increasing resources | `successive_halving` | Compare designs at a low cost before promoting a subset. Hyperband runs several starting budgets. |
+| Expensive tradeoffs | `multiobjective_bayesian_optimization` | Use ParEGO or expected hypervolume improvement. Above two objectives, the latter requires a sample count. |
 | Explore basins | `simulated_annealing`, `basin_hopping`, `multistart` | Compare uphill moves, local endpoints or filtered starts under one evaluation budget. |
 | Global search | `optimize_population`, `covariance_matrix_adaptation` | Try adaptive differential evolution, mixed-integer operators or covariance adaptation with restarts. |
 | Nonlinear constraints | `optimize_constrained` | Inequality and equality residuals. Use feasible directions for inequalities, gradient projection for active constraints or conservative quadratic models for moving asymptotes. Penalty, barrier, augmented Lagrangian and sequential programming methods are also available. |

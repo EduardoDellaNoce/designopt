@@ -83,6 +83,7 @@ pub use acquisition::{
     AcquisitionOptimizerOutput, AcquisitionProblem, FeasibilityModel, expected_improvement,
     probability_of_improvement,
 };
+pub(crate) use acquisition::{expected_gain, normal_improvement, normal_tail, standard_normal_cdf};
 pub use gaussian_process::{
     GaussianBasis, GaussianKernel, GaussianProcess, GaussianProcessFitOptions,
     GaussianProcessPrediction, GaussianProcessSettings, SurrogateModel, UncertaintyKind,

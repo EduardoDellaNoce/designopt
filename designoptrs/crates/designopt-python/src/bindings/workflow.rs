@@ -127,6 +127,10 @@ const SOLVER_NAMES: &[&str] = &[
     "simulated-annealing",
     "basin-hopping",
     "multistart",
+    "simplicial-homology",
+    "radial-basis",
+    "tree-parzen",
+    "random-forest",
     "controlled-random-search",
     "stochastic-ranking-evolution-strategy",
     "natural-evolution-strategy",
@@ -257,6 +261,20 @@ pub(super) fn point_solver(
         ),
         Some("basin-hopping") => PointSolver::BasinHopping(
             super::basin_hopping::options_from_python(py, options, errors)?,
+        ),
+        Some("simplicial-homology") => PointSolver::SimplicialHomology(
+            super::simplicial_homology_global_optimization::options_from_python(
+                py, options, errors,
+            )?,
+        ),
+        Some("radial-basis") => PointSolver::RadialBasis(
+            super::sequential_model::radial_options_from_python(py, options, errors)?,
+        ),
+        Some("tree-parzen") => PointSolver::TreeParzenEstimator(
+            super::sequential_model::parzen_options_from_python(py, options, errors)?,
+        ),
+        Some("random-forest") => PointSolver::RandomForest(
+            super::sequential_model::forest_options_from_python(py, options, errors)?,
         ),
         Some("multistart") => {
             PointSolver::Multistart(super::multistart::options_from_python(py, options, errors)?)
@@ -473,6 +491,9 @@ fn solver_seed(solver: &PointSolver) -> u64 {
     match solver {
         PointSolver::SimulatedAnnealing(solver) => solver.seed,
         PointSolver::BasinHopping(solver) => solver.seed,
+        PointSolver::RadialBasis(solver) => solver.seed,
+        PointSolver::TreeParzenEstimator(solver) => solver.seed,
+        PointSolver::RandomForest(solver) => solver.seed,
         PointSolver::Multistart(solver) => solver.seed,
         PointSolver::ControlledRandomSearch(solver) => solver.seed,
         PointSolver::StochasticRankingEvolutionStrategy(solver) => solver.seed,
@@ -638,6 +659,33 @@ fn details_to_python<'py>(
                 Some(super::basin_hopping::result_to_python(py, record, options)?),
             )
         }
+        SolverDetails::SimplicialHomology(record) => {
+            let PointSolver::SimplicialHomology(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected simplicial-homology options for solver details",
+                ));
+            };
+            (
+                "simplicial-homology",
+                Some(
+                    super::simplicial_homology_global_optimization::result_to_python(
+                        py, record, options,
+                    )?,
+                ),
+            )
+        }
+        SolverDetails::RadialBasis(record) => (
+            "radial-basis",
+            Some(super::sequential_model::result_to_python(py, record)?),
+        ),
+        SolverDetails::TreeParzenEstimator(record) => (
+            "tree-parzen",
+            Some(super::sequential_model::result_to_python(py, record)?),
+        ),
+        SolverDetails::RandomForest(record) => (
+            "random-forest",
+            Some(super::sequential_model::result_to_python(py, record)?),
+        ),
         SolverDetails::Multistart(record) => {
             let PointSolver::Multistart(options) = solver else {
                 return Err(PyValueError::new_err(
@@ -832,7 +880,7 @@ pub(super) fn solve_result_to_python<'py>(
 /// takes the options of `pattern_search_with_constraints`. `nelder-mead`, `subplex`,
 /// `cobyla`, `uobyqa`, `newuoa`, `bobyqa`, `lincoa`,
 /// `implicit-filtering`, `powell-conjugate-directions`, `dividing-rectangles`, `simulated-annealing`,
-/// `basin-hopping` and `multistart` take their standalone options. The other solvers take a record of wrapper fields, where each inner `options` is
+/// `basin-hopping`, `multistart`, `simplicial-homology`, `radial-basis`, `tree-parzen` and `random-forest` take their standalone options. The other solvers take a record of wrapper fields, where each inner `options` is
 /// the record of the matching standalone function and `seed` defaults to 0:
 /// - `{options, feasibility, seed}` for `differential-evolution`, `particle-swarm`,
 ///   `genetic-algorithm`, `controlled-random-search`, `stochastic-ranking-evolution-strategy`,

@@ -82,13 +82,13 @@ fn iteration_to_python<'py>(
     Ok(item)
 }
 
-type EvolutionSolver<O, I> = for<'a> fn(
+type EvolutionSolver<O, I, R> = for<'a> fn(
     &mut ParetoProblem<'_, '_>,
     Option<ArrayView2<'_, f64>>,
     &mut ChaCha8Rng,
     &O,
     Option<&mut (dyn FnMut(&I) -> bool + 'a)>,
-) -> designopt_core::Result<FeasibleParetoResult<I>>;
+) -> designopt_core::Result<R>;
 
 /// Use the same candidate representation for progress and retained records.
 #[allow(
@@ -111,9 +111,53 @@ pub(super) fn solve<'py, O, I>(
     progress: Option<Bound<'py, PyAny>>,
     vectorized: bool,
     method: &str,
-    solver: EvolutionSolver<O, I>,
+    solver: EvolutionSolver<O, I, FeasibleParetoResult<I>>,
     convert: fn(Python<'py>, &I) -> PyResult<Bound<'py, PyDict>>,
 ) -> PyResult<Bound<'py, PyDict>> {
+    let result = run(
+        py,
+        objective,
+        bounds,
+        initial,
+        constraints,
+        nonfinite_policy,
+        inequality_tolerances,
+        equality_tolerances,
+        integer_variables,
+        seed,
+        options,
+        verify_final_archive,
+        progress,
+        vectorized,
+        solver,
+        convert,
+    )?;
+    evolution_result_to_python(py, &result, seed, method, convert)
+}
+
+/// Share callback validation and error propagation across Pareto searches.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The search inputs follow the Python signature."
+)]
+pub(super) fn run<'py, O, I, R>(
+    py: Python<'py>,
+    objective: Bound<'py, PyAny>,
+    bounds: &PyDesignBox,
+    initial: Option<RealArray2>,
+    constraints: Option<Bound<'py, PyAny>>,
+    nonfinite_policy: &str,
+    inequality_tolerances: Option<RealArray1>,
+    equality_tolerances: Option<RealArray1>,
+    integer_variables: Option<Vec<usize>>,
+    seed: u64,
+    options: &O,
+    verify_final_archive: bool,
+    progress: Option<Bound<'py, PyAny>>,
+    vectorized: bool,
+    solver: EvolutionSolver<O, I, R>,
+    convert: fn(Python<'py>, &I) -> PyResult<Bound<'py, PyDict>>,
+) -> PyResult<R> {
     for (name, callback) in [
         ("objective", Some(&objective)),
         ("constraints", constraints.as_ref()),
@@ -189,7 +233,7 @@ pub(super) fn solve<'py, O, I>(
     if let Some(error) = errors.borrow_mut().take() {
         return Err(error);
     }
-    evolution_result_to_python(py, &result.map_err(native_error)?, seed, method, convert)
+    result.map_err(native_error)
 }
 
 /// Approximate a feasible front by the Strength Pareto Evolutionary Algorithm 2 (SPEA2).

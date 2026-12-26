@@ -77,6 +77,10 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 | Select tradeoffs | `population::strength_pareto_evolution`, `population::hypervolume_evolution`, `population::decomposition_evolution` | Select by dominance and density, exclusive volume or neighborhood scores. |
 | Solve scalar tradeoffs | `scalarized_pareto_front`, `normal_boundary_intersection`, `goal_attainment` | Estimate a front or study target values with a local solver. |
 | Pareto analysis | `multiobjective` | Normalize objectives, generate directions and measure each point’s contribution to the dominated volume. |
+| Grid search with local refinement | `simplicial_homology_global_optimization` | Compare neighboring vertices on a low-dimensional grid. A stable number of minima gives a heuristic stop. |
+| Model-based search | `radial_basis_optimization`, `tree_parzen_estimator`, `random_forest_optimization` | Rank trials by interpolation, density ratios or predicted improvement. The last two accept integer variables. |
+| Increasing resources | `successive_halving` | Compare designs at a low cost before promoting a subset. Hyperband runs several starting budgets. |
+| Expensive tradeoffs | `multiobjective_bayesian_optimization` | Use ParEGO or expected hypervolume improvement. Above two objectives, the latter requires a sample count. |
 | Bayesian optimization | `bayesian::bayesian_optimization` | Expensive objectives: a Gaussian-process model chooses each evaluation. |
 | SQP, SLP, method of moving asymptotes | `constrained` | Smooth nonlinear constraints. Conservative MMA supports reciprocal and quadratic models. |
 | Feasible directions and gradient projection | `feasible_directions`, `gradient_projection` | Start inside inequalities or restore active constraints after a tangent step. |

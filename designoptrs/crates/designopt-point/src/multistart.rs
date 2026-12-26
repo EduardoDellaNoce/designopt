@@ -573,7 +573,7 @@ impl Scatter {
     }
 }
 
-fn distinct(
+pub(crate) fn distinct(
     runs: &[LocalRunRecord],
     indices: impl IntoIterator<Item = usize>,
     tolerance: f64,
