@@ -332,6 +332,25 @@ fn candidates(result: &SolveResult, custom: bool, reuse: bool) -> Vec<Candidate>
                     push(&item.point, Some(item.objective_value), None);
                 }
             }
+            SolverDetails::Cobyla(record) => {
+                for item in &record.history {
+                    push(
+                        &item.point,
+                        Some(item.objective_value),
+                        item.constraints.as_ref(),
+                    );
+                }
+            }
+            SolverDetails::Uobyqa(record) => {
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
+            SolverDetails::Newuoa(record) => {
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
             SolverDetails::ImplicitFiltering(record) => {
                 for item in &record.history {
                     push(&item.point, Some(item.objective_value), None);

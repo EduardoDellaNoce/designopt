@@ -27,6 +27,35 @@ use designopt_point::{EvaluationBudget, EvaluationOptions, OptimizationStatus, P
 use ndarray::{Array1, Array2, ArrayView1, array};
 use serde_json::Value;
 
+/// A zero workflow budget denies the first observation without changing the solver options.
+#[test]
+fn interpolation_searches_preserve_an_empty_budget() -> Result<()> {
+    for name in ["cobyla", "uobyqa", "newuoa"] {
+        let solver = PointSolver::from_name(name).unwrap();
+        assert!(solver.is_local());
+        assert_eq!(solver.as_str(), name);
+        let mut objective = |_: ArrayView1<'_, f64>| -> Result<f64> {
+            panic!("a denied evaluation called the objective")
+        };
+        let mut problem = PointProblem::new(
+            &mut objective,
+            PointBounds::unbounded(1)?,
+            array![0.].view(),
+        );
+        problem.evaluation_budget = EvaluationBudget { total: Some(0) };
+        let result = solve(
+            &mut problem,
+            SolverSelection::Native(&solver),
+            &WorkflowOptions::default(),
+        )?;
+        assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
+        assert!(!result.success && result.feasible.is_none());
+        assert_eq!(result.objective_value, None);
+        assert_eq!(result.counts.objective, 0);
+    }
+    Ok(())
+}
+
 /// Minimize `(x - 0.2)^2` on `[0, 1]` with a search solver and a refinement solver.
 fn two_phase(search: &PointSolver, refinement: PointSolver) -> SolveResult {
     let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> { Ok((x[0] - 0.2).powi(2)) };
@@ -45,6 +74,28 @@ fn sampling(points: Array2<f64>) -> PointSolver {
         points: Some(points),
         ..Default::default()
     })
+}
+
+/// A refinement starts from the selected sample, even when the search had no start row.
+#[test]
+fn cobyla_refines_the_selected_sample_without_an_initial_row() -> Result<()> {
+    let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 0.25).powi(2));
+    let bounds = PointBounds::new(array![0.], array![1.])?;
+    let mut problem = PointProblem::new(&mut objective, bounds, array![0.].view());
+    problem.initial_design = Array2::zeros((0, 1));
+    let workflow = WorkflowOptions {
+        refinement: PointSolver::from_name("cobyla"),
+        ..Default::default()
+    };
+    let result = solve(
+        &mut problem,
+        SolverSelection::Native(&sampling(array![[0.9], [0.6]])),
+        &workflow,
+    )?;
+    assert_eq!(result.returned_phase, Some(ReturnedPhase::Refinement));
+    assert_eq!(result.refinement_result.unwrap().initial_point, array![0.6]);
+    assert!((result.point[0] - 0.25).abs() < 1e-5);
+    Ok(())
 }
 
 /// A refinement that ends at a cheaper qualified design is returned, and the counts include both phases.

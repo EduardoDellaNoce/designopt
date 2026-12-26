@@ -19,6 +19,7 @@ use super::policies::{
 use crate::accounting::{EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger};
 use crate::basin_hopping::{BasinHoppingOptions, BasinHoppingResult, basin_hopping};
 use crate::bayesian::{BayesianOptimizationResult, BayesianOptions, bayesian_optimization};
+use crate::cobyla::{CobylaOptions, CobylaResult, cobyla};
 use crate::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedOptimizationResult,
     ConstraintCallback, ConstraintResiduals, DEFAULT_CONSTRAINT_TOLERANCE, FeasibleStartOptions,
@@ -41,8 +42,10 @@ use crate::gradient_projection::{GradientProjectionOptions, gradient_projection_
 use crate::implicit_filtering::{
     ImplicitFilteringOptions, ImplicitFilteringResult, implicit_filtering_with_budget,
 };
+use crate::interpolation::InterpolationResult;
 use crate::multistart::{MultistartOptions, MultistartResult, multistart};
 use crate::nelder_mead::{NelderMeadOptions, NelderMeadResult, nelder_mead};
+use crate::newuoa::{NewuoaOptions, NewuoaResult, newuoa};
 use crate::population::{
     AntColonyOptions, ArtificialBeeColonyOptions, BruteForceOptions, ControlledRandomSearchOptions,
     CovarianceMatrixAdaptationOptions, DifferentialEvolutionOptions, DirectSamplingOptions,
@@ -73,6 +76,7 @@ use crate::truncated_newton::{
 use crate::trust_region::{
     TrustRegionOptions, TrustRegionResult, trust_region, trust_region_with_constraints,
 };
+use crate::uobyqa::{UobyqaOptions, UobyqaResult, uobyqa};
 use crate::{
     ConstrainedPatternSearchOptions, ConstrainedPatternSearchResult, EvaluationCounts,
     EvaluationOptions, LimitedMemoryBfgsOptions, Objective, OptimizationResult, OptimizationStatus,
@@ -255,6 +259,12 @@ pub enum PointSolver {
     PowellConjugateDirections(PowellConjugateDirectionsOptions),
     /// Nelder-Mead searches in adaptive subspaces, `"subplex"`.
     Subplex(SubplexOptions),
+    /// Linear models with a two-stage constraint step, `"cobyla"`.
+    Cobyla(CobylaOptions),
+    /// Full quadratic interpolation without bounds, `"uobyqa"`.
+    Uobyqa(UobyqaOptions),
+    /// Minimum-change quadratic interpolation without bounds, `"newuoa"`.
+    Newuoa(NewuoaOptions),
     /// Stencil search at decreasing scales, `"implicit-filtering"`.
     ImplicitFiltering(ImplicitFilteringOptions),
     /// Differential evolution, `"differential-evolution"`.
@@ -308,6 +318,9 @@ impl PointSolver {
             Self::SpectralProjectedGradient(_) => "spectral-projected-gradient",
             Self::PowellConjugateDirections(_) => "powell-conjugate-directions",
             Self::Subplex(_) => "subplex",
+            Self::Cobyla(_) => "cobyla",
+            Self::Uobyqa(_) => "uobyqa",
+            Self::Newuoa(_) => "newuoa",
             Self::ImplicitFiltering(_) => "implicit-filtering",
             Self::DifferentialEvolution(_) => "differential-evolution",
             Self::ParticleSwarm(_) => "particle-swarm",
@@ -355,6 +368,9 @@ impl PointSolver {
                     "spectral-projected-gradient",
                     "powell-conjugate-directions",
                     "subplex",
+                    "cobyla",
+                    "uobyqa",
+                    "newuoa",
                     "implicit-filtering",
                     "differential-evolution",
                     "particle-swarm",
@@ -403,6 +419,9 @@ impl PointSolver {
                     Self::PowellConjugateDirections(PowellConjugateDirectionsOptions::default())
                 }
                 Some("subplex") => Self::Subplex(SubplexOptions::default()),
+                Some("cobyla") => Self::Cobyla(Default::default()),
+                Some("uobyqa") => Self::Uobyqa(Default::default()),
+                Some("newuoa") => Self::Newuoa(Default::default()),
                 Some("implicit-filtering") => {
                     Self::ImplicitFiltering(ImplicitFilteringOptions::default())
                 }
@@ -510,6 +529,9 @@ impl PointSolver {
                 | Self::SpectralProjectedGradient(_)
                 | Self::FeasibleDirections(_)
                 | Self::GradientProjection(_)
+                | Self::Cobyla(_)
+                | Self::Uobyqa(_)
+                | Self::Newuoa(_)
                 | Self::BasinHopping(_)
         );
         let bounds = &problem.bounds;
@@ -522,7 +544,12 @@ impl PointSolver {
         {
             return input_error(format!("{name} requires finite bounds"));
         }
-        self.check_options()?;
+        match self {
+            Self::Cobyla(options) => crate::cobyla::validate_problem(problem, options)?,
+            Self::Uobyqa(options) => crate::uobyqa::validate_problem(problem, options)?,
+            Self::Newuoa(options) => crate::newuoa::validate_problem(problem, options)?,
+            _ => self.check_options()?,
+        }
         // Without explicit points, the start rows become the initial samples.
         if let Self::Sampling(solver) = self
             && solver.points.is_none()
@@ -641,6 +668,9 @@ impl PointSolver {
             }
             Self::PowellConjugateDirections(options) => options.validate(),
             Self::Subplex(options) => options.validate(),
+            Self::Cobyla(options) => options.validate(),
+            Self::Uobyqa(options) => options.validate(),
+            Self::Newuoa(options) => options.validate(),
             Self::ImplicitFiltering(options) => options.validate(),
             Self::DifferentialEvolution(solver) => {
                 if solver.options.population.evaluation_ledger.is_some() {
@@ -834,6 +864,12 @@ pub enum SolverDetails {
     PowellConjugateDirections(Box<PowellConjugateDirectionsResult>),
     /// Nelder-Mead searches in adaptive subspaces.
     Subplex(Box<SubplexResult>),
+    /// Linear models with a two-stage constraint step.
+    Cobyla(Box<CobylaResult>),
+    /// Full quadratic interpolation without bounds.
+    Uobyqa(Box<UobyqaResult>),
+    /// Minimum-change quadratic interpolation without bounds.
+    Newuoa(Box<NewuoaResult>),
     /// Stencil search at decreasing scales.
     ImplicitFiltering(Box<ImplicitFilteringResult>),
     /// DE, PSO, GA, CMA-ES, or direct sampling. Its `counts` are those of its own phase ledger.
@@ -2031,6 +2067,24 @@ fn run_native(
             envelope.details = SolverDetails::Subplex(Box::new(result));
             envelope
         }
+        PointSolver::Cobyla(options) => run_interpolation(
+            problem,
+            remaining,
+            |phase| cobyla(phase, options, None),
+            SolverDetails::Cobyla,
+        )?,
+        PointSolver::Uobyqa(options) => run_interpolation(
+            problem,
+            remaining,
+            |phase| uobyqa(phase, options, None),
+            SolverDetails::Uobyqa,
+        )?,
+        PointSolver::Newuoa(options) => run_interpolation(
+            problem,
+            remaining,
+            |phase| newuoa(phase, options, None),
+            SolverDetails::Newuoa,
+        )?,
         PointSolver::ImplicitFiltering(options) => {
             let result = implicit_filtering_with_budget(
                 &mut *problem.objective,
@@ -2660,6 +2714,41 @@ fn local_envelope(
     envelope.n_iterations = n_iterations;
     envelope.counts = counts;
     envelope
+}
+
+/// Charge the remaining phase budget and keep the typed history and residual witness.
+fn run_interpolation<I>(
+    problem: &mut PointProblem<'_, '_>,
+    remaining: Option<usize>,
+    run: impl FnOnce(&mut PointProblem<'_, '_>) -> Result<InterpolationResult<I>>,
+    details: fn(Box<InterpolationResult<I>>) -> SolverDetails,
+) -> Result<SolveResult> {
+    // The remaining budget may be zero. The solver's own limit must stay positive.
+    let result = run(&mut PointProblem {
+        objective: &mut *problem.objective,
+        constraints: problem.constraints.as_deref_mut(),
+        bounds: problem.bounds.clone(),
+        initial_design: problem.initial_design.clone(),
+        integer_variables: problem.integer_variables.clone(),
+        evaluation_budget: EvaluationBudget { total: remaining },
+    })?;
+    let mut envelope = local_envelope(
+        &result.point,
+        result.objective_value,
+        result.status,
+        result.solver_status,
+        result.success,
+        result.feasible,
+        &result.message,
+        result.n_iterations,
+        result.counts,
+    );
+    envelope.initial_point = result.initial_point.clone();
+    envelope.initial_objective_value = result.initial_objective_value;
+    envelope.constraint_violation = result.constraint_violation;
+    envelope.final_constraints = result.final_constraints.clone();
+    envelope.details = details(Box::new(result));
+    Ok(envelope)
 }
 
 /// Copy a constrained native result into the envelope. `start` is the start row of the solve.

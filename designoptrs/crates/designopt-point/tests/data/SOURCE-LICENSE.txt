@@ -250,6 +250,12 @@ Each entry names the source functions and the native test that reads the file.
   Test goal_attainment_matches_designoptpy in goal_attainment.rs.
 - G114-interpolation-models.json: _InterpolationSet in _interpolation_models.py at 6ed6bec2.
   Test models_match_designoptpy in unit/interpolation_models.rs.
+- G115-cobyla.json: cobyla on two linear problems with the inequality x <= 2.
+  Test trust_and_geometry_steps_match_designoptpy in cobyla.rs.
+- G116-uobyqa.json: uobyqa on x^2 and x^2 + y^2 - xy without bounds.
+  Test uobyqa_decisions_match_designoptpy in uobyqa.rs.
+- G117-newuoa.json: newuoa on (x - 2)^2 + 3(y - 1)^2 from the origin.
+  Test minimum_change_matches_designoptpy in newuoa.rs.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

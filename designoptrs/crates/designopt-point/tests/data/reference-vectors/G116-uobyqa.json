@@ -1,0 +1,289 @@
+{
+  "description": "OptimizationProblem.from_bounds, UobyqaOptions and uobyqa on x^2 + y^2 - x*y in two dimensions or x^2 in one. Unbounded coordinates. Check mixed curvature, trust steps, geometry, incomplete sampling and invalid resolution. Counts, indices, flags, order and text are exact. Absolute tolerance 5e-14 allows cancellation in repeated model updates and ball solves on this scale.",
+  "cases": [
+    {
+      "initial_design": [
+        0.125,
+        0.0
+      ],
+      "options": {
+        "initial_radius": 1.0,
+        "final_radius": 1.0,
+        "max_iterations": 6,
+        "max_evaluations": 30,
+        "retain_model": true
+      },
+      "point": [
+        2.7755575615628914e-17,
+        0.0
+      ],
+      "objective_value": 7.703719777548943e-34,
+      "initial_objective_value": 0.015625,
+      "status": "converged",
+      "success": true,
+      "feasible": true,
+      "n_iterations": 1,
+      "counts": {
+        "objective": 7,
+        "objective_batches": 7,
+        "gradient": 0,
+        "hessian": 0,
+        "subproblems": 1
+      },
+      "history": [
+        {
+          "iteration": 1,
+          "radius": 1.0,
+          "trust_radius": 1.0,
+          "step_kind": "converged",
+          "point": [
+            2.7755575615628914e-17,
+            0.0
+          ],
+          "trial_point": [
+            2.7755575615628914e-17,
+            0.0
+          ],
+          "reduction_ratio": {
+            "state": "unavailable"
+          },
+          "replaced_index": {
+            "state": "unavailable"
+          },
+          "denominator": {
+            "state": "unavailable"
+          },
+          "interpolation_points": [
+            [
+              0.125,
+              0.0
+            ],
+            [
+              1.125,
+              0.0
+            ],
+            [
+              -0.875,
+              0.0
+            ],
+            [
+              0.125,
+              1.0
+            ],
+            [
+              0.125,
+              -1.0
+            ],
+            [
+              -0.875,
+              1.0
+            ]
+          ],
+          "interpolation_values": [
+            0.015625,
+            1.265625,
+            0.765625,
+            0.890625,
+            1.140625,
+            2.640625
+          ],
+          "model_gradient": [
+            0.25,
+            -0.125
+          ],
+          "model_hessian": [
+            [
+              2.0,
+              -1.0000000000000002
+            ],
+            [
+              -1.0000000000000002,
+              2.0
+            ]
+          ]
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        2.75
+      ],
+      "options": {
+        "initial_radius": 1.0,
+        "final_radius": 0.25,
+        "max_iterations": 5,
+        "max_evaluations": 30,
+        "retain_model": true
+      },
+      "point": [
+        1.1102230246251565e-16
+      ],
+      "objective_value": 1.232595164407831e-32,
+      "initial_objective_value": 7.5625,
+      "status": "max_iterations",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 5,
+      "counts": {
+        "objective": 7,
+        "objective_batches": 7,
+        "gradient": 0,
+        "hessian": 0,
+        "subproblems": 7
+      },
+      "history": [
+        {
+          "iteration": 1,
+          "radius": 1.0,
+          "trust_radius": 1.0,
+          "step_kind": "trust-region",
+          "point": [
+            0.75
+          ],
+          "trial_point": [
+            0.75
+          ],
+          "reduction_ratio": 1.0,
+          "replaced_index": 1,
+          "denominator": 1.0,
+          "interpolation_points": [
+            [
+              2.75
+            ],
+            [
+              3.75
+            ],
+            [
+              1.75
+            ]
+          ],
+          "interpolation_values": [
+            7.5625,
+            14.0625,
+            3.0625
+          ],
+          "model_gradient": [
+            3.5
+          ],
+          "model_hessian": [
+            [
+              2.0
+            ]
+          ]
+        },
+        {
+          "iteration": 2,
+          "radius": 1.0,
+          "trust_radius": 2.0,
+          "step_kind": "trust-region",
+          "point": [
+            1.1102230246251565e-16
+          ],
+          "trial_point": [
+            1.1102230246251565e-16
+          ],
+          "reduction_ratio": 1.0,
+          "replaced_index": 0,
+          "denominator": 0.43066406249999983
+        },
+        {
+          "iteration": 3,
+          "radius": 1.0,
+          "trust_radius": 2.0,
+          "step_kind": "reduce-radius",
+          "point": [
+            1.1102230246251565e-16
+          ],
+          "trial_point": {
+            "state": "unavailable"
+          },
+          "reduction_ratio": {
+            "state": "unavailable"
+          },
+          "replaced_index": {
+            "state": "unavailable"
+          },
+          "denominator": {
+            "state": "unavailable"
+          }
+        },
+        {
+          "iteration": 4,
+          "radius": 0.25,
+          "trust_radius": 0.5,
+          "step_kind": "geometry",
+          "point": [
+            1.1102230246251565e-16
+          ],
+          "trial_point": [
+            -0.2499999999999999
+          ],
+          "reduction_ratio": {
+            "state": "unavailable"
+          },
+          "replaced_index": 2,
+          "denominator": 0.02040816326530609
+        },
+        {
+          "iteration": 5,
+          "radius": 0.25,
+          "trust_radius": 0.5,
+          "step_kind": "geometry",
+          "point": [
+            1.1102230246251565e-16
+          ],
+          "trial_point": [
+            0.2500000000000001
+          ],
+          "reduction_ratio": {
+            "state": "unavailable"
+          },
+          "replaced_index": 1,
+          "denominator": 0.027777777777777804
+        }
+      ]
+    },
+    {
+      "initial_design": [
+        -2.0
+      ],
+      "options": {
+        "initial_radius": 1.0,
+        "final_radius": 1.0,
+        "max_iterations": 3,
+        "max_evaluations": 2,
+        "retain_model": true
+      },
+      "point": [
+        -1.0
+      ],
+      "objective_value": 1.0,
+      "initial_objective_value": 4.0,
+      "status": "max_evaluations",
+      "success": false,
+      "feasible": true,
+      "n_iterations": 0,
+      "counts": {
+        "objective": 2,
+        "objective_batches": 2,
+        "gradient": 0,
+        "hessian": 0,
+        "subproblems": 0
+      },
+      "history": []
+    },
+    {
+      "initial_design": [
+        0.0
+      ],
+      "options": {
+        "initial_radius": 1.0,
+        "final_radius": 2.0,
+        "max_iterations": 3,
+        "max_evaluations": 10,
+        "retain_model": true
+      },
+      "error": "final_radius must lie in (0, initial_radius]."
+    }
+  ]
+}

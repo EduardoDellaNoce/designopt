@@ -35,6 +35,7 @@
 //! | [`LeastSquaresResult`] (Gauss-Newton, Levenberg-Marquardt) | `record.gradient` at `record.starting_point` | `None` |
 //! | [`NelderMeadResult`], [`PowellConjugateDirectionsResult`], [`SubplexResult`], [`ImplicitFilteringResult`] | `None` | `None` |
 //! | [`PatternSearchResult`] | `None` | `None` |
+//! | [`InterpolationResult`](crate::interpolation::InterpolationResult) | `None` | `None` |
 //! | [`ConstrainedPatternSearchResult`] | `None` | `Some(record.feasible)` |
 //!
 //! The initial row has no retained gradient and no recorded verdict (`None`). A caller of another
@@ -236,6 +237,9 @@ macro_rules! accepted_trajectory {
 
 accepted_trajectory!(PowellConjugateDirectionsResult, record => None);
 accepted_trajectory!(SubplexResult, record => None);
+accepted_trajectory!(crate::cobyla::CobylaResult, record => None);
+accepted_trajectory!(crate::uobyqa::UobyqaResult, record => None);
+accepted_trajectory!(crate::newuoa::NewuoaResult, record => None);
 accepted_trajectory!(ImplicitFilteringResult, record => None);
 accepted_trajectory!(crate::dividing_rectangles::DividingRectanglesResult, record => None);
 accepted_trajectory!(crate::simulated_annealing::SimulatedAnnealingResult, record => None);
