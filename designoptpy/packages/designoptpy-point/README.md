@@ -177,6 +177,9 @@ The [`solve` docstring](src/designoptpy/point/workflow_dispatch.py) defines them
 `OptimizationProblem(..., evaluation_budget=EvaluationBudget(total=n))` caps the callback rows of a whole call.
 The cap includes derivatives, start repair, and the final feasibility check.
 
+When evaluation cost varies, [`MultiFidelityProblem`](src/designoptpy/point/multi_fidelity.py) accepts a separate `resource_budget`.
+Each promotion charges the full resource requested for the new evaluation.
+
 ## More entry points
 
 | Task | Entry point | When and why |

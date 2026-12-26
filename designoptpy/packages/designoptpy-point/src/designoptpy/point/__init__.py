@@ -473,6 +473,7 @@ from designoptpy.point.methods.uobyqa import (
     UobyqaOptions,
     uobyqa,
 )
+from designoptpy.point.multi_fidelity import MultiFidelityCounts, MultiFidelityProblem
 from designoptpy.point.options import (
     ConjugateGradientOptions,
     FeasibleStartOptions,
@@ -670,6 +671,8 @@ __all__ = [
     "MmaOptions",
     "MmaSubproblemResult",
     "ModifiedNewtonOptions",
+    "MultiFidelityCounts",
+    "MultiFidelityProblem",
     "MultiobjectiveOptimizationResult",
     "MultistartIteration",
     "MultistartOptions",

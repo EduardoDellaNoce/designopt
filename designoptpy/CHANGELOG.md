@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added `MultiFidelityProblem` with an optional resource cap. Each promotion costs the full requested amount.
+
 - Added `POOL_SIZE_STABLE` for a stable count of candidate minima without a convergence claim.
 
 - Added eight examples that illustrate constrained steps, filter decisions, predictor corrections and polishing.
