@@ -19,6 +19,7 @@ mod goal_attainment;
 mod gradient;
 mod hypervolume_evolution;
 mod implicit_filtering;
+mod interpolation;
 #[path = "point.rs"]
 mod limited_memory_bfgs;
 mod line_search;
@@ -70,6 +71,7 @@ pub(crate) fn register(registry: &mut Registry) {
     powell_conjugate_directions::register(registry);
     subplex::register(registry);
     implicit_filtering::register(registry);
+    interpolation::register(registry);
     truncated_newton::register(registry);
     spectral_projected_gradient::register(registry);
     linear_least_squares::register(registry);

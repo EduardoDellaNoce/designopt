@@ -3384,6 +3384,123 @@ class SubplexResult(TypedDict):
     elapsed_seconds: float
     history: list[SubplexIteration]
 
+class _InterpolationOptions(TypedDict, total=False):
+    """Set the initial and final resolution, evaluation policy, limits and history."""
+    initial_radius: float
+    final_radius: float
+    max_iterations: int
+    max_evaluations: int
+    evaluation: EvaluationOptions
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+
+class CobylaOptions(_InterpolationOptions, total=False):
+    """Keep the simplex vertices before each decision when requested."""
+    retain_simplex: bool
+
+class UobyqaOptions(_InterpolationOptions, total=False):
+    """Keep the full quadratic model and its samples when requested."""
+    retain_model: bool
+
+class _MinimumChangeOptions(_InterpolationOptions, total=False):
+    """Select the sample count and retain each model when requested."""
+    n_interpolation_points: int | None
+    retain_model: bool
+
+class NewuoaOptions(_MinimumChangeOptions):
+    """Fit the unconstrained model with a minimum change in curvature."""
+
+class BobyqaOptions(_MinimumChangeOptions):
+    """Select the interpolation set inside the finite box."""
+
+class LincoaOptions(_MinimumChangeOptions):
+    """Fit the model used for the linearly constrained step."""
+
+class _InterpolationDecision(TypedDict):
+    """Keep the center after the decision and the resolution before it."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    radius: float
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class CobylaIteration(_InterpolationDecision):
+    """Keep the penalty, trial decision and optional simplex."""
+    constraints: ConstraintResiduals | None
+    penalty: float
+    step_type: str
+    accepted: bool
+    simplex: FloatArray | None
+
+class _QuadraticDecision(_InterpolationDecision):
+    """Describe the trial, replacement and model before the decision."""
+    trust_radius: float
+    step_kind: str
+    trial_point: FloatArray | None
+    trial_objective_value: float | None
+    reduction_ratio: float | None
+    replaced_index: int | None
+    denominator: float | None
+    model_center: FloatArray
+    interpolation_points: FloatArray | None
+    interpolation_values: FloatArray | None
+    model_gradient: FloatArray | None
+    model_hessian: FloatArray | None
+
+class UobyqaIteration(_QuadraticDecision):
+    """Record a full quadratic fit and the resulting decision."""
+
+class NewuoaIteration(_QuadraticDecision):
+    """Record a minimum-change fit and the resulting decision."""
+
+class BobyqaIteration(_QuadraticDecision):
+    """Count the new objective samples needed to rebuild a degenerate model."""
+    rescue_evaluations: int
+
+class LincoaIteration(_QuadraticDecision):
+    """Record the residuals and the changes to the working set."""
+    constraints: ConstraintResiduals | None
+    active_set_changes: int
+
+class _InterpolationResult(TypedDict):
+    """Return the accepted observation, feasibility evidence and work counts."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class CobylaResult(_InterpolationResult):
+    """Return the COBYLA result with its retained decisions."""
+    history: list[CobylaIteration]
+
+class UobyqaResult(_InterpolationResult):
+    """Return the UOBYQA result with its retained decisions."""
+    history: list[UobyqaIteration]
+
+class NewuoaResult(_InterpolationResult):
+    """Return the NEWUOA result with its retained decisions."""
+    history: list[NewuoaIteration]
+
+class BobyqaResult(_InterpolationResult):
+    """Return the BOBYQA result with its retained decisions."""
+    history: list[BobyqaIteration]
+
+class LincoaResult(_InterpolationResult):
+    """Return the LINCOA result with its retained decisions."""
+    history: list[LincoaIteration]
+
 class ImplicitFilteringOptions(TypedDict, total=False):
     """Set stencil scales as fractions of bound widths and control the projected line search."""
     initial_scale: float
@@ -3857,7 +3974,7 @@ class ConstrainedPatternSearchResult(TypedDict):
 if TYPE_CHECKING:
     from ._native import BayesianSurrogate, FeasibilityModel
 
-SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'implicit-filtering', 'feasible-directions', 'gradient-projection', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
+SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'feasible-directions', 'gradient-projection', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
 
 class PopulationSolverOptions(TypedDict, total=False):
     """Options record of a population solver of solve: method options, domain policies, and the seed (default 0)."""
@@ -3883,7 +4000,7 @@ class GradientSolverOptions(TypedDict, total=False):
     options: LocalOptions | ConjugateGradientOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions | TruncatedNewtonOptions | SpectralProjectedGradientOptions
     evaluation: EvaluationOptions
 
-SolveOptions: TypeAlias = 'DividingRectanglesOptions | SimulatedAnnealingOptions | BasinHoppingOptions | MultistartOptions | SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | SubplexOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
+SolveOptions: TypeAlias = 'DividingRectanglesOptions | SimulatedAnnealingOptions | BasinHoppingOptions | MultistartOptions | SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | SubplexOptions | CobylaOptions | UobyqaOptions | NewuoaOptions | BobyqaOptions | LincoaOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
 
 class ObjectiveLog(TypedDict):
     """Retained objective calls of solve: one design matrix and one value vector per call, in call order."""
@@ -4141,12 +4258,12 @@ class MultistartResult(TypedDict):
     estimated_unseen_minima: float | None
     elapsed_seconds: float
 
-SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'implicit-filtering', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart']
+SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart']
 
 class SolverDetails(TypedDict):
     """Native record of the solver of one solve phase; result is None for a two-phase solve (sequential)."""
     kind: SolverDetailsKind
-    result: DividingRectanglesResult | SimulatedAnnealingResult | BasinHoppingResult | MultistartResult | ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | TruncatedNewtonResult | SpectralProjectedGradientResult | PowellConjugateDirectionsResult | SubplexResult | ImplicitFilteringResult | None
+    result: DividingRectanglesResult | SimulatedAnnealingResult | BasinHoppingResult | MultistartResult | ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | TruncatedNewtonResult | SpectralProjectedGradientResult | PowellConjugateDirectionsResult | SubplexResult | CobylaResult | UobyqaResult | NewuoaResult | BobyqaResult | LincoaResult | ImplicitFilteringResult | None
 
 class SolveResult(TypedDict):
     """Return one solve envelope. Success requires a feasible design and a successful solver status.

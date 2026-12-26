@@ -54,9 +54,14 @@ class SolveWorkflowBehavior(unittest.TestCase):
         for name in get_args(SolverName):
             kind = SHARED_DETAILS.get(name, name)
             with self.subTest(solver=name):
+                unconstrained = name in {"uobyqa", "newuoa"}
                 result = solve(
-                    shifted_bowl, [0.5, 0.5], bounds, solver=name, options=options.get(name),
-                    constraints=loose_sum_limit, evaluation_budget=400,
+                    shifted_bowl, [0.5, 0.5], PointBounds.unbounded(2) if unconstrained else bounds,
+                    solver=name, options=options.get(name), evaluation_budget=400,
+                    constraints=None if unconstrained or name in {"bobyqa", "lincoa"} else loose_sum_limit,
+                    linear_constraints=(
+                        {"inequality_matrix": [[1.0, 1.0]], "inequality_rhs": [1.5]} if name == "lincoa" else None
+                    ),
                 )
                 self.assertEqual(result["details"]["kind"], kind)
                 self.assertIsNotNone(result["details"]["result"])

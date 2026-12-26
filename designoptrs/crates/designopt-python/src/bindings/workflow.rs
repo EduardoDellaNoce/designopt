@@ -108,6 +108,11 @@ const SOLVER_NAMES: &[&str] = &[
     "spectral-projected-gradient",
     "powell-conjugate-directions",
     "subplex",
+    "cobyla",
+    "uobyqa",
+    "newuoa",
+    "bobyqa",
+    "lincoa",
     "implicit-filtering",
     "feasible-directions",
     "gradient-projection",
@@ -181,6 +186,31 @@ pub(super) fn point_solver(
             super::powell_conjugate_directions::read_options(options, errors)?,
         ),
         Some("subplex") => PointSolver::Subplex(super::subplex::read_options(options, errors)?),
+        Some("cobyla") => PointSolver::Cobyla(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::cobyla_options,
+        )?),
+        Some("uobyqa") => PointSolver::Uobyqa(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::uobyqa_options,
+        )?),
+        Some("newuoa") => PointSolver::Newuoa(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::newuoa_options,
+        )?),
+        Some("bobyqa") => PointSolver::Bobyqa(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::bobyqa_options,
+        )?),
+        Some("lincoa") => PointSolver::Lincoa(super::subplex::options_from_python(
+            options,
+            errors.clone(),
+            super::interpolation::lincoa_options,
+        )?),
         Some("implicit-filtering") => PointSolver::ImplicitFiltering(
             super::implicit_filtering::options_from_python(options, errors)?,
         ),
@@ -481,6 +511,7 @@ fn constraint_log_to_python<'py>(
 ///
 /// `kind` is `constrained`, `pattern-search`, `unconstrained-pattern-search`, `nelder-mead`,
 /// `truncated-newton`, `spectral-projected-gradient`, `powell-conjugate-directions`, `subplex`, `implicit-filtering`,
+/// `cobyla`, `uobyqa`, `newuoa`, `bobyqa`, `lincoa`,
 /// `population`, `bayesian`, `gradient`, `limited-memory-bfgs`, `trust-region`, `sequential` (a
 /// two-phase solve; its phases are `search_result` and `refinement_result`), or `custom`. `result`
 /// is the record of the matching standalone function, or None for `sequential` and `custom`.
@@ -521,6 +552,21 @@ fn details_to_python<'py>(
             "subplex",
             Some(super::subplex::result_converter(py, record)?),
         ),
+        SolverDetails::Cobyla(record) => {
+            ("cobyla", Some(super::interpolation::result(py, record)?))
+        }
+        SolverDetails::Uobyqa(record) => {
+            ("uobyqa", Some(super::interpolation::result(py, record)?))
+        }
+        SolverDetails::Newuoa(record) => {
+            ("newuoa", Some(super::interpolation::result(py, record)?))
+        }
+        SolverDetails::Bobyqa(record) => {
+            ("bobyqa", Some(super::interpolation::result(py, record)?))
+        }
+        SolverDetails::Lincoa(record) => {
+            ("lincoa", Some(super::interpolation::result(py, record)?))
+        }
         SolverDetails::ImplicitFiltering(record) => (
             "implicit-filtering",
             Some(super::implicit_filtering::result_to_python(py, record)?),
@@ -757,6 +803,7 @@ pub(super) fn solve_result_to_python<'py>(
 /// and `gradient-projection` take the options of
 /// `optimize_constrained` (an optional `common` dictionary plus the method keys). `pattern-search`
 /// takes the options of `pattern_search_with_constraints`. `nelder-mead`, `subplex`,
+/// `cobyla`, `uobyqa`, `newuoa`, `bobyqa`, `lincoa`,
 /// `implicit-filtering`, `powell-conjugate-directions`, `dividing-rectangles`, `simulated-annealing`,
 /// `basin-hopping` and `multistart` take their standalone options. The other solvers take a record of wrapper fields, where each inner `options` is
 /// the record of the matching standalone function and `seed` defaults to 0:
@@ -767,6 +814,9 @@ pub(super) fn solve_result_to_python<'py>(
 /// - `{options, seed}` for `bayesian`;
 /// - `{options, evaluation}` for `steepest-descent`, `conjugate-gradient`, `quasi-newton`,
 ///   `modified-newton`, `limited-memory-bfgs`, `truncated-newton`, `spectral-projected-gradient` and `trust-region`.
+///
+/// Use `linear_constraints` instead of a callback for affine rows, as in `lincoa`.
+/// The absolute `linear_tolerance` applies to all rows and defaults to 1e-6.
 ///
 /// Returns a dictionary with the fields of the native `SolveResult` (designopt-point), which
 /// documents each field and status: `point`, `objective_value`, `status`, `solver_status`,
@@ -781,7 +831,7 @@ pub(super) fn solve_result_to_python<'py>(
 /// - `ValueError` for an unknown solver, an unknown options key, `refinement_options` without
 ///   `refinement`, tolerances without `constraints`, or another invalid input.
 /// - The first exception of a Python callback, unchanged.
-#[pyfunction(signature = (objective, initial_design, bounds, *, solver="sqp", options=None, constraints=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, evaluation_budget=None, vectorized=false, log_evaluations=false, log_history_limit=None, return_best_feasible=false, reuse_history_residuals=true, refinement=None, refinement_options=None, feasible_start=None, return_constraint_tolerance=None, constraint_backoff=0.0, backoff_tolerance=None))]
+#[pyfunction(signature = (objective, initial_design, bounds, *, solver="sqp", options=None, constraints=None, linear_constraints=None, linear_tolerance=None, nonfinite_policy="error", inequality_tolerances=None, equality_tolerances=None, integer_variables=None, evaluation_budget=None, vectorized=false, log_evaluations=false, log_history_limit=None, return_best_feasible=false, reuse_history_residuals=true, refinement=None, refinement_options=None, feasible_start=None, return_constraint_tolerance=None, constraint_backoff=0.0, backoff_tolerance=None))]
 #[allow(
     clippy::too_many_arguments,
     reason = "Python exposes the problem, the solver selection, and every workflow policy as keywords."
@@ -794,6 +844,8 @@ fn solve<'py>(
     solver: &str,
     options: Option<&Bound<'py, PyDict>>,
     constraints: Option<Bound<'py, PyAny>>,
+    linear_constraints: Option<&Bound<'py, PyDict>>,
+    #[pyo3(from_py_with = super::scalars::checked_extract)] linear_tolerance: Option<f64>,
     nonfinite_policy: &str,
     inequality_tolerances: Option<RealArray1>,
     equality_tolerances: Option<RealArray1>,
@@ -856,20 +908,30 @@ fn solve<'py>(
             errors: &errors,
             vectorized,
         });
-    let mut nonlinear = residuals
-        .as_mut()
-        .map(|residuals| {
-            super::constrained::apply_nonfinite_policy(
-                NonlinearConstraints::with_optional_tolerances(
-                    residuals,
-                    inequality_tolerances.map(|array| array.0),
-                    equality_tolerances.map(|array| array.0),
+    let mut linear = super::interpolation::linear_rows(
+        bounds.dimension(),
+        linear_constraints,
+        linear_tolerance,
+        constraints.is_some(),
+    )?;
+    let mut nonlinear = if let Some(rows) = &mut linear {
+        Some(super::interpolation::bind_linear(rows, linear_tolerance)?)
+    } else {
+        residuals
+            .as_mut()
+            .map(|residuals| {
+                super::constrained::apply_nonfinite_policy(
+                    NonlinearConstraints::with_optional_tolerances(
+                        residuals,
+                        inequality_tolerances.map(|array| array.0),
+                        equality_tolerances.map(|array| array.0),
+                    )
+                    .map_err(native_error)?,
+                    nonfinite_policy,
                 )
-                .map_err(native_error)?,
-                nonfinite_policy,
-            )
-        })
-        .transpose()?;
+            })
+            .transpose()?
+    };
     let mut problem = PointProblem {
         objective: &mut scalar,
         constraints: nonlinear.as_mut(),

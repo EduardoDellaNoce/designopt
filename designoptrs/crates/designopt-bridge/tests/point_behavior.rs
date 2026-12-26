@@ -1080,6 +1080,103 @@ fn record(entries: Vec<(&str, Value)>) -> Value {
     )
 }
 
+/// The standalone and workflow calls expose the same interpolation models and witnesses.
+#[test]
+fn interpolation_history_preserves_samples_and_linear_rows() {
+    let registry = Registry::standard();
+    for name in ["cobyla", "uobyqa", "newuoa", "bobyqa", "lincoa"] {
+        let (option, samples, count) = if name == "cobyla" {
+            ("retain_simplex", "simplex", 2)
+        } else {
+            ("retain_model", "interpolation_points", 3)
+        };
+        for api in [name, "solve"] {
+            let domain = if matches!(name, "uobyqa" | "newuoa") {
+                Value::Object(
+                    registry
+                        .new_object(
+                            "PointBounds",
+                            &arguments(
+                                vec![vector(&[f64::NEG_INFINITY]), vector(&[f64::INFINITY])],
+                                vec![],
+                            ),
+                        )
+                        .unwrap()
+                        .object,
+                )
+            } else {
+                domain(&registry)
+            };
+            let calls = Rc::new(Cell::new(0));
+            let objective = Value::Callback(CallbackCell::new(Objective {
+                calls: Rc::clone(&calls),
+                fail: false,
+            }));
+            let mut keywords = vec![(
+                "options",
+                record(vec![
+                    (option, Value::Bool(true)),
+                    ("max_iterations", Value::UInt(1)),
+                ]),
+            )];
+            if api == "solve" {
+                keywords.push(("solver", Value::Text(name.into())));
+            }
+            if name == "lincoa" {
+                keywords.push((
+                    "linear_constraints",
+                    record(vec![
+                        (
+                            "inequality_matrix",
+                            Value::RealArray {
+                                shape: vec![1, 1],
+                                data: vec![-1.],
+                            },
+                        ),
+                        ("inequality_rhs", vector(&[-0.5])),
+                    ]),
+                ));
+            }
+            let output = registry
+                .call(
+                    api,
+                    &arguments(vec![objective, vector(&[1.]), domain], keywords),
+                )
+                .unwrap_or_else(|err| panic!("{api} {name}: {err:?}"))
+                .value;
+            let result = if api == "solve" {
+                let details = required(&output, "details");
+                assert_eq!(required(details, "kind").as_text().unwrap(), name);
+                required(details, "result")
+            } else {
+                &output
+            };
+            assert_eq!(
+                required(required(result, "counts"), "objective")
+                    .as_uint()
+                    .unwrap(),
+                calls.get() as u64
+            );
+            let iteration = &required(result, "history").as_list().unwrap()[0];
+            assert_eq!(
+                required(iteration, samples).as_real_array().unwrap().0,
+                &[count, 1]
+            );
+            if name == "lincoa" {
+                assert!(matches!(
+                    required(iteration, "constraints"),
+                    Value::Object(_)
+                ));
+                assert!(matches!(
+                    required(result, "final_constraints"),
+                    Value::Object(_)
+                ));
+                assert!(required(result, "point").as_real_array().unwrap().1[0] >= 0.5 - 1e-6);
+            }
+        }
+    }
+}
+
 /// `solve` runs each native solver with its options record, reports `details`, and rejects unknown names.
 #[test]
 fn solve_runs_each_native_solver_kind_with_its_options_record() {

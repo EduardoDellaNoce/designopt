@@ -87,8 +87,6 @@ from designoptpy.point.results import (
 class LincoaOptions(ImmutableArrayRecord):
     """Controls for :func:`lincoa`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     initial_radius : float, default=1.0
@@ -161,8 +159,6 @@ class LincoaOptions(ImmutableArrayRecord):
 class LincoaIteration(ConstrainedIteration):
     """One LINCOA decision and the best feasible observation after that decision.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     radius : float
@@ -215,8 +211,6 @@ def lincoa(
     problem: OptimizationProblem, *, options: LincoaOptions | None = None
 ) -> ConstrainedOptimizationResult:
     """Minimize a linearly constrained objective with quadratic interpolation.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

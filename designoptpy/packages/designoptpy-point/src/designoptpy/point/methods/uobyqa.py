@@ -77,8 +77,6 @@ from designoptpy.point.results import (
 class UobyqaOptions(ImmutableArrayRecord):
     """Controls for :func:`uobyqa`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     initial_radius : float, default=1.0
@@ -142,8 +140,6 @@ class UobyqaOptions(ImmutableArrayRecord):
 class UobyqaIteration(IterationRecord):
     """One UOBYQA decision and the best observation after it.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     radius, trust_radius : float
@@ -189,8 +185,6 @@ def uobyqa(
     problem: OptimizationProblem, *, options: UobyqaOptions | None = None
 ) -> ConstrainedOptimizationResult:
     """Minimize a smooth unconstrained objective with a complete quadratic model.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

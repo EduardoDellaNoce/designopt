@@ -77,6 +77,7 @@ The box comes from finite samples. It does not certify that every design inside 
 | Projected directions | `truncated_newton`, `spectral_projected_gradient` | Use Hessian products or choose a spectral step from successive gradients. |
 | Composite objectives | `proximal_gradient` | Minimize a smooth term plus a penalty with a known proximal operator. |
 | Finite sample averages | `stochastic_gradient` | Train on batches and verify stationarity on the full sample. |
+| Interpolation without derivatives | `cobyla`, `uobyqa`, `newuoa`, `bobyqa`, `lincoa` | Fit linear or quadratic models. Use `linear_constraints` for explicit affine rows in `lincoa` and `solve`. |
 | Derivative-free local search | `pattern_search`, `nelder_mead`, `subplex`, `implicit_filtering` | Compare mesh adaptive polls, simplex subspaces and shrinking stencils. |
 | Line minimization | `brent_search`, `powell_conjugate_directions` | Find a minimum along one direction or update a set of directions. |
 | Partition a box | `dividing_rectangles` | Select promising boxes. A global gap requires a valid Lipschitz constant. |

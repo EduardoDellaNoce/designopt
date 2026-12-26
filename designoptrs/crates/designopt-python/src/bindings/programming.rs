@@ -12,7 +12,7 @@ use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
 
 /// Read the `constraints` mapping of a program; an omitted family becomes a zero-row matrix.
-fn constraints_from_python(
+pub(super) fn constraints_from_python(
     dimension: usize,
     dictionary: Option<&Bound<'_, PyDict>>,
 ) -> PyResult<LinearConstraints> {

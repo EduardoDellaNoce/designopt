@@ -73,8 +73,6 @@ from designoptpy.point.results import (
 class CobylaOptions(ImmutableArrayRecord):
     """Controls for :func:`cobyla`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     initial_radius : float, default=1.0
@@ -137,8 +135,6 @@ class CobylaOptions(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class CobylaIteration(ConstrainedIteration):
     """One trust or geometry step and the resulting center.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -370,8 +366,6 @@ def cobyla(
     problem: OptimizationProblem, *, options: CobylaOptions | None = None
 ) -> ConstrainedOptimizationResult:
     """Minimize a constrained objective without derivatives using COBYLA.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

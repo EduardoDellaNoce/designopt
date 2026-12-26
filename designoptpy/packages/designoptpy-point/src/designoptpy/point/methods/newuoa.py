@@ -83,8 +83,6 @@ from designoptpy.point.results import (
 class NewuoaOptions(ImmutableArrayRecord):
     """Controls for :func:`newuoa`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     initial_radius : float, default=1.0
@@ -155,8 +153,6 @@ class NewuoaOptions(ImmutableArrayRecord):
 class NewuoaIteration(IterationRecord):
     """One NEWUOA decision and the best observation after that decision.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     radius : float
@@ -206,8 +202,6 @@ def newuoa(
     problem: OptimizationProblem, *, options: NewuoaOptions | None = None
 ) -> ConstrainedOptimizationResult:
     """Minimize a smooth unconstrained objective with quadratic interpolation.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

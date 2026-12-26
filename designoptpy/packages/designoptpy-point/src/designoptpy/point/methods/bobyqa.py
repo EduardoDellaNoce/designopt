@@ -82,8 +82,6 @@ from designoptpy.point.results import (
 class BobyqaOptions(ImmutableArrayRecord):
     """Controls for :func:`bobyqa`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     initial_radius : float, default=1.0
@@ -155,8 +153,6 @@ class BobyqaOptions(ImmutableArrayRecord):
 class BobyqaIteration(IterationRecord):
     """One BOBYQA decision and the best observation after that decision.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     The center and model describe the set before the step, or the rebuilt set after
     RESCUE. Designs have n coordinates. Fixed coordinates have zero model derivatives.
 
@@ -212,8 +208,6 @@ def bobyqa(
     problem: OptimizationProblem, *, options: BobyqaOptions | None = None
 ) -> ConstrainedOptimizationResult:
     """Minimize a smooth objective in a finite box by quadratic interpolation.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

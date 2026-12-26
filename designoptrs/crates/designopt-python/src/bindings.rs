@@ -57,6 +57,7 @@ mod goal_attainment;
 mod gradient;
 mod hypervolume_evolution;
 mod implicit_filtering;
+mod interpolation;
 mod learning;
 mod learning_workflow;
 mod line_search;
@@ -624,6 +625,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     powell_conjugate_directions::register(module)?;
     subplex::register(module)?;
     implicit_filtering::register(module)?;
+    interpolation::register(module)?;
     truncated_newton::register(module)?;
     spectral_projected_gradient::register(module)?;
     linear_least_squares::register(module)?;
