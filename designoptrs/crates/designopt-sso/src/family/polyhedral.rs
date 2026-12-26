@@ -232,6 +232,7 @@ fn solve_chebyshev_program(
         constant: 0.0,
         bounds: ProgramBounds::new(program_lower, program_upper)?,
         constraints: LinearConstraints::new(matrix, rhs, equality_matrix, equality_rhs)?,
+        integer_variables: Vec::new(),
     };
     solve_linear_program(
         &model,

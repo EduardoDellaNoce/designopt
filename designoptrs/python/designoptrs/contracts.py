@@ -625,12 +625,19 @@ class LinearConstraintsOptions(TypedDict, total=False):
     equality_matrix: ArrayLike
     equality_rhs: ArrayLike
 
+class SimplexBasis(TypedDict):
+    """Reuse basic columns and nonbasic upper bounds after a bound or row change."""
+    columns: list[int]
+    at_upper: list[bool]
+    inequality_count: int
+
 class SimplexOptions(TypedDict, total=False):
     """Control native feasibility/optimization pivots and independent endpoint tolerances."""
     max_iterations: int
     feasibility_tolerance: float
     optimality_tolerance: float
     retain_history: bool
+    warm_start: SimplexBasis | None
     pivot_rule: Literal['dantzig', 'bland']
     retain_tableau: bool
     history_limit: int | None
@@ -950,6 +957,7 @@ class ProgramIteration(TypedDict):
     objective_value: float | None
     active_inequalities: list[int]
     basis: list[int]
+    at_upper: list[bool] | None
     step_size: float
     tableau: FloatArray | None
     interior_point: QuadraticInteriorPointIteration | None
@@ -981,6 +989,8 @@ class ProgramResult(TypedDict):
     infeasibility_certificate: InfeasibilityCertificate | None
     minimum_scaled_eigenvalue: float | None
     elapsed_seconds: float
+    basis: SimplexBasis | None
+    tableau: FloatArray | None
     history: list[ProgramIteration]
     solver_status: OptimizationStatus
     initial_point: FloatArray
@@ -4270,7 +4280,7 @@ class ConstrainedPatternSearchResult(TypedDict):
 if TYPE_CHECKING:
     from ._native import BayesianSurrogate, FeasibilityModel
 
-SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'feasible-directions', 'gradient-projection', 'interior-point', 'trust-region-sqp', 'filter-sqp', 'reduced-hessian-sqp', 'generalized-reduced-gradient', 'cobyqa', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'simplicial-homology', 'radial-basis', 'tree-parzen', 'random-forest', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
+SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'feasible-directions', 'gradient-projection', 'interior-point', 'trust-region-sqp', 'filter-sqp', 'reduced-hessian-sqp', 'generalized-reduced-gradient', 'cobyqa', 'nonlinear-branch-and-bound', 'outer-approximation', 'spatial-branch-and-bound', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'simplicial-homology', 'radial-basis', 'tree-parzen', 'random-forest', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
 
 class PopulationSolverOptions(TypedDict, total=False):
     """Options record of a population solver of solve: method options, domain policies, and the seed (default 0)."""
@@ -4296,7 +4306,7 @@ class GradientSolverOptions(TypedDict, total=False):
     options: LocalOptions | ConjugateGradientOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions | TruncatedNewtonOptions | SpectralProjectedGradientOptions
     evaluation: EvaluationOptions
 
-SolveOptions: TypeAlias = 'DividingRectanglesOptions | SimulatedAnnealingOptions | BasinHoppingOptions | MultistartOptions | SimplicialHomologyOptions | RadialBasisOptimizationOptions | TreeParzenEstimatorOptions | RandomForestOptions | SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | InteriorPointOptions | TrustRegionSqpOptions | FilterSqpOptions | ReducedHessianSqpOptions | GeneralizedReducedGradientOptions | CobyqaOptions | SubplexOptions | CobylaOptions | UobyqaOptions | NewuoaOptions | BobyqaOptions | LincoaOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
+SolveOptions: TypeAlias = 'NonlinearBranchAndBoundOptions | OuterApproximationOptions | SpatialBranchAndBoundOptions | DividingRectanglesOptions | SimulatedAnnealingOptions | BasinHoppingOptions | MultistartOptions | SimplicialHomologyOptions | RadialBasisOptimizationOptions | TreeParzenEstimatorOptions | RandomForestOptions | SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | InteriorPointOptions | TrustRegionSqpOptions | FilterSqpOptions | ReducedHessianSqpOptions | GeneralizedReducedGradientOptions | CobyqaOptions | SubplexOptions | CobylaOptions | UobyqaOptions | NewuoaOptions | BobyqaOptions | LincoaOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
 
 class ObjectiveLog(TypedDict):
     """Retained objective calls of solve: one design matrix and one value vector per call, in call order."""
@@ -4883,12 +4893,224 @@ class MultiobjectiveBayesianResult(TypedDict):
     seed: int
     random_algorithm: str
 
-SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'simplicial-homology', 'radial-basis', 'tree-parzen', 'random-forest']
+class ConicInteriorPointOptions(TypedDict, total=False):
+    """Control conic predictor-corrector steps and history retention.
+
+    The nonnegative step limit defaults to 100. The relative gap tolerance
+    defaults to 1e-9 and the boundary step fraction to 0.99. Both lie in (0, 1).
+    History defaults to every step without a limit. The stride must be positive.
+    A zero limit or retain_history=False discards history. Progress output defaults off.
+    """
+    max_iterations: int
+    tolerance: float
+    step_fraction: float
+    history_stride: int
+    history_limit: int | None
+    retain_history: bool
+    print_progress: bool
+
+class ConicInteriorPointIteration(TypedDict):
+    """Record a completed predictor-corrector pair and its embedding scalars."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    primal_residual: float
+    dual_residual: float
+    tau: float
+    kappa: float
+    complementarity: float
+    centering: float
+    step_length: float
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class ConicInfeasibilityCertificate(TypedDict):
+    """Report separating multipliers y and z with positive contradiction -(b @ y + h @ z)."""
+    equality_multipliers: FloatArray
+    cone_multipliers: FloatArray
+    contradiction: float
+
+class ConicProgrammingResult(TypedDict):
+    """Report the conic solution candidate and verified evidence.
+
+    Only optimal is a success. It requires verified primal and dual witnesses
+    and a closed objective gap. Unavailable bounds and certificates are None.
+    A dual infeasibility ray lacks a verified feasible origin for unboundedness.
+    """
+    initial_point: FloatArray
+    initial_objective_value: float
+    point: FloatArray
+    objective_value: float
+    status: OptimizationStatus
+    success: bool
+    feasible: bool
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    history: list[ConicInteriorPointIteration]
+    slack_values: FloatArray
+    cone_multipliers: FloatArray
+    equality_multipliers: FloatArray
+    primal_residual: float
+    dual_residual: float
+    dual_lower_bound: float | None
+    duality_gap: float | None
+    infeasibility_certificate: ConicInfeasibilityCertificate | None
+    unbounded_ray: FloatArray | None
+    dual_infeasibility_ray: FloatArray | None
+
+class BranchAndBoundOptions(TypedDict, total=False):
+    """Choose nodes, branching variables, Gomory cuts, gap limits and history retention."""
+    node_selection: Literal['best-bound', 'depth-first']
+    branching: Literal['most-fractional', 'pseudo-costs']
+    cuts: Literal['none', 'gomory']
+    cut_rounds: int
+    absolute_gap: float
+    relative_gap: float
+    max_nodes: int
+    max_pivots: int
+    integrality_tolerance: float
+    history_stride: int
+    history_limit: int | None
+
+class BranchAndBoundIteration(TypedDict):
+    """Report one completed node, its relaxation and the best checked design so far."""
+    iteration: int
+    point: FloatArray
+    objective_value: float | None
+    depth: int
+    node_bound: float | None
+    lower_bound: float | None
+    incumbent: float | None
+    open_nodes: int
+    branch_variable: int | None
+    global_cuts: int
+    local_cuts: int
+    relaxation_status: OptimizationStatus | None
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class BranchAndBoundResult(TypedDict):
+    """Return the checked incumbent, gap, remaining nodes, cut counts and history."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    history: list[BranchAndBoundIteration]
+    lower_bound: float | None
+    absolute_gap: float | None
+    relative_gap: float | None
+    infeasible_leaves: int
+    unresolved_nodes: int
+    open_nodes: int
+    global_cuts: int
+    local_cuts: int
+    improving_ray: FloatArray | None
+
+class _IntegerSearchOptions(TypedDict, total=False):
+    """Choose a continuous solver and set gap limits, combined work and history retention."""
+    local_solver: Literal['sqp', 'interior-point']
+    local_options: SqpOptions | InteriorPointOptions | None
+    absolute_gap: float
+    relative_gap: float
+    max_iterations: int
+    max_evaluations: int
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+
+class NonlinearBranchAndBoundOptions(_IntegerSearchOptions, total=False):
+    """Enable convex lower bounds only with exact derivatives and a convex model."""
+    assume_convex: bool
+
+class OuterApproximationOptions(NonlinearBranchAndBoundOptions, total=False):
+    """Set the linear master controls independently of the continuous subproblem."""
+    master_options: BranchAndBoundOptions | None
+
+class SpatialBranchAndBoundOptions(_IntegerSearchOptions, total=False):
+    """Control spatial subdivision and its continuous solves."""
+
+class _IntegerSearchStep(TypedDict):
+    """Keep the original design, residuals and cumulative work at the end of one step."""
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    constraints: ConstraintResiduals
+    lower_bound: float | None
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class NonlinearBranchAndBoundIteration(_IntegerSearchStep):
+    """Report the current node and remaining work."""
+    depth: int
+    open_nodes: int
+    node_bound: float | None
+    excluded: bool
+
+class OuterApproximationIteration(_IntegerSearchStep):
+    """Inspect one linear master solve and the need for a feasibility search."""
+    master: BranchAndBoundResult
+    feasibility_search: bool
+
+class SpatialBranchAndBoundIteration(NonlinearBranchAndBoundIteration):
+    """Inspect the current box and curvature corrections."""
+    bounds: PointBounds
+    alpha: FloatArray
+
+class _IntegerSearchResult(TypedDict):
+    """Keep the outer evidence separate from the local solver status of each run."""
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    lower_bound: float | None
+    absolute_gap: float | None
+    relative_gap: float | None
+    local_runs: list[LocalRunRecord]
+
+class NonlinearBranchAndBoundResult(_IntegerSearchResult):
+    """Separate the certified gap from an estimate based on local solutions."""
+    history: list[NonlinearBranchAndBoundIteration]
+    heuristic_gap: float | None
+    stationarity_evidence: StationarityEvidence | None
+
+class OuterApproximationResult(_IntegerSearchResult):
+    """Identify feasibility searches by their indices in local_runs."""
+    history: list[OuterApproximationIteration]
+    heuristic_gap: float | None
+    stationarity_evidence: StationarityEvidence | None
+    feasibility_runs: list[int]
+
+class SpatialBranchAndBoundResult(_IntegerSearchResult):
+    """Report whether the box bounds were rigorous and retain each relaxation solve."""
+    history: list[SpatialBranchAndBoundIteration]
+    relaxation_runs: list[LocalRunRecord]
+    bound_rigorous: bool
+
+SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'nonlinear-branch-and-bound', 'outer-approximation', 'spatial-branch-and-bound', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'simplicial-homology', 'radial-basis', 'tree-parzen', 'random-forest']
 
 class SolverDetails(TypedDict):
     """Native record of the solver of one solve phase; result is None for a two-phase solve (sequential)."""
     kind: SolverDetailsKind
-    result: DividingRectanglesResult | SimulatedAnnealingResult | BasinHoppingResult | MultistartResult | SimplicialHomologyResult | RadialBasisResult | TreeParzenEstimatorResult | RandomForestResult | ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | TruncatedNewtonResult | SpectralProjectedGradientResult | PowellConjugateDirectionsResult | SubplexResult | CobylaResult | UobyqaResult | NewuoaResult | BobyqaResult | LincoaResult | ImplicitFilteringResult | None
+    result: NonlinearBranchAndBoundResult | OuterApproximationResult | SpatialBranchAndBoundResult | DividingRectanglesResult | SimulatedAnnealingResult | BasinHoppingResult | MultistartResult | SimplicialHomologyResult | RadialBasisResult | TreeParzenEstimatorResult | RandomForestResult | ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | TruncatedNewtonResult | SpectralProjectedGradientResult | PowellConjugateDirectionsResult | SubplexResult | CobylaResult | UobyqaResult | NewuoaResult | BobyqaResult | LincoaResult | ImplicitFilteringResult | None
 
 class SolveResult(TypedDict):
     """Return one solve envelope. Success requires a feasible design and a successful solver status.

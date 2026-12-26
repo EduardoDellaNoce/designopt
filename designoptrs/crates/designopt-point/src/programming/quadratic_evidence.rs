@@ -222,6 +222,7 @@ fn affine_model(program: &QuadraticProgram) -> LinearProgram {
         constant: 0.0,
         bounds: program.bounds.clone(),
         constraints: program.constraints.clone(),
+        integer_variables: Vec::new(),
     }
 }
 

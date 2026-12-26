@@ -4,7 +4,7 @@
 use super::{RealArray1, RealArray2, native_error};
 use designopt_point::programming::{
     ActiveSetOptions, AdmmOptions, LinearConstraints, LinearProgram, PivotRule, ProgramBounds,
-    ProgramIteration, ProgramResult, QuadraticInteriorPointOptions, QuadraticProgram,
+    ProgramIteration, ProgramResult, QuadraticInteriorPointOptions, QuadraticProgram, SimplexBasis,
     SimplexOptions, TangentBasis, solve_linear_interior_point_with_progress, solve_linear_program,
     solve_quadratic_program_with_progress,
 };
@@ -12,6 +12,25 @@ use numpy::{IntoPyArray, PyArray1, PyArray2};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyList};
+
+/// Copy a basis returned by a previous solve. The native solver checks its dimensions.
+pub(super) fn simplex_basis(value: &Bound<'_, PyAny>) -> PyResult<SimplexBasis> {
+    let record = value.cast::<PyDict>()?;
+    let field = |key: &str| {
+        record
+            .get_item(key)?
+            .ok_or_else(|| PyValueError::new_err(format!("simplex basis requires {key}")))
+    };
+    let basis = SimplexBasis {
+        columns: super::scalars::checked_extract(&field("columns")?)?,
+        at_upper: super::scalars::checked_extract(&field("at_upper")?)?,
+        inequality_count: super::scalars::checked_extract(&field("inequality_count")?)?,
+    };
+    if record.len() != 3 {
+        return Err(PyValueError::new_err("unknown simplex basis field"));
+    }
+    Ok(basis)
+}
 
 /// Read the `constraints` mapping of a program; an omitted family becomes a zero-row matrix.
 pub(super) fn constraints_from_python(
@@ -61,6 +80,8 @@ fn constraints_to_python<'py>(
 ///   `equality_matrix` (`E`), and `equality_rhs` (`d`), all finite. An omitted family has no rows.
 ///   An unknown key raises `ValueError`.
 /// - `constant` (float): finite additive constant. Default 0.
+/// - `integer_variables` (list of int or None): distinct zero-based indices of integer variables.
+///   Continuous solvers reject a nonempty list.
 #[pyclass(name = "LinearProgram", frozen, module = "designoptrs")]
 pub(super) struct PyLinearProgram {
     pub(super) inner: LinearProgram,
@@ -70,13 +91,16 @@ pub(super) struct PyLinearProgram {
 impl PyLinearProgram {
     /// Copy and check the coefficients, the bounds, and the optional affine rows.
     #[new]
-    #[pyo3(signature = (linear, lower, upper, *, constraints=None, constant=0.0))]
+    #[pyo3(signature = (linear, lower, upper, *, constraints=None, constant=0.0, integer_variables=None))]
     fn new(
         linear: RealArray1,
         lower: RealArray1,
         upper: RealArray1,
         constraints: Option<&Bound<'_, PyDict>>,
         #[pyo3(from_py_with = super::scalars::checked_extract)] constant: f64,
+        #[pyo3(from_py_with = super::scalars::checked_extract)] integer_variables: Option<
+            Vec<usize>,
+        >,
     ) -> PyResult<Self> {
         let constraints = constraints_from_python(linear.0.len(), constraints)?;
         let mut inner = LinearProgram::new(
@@ -86,8 +110,14 @@ impl PyLinearProgram {
         .map_err(native_error)?;
         inner.constraints = constraints;
         inner.constant = constant;
+        inner.integer_variables = integer_variables.unwrap_or_default();
         inner.validate().map_err(native_error)?;
         Ok(Self { inner })
+    }
+    /// Zero-based indices of integer variables.
+    #[getter]
+    fn integer_variables(&self) -> Vec<usize> {
+        self.inner.integer_variables.clone()
     }
     /// The linear coefficients, as a new array.
     #[getter]
@@ -299,6 +329,15 @@ pub(super) fn result_to_python<'py>(
     }
     dictionary.set_item("infeasibility_candidates", candidates)?;
     dictionary.set_item(
+        "basis",
+        result
+            .basis
+            .as_ref()
+            .map(|basis| super::point_records::record(py, basis, &[]))
+            .transpose()?,
+    )?;
+    dictionary.set_item("tableau", result.tableau.map(|a| a.into_pyarray(py)))?;
+    dictionary.set_item(
         "minimum_scaled_eigenvalue",
         result.minimum_scaled_eigenvalue,
     )?;
@@ -320,6 +359,7 @@ fn iteration_to_python(py: Python<'_>, record: ProgramIteration) -> PyResult<Bou
     item.set_item("objective_value", record.objective_value)?;
     item.set_item("active_inequalities", record.active_inequalities)?;
     item.set_item("basis", record.basis)?;
+    item.set_item("at_upper", record.at_upper)?;
     item.set_item("step_size", record.step_size)?;
     item.set_item(
         "tableau",
@@ -434,7 +474,8 @@ program_options!(
 /// - `options` (dict or None): the fields of the native `SimplexOptions` (designopt-point), which
 ///   documents their meanings and defaults: `pivot_rule` ("dantzig" or "bland"), `max_iterations`,
 ///   `feasibility_tolerance`, `optimality_tolerance`, `retain_history`, `retain_tableau` (copy the
-///   tableau into each retained record; costs memory per pivot), and `history_limit`.
+///   tableau into each retained record and keep the final constraint tableau), `history_limit`
+///   and `warm_start` (a previous simplex result’s `basis` after changing bounds or adding rows).
 ///
 /// Returns: a dictionary with the fields of the native `ProgramResult`, which documents the status
 /// meanings: the candidate `point`, `objective_value`, `status`, `success`, `feasible`, `message`,
@@ -550,6 +591,13 @@ pub(super) fn simplex_options(
         for (key, value) in options {
             let name: String = key.extract()?;
             match name.as_str() {
+                "warm_start" => {
+                    settings.warm_start = if value.is_none() {
+                        None
+                    } else {
+                        Some(simplex_basis(&value)?)
+                    };
+                }
                 "pivot_rule" => {
                     let rule: String = value.extract()?;
                     settings.pivot_rule =

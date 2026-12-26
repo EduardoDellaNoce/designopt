@@ -207,18 +207,47 @@ pub(super) fn domain_excess(
         .fold(bound, f64::max)
 }
 
+/// Correct cancellation in the original affine rows before accepting a candidate.
+/// The direct tree and workflow use the same conservative check at the applicable tolerance.
+fn affine_witness(
+    rows: &crate::programming::LinearConstraints,
+    point: ArrayView1<'_, f64>,
+    tolerances: &ConstraintTolerances,
+    tolerance: Option<f64>,
+) -> Result<ConstraintResiduals> {
+    let uniform;
+    let limits = if let Some(t) = tolerance {
+        uniform = ConstraintTolerances::uniform(
+            tolerances.inequality.len(),
+            tolerances.equality.len(),
+            t,
+        )?;
+        &uniform
+    } else {
+        tolerances
+    };
+    crate::nonlinear_branch_and_bound::checked_linear_witness(
+        Some(rows),
+        point,
+        limits,
+        rows.residuals_at(point)?,
+    )
+    .ok_or_else(|| DesignOptError::Evaluation("linear constraint residuals must be finite".into()))
+}
+
 /// Check starts or candidates. Only a callback needs a reservation.
 /// A denied batch is an error because the selection needs every verdict.
 pub(super) fn required_residuals(
     constraints: &mut NonlinearConstraints<'_>,
     points: ArrayView2<'_, f64>,
     ledger: &EvaluationLedger,
+    tolerance: Option<f64>,
 ) -> Result<Vec<ConstraintResiduals>> {
     if let Some(rows) = constraints.linear_rows() {
         return points
             .rows()
             .into_iter()
-            .map(|point| rows.residuals_at(point))
+            .map(|point| affine_witness(rows, point, &constraints.tolerances, tolerance))
             .collect();
     }
     let mut reservation = ledger.reserve(0, points.nrows()).map_err(budget_error)?;
@@ -369,6 +398,33 @@ fn candidates(result: &SolveResult, custom: bool, reuse: bool) -> Vec<Candidate>
                     push(&item.point, Some(item.objective_value), None);
                 }
             }
+            SolverDetails::NonlinearBranchAndBound(record) => {
+                for item in &record.history {
+                    push(
+                        &item.point,
+                        Some(item.objective_value),
+                        Some(&item.constraints),
+                    );
+                }
+            }
+            SolverDetails::OuterApproximation(record) => {
+                for item in &record.history {
+                    push(
+                        &item.point,
+                        Some(item.objective_value),
+                        Some(&item.constraints),
+                    );
+                }
+            }
+            SolverDetails::SpatialBranchAndBound(record) => {
+                for item in &record.history {
+                    push(
+                        &item.point,
+                        Some(item.objective_value),
+                        Some(&item.constraints),
+                    );
+                }
+            }
             SolverDetails::DividingRectangles(record) => {
                 for item in &record.history {
                     push(&item.point, Some(item.objective_value), None);
@@ -487,7 +543,7 @@ pub(super) fn select_best_feasible(
         .map(|_| list.len() - 1);
     let mut feasible = vec![false; list.len()];
     if let Some(constraints) = problem.constraints.as_deref_mut() {
-        let known = constraints.rows_known();
+        let known = constraints.rows_known() && constraints.linear_rows().is_none();
         let missing: Vec<usize> = (0..list.len())
             .filter(|&index| {
                 list[index]
@@ -504,7 +560,7 @@ pub(super) fn select_best_feasible(
             }
             // A denied batch is an error. Only the final qualification turns a denial into
             // MaxEvaluations.
-            let records = required_residuals(constraints, points.view(), ledger)?;
+            let records = required_residuals(constraints, points.view(), ledger, tolerance)?;
             for (&index, record) in missing.iter().zip(records) {
                 list[index].residuals = Some(record);
             }
@@ -563,6 +619,8 @@ pub(super) fn select_best_feasible(
 pub(super) enum Witness {
     /// No evidence: one constraint query decides. This is the rule of an unlimited budget.
     Query,
+    /// Check the original domain but retain the observations of the tightened phase.
+    Tightened,
     /// The residual record that the result keeps with its design (`final_constraints`) decides
     /// when it has the row widths of the constraint source; otherwise one query decides.
     Recorded,
@@ -610,9 +668,22 @@ pub(super) fn qualify_returned_design(
     let inside = in_domain(point, &problem.bounds, &problem.integer_variables);
     let domain = domain_excess(point, &problem.bounds, &problem.integer_variables);
     let (evidence, excess) = if let Some(constraints) = problem.constraints.as_deref_mut() {
-        // The evidence that the budget rule selects, without a new query.
+        // A rounded callback observation can hide a violation after cancellation.
+        let witness = if let Some(rows) = constraints.linear_rows()
+            && witness != Witness::Tightened
+        {
+            result.final_constraints = Some(affine_witness(
+                rows,
+                point,
+                &constraints.tolerances,
+                tolerance,
+            )?);
+            Witness::Recorded
+        } else {
+            witness
+        };
         let decided = match witness {
-            Witness::Query => None,
+            Witness::Query | Witness::Tightened => None,
             Witness::Recorded => match result.final_constraints.as_ref().filter(|stored| {
                 constraints.rows_known() && same_layout(stored, &constraints.tolerances)
             }) {
@@ -657,7 +728,7 @@ fn query_point(
     tolerance: Option<f64>,
 ) -> Result<Option<(bool, f64)>> {
     if let Some(rows) = constraints.linear_rows() {
-        let residuals = rows.residuals_at(point)?;
+        let residuals = affine_witness(rows, point, &constraints.tolerances, tolerance)?;
         return Ok(Some((
             passes(&residuals, &constraints.tolerances, tolerance)?,
             residuals.violation(),
@@ -727,6 +798,16 @@ pub(super) fn recheck_native(
     let Some(constraints) = problem.constraints.as_deref_mut() else {
         return Ok(result);
     };
+    if let Some(rows) = constraints.linear_rows() {
+        let residuals = affine_witness(
+            rows,
+            result.point.view(),
+            &constraints.tolerances,
+            Some(tolerance),
+        )?;
+        result.constraint_violation = Some(residuals.violation());
+        result.final_constraints = Some(residuals);
+    }
     let witness = result
         .final_constraints
         .as_ref()

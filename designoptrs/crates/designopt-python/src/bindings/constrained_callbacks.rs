@@ -684,6 +684,21 @@ fn simplex_options_to_python<'py>(
     item.set_item("optimality_tolerance", options.optimality_tolerance)?;
     item.set_item("retain_history", options.retain_history)?;
     item.set_item("retain_tableau", options.retain_tableau)?;
+    item.set_item(
+        "pivot_rule",
+        match options.pivot_rule {
+            PivotRule::Bland => "bland",
+            PivotRule::Dantzig => "dantzig",
+        },
+    )?;
+    item.set_item(
+        "warm_start",
+        options
+            .warm_start
+            .as_ref()
+            .map(|basis| super::point_records::record(py, basis, &[]))
+            .transpose()?,
+    )?;
     item.set_item("history_limit", options.history_limit)?;
     Ok(item)
 }
@@ -930,6 +945,10 @@ fn program_iteration_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramIt
             "active_inequalities",
         )?)?,
         basis: super::scalars::checked_extract(&required(dictionary, "basis")?)?,
+        at_upper: omissible(dictionary, "at_upper")?
+            .as_ref()
+            .map(super::scalars::checked_extract)
+            .transpose()?,
         step_size: super::scalars::checked_extract(&required(dictionary, "step_size")?)?,
         // A supplied tableau (for example from `solve_linear_program` with `retain_tableau`) is kept.
         tableau: omissible(dictionary, "tableau")?
@@ -1067,6 +1086,13 @@ fn program_result_from_python(value: &Bound<'_, PyAny>) -> PyResult<ProgramResul
             &required(dictionary, "infeasibility_certificate")?,
             infeasibility_certificate_from_python,
         )?,
+        basis: omissible(dictionary, "basis")?
+            .as_ref()
+            .map(super::programming::simplex_basis)
+            .transpose()?,
+        tableau: omissible(dictionary, "tableau")?
+            .map(|value| Ok::<_, PyErr>(value.extract::<RealArray2>()?.0))
+            .transpose()?,
         // Supplied Phase-I candidates are kept; a reply without the key has none.
         infeasibility_candidates: omissible(dictionary, "infeasibility_candidates")?
             .map(|value| sequence(&value, infeasibility_candidate_from_python))

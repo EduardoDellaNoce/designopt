@@ -684,6 +684,7 @@ pub mod generalized_reduced_gradient;
 pub mod gradient_projection;
 pub mod interior_point;
 mod mma_subproblem;
+pub(crate) mod node_derivatives;
 mod reduced_basis;
 pub mod reduced_hessian_sqp;
 pub mod trust_region_sqp;
@@ -7242,7 +7243,7 @@ fn multiplier_seed(
 }
 
 /// Return the initial SQP multipliers for the known row counts of `tolerances`.
-fn sqp_multiplier_seeds(
+pub(crate) fn sqp_multiplier_seeds(
     options: &SqpOptions,
     tolerances: &ConstraintTolerances,
 ) -> Result<(Array1<f64>, Array1<f64>)> {

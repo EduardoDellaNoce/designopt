@@ -57,6 +57,9 @@ impl ToValue for SolverDetails {
             Self::Lincoa(record) => ("lincoa", record.value()),
             Self::ImplicitFiltering(record) => ("implicit-filtering", record.value()),
             Self::NelderMead(record) => ("nelder-mead", record.value()),
+            Self::NonlinearBranchAndBound(record) => ("nonlinear-branch-and-bound", record.value()),
+            Self::OuterApproximation(record) => ("outer-approximation", record.value()),
+            Self::SpatialBranchAndBound(record) => ("spatial-branch-and-bound", record.value()),
             Self::DividingRectangles(record) => ("dividing-rectangles", record.value()),
             Self::SimulatedAnnealing(record) => ("simulated-annealing", record.value()),
             Self::BasinHopping(record) => ("basin-hopping", record.value()),
@@ -213,6 +216,9 @@ const SOLVER_NAMES: &[&str] = &[
     "cobyqa",
     "gradient-projection",
     "nelder-mead",
+    "nonlinear-branch-and-bound",
+    "outer-approximation",
+    "spatial-branch-and-bound",
     "dividing-rectangles",
     "simulated-annealing",
     "basin-hopping",
@@ -379,6 +385,15 @@ pub(super) fn point_solver(
         Some("nelder-mead") => {
             PointSolver::NelderMead(record_or_default::<NelderMeadOptions>(record)?)
         }
+        Some("nonlinear-branch-and-bound") => PointSolver::NonlinearBranchAndBound(
+            super::integer_search::nonlinear_options(record, callbacks)?,
+        ),
+        Some("outer-approximation") => PointSolver::OuterApproximation(
+            super::integer_search::outer_options(record, callbacks)?,
+        ),
+        Some("spatial-branch-and-bound") => PointSolver::SpatialBranchAndBound(
+            super::integer_search::spatial_options(record, callbacks)?,
+        ),
         Some("dividing-rectangles") => PointSolver::DividingRectangles(
             super::dividing_rectangles::options_from_value(record, callbacks)?,
         ),
@@ -1039,7 +1054,7 @@ pub(super) fn register(registry: &mut Registry) {
             ]
         },
         concat!(
-            "Minimize a host objective on bounds (PointBounds or DesignBox) from initial_design (one vector or one design per row; local solvers, simulated-annealing, basin-hopping, natural-evolution-strategy and covariance-matrix-adaptation need exactly one row) with one native solver and the workflow policies, and return the native SolveResult record: point, objective_value (None without an evaluated design), status, solver_status, success (a successful solver status at a verified feasible design), feasible, constraint_violation (None exactly when feasible is None), message, n_iterations, counts, initial_point, initial_objective_value, final_constraints, objective_threshold, elapsed_seconds, objective_log and constraint_log ({inputs, values, number_of_calls, number_of_evaluations, truncated} with log_evaluations, else None), search_result and refinement_result (two-phase solve), returned_phase (search or refinement), feasibility_result (FeasibleStartResult of a recovery, else None), and details {kind, result} with the native record of the solver. linear_constraints supplies affine rows instead of a callback. linear_tolerance sets their absolute tolerance (default 1e-6). constraints returns ConstraintResiduals replies with physical tolerances and nonfinite_policy (error or reject) as in optimize_constrained. integer_variables (zero-based, differential-evolution, particle-swarm, genetic-algorithm, controlled-random-search, artificial-bee-colony and sampling only), evaluation_budget (None or the total objective-plus-constraint rows of the whole solve). Workflow keywords (DesignOptPy defaults): log_evaluations=False, log_history_limit=None (keeps every call), return_best_feasible=False (best feasible design among the start, the retained history, and the final design; a replacement reports best_feasible_selected), reuse_history_residuals=True (assumes a deterministic constraint model), refinement=None (a second solver name from the returned design) with refinement_options, feasible_start=None (a feasible-start options record as in find_feasible_start; recovery before each constrained phase), return_constraint_tolerance=None (one finite nonnegative residual tolerance for every returned-design decision, at most the smallest source tolerance), constraint_backoff=0.0 (finite nonnegative tightening of the inequalities and bounds of the solver phase), backoff_tolerance=None (tolerance of the tightened residuals; default the smallest back-off / 10; needs a positive back-off). A completed call does not certify success or a global optimum.",
+            "Minimize a host objective on bounds (PointBounds or DesignBox) from initial_design (one vector or one design per row; local solvers, simulated-annealing, basin-hopping, natural-evolution-strategy and covariance-matrix-adaptation need exactly one row) with one native solver and the workflow policies, and return the native SolveResult record: point, objective_value (None without an evaluated design), status, solver_status, success (a successful solver status at a verified feasible design), feasible, constraint_violation (None exactly when feasible is None), message, n_iterations, counts, initial_point, initial_objective_value, final_constraints, objective_threshold, elapsed_seconds, objective_log and constraint_log ({inputs, values, number_of_calls, number_of_evaluations, truncated} with log_evaluations, else None), search_result and refinement_result (two-phase solve), returned_phase (search or refinement), feasibility_result (FeasibleStartResult of a recovery, else None), and details {kind, result} with the native record of the solver. linear_constraints supplies affine rows instead of a callback. linear_tolerance sets their absolute tolerance (default 1e-6). constraints returns ConstraintResiduals replies with physical tolerances and nonfinite_policy (error or reject) as in optimize_constrained. integer_variables (zero-based, differential-evolution, particle-swarm, genetic-algorithm, controlled-random-search, artificial-bee-colony, sampling, tree-parzen, random-forest, nonlinear-branch-and-bound, outer-approximation and spatial-branch-and-bound only), evaluation_budget (None or the total objective-plus-constraint rows of the whole solve). Workflow keywords (DesignOptPy defaults): log_evaluations=False, log_history_limit=None (keeps every call), return_best_feasible=False (best feasible design among the start, the retained history, and the final design; a replacement reports best_feasible_selected), reuse_history_residuals=True (assumes a deterministic constraint model), refinement=None (a second solver name from the returned design) with refinement_options, feasible_start=None (a feasible-start options record as in find_feasible_start; recovery before each constrained phase), return_constraint_tolerance=None (one finite nonnegative residual tolerance for every returned-design decision, at most the smallest source tolerance), constraint_backoff=0.0 (finite nonnegative tightening of the inequalities and bounds of the solver phase), backoff_tolerance=None (tolerance of the tightened residuals; default the smallest back-off / 10; needs a positive back-off). A completed call does not certify success or a global optimum.",
             " ",
             solver_doc!()
         ),

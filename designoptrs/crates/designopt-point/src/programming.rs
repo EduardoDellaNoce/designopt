@@ -9,6 +9,10 @@
 //! the [homogeneous interior-point method](quadratic_interior_point) and
 //! [alternating direction method of multipliers](admm).
 //!
+//! A linear program can restrict variables to integer values. Dropping these restrictions
+//! gives its continuous relaxation. Every feasible design remains feasible in the relaxation,
+//! so the relaxed minimum is a lower bound on the integer minimum.
+//!
 //! ```rust
 //! use designopt_point::programming::{
 //!     LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, solve_linear_program,
@@ -27,13 +31,18 @@
 //! let result = solve_linear_program(&program, &SimplexOptions::default())?;
 //! assert!(result.success);
 //! assert!((result.point[0] - 2.0).abs() < 1e-9 && (result.point[1] - 2.0).abs() < 1e-9);
+//! program.bounds.upper[0] = 1.0;
+//! let warm = SimplexOptions { warm_start: result.basis, ..Default::default() };
+//! let child = solve_linear_program(&program, &warm)?;
+//! assert!(child.success && (child.point[1] - 3.0).abs() < 1e-9);
 //! # Ok::<(), designopt_core::DesignOptError>(())
 //! ```
 //!
 //! # Certificates
 //!
-//! When the feasible polyhedron of a linear program has a vertex and the optimum is finite, a
-//! vertex attains the optimum. A convex quadratic program is solved where the Karush-Kuhn-Tucker
+//! Suppose a continuous linear program has a finite optimum and its feasible polyhedron has
+//! a vertex. Then a vertex attains the optimum. A convex quadratic program is solved where
+//! the Karush-Kuhn-Tucker
 //! (KKT) conditions hold: feasibility, gradient balance `gradient + Aᵀλ + Eᵀν - lower + upper = 0`,
 //! nonnegative inequality and bound multipliers, and complementary slackness (each multiplier times
 //! its unused allowance is zero).
@@ -50,9 +59,24 @@
 //! The checks depend on scaling and on the supplied tolerances. An unverified
 //! candidate can lead to a numerical stop or iteration limit.
 //!
+//! # Bounded dual simplex
+//!
+//! A new bound can invalidate an optimal design while its basis stays dual feasible.
+//! The reduced cost in each available direction remains nonnegative. A warm start
+//! uses Dantzig's upper-bounding technique. Each nonbasic variable stays at a bound,
+//! or at zero if it has no lower bound. A variable at its upper bound can only
+//! decrease, which reverses its column and reduced cost in the dual ratio test.
+//!
+//! A dual pivot selects a basic variable outside its bounds. Dantzig selects the
+//! largest violation. Bland selects the lowest basic column index. The entering
+//! direction minimizes the cost per unit of repair, preserving dual feasibility.
+//! The leaving variable stays at its violated bound. An entering variable that
+//! crosses its opposite bound can leave on a later pivot. A blocked row proposes
+//! a separating certificate. The same independent checks qualify both starts.
+//!
 //! # Two-phase simplex
 //!
-//! With [`SimplexOptions`], [`solve_linear_program`] builds a tableau in six steps:
+//! On a cold start, [`solve_linear_program`] builds a tableau in six steps:
 //!
 //! 1. Scale each coordinate by its finite positive bound width, and shift it by its scaled lower
 //!    bound: `z = x / s - lower / s >= 0`. Equal unit ranges make the Dantzig rule compare the
@@ -179,10 +203,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 pub mod admm;
+mod dual_simplex;
 pub mod quadratic_evidence;
 pub mod quadratic_interior_point;
 
 pub use admm::{AdmmIteration, AdmmOptions};
+pub use dual_simplex::SimplexBasis;
 pub use quadratic_evidence::QuadraticOptimalityCertificate;
 pub use quadratic_interior_point::{
     QuadraticInteriorPointIteration, QuadraticInteriorPointOptions,
@@ -357,10 +383,14 @@ pub struct LinearProgram {
     pub bounds: ProgramBounds,
     /// Caller-supplied inequality and equality rows.
     pub constraints: LinearConstraints,
+    /// Distinct zero-based indices of variables restricted to integers.
+    /// Each selected interval must contain an integer. The default empty list means all
+    /// variables are continuous.
+    pub integer_variables: Vec<usize>,
 }
 
 impl LinearProgram {
-    /// Create a program with zero constant and no constraint rows.
+    /// Create a continuous program with zero constant and no constraint rows.
     ///
     /// # Errors
     ///
@@ -372,6 +402,7 @@ impl LinearProgram {
             constant: 0.0,
             bounds,
             constraints,
+            integer_variables: Vec::new(),
         };
         program.validate()?;
         Ok(program)
@@ -383,9 +414,43 @@ impl LinearProgram {
     ///
     /// Returns `InvalidInput` for invalid bounds ([`ProgramBounds::validate`]), a non-finite
     /// coefficient or constant, a `linear` length that differs from the bounds, or invalid
-    /// constraints ([`LinearConstraints::validate`]).
+    /// constraints ([`LinearConstraints::validate`]). An integer index cannot repeat, exceed
+    /// the last column index, or select an interval without an integer.
     pub fn validate(&self) -> Result<()> {
-        validate_model(&self.linear, self.constant, &self.bounds, &self.constraints)
+        validate_model(&self.linear, self.constant, &self.bounds, &self.constraints)?;
+        if !self.has_integer_variables() {
+            return Ok(());
+        }
+        let mut seen = vec![false; self.linear.len()];
+        for &index in &self.integer_variables {
+            if index >= seen.len() || seen[index] {
+                return invalid(
+                    "integer_variables must contain distinct in-range zero-based indices",
+                );
+            }
+            seen[index] = true;
+            if self.bounds.lower[index].ceil() > self.bounds.upper[index].floor() {
+                return invalid("an integer variable has no integer value inside its bounds");
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether at least one variable must hold integer values.
+    pub fn has_integer_variables(&self) -> bool {
+        !self.integer_variables.is_empty()
+    }
+
+    /// Check that the program can use a continuous solver.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput` naming `solver_name` when the program declares integer variables.
+    pub fn require_continuous(&self, solver_name: &str) -> Result<()> {
+        if self.has_integer_variables() {
+            return invalid(&format!("{solver_name} does not support integer_variables"));
+        }
+        Ok(())
     }
 }
 
@@ -435,8 +500,9 @@ impl QuadraticProgram {
     ///
     /// # Errors
     ///
-    /// Returns `InvalidInput` for the errors of [`LinearProgram::validate`], and when `Q` is not a
-    /// finite `n x n` matrix, has a negative diagonal entry, has a nonzero symmetric coefficient
+    /// Returns `InvalidInput` for invalid bounds, affine coefficients, or constraints, as in
+    /// [`LinearProgram::validate`]. The same error occurs when `Q` is not a finite `n x n`
+    /// matrix, has a negative diagonal entry, has a nonzero symmetric coefficient
     /// that rounds to zero, couples a zero diagonal entry to another variable, or fails the
     /// convexity test (including an overflow of the scaling).
     pub fn validate(&self) -> Result<()> {
@@ -463,6 +529,12 @@ pub enum PivotRule {
 /// pivots, the counts, or the result.
 #[derive(Clone, Debug)]
 pub struct SimplexOptions {
+    /// Previous basis for the [bounded dual simplex](self#bounded-dual-simplex).
+    /// Bounds and right-hand sides can change. New inequalities can follow the existing ones.
+    /// A singular or dual-infeasible starting basis selects a cold start.
+    /// A first pivot too small relative to its column also selects a cold start.
+    /// The default `None` selects the two-phase method.
+    pub warm_start: Option<SimplexBasis>,
     /// Pivot limit, shared by Phase I, artificial-variable cleanup, and Phase II. Zero is valid.
     /// Default: `100`.
     pub max_iterations: usize,
@@ -479,7 +551,7 @@ pub struct SimplexOptions {
     /// Keep a [`ProgramIteration`] record of each completed pivot. False keeps no record,
     /// whatever `history_limit` holds. Default: `true`.
     pub retain_history: bool,
-    /// Keep the tableau after each pivot in its retained record. Default: `true`.
+    /// Keep the final constraint tableau and the tableau in each retained record. Default: `true`.
     ///
     /// One tableau holds `(rows + 1) * (columns + 1)` numbers. False sets `tableau: None` in the
     /// records, which keeps their memory small.
@@ -493,6 +565,7 @@ impl Default for SimplexOptions {
     /// Return the defaults stated on each field.
     fn default() -> Self {
         Self {
+            warm_start: None,
             max_iterations: 100,
             pivot_rule: PivotRule::Dantzig,
             feasibility_tolerance: 1e-10,
@@ -509,8 +582,11 @@ impl SimplexOptions {
     ///
     /// # Errors
     ///
-    /// Returns `InvalidInput` when a tolerance is not finite and positive.
+    /// Returns `InvalidInput` for an invalid basis or a tolerance that is not finite and positive.
     pub fn validate(&self) -> Result<()> {
+        if let Some(basis) = &self.warm_start {
+            basis.validate()?;
+        }
         positive_controls(&[
             ("feasibility_tolerance", self.feasibility_tolerance),
             ("optimality_tolerance", self.optimality_tolerance),
@@ -650,8 +726,11 @@ pub struct ProgramIteration {
     /// upper bounds, then the finite lower bounds.
     pub active_inequalities: Vec<usize>,
     /// Simplex basis columns, or an empty vector for quadratic iterations.
-    /// Column order is design coordinates, one `x_minus` per free coordinate, slacks, and artificial variables.
+    /// Cold order is design coordinates, one `x_minus` per free coordinate, slacks, and artificial variables.
+    /// Dual pivots use the column order of [`SimplexBasis`].
     pub basis: Vec<usize>,
+    /// Upper bound choices as in [`SimplexBasis`] for dual pivots. Otherwise `None`.
+    pub at_upper: Option<Vec<bool>>,
     /// Accepted direction multiplier, including zero for a working-set release.
     pub step_size: f64,
     /// Simplex tableau after this pivot, when [`SimplexOptions::retain_tableau`] keeps it.
@@ -660,7 +739,8 @@ pub struct ProgramIteration {
     /// the phase, so the row count is `basis.len() + 1`. Columns are the tableau columns (Phase I
     /// includes the artificial columns), then the right-hand side. The values are in the scaled,
     /// shifted, and split coordinates of the [module docs](self#two-phase-simplex), with the
-    /// guarded or plain rules of the run. `None` for active-set records and when the tableau is
+    /// guarded or plain rules of a cold run. Dual pivots use caller coordinates.
+    /// `None` for active-set records and when the tableau is
     /// not retained.
     pub tableau: Option<Array2<f64>>,
     /// Homogeneous predictor-corrector diagnostics, only for phase 4.
@@ -727,10 +807,19 @@ pub struct InfeasibilityCandidate {
 /// `n_iterations`, `message`, and `elapsed_seconds`, which cover both runs.
 #[derive(Clone, Debug)]
 pub struct ProgramResult {
+    /// Reusable caller-coordinate basis of a simplex optimum, independent of history retention.
+    pub basis: Option<SimplexBasis>,
+    /// Constraint tableau in caller units, when a basis is available and the solve is finite.
+    /// Let `M` be the supplied inequality and equality rows with an identity matrix appended.
+    /// The rows solve `M[:, basis.columns] * tableau = [M, rhs]`. The last column still
+    /// includes contributions from nonbasic variables at nonzero bounds.
+    /// [`SimplexOptions::retain_tableau`] controls retention.
+    pub tableau: Option<Array2<f64>>,
     /// Finite candidate in caller coordinates. See `feasible` for the primal check.
     pub point: Array1<f64>,
     /// Simplex: the tableau origin, which is the lower bound, or zero clipped to the upper bound
-    /// of a free coordinate. Other methods clip the start. Active set also repairs it if needed.
+    /// of a free coordinate. A warm start reports its initial basic design clipped to the bounds.
+    /// Other methods clip the start. Active set also repairs it if needed.
     pub initial_point: Array1<f64>,
     /// Active set: the simplex solve that repaired an infeasible start, in scaled displacement
     /// coordinates. Its certificates apply to `preparation_program`. `None` when no repair ran.
@@ -909,6 +998,8 @@ struct SimplexRun<'a> {
     options: &'a SimplexOptions,
     rules: TableauRules,
     pivots: usize,
+    /// Original equality indices whose artificial columns leave during row deletion.
+    redundant_equalities: Vec<usize>,
     /// Retained pivot records, at most `options.history_limit` of them, oldest first.
     history: VecDeque<ProgramIteration>,
 }
@@ -971,30 +1062,38 @@ impl<'a> From<&'a AdmmOptions> for QuadraticProgramMethod<'a> {
     }
 }
 
-/// Minimize a linear program with simplex or the interior-point method.
+/// Minimize a continuous linear program with simplex or the interior-point method.
 ///
-/// Pass a reference to [`SimplexOptions`] for the [two-phase method](self#two-phase-simplex).
+/// Pass a reference to [`SimplexOptions`] for the [two-phase method](self#two-phase-simplex)
+/// or a [dual warm start](self#bounded-dual-simplex).
 /// With [`QuadraticInteriorPointOptions`] the solver starts at zero clipped to the bounds
 /// and solves a quadratic program with a zero Hessian.
 ///
 /// # Errors
 ///
-/// Returns `InvalidInput` for an invalid program ([`LinearProgram::validate`]) or invalid
-/// options. Returns `Numerical` when coordinate scaling moves a
-/// coefficient outside the floating-point range.
+/// Returns `InvalidInput` for declared integer variables, an invalid program
+/// ([`LinearProgram::validate`]), or invalid options. Returns `Numerical` when coordinate
+/// scaling moves a coefficient outside the floating-point range.
 pub fn solve_linear_program<'a>(
     program: &LinearProgram,
     options: impl Into<LinearProgramMethod<'a>>,
 ) -> Result<ProgramResult> {
     let started = Instant::now();
-    program.validate()?;
+    program.require_continuous("solve_linear_program")?;
     let options = match options.into() {
         LinearProgramMethod::Simplex(options) => options,
         LinearProgramMethod::InteriorPoint(options) => {
             return solve_linear_interior_point_with_progress(program, options, &mut |_| false);
         }
     };
+    program.validate()?;
     options.validate()?;
+    if let Some(start) = &options.warm_start
+        && let Some(mut result) = dual_simplex::solve(program, options, start)?
+    {
+        result.elapsed_seconds = started.elapsed().as_secs_f64();
+        return Ok(result);
+    }
     let mut result = simplex_run(program, options, TableauRules::Guarded)?;
     if result.status == OptimizationStatus::NumericalError {
         let plain = simplex_run(program, options, TableauRules::Plain)?;
@@ -1018,18 +1117,20 @@ pub fn solve_linear_program<'a>(
     Ok(result)
 }
 
-/// Solve a linear program with the interior-point method and observe each step.
+/// Solve a continuous linear program with the interior-point method and observe each step.
 ///
 /// The observer sees every predictor-corrector pair, even without retained history.
 /// Returning true requests a stop.
 ///
 /// # Errors
-/// Returns the validation and numerical errors of [`solve_quadratic_program_with_progress`].
+/// Returns `InvalidInput` for declared integer variables. Other errors match
+/// [`solve_quadratic_program_with_progress`].
 pub fn solve_linear_interior_point_with_progress(
     program: &LinearProgram,
     options: &QuadraticInteriorPointOptions,
     progress: &mut dyn FnMut(&ProgramIteration) -> bool,
 ) -> Result<ProgramResult> {
+    program.require_continuous("solve_linear_interior_point_with_progress")?;
     program.validate()?;
     let n = program.linear.len();
     let quadratic = QuadraticProgram {
@@ -1063,6 +1164,7 @@ fn simplex_run(
         options,
         rules,
         pivots: 0,
+        redundant_equalities: Vec::new(),
         history: VecDeque::new(),
     };
     let mut endpoint = PhaseEnd::Stationary;
@@ -1136,7 +1238,10 @@ fn simplex_run(
         endpoint = simplex_phase(&mut tableau, &mut run, 2, 1.0 / model.objective_scale);
     }
     let SimplexRun {
-        pivots, history, ..
+        pivots,
+        history,
+        redundant_equalities,
+        ..
     } = run;
     result.history = history.into();
     result.n_iterations = pivots;
@@ -1155,7 +1260,7 @@ fn simplex_run(
                     && qualified_residuals(&result, options.optimality_tolerance)
                     && simplex_gap_closed(
                         &model,
-                        &tableau,
+                        &design_values(&model, &tableau),
                         dual_bound,
                         options.optimality_tolerance,
                     )
@@ -1204,6 +1309,11 @@ fn simplex_run(
         }
     }
     result.success = result.status == OptimizationStatus::Optimal && result.feasible == Some(true);
+    if result.success
+        && let Some(basis) = dual_simplex::caller_basis(&model, &tableau, &redundant_equalities)
+    {
+        dual_simplex::retain_basis(&mut result, program, options, basis);
+    }
     mark_tight_program_rows(
         &mut result,
         &program.constraints,
@@ -1226,6 +1336,26 @@ fn simplex_endpoint_evidence(
     tableau: &Tableau,
 ) -> Option<f64> {
     result.point = simplex_point(model, tableau);
+    let dual = basis_dual(model, &tableau.basis, &model.cost);
+    simplex_point_evidence(
+        result,
+        model,
+        program,
+        options,
+        &tableau.basis,
+        dual.as_ref(),
+    )
+}
+
+/// Check a caller point and a proposed dual against the unpivoted simplex model.
+fn simplex_point_evidence(
+    result: &mut ProgramResult,
+    model: &SimplexModel,
+    program: &LinearProgram,
+    options: &SimplexOptions,
+    basis: &[usize],
+    dual: Option<&DVector<f64>>,
+) -> Option<f64> {
     restore_bound_roundoff(
         &mut result.point,
         &program.bounds,
@@ -1234,9 +1364,9 @@ fn simplex_endpoint_evidence(
     result.objective_value =
         objective_value(&result.point, &program.linear, program.constant, None);
     let mut dual_bound = None;
-    if let Some(dual) = basis_dual(model, tableau, &model.cost) {
-        install_simplex_multipliers(result, model, tableau, &dual);
-        dual_bound = simplex_dual_bound(model, &dual, &simplex_coordinate_limits(model, program));
+    if let Some(dual) = dual {
+        install_simplex_multipliers(result, model, basis, dual);
+        dual_bound = simplex_dual_bound(model, dual, &simplex_coordinate_limits(model, program));
     }
     result.evidence = kkt_evidence(
         &result.point,
@@ -1356,6 +1486,7 @@ pub fn solve_quadratic_program_with_progress<'a>(
             linear: Array1::zeros(n),
             constant: 0.0,
             bounds: ProgramBounds::unbounded(n)?,
+            integer_variables: Vec::new(),
             constraints: LinearConstraints {
                 inequality_matrix: Array2::from_shape_fn((model.a.nrows(), n), |(i, j)| {
                     model.a[(i, j)] * scale[j]
@@ -1390,6 +1521,7 @@ pub fn solve_quadratic_program_with_progress<'a>(
                 pivot_rule: PivotRule::Dantzig,
                 retain_tableau: false,
                 history_limit: None,
+                warm_start: None,
             },
         )?;
         result.preparation_program = Some(Box::new(repair));
@@ -2267,16 +2399,12 @@ fn basic_reduced_costs_vanish(tableau: &Tableau, tolerance: f64) -> bool {
 /// For many rows with basic slacks, such as the upper-bound rows of a box-constrained program,
 /// this reduces the cubic cost of the factorization from all model rows to `k`.
 /// The cutoff keeps the factor of all model rows, so the reduced solve drops a direction no later.
-fn basis_dual(
-    model: &SimplexModel,
-    tableau: &Tableau,
-    cost: &DVector<f64>,
-) -> Option<DVector<f64>> {
+fn basis_dual(model: &SimplexModel, basis: &[usize], cost: &DVector<f64>) -> Option<DVector<f64>> {
     let rows = model.rhs.len();
     let slack_columns = model.design_columns..model.first_artificial;
     let mut slack_basic = vec![false; rows];
-    let mut equations = Vec::with_capacity(tableau.basis.len());
-    for &j in &tableau.basis {
+    let mut equations = Vec::with_capacity(basis.len());
+    for &j in basis {
         if slack_columns.contains(&j) {
             slack_basic[j - model.design_columns] = true;
         } else {
@@ -2447,7 +2575,12 @@ fn simplex_certificate_passes(tableau: &Tableau, run: &SimplexRun<'_>) -> bool {
     let tolerance = run.options.optimality_tolerance;
     let evidence = &trial.evidence;
     evidence.dual_lower_bound.is_some()
-        && simplex_gap_closed(run.model, tableau, dual_bound, tolerance)
+        && simplex_gap_closed(
+            run.model,
+            &design_values(run.model, tableau),
+            dual_bound,
+            tolerance,
+        )
         && [
             evidence.stationarity_residual,
             evidence.dual_residual,
@@ -2651,6 +2784,13 @@ fn remove_artificial_basis(tableau: &mut Tableau, run: &mut SimplexRun<'_>) -> P
             run.pivots += 1;
             record_pivot(tableau, run, 1, 0.0);
         } else if (0..first_artificial).all(|j| tableau.rows[(row, j)].abs() <= tolerance) {
+            // The artificial column identifies its original equality even after row operations.
+            if let Some(index) = run.model.initial_basis[run.model.locations.len()..]
+                .iter()
+                .position(|&column| column == tableau.basis[row])
+            {
+                run.redundant_equalities.push(index);
+            }
             tableau.rows =
                 std::mem::replace(&mut tableau.rows, DMatrix::zeros(0, 0)).remove_row(row);
             tableau.basis.remove(row);
@@ -2731,6 +2871,7 @@ fn record_pivot(tableau: &Tableau, run: &mut SimplexRun<'_>, phase: u8, step: f6
         objective_value,
         active_inequalities: Vec::new(),
         basis: tableau.basis.clone(),
+        at_upper: None,
         step_size: step,
         interior_point: None,
         admm: None,
@@ -2852,7 +2993,7 @@ fn design_reduced_cost(model: &SimplexModel, dual: &DVector<f64>, cost: f64, col
 
 /// Convert the Phase II dual row weights to multipliers in caller units.
 ///
-/// Inputs are the model, the final tableau, and one weight per model row. Outputs fill the four multiplier arrays of `result`.
+/// Inputs are the model, basic columns, and one weight per model row. Outputs fill the four multiplier arrays of `result`.
 /// Every conversion `a * b / c` (and `a * b / (c * d)` for an upper bound) uses [`scaled_ratio`], so a representable
 /// multiplier is finite. A multiplier beyond the floating-point range stays an infinity; the KKT residuals are then
 /// unavailable, so the status cannot be `Optimal`.
@@ -2864,7 +3005,7 @@ fn design_reduced_cost(model: &SimplexModel, dual: &DVector<f64>, cost: f64, col
 fn install_simplex_multipliers(
     result: &mut ProgramResult,
     model: &SimplexModel,
-    tableau: &Tableau,
+    basis: &[usize],
     dual: &DVector<f64>,
 ) {
     let objective_scale = model.objective_scale;
@@ -2887,7 +3028,7 @@ fn install_simplex_multipliers(
             row_multiplier(model, dual, inequality_count + k, objective_scale);
     }
     for j in 0..model.scale.len() {
-        if model.free.binary_search(&j).is_err() && !tableau.basis.contains(&j) {
+        if model.free.binary_search(&j).is_err() && !basis.contains(&j) {
             result.lower_bound_multipliers[j] = scaled_ratio(
                 &[
                     design_reduced_cost(model, dual, model.cost[j], j),
@@ -2989,12 +3130,11 @@ fn simplex_caller_bound(model: &SimplexModel, program: &LinearProgram, bound: f6
 /// These units exclude the additive constant and the lower-bound shift, so large offsets cannot hide a gap.
 fn simplex_gap_closed(
     model: &SimplexModel,
-    tableau: &Tableau,
+    values: &DVector<f64>,
     dual_bound: Option<f64>,
     tolerance: f64,
 ) -> bool {
     dual_bound.is_some_and(|dual| {
-        let values = design_values(model, tableau);
         let primal: f64 = (0..model.design_columns)
             .map(|j| model.cost[j] * values[j])
             .sum();
@@ -3089,7 +3229,7 @@ fn separating_certificate(
                 target[j] = -margin;
             }
         }
-        let Some(dual) = basis_dual(model, tableau, &target) else {
+        let Some(dual) = basis_dual(model, &tableau.basis, &target) else {
             break;
         };
         let separation = model.rhs.dot(&dual);
@@ -3348,6 +3488,8 @@ fn simplex_verified_ray(origin: &Array1<f64>, ray: &Array1<f64>, program: &Linea
 /// Create a non-successful result with correctly sized optional evidence and multiplier arrays.
 fn empty_result(n: usize, constraints: &LinearConstraints) -> ProgramResult {
     ProgramResult {
+        basis: None,
+        tableau: None,
         point: Array1::zeros(n),
         initial_point: Array1::zeros(n),
         preparation_result: None,
@@ -4593,6 +4735,7 @@ fn active_iteration(
         objective_value: result.objective_value,
         active_inequalities: active.to_vec(),
         basis: Vec::new(),
+        at_upper: None,
         step_size,
         tableau: None,
         interior_point: None,

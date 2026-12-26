@@ -391,6 +391,7 @@ pub(super) fn solve(
             objective_value: value,
             active_inequalities: Vec::new(),
             basis: Vec::new(),
+            at_upper: None,
             step_size: alpha,
             tableau: None,
             interior_point: None,

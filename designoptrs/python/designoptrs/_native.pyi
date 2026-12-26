@@ -5,6 +5,8 @@ from os import PathLike
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 from .contracts import TruncatedNewtonOptions, TruncatedNewtonIteration, TruncatedNewtonResult, SpectralProjectedGradientOptions, SpectralProjectedGradientIteration, SpectralProjectedGradientResult, ProximalGradientOptions, ProximalGradientIteration, ProximalGradientResult, StochasticGradientOptions, StochasticGradientIteration, StochasticGradientResult, FeasibleDirectionsOptions, GradientProjectionOptions, InteriorPointOptions, TrustRegionSqpOptions, FilterSqpOptions, ReducedHessianSqpOptions, GeneralizedReducedGradientOptions, CobyqaOptions, QuadraticInteriorPointOptions, AdmmOptions, BrentOptions, BrentSearchResult, PowellConjugateDirectionsOptions, PowellConjugateDirectionsIteration, PowellConjugateDirectionsResult, SubplexOptions, SubplexIteration, SubplexResult, DividingRectanglesOptions, DividingRectanglesIteration, DividingRectanglesResult, SimulatedAnnealingOptions, SimulatedAnnealingIteration, SimulatedAnnealingResult, BasinHoppingOptions, BasinHoppingIteration, BasinHoppingResult, MultistartOptions, MultistartIteration, MultistartResult, SimplicialHomologyOptions, SimplicialHomologyIteration, SimplicialHomologyResult, RadialBasisOptimizationOptions, RadialBasisIteration, RadialBasisResult, TreeParzenEstimatorOptions, TreeParzenEstimatorIteration, TreeParzenEstimatorResult, RandomForestOptions, RandomForestIteration, RandomForestResult, SuccessiveHalvingOptions, SuccessiveHalvingIteration, SuccessiveHalvingResult, MultiobjectiveBayesianOptions, MultiobjectiveBayesianIteration, MultiobjectiveBayesianResult, StrengthParetoEvolutionOptions, StrengthParetoEvolutionIteration, StrengthParetoEvolutionResult, HypervolumeEvolutionOptions, HypervolumeEvolutionIteration, HypervolumeEvolutionResult, DecompositionEvolutionOptions, DecompositionEvolutionIteration, DecompositionEvolutionResult, ScalarizedParetoFrontOptions, ScalarizedEvaluation, ScalarizedParetoIteration, ScalarizedParetoFrontResult, CobylaOptions, CobylaIteration, CobylaResult, UobyqaOptions, UobyqaIteration, UobyqaResult, NewuoaOptions, NewuoaIteration, NewuoaResult, BobyqaOptions, BobyqaIteration, BobyqaResult, LincoaOptions, LincoaIteration, LincoaResult, ImplicitFilteringOptions, ImplicitFilteringIteration, ImplicitFilteringResult, TrustRegionReflectiveOptions, TrustRegionReflectiveIteration, DogboxOptions, DogboxIteration, LinearLeastSquaresOptions, LinearLeastSquaresIteration, LinearLeastSquaresResult, EquationResult, PowellHybridOptions, PowellHybridIteration, BroydenOptions, BroydenIteration
+from .contracts import ConicInteriorPointOptions, ConicInteriorPointIteration, ConicProgrammingResult, BranchAndBoundOptions, BranchAndBoundIteration, BranchAndBoundResult
+from .contracts import NonlinearBranchAndBoundOptions, OuterApproximationOptions, SpatialBranchAndBoundOptions, NonlinearBranchAndBoundIteration, OuterApproximationIteration, SpatialBranchAndBoundIteration, NonlinearBranchAndBoundResult, OuterApproximationResult, SpatialBranchAndBoundResult
 from .contracts import ProgramIteration, BfgsUpdateRecord, CoordinateControl, FloatArray, BoolArray, BoxMeasure, BoxOptimizationResult, BoxProgress, BoxSsoOptions, DesignEvaluator, Gradient, LimitedMemoryBfgsOptions, Objective, VectorizedObjective, PointOptimizationResult, PointProgress, TrimOptions, TrimResult, BatchModel, BottomUpMapping, DeficitConversionOptions, DifferentiationOptions, DifferentiationResult, IntegrationOptions, IntegrationResult, MappingDiagnostics, Ode, OdeWithOutputs, FilterOptions, FilterResult, PatternProgress, PatternSearchOptions, PatternSearchResult, RegionCriterion, SamplingResult, TrussResult, SurrogateFitDiagnostics, SurrogateKind, SurrogateOptions, TrainingData, ActiveSetOptions, ConjugacyCallback, ConvergenceCallback, GradientMethod, GradientOptimizationResult, GradientProgress, Hessian, LinearConstraintsOptions, LocalOptions, ModifiedNewtonOptions, QuasiNewtonOptions, ProgramResult, SimplexOptions, ConstrainedMethod, PenaltyOptions, ConstrainedOptimizationResult, ConstrainedProgress, ConstraintCallback, DifferentialEvolutionOptions, GeneticAlgorithmOptions, ParticleSwarmOptions, PopulationMethod, PopulationProgress, PopulationResult, XRayEvaluator, XRayProjectionResult, XRayWorkPlan, XRayStoredBoxResult, ClassifierKind, ClassifierOptions, ClassifierFitDiagnostics, ClassificationPrediction, ScalarizationOptions, ScalarizationResult, GoldenSectionOptions, BacktrackingOptions, ScalarLineSearchIteration, ScalarLineSearchResult, CustomLineSearchSelection, CustomLineSearch, SlpOptions, SqpOptions, FiniteDifferenceHessianOptions, DampedBfgsHessianOptions, MovingAsymptotesOptions, FeasibleStartOptions, CustomInnerResult, FeasibleStartResult, CovarianceMatrixAdaptationOptions, BruteForceOptions, ParetoSearchOptions, MultiobjectivePopulation, ParetoIteration, ParetoResult, BooleanArray, CountSchedule, RegionDefinition, RegionClassification, GeometryWorkPolicy, RegionSamplingOptions, HitAndRunOptions, RegionSamplingRecord, RegionSamplingResult, MeasureOptions, MeasureEstimate, PlanarTrimmingOptions, CornerTrimmingOptions, DesignLabels, RandomProvenance, ComponentTrimmingOptions, ComponentSsoOptions, ComponentCutRecord, ComponentTrimResult, ComponentTrimData, ComponentLeannessResult, ComponentGeometryEvidence, FinalizationTimings, SsoOperationSummary, ChaChaGeneratorState, TrimmingTimings, ComponentIterationRecord, ComponentOptimizationResult, RegressionKernel, GaussianCovariance, GaussianTrend, NonlinearResponse, NonlinearJacobian, KernelRidgeOptions, SupportVectorRegressionOptions, RegressionTreeOptions, EnsembleTreeOptions, NeuralNetworkOptions, NonlinearOptions, StepwiseLinearOptions, KernelRidgeFitDiagnostics, TreeFitDiagnostics, EnsembleFitDiagnostics, SupportVectorOutputDiagnostics, SupportVectorFitDiagnostics, NeuralTrainingStep, NeuralFitDiagnostics, NonlinearOutputDiagnostics, NonlinearFitDiagnostics, StepwiseTrial, StepwiseOutputDiagnostics, StepwiseFitDiagnostics, GaussianNativeCallbackName, GaussianComponentProvenance, GaussianProcessProvenance, GaussianProvenance, OptimizationDirection, BatchAcquisition, AcquisitionOptimizerOptions, AcquisitionOptimizationResult, CandidateSelection, RegressionMetrics, CrossValidationOptions, CrossValidationFold, CrossValidationResult, ModelSelectionOptions, ModelSelectionScore, ModelSelectionResult, ResponseEvaluator, LearningAcquisition, LearningStrategy, LearningStopReason, LearningRunOptions, PredictedRegion, ActiveLearningOptions, ClassifierActiveLearningOptions, EffectiveLearningRunOptions, EffectiveClassifierLearningOptions, LearningIteration, ActiveLearningResult, ClassifierLearningIteration, ClassifierActiveLearningResult, OptimizationStatus, AugmentedLagrangianOptions, ScorerCallbacks, PerformanceScorerCallbacks, MinkowskiParameters, MinkowskiMetric, StandardizedParameters, StandardizedMetric, MahalanobisParameters, MahalanobisMetric, DistanceMetric, SuppliedDistance, PooledDistanceParameters, PooledDistance, CompensationDistancePolicy, NearestNeighborParameters, NearestNeighborPath, CompensationPathPolicy, CompensationScoring, CompensationRetention, CompensationOptions, MultiFidelityDiagnostics, CompensationSearchResult, CompensationSolverEvidence, CompensationSampleDiagnostics, CompensationBaseEvaluationRecord, CompensationDiagnostics, UncertaintyValidationStatus, FrozenConversionPolicy, UncertaintyThresholdResult, UncertaintyScoreSearchOptions, UncertaintyValidationIteration, UncertaintyScoreSearchResult, RayStartSelector, RayDirectionSampler, DesignBoxSampler, SamplingDistanceOptions, LineSearchSamplingOptions, RegionalPoolOptions, SamplingTarget, SamplingRayIteration, SamplingRayResult, TwoRaySamplingEvidence, LineSearchSamplingDiagnostics, LineSearchSamplingResult, EffectiveRegionalPoolOptions, RegionalSamplingDiagnostics, RegionalSamplingResult, BoxIteration, DeficitScoringOptions, PopulationIteration, AssignmentGeneticOptions, BoxBatchCase, BoxBatchOutput, BoxBatchRun, BoxGrouping, BoxIterationMetrics, BoxRunMetrics, CommonDesignOptions, CommonDesignResult, CommonalityEntry, CommonalityValidationResult, ComponentBatchCase, ComponentBatchOutput, ComponentBatchRun, ComponentIterationMetrics, ComponentRunMetrics, ConstraintToleranceEvidence, ContinuousOptimizerOutput, ContinuousSearchOptions, ContinuousSearchResult, CornerCutData, CornerCutTag, DescriptiveStatistics, DirectSamplingOptions, DomainPopulationOptions, EffectiveAcquisitionOptimizerOptions, EffectiveOptimalSamplingOptions, FamilyAssignmentSearch, FamilyDiagnostics, FamilyOptimizationCandidate, FamilyOptimizationOptions, FamilyOptimizationResult, FamilyTermination, FamilyTrial, FastForwardDiagnostics, FeasibleParetoCandidate, FeasibleParetoIteration, FeasibleParetoResult, FeasiblePopulationCandidate, FeasiblePopulationIteration, FeasiblePopulationResult, FiniteDifferenceCoefficientResult, GeneticAssignmentSearch, GeneticOperators, GroupingOptions, GroupingResult, LiteralBatchCase, OptimalSamplingDiagnostics, OptimalSamplingOptions, OptimalSamplingResult, ParetoViolationTies, PhysicalCandidateEvidence, PlanarCutData, PlanarCutTag, PopulationConvergenceState, PopulationDomainEvidence, PopulationFeasibilityOptions, PopulationSampler, RandomGroupingOptions, RegionGeometryEvidence, SamplingAcquisition, SamplingOptimizationIteration, SamplingOptimizationQuery, SamplingOptimizationReport, SamplingOptimizationTrial, SamplingOptimizer, ScalarDomainMethod, ScoreThreshold, SearchOutcome, SignalDerivativeResult, StencilAdapter, StencilDerivativeResult, StencilModel, StencilOptions, TrimmingProposal, AffineCoefficientRecovery, CallbackProgramOptions, CoefficientEvaluation, CoefficientEvaluationCounts, CoefficientFunction, CoefficientProbeOptions, CoefficientRecoveryEvidence, CoefficientValidationEvidence, LinearCallbackProgramResult, LinearProgramRecovery, ProgramBoundsInput, ProgramValidationEvidence, QuadraticCallbackProgramResult, QuadraticCoefficientRecovery, QuadraticProgramRecovery, SurrogateCallback, SurrogateCallbackFactory, SurrogateTemplate, GaussNewtonOptions, LeastSquaresIteration, LeastSquaresOptions, LeastSquaresResult, LeastSquaresTrial, LevenbergMarquardtOptions, NelderMeadIteration, NelderMeadOptions, NelderMeadResult, NelderMeadTrial, TrustRegionIteration, TrustRegionOptions, TrustRegionResult, TrussEvaluationDiagnostics, TrussMappingResult, ArchiveLimits, Band2d, Camera3d, Color, ColorCategory, ConstrainedCallbacks, ConstrainedIteration, ConstrainedPatternSearchIteration, ConstrainedPatternSearchOptions, ConstrainedPatternSearchResult, ConstrainedPollEvaluation, ConstraintJacobianProvider, ContourSegment, CoordinateOrder, CountedInnerOptimizer, CsvOptions, CustomInnerSelection, DistanceOptions, FieldLimits, Label3d, SceneLegendEntry, LevelTriangle, Line3d, LinearConstraintsEvidence, LiteralLimits, MetadataScalar, OutputLimits, FigureOptions, AxesOptions, Point3d, ReferenceLine, ScalarDerivativeProvider, SceneDefinition, Series2d, SpreadsheetKind, Triangle3d, TrussPlotOptions, HistoryLineName, WorkbookCellKind, WorkbookLimits, WorkbookModelData, ZipLimits, BoxRegionSamplingOptions, BoxRegionSamplingResult, ClassificationEvaluationArrays, ClassificationMetrics, ConfusionMatrix, ContinuousMappingOptions, ContinuousMappingSetup, CoreHitAndRunHistory, CoreHitAndRunOptions, CoreHitAndRunResult, CoreHitAndRunTransition, DesignSpaceGridData, DynamicWorkEvidence, EffectiveLearningSnapshotOptions, EffectiveLearningWorkflowOptions, FixedVariableDesignData, FunctionalCurveHandle, FunctionalModel, InterpolatorFactory, LatinCandidateDiagnostics, LatinCoordinateDescentOptions, LatinHypercubeOptions, LatinHypercubeResult, LearningFitStage, LearningPredictionWork, LearningSamplingEvidence, LearningSnapshotOptions, LearningWorkflowCallbacks, LearningWorkflowIteration, LearningWorkflowOptions, LearningWorkflowResult, LearningWorkflowSelection, LearningWorkflowSnapshot, LearningWorkflowStrategyOptions, MetadataT, AnalyticalScore, AnalyticalSnapshotCallback, CallableMappingMetadata, DynamicGeometryEvidence, DynamicProviderProposal, DynamicRegionOperations, DynamicRegionProvider, DynamicRegionSnapshot, DynamicSubsetEvidence, DynamicTrimmingProposal, FamilyOptimizer, FamilyOptimizerReport, FamilyOptimizerRequest, FeasibilityT, ModelSelectionLoss, OutputT, PerformanceT, PreparedFamilyAssignment, RegionCapabilities, RegionDescriptor, RegionJson, RegionMetadataData, RegionMetadataOnly, RegionRegistryRestore, RegionSnapshotCallback, SnapshotRegionProvider, SurrogateMappingMetadata, SystemT, ValidationSplit, GaussianHyperparameterTermination, EffectiveLloydOptions, LatinLloydOptimization, LloydGeometryDiagnostics, LloydIteration, LloydOptions, LloydResult, LloydTermination, LloydWork, BoundarySelectionOptions, BoundarySelectionResult, DistancePathResult, EffectiveGaussianCovarianceSolution, GaussianCallbackOptimizerProvenance, GaussianCovarianceOptimizer, GaussianCovarianceOptimizerDiagnostics, GaussianCovarianceOptimizerProvenance, GaussianCovarianceOptimizerTrial, GaussianCovarianceProblem, GaussianCovarianceSolution, GaussianLogCoordinate, PointDistanceOptions, RegionDistanceOptions, RegionIndexArray, RegionLineSearchHistory, RegionLineSearchOptions, RegionLineSearchResult, RegionMetricSource, SelectMaxDistanceResult, GaussianProcessFitDiagnostics, BayesianBatchOptimizer, BayesianOptimizationBatch, BayesianOptimizationReport, BayesianOutputSelection, BayesianWorkflowCallbacks, BayesianWorkflowIteration, BayesianWorkflowOptions, BayesianWorkflowResult, EffectiveBayesianWorkflowOptions, MappingLearningCallbacks, MappingLearningEvaluationRecord, MappingLearningEvent, MappingLearningResult, StagedOutputT, ClassifierBoundaryDiagnostics, ClassifierBoundaryOptions, ClassifierMappingLearningEvent, ClassifierMappingLearningResult, ClassifierWorkflowCallbacks, ClassifierWorkflowIteration, ClassifierWorkflowResult, ClassifierWorkflowSnapshot, XRayConfigurationStamp, XRayConfigurationStatus, XRayEvaluatorFactory, XRayInputEvaluatorFactory, XRayInputProvider, XRayInputRecord, XRayInputSamplerFactory, XRayJobKind, XRayResultKind, XRayJsonValue, XRayOptimizationEvidence, XRayOptimizationIteration, XRayOptimizationWorkPlan, XRayPredictionWork, XRayProgress, XRayProjectionEvidence, XRayResourceLimits, XRayResultEvidence, XRaySampler, XRaySamplerFactory, XRaySamplingDiagnostics, XRaySamplingPolicy, XRaySelectedSample, EstimatorFactory, EstimatorFitAdapter, EstimatorPredictionAdapter, EstimatorT, CallbackModelT, EstimatorGeneralizedFitAdapter, GeneralizedSurrogateFit, DirectDistanceParameters, EffectiveDistanceMetric, MahalanobisDistanceParameters, MinkowskiDistanceParameters, StandardizedDistanceParameters, CustomLineSearchChoice, CustomLineSearchGenerator, LocalBacktrackingOptions, LocalGoldenSectionOptions, ComponentCutDescription, ComponentCutDiagnostic, ComponentCutMeasureQuery, ComponentCutRanker, ComponentExternalWork, ComponentMeasureReply, ComponentPassCut, ComponentPassDiagnostic, ComponentPassRanker, ComponentStrategyOutcome, ComponentStrategyWork, ComponentTrimmerOutput, ComponentTrimmerRequest, ComponentTrimmingControls, ComponentWholeTrimmer, DynamicCutMetadata, DynamicCutTag, GaussianKernel, GaussianBasis, GaussianOptimizationParameter, GaussianOptimizationControl, GaussianFallbackOptions, GaussianCovarianceGradientQuery, GaussianCovarianceGradientEvaluation, GaussianBuiltinCovarianceProvenance, GaussianBuiltinTrendProvenance, GaussianCallbackComponentProvenance, GaussianFamilyScore, GaussianOutputFitDiagnostics, RandomFeatureKernelOptions, RandomFeatureOutputDiagnostics, RandomFeatureKernelDiagnostics, RegressionFactoryEstimatorOptions, RegressionFactoryOptions, RegressionFactoryTreeParameters, RegressionFactoryEnsembleParameters, RegressionFactoryKernelParameters, RegressionFactoryNetworkParameters, RegressionFactoryTreeEvidence, RegressionFactoryEnsembleEvidence, RegressionFactoryKernelEvidence, RegressionFactoryNetworkEvidence, RegressionFactoryParameters, RegressionFactoryTrial, RegressionFactoryOutputDiagnostics, RegressionFactoryDiagnostics, StationarityOptions, ObservationWitness, SlpDiagnostics, SqpDiagnostics, MmaSubproblemOptions, MmaSubproblemResult, MmaSubproblemSolver, EvaluationBudget, PopulationConvergenceOptions, PopulationStop, FeasiblePopulationStop, VelocityOptionT, ConvergenceOptionT, PopulationVelocitySampler, PopulationConvergenceCallback, XRayNumericArray, XRaySessionInputLimits, XRayUnavailableMetadata, XRayChunkedMetadata, CandidateSliceMembership, CandidateSliceMembershipRecord, CandidateSliceClassifier, SsoTerminationReason, GrowthRateUpdate, ComponentPassMeasureQuery, FittedCoordinateStencil, StencilSampleLayout, CallbackProgramQualification, XRayNumericChannelLayout, FamilyStopReason, SampleRanking, FamilyRejectionReason, SubproblemCheck, SubproblemEvidence, SubsetResult, AssignmentResult, AssignmentSchemeData, AssignmentEnumeration, RestrictedAssignmentEnumeration, VariantScoreCallback, FamilyFinalStatus, CommonDesignFinderReport, CommonDesignFinder, RegionScoringOptions, PlanarRegionOptions, CornerRegionOptions, HullRegionOptions, BoxRegionOptions, MembershipOptionT, CommonOptimizerOptionT, ConstraintOptionT, FamilyConstraintOptionT, FamilyOptimizerOptionT, FamilyMembershipResidual, FamilyVariantConstraint, FamilyCompleteConstraint, FamilyOptimizerWithOptions, TrussConditionMethod, TubeSectionProperties, IndexBaseConversion, TrussTopology, BarPropertyTrussStudy, TrussUnits, MovableNodeTrussStudy, BfgsInverseUpdateRecord, ObjectiveBaseTerms, FamilyMetaheuristic, FamilyMetaheuristicWithOptions, MetaheuristicOptionT, StationarityEvidence, EvaluationOptions
 __all__ = ['PointBounds', 'OdeEvaluation', 'integrate_ode_runge_kutta_with_outputs', 'FilterState', 'filter_first_order', 'low_pass_filter_first_order', 'derivative_with_low_pass_filter', 'spencer_smoothing', 'Classifier', 'ConstraintResiduals', 'optimize_constrained', 'optimize_population', 'XRayDomain', 'XRaySampleData', 'XRayEvaluation', 'compute_xray_projections', 'DesignBox', 'DesignEvaluation', 'InterpolationCurve', 'FunctionalVariable', 'build_functional_samples', 'Ellipsoid', 'pairwise_distances', 'sample_box', 'score_deficits', 'MappingResponse', 'MappedDesignEvaluator', 'expand_fixed_variables', 'sample_latin_hypercube', 'sample_full_factorial', 'sample_rejection', 'pattern_search_defaults', 'pattern_search', 'RungeKuttaTableau', 'finite_differences_coefficients', 'finite_differences_derivative', 'differentiate', 'integrate_ode_runge_kutta', 'TrussDesignRejected', 'TrussModel', 'TrussGeometry', 'prepare_truss_geometry', 'analyze_truss', 'Prediction', 'Surrogate', 'LinearProgram', 'QuadraticProgram', 'solve_linear_program', 'solve_quadratic_program', 'optimize_gradient', 'measure_to_deficit', 'limited_memory_bfgs_defaults', 'limited_memory_bfgs', 'box_sso_defaults', 'optimize_box', 'trim_box', 'CandidateRegion', 'ComponentLayout', 'ResponseLimits', 'SelectedSurrogate', 'backtracking_search', 'brute_force_sampling', 'classify_designs', 'component_phase_iterations', 'component_sso_defaults', 'confidence_bound', 'covariance_matrix_adaptation', 'cross_validate', 'estimate_region_measure', 'expected_improvement', 'find_feasible_start', 'gaussian_straddle_acquisition', 'golden_section_search', 'initialize_component_regions', 'maximum_uncertainty', 'nondominated_mask', 'objective_base_terms', 'optimize_acquisition', 'optimize_components', 'optimize_components_from_box', 'pareto_search', 'probability_of_improvement', 'regression_metrics', 'sample_component_shapes', 'sample_individual_feasible', 'sample_all_feasible', 'sample_region', 'scalarize', 'scalarize_linear', 'scalarize_quadratic', 'scalarize_worst_case', 'select_model', 'select_objective_terms', 'train_active', 'train_classifier_active', 'trim_components', 'NativeEvaluator', 'compensation_defaults', 'find_uncertainty_score', 'sample_exploration_line_search', 'sample_exploration_random', 'sample_limit_line_search', 'sample_limit_random', 'validate_uncertainty_threshold', 'AssignmentIterator', 'AssignmentScheme', 'StencilDifferentiationPlan', 'assignment_schemes', 'descriptive_statistics', 'differentiate_stencil', 'common_bounds', 'find_common_design', 'finite_differences_coefficients_with_diagnostics', 'gradient_from_function_values', 'group_boxes', 'group_intervals', 'group_regions', 'iter_assignment_schemes', 'make_components_lean', 'optimize_population_domain', 'optimize_product_family', 'paired_difference_statistics', 'pareto_search_domain', 'prediction_range_from_training', 'read_box_batch_cases', 'read_component_batch_cases', 'region_trimming_candidates', 'run_box_batch', 'run_component_batch', 'sample_exploration_optimal_acquisition', 'sample_limit_optimal_acquisition', 'score_threshold_decision', 'signal_derivative', 'validate_component_commonality', 'write_batch_cases', 'AffineCoefficients', 'CallbackSurrogate', 'FunctionEvaluation', 'QuadraticCoefficients', 'extract_affine_coefficients', 'extract_quadratic_coefficients', 'recover_linear_program', 'recover_quadratic_program', 'solve_linear_program_callbacks', 'solve_quadratic_program_callbacks', 'validate_affine_coefficients', 'validate_quadratic_coefficients', 'nelder_mead', 'optimize_least_squares', 'trust_region', 'PredictionRange', 'TrussApplicationDefinition', 'evaluate_movable_node_truss', 'evaluate_truss_bar_properties_movable_nodes', 'tube_section_properties', 'compute_affine_rank', 'convert_index_base', 'truss_topology', 'bar_property_truss_study', 'movable_node_truss_study', 'TRUSS_TOPOLOGY_NAMES', 'BAR_PROPERTY_TRUSS_STUDY_NAMES', 'MOVABLE_NODE_TRUSS_STUDY_NAMES', 'evaluate_truss_bar_properties', 'evaluate_truss_bar_properties_fixed_material', 'truss_performance_names', 'two_bar_definition', 'ContourData', 'IsosurfaceData', 'MmaSubproblem', 'PreparedDistanceMetric', 'RunArchive', 'Scene3d', 'SpreadsheetValue', 'SvgPlot', 'Workbook', 'WorkbookCell', 'bfgs_inverse_update', 'boxes_svg', 'contours_2d', 'diagnostic_svg', 'ellipse_svg', 'ellipsoid_scene', 'finite_difference_gradient', 'finite_difference_hessian', 'finite_difference_jacobian', 'fletcher_reeves_coefficient', 'format_spreadsheet_value', 'heatmap_svg', 'history_svg', 'history_xy_svg', 'intervals_svg', 'isosurface_scene', 'isosurfaces_3d', 'level_crossings_1d', 'mma_subproblem', 'parse_spreadsheet_value', 'pattern_search_with_constraints', 'population_svg', 'projected_gradient_norm', 'read_csv', 'read_numeric_csv', 'read_workbook_model_data', 'scatter_matrix_svg', 'scatter_svg', 'scatter_svg_colored', 'staged_output_files', 'surrogate_svg', 'svg_grid', 'truss_diagnostic_svg', 'write_csv', 'write_numeric_csv', 'ContinuousVariableMapping', 'FixedVariableMapping', 'FunctionalCurve', 'GridResponse', 'arithmetic_crossover', 'damped_bfgs_hessian_update', 'boundary_mutation', 'classification_evaluation_metrics', 'classification_membership_metrics', 'classification_metrics', 'compute_design_space_grid_value', 'confusion_matrix', 'evaluate_samples', 'heuristic_crossover', 'inverse_fitness', 'is_negligible_step', 'learning_workflow_defaults', 'normalized_fitness', 'roulette_wheel_selection', 'sample_box_region', 'sample_hit_and_run', 'sample_latin_hypercube_with_options', 'train_learning_workflow', 'uniform_mutation', 'variable_exchange_crossover', 'CallableMapping', 'DynamicRegionCut', 'MappingPrediction', 'MappingResult', 'MeasureOutput', 'RegionMetadata', 'RegionRegistry', 'SurrogateMapping', 'ValidationPlan', 'analytical_region', 'apply_dynamic_trimmings', 'dynamic_region', 'dynamic_region_with_evidence', 'dynamic_subset_evidence', 'dynamic_trimming_candidates', 'initialize_dynamic_region', 'region_metadata', 'box_measure_minimum_length', 'box_volumes', 'box_measure_volume', 'finite_solver_residuals', 'relax_lloyd_unit', 'boundary_samples', 'closest_points_with_different_labels', 'prepare_distance_metric', 'region_limit_line_search', 'select_max_distance', 'sort_min_distance', 'with_gaussian_covariance_optimizer', 'grown_initial_sampling_region', 'train_bayesian_workflow', 'LearningEvaluation', 'train_mapping_workflow', 'CheckedXRayResult', 'WorkflowClassifier', 'XRayEvaluatorRegistry', 'XRayInputSnapshot', 'XRayJobControl', 'XRaySamplingOutcome', 'XRaySession', 'XRayWorker', 'read_xray_diagnostic_archive', 'read_xray_workbook', 'train_classifier_workflow', 'estimator_surrogate', 'ScheduledSelector', 'ComponentStrategyCut', 'trim_components_with_strategies', 'finite_difference_gradient_and_hessian', 'ClassificationPredicate', 'with_gaussian_selection_loss', 'MmaSubproblemContext', 'CandidateSliceData', 'candidate_slice', 'ackley', 'branin', 'default_candidate_count', 'BatchCaseLimits', 'CaseLimitsWarning', 'restricted_assignment_schemes', 'enumerate_assignment_schemes', 'optimize_product_family_runs', 'bfgs_inverse_update_with_record', 'objective_change_within_tolerance', 'nonlinear_constraint_violation', 'verify_constrained_stationarity', 'box_history_svg', 'surrogate_residual_svg', 'surrogate_calibration_svg']
 
@@ -850,8 +852,13 @@ class Surrogate:
 class LinearProgram:
     """A linear program: minimize `linear @ x + constant` subject to affine rows and bounds."""
 
-    def __new__(cls, linear: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, constraints: LinearConstraintsOptions | None=None, constant: float=0.0) -> LinearProgram:
+    def __new__(cls, linear: ArrayLike, lower: ArrayLike, upper: ArrayLike, *, constraints: LinearConstraintsOptions | None=None, constant: float=0.0, integer_variables: list[int] | None=None) -> LinearProgram:
         """Copy and check the coefficients, the bounds, and the optional affine rows."""
+        ...
+
+    @property
+    def integer_variables(self) -> list[int]:
+        """Zero-based indices of integer variables."""
         ...
 
     @property
@@ -4186,3 +4193,189 @@ def broyden(residual: Callable[[FloatArray], ArrayLike], initial_design: ArrayLi
     ...
 
 __all__ += ['truncated_newton', 'spectral_projected_gradient', 'prox_l1', 'prox_box', 'prox_nonnegative', 'prox_l2_ball', 'proximal_gradient', 'stochastic_gradient', 'brent_search', 'powell_conjugate_directions', 'subplex', 'dividing_rectangles', 'simulated_annealing', 'basin_hopping', 'multistart', 'simplicial_homology_global_optimization', 'radial_basis_optimization', 'tree_parzen_estimator', 'random_forest_optimization', 'successive_halving', 'multiobjective_bayesian_optimization', 'strength_pareto_evolution', 'hypervolume_evolution', 'decomposition_evolution', 'ScalarizedProblem', 'epsilon_constraint_problem', 'chebyshev_problem', 'achievement_problem', 'scalarized_pareto_front', 'normal_boundary_intersection_problem', 'goal_attainment_problem', 'minimax_problem', 'goal_outcomes', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit_filtering', 'LinearLeastSquares', 'bounded_least_squares', 'nonnegative_least_squares', 'powell_hybrid', 'broyden']
+
+@final
+class Interval:
+    """A closed scalar interval with an enclosure guarantee."""
+
+    def __new__(cls, lower: float, upper: float, *, bound_rigorous: bool = True) -> Interval: ...
+    @property
+    def lower(self) -> float:
+        """Return the lower endpoint."""
+        ...
+    @property
+    def upper(self) -> float:
+        """Return the upper endpoint."""
+        ...
+    @property
+    def bound_rigorous(self) -> bool:
+        """Return whether the interval has a finite enclosure guarantee."""
+        ...
+    def __neg__(self) -> Interval: ...
+    def __add__(self, other: Interval | float, /) -> Interval: ...
+    def __radd__(self, other: float, /) -> Interval: ...
+    def __sub__(self, other: Interval | float, /) -> Interval: ...
+    def __rsub__(self, other: float, /) -> Interval: ...
+    def __mul__(self, other: Interval | float, /) -> Interval: ...
+    def __rmul__(self, other: float, /) -> Interval: ...
+    def __truediv__(self, other: Interval | float, /) -> Interval: ...
+    def __rtruediv__(self, other: float, /) -> Interval: ...
+    def __pow__(self, exponent: float, /) -> Interval: ...
+    def exp(self) -> Interval:
+        """Estimate the exponential range."""
+        ...
+    def log(self) -> Interval:
+        """Estimate the natural logarithm range for a positive interval."""
+        ...
+    def sin(self) -> Interval:
+        """Estimate the sine range in radians."""
+        ...
+    def cos(self) -> Interval:
+        """Estimate the cosine range in radians."""
+        ...
+    def tan(self) -> Interval:
+        """Estimate the tangent range in radians."""
+        ...
+
+@final
+class HessianBounds:
+    """Eigenvalue limits for a symmetric Hessian."""
+
+    @property
+    def lower(self) -> float:
+        """Return the lower eigenvalue limit."""
+        ...
+    @property
+    def upper(self) -> float:
+        """Return the upper eigenvalue limit."""
+        ...
+    @property
+    def bound_rigorous(self) -> bool:
+        """Return whether the limits carry a finite enclosure guarantee."""
+        ...
+
+def hessian_eigenvalue_bounds(
+    hessian: Sequence[Sequence[Interval]], *, dimension: int | None = None
+) -> HessianBounds:
+    """Bound eigenvalues from a nonempty square interval Hessian."""
+    ...
+
+def estimate_hessian_bounds(
+    values: Callable[[FloatArray], ArrayLike], lower: ArrayLike, upper: ArrayLike
+) -> tuple[HessianBounds, ...]:
+    """Estimate Hessian eigenvalue ranges at the center of a finite box."""
+    ...
+
+@final
+class NonnegativeCone:
+    """Require each slack entry to be nonnegative."""
+
+    def __new__(cls, dimension: int) -> NonnegativeCone:
+        """Create a block with positive dimension."""
+        ...
+
+    @property
+    def dimension(self) -> int:
+        """Return the number of slack entries."""
+        ...
+
+@final
+class SecondOrderCone:
+    """Require the first slack entry to bound the Euclidean norm of the others."""
+
+    def __new__(cls, dimension: int) -> SecondOrderCone:
+        """Create a block with at least two entries."""
+        ...
+
+    @property
+    def dimension(self) -> int:
+        """Return the number of slack entries."""
+        ...
+
+@final
+class PositiveSemidefiniteCone:
+    """Require the symmetric slack matrix to have only nonnegative eigenvalues."""
+
+    def __new__(cls, order: int) -> PositiveSemidefiniteCone:
+        """Supply the positive order of the square matrix."""
+        ...
+
+    @property
+    def order(self) -> int:
+        """Return the number of matrix rows."""
+        ...
+
+    @property
+    def dimension(self) -> int:
+        """Return the number of packed slack entries."""
+        ...
+
+    def pack(self, matrix: ArrayLike) -> FloatArray:
+        """Store the upper triangle by rows and scale off-diagonal entries by sqrt(2)."""
+        ...
+
+    def unpack(self, vector: ArrayLike) -> FloatArray:
+        """Recover the symmetric matrix from a packed vector."""
+        ...
+
+@final
+class ConicProgram:
+    """Minimize c @ x with A @ x == b and h - G @ x in a product of cones."""
+
+    def __new__(cls, c: ArrayLike, A: ArrayLike, b: ArrayLike, G: ArrayLike, h: ArrayLike, cones: tuple[NonnegativeCone | SecondOrderCone | PositiveSemidefiniteCone, ...] | list[NonnegativeCone | SecondOrderCone | PositiveSemidefiniteCone]) -> ConicProgram:
+        """Copy the finite coefficients and check the slack partition."""
+        ...
+
+    @property
+    def c(self) -> FloatArray:
+        """Copy the linear objective coefficients."""
+        ...
+
+    @property
+    def A(self) -> FloatArray:
+        """Copy the equality matrix."""
+        ...
+
+    @property
+    def b(self) -> FloatArray:
+        """Copy the equality right-hand sides."""
+        ...
+
+    @property
+    def G(self) -> FloatArray:
+        """Copy the cone coefficient matrix."""
+        ...
+
+    @property
+    def h(self) -> FloatArray:
+        """Copy the cone right-hand sides."""
+        ...
+
+    @property
+    def cones(self) -> tuple[NonnegativeCone | SecondOrderCone | PositiveSemidefiniteCone, ...]:
+        """Return the cone blocks in row order."""
+        ...
+
+def solve_conic_program(program: ConicProgram, *, options: ConicInteriorPointOptions | None = None, progress: Callable[[ConicInteriorPointIteration], bool] | None = None) -> ConicProgrammingResult:
+    """Solve a conic program and return its candidate, history and checked evidence."""
+    ...
+
+def branch_and_bound(program: LinearProgram, *, options: BranchAndBoundOptions | None=None, progress: Callable[[BranchAndBoundIteration], bool] | None=None) -> BranchAndBoundResult:
+    """Minimize a linear program with integer variables by branch-and-bound."""
+    ...
+
+__all__ += ['Interval', 'HessianBounds', 'hessian_eigenvalue_bounds', 'estimate_hessian_bounds', 'NonnegativeCone', 'SecondOrderCone', 'PositiveSemidefiniteCone', 'ConicProgram', 'solve_conic_program', 'branch_and_bound']
+
+def nonlinear_branch_and_bound(objective: Objective | VectorizedObjective, initial_design: ArrayLike, bounds: PointBounds | DesignBox, *, integer_variables: list[int] | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, linear_constraints: LinearConstraintsOptions | None=None, linear_tolerance: float | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: NonlinearBranchAndBoundOptions | None=None, gradient: ScalarDerivativeProvider | None=None, jacobian: ConstraintJacobianProvider | None=None, progress: Callable[[NonlinearBranchAndBoundIteration], bool] | None=None, vectorized: bool=False) -> NonlinearBranchAndBoundResult:
+    """Minimize a nonlinear objective by branching on integer variables."""
+    ...
+
+def outer_approximation(objective: Objective | VectorizedObjective, initial_design: ArrayLike, bounds: PointBounds | DesignBox, *, integer_variables: list[int] | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, linear_constraints: LinearConstraintsOptions | None=None, linear_tolerance: float | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: OuterApproximationOptions | None=None, gradient: ScalarDerivativeProvider | None=None, jacobian: ConstraintJacobianProvider | None=None, progress: Callable[[OuterApproximationIteration], bool] | None=None, vectorized: bool=False) -> OuterApproximationResult:
+    """Alternate fixed-integer local solves with mixed-integer linear master problems."""
+    ...
+
+def spatial_branch_and_bound(objective: Objective | VectorizedObjective, initial_design: ArrayLike, bounds: PointBounds | DesignBox, *, integer_variables: list[int] | None=None, constraints: Callable[[FloatArray], ConstraintResiduals] | Callable[[FloatArray], Sequence[ConstraintResiduals]] | None=None, linear_constraints: LinearConstraintsOptions | None=None, linear_tolerance: float | None=None, nonfinite_policy: Literal['error', 'reject']='error', inequality_tolerances: ArrayLike | None=None, equality_tolerances: ArrayLike | None=None, options: SpatialBranchAndBoundOptions | None=None, gradient: ScalarDerivativeProvider | None=None, jacobian: ConstraintJacobianProvider | None=None, interval_hessians: Callable[[tuple[Interval, ...]], Sequence[Sequence[Sequence[Interval]]]] | None=None, progress: Callable[[SpatialBranchAndBoundIteration], bool] | None=None, vectorized: bool=False) -> SpatialBranchAndBoundResult:
+    """Search a finite box with convex lower estimates and local solves."""
+    ...
+
+__all__ += ['nonlinear_branch_and_bound', 'outer_approximation', 'spatial_branch_and_bound']

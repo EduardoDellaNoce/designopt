@@ -291,6 +291,27 @@ the steps of a deterministic solve in the original problem units.
 - G135-multiobjective-bayesian.json: multiobjective_bayesian_optimization.
   Test g135_multiobjective_bayesian_reference in multiobjective_bayesian_optimization.rs.
 
+The following vectors use designoptpy.point at 540d5118.
+The tests in integer_conic_reference.rs read these files.
+
+- G136-symmetric-packing.json: PositiveSemidefiniteCone.pack and unpack.
+  Test symmetric_coordinates_match_designoptpy.
+- G138-dual-simplex.json: simplex with a warm start and a pivot limit.
+  Test warm_start_matches_designoptpy.
+- G139-interval-curvature.json: Interval multiplication and hessian_eigenvalue_bounds.
+  Test interval_curvature_matches_designoptpy.
+- G140-integer-linear.json: LinearProgram and branch_and_bound with selected
+  integer variables, a node limit and optional Gomory cuts.
+  Test integer_linear_search_matches_designoptpy.
+- G142-nonlinear-branching.json: nonlinear_branch_and_bound.
+  Test nonlinear_tree_matches_designoptpy.
+- G143-outer-approximation.json: outer_approximation.
+  Test outer_approximation_matches_designoptpy.
+- G144-spatial-branching.json: spatial_branch_and_bound.
+  Test spatial_tree_matches_designoptpy.
+- G145-conic-embedding.json: ConicProgram, SecondOrderCone and solve_conic_program.
+  Test conic_embedding_matches_designoptpy.
+
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in
 agreement without the Python source tree.

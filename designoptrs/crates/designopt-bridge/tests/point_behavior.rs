@@ -21,6 +21,60 @@ fn arguments(positional: Vec<Value>, keywords: Vec<(&str, Value)>) -> Value {
         ),
     ])
 }
+/// Integer declarations survive construction. A basis can be used after tightening a bound.
+#[test]
+fn continuous_programs_require_explicit_relaxation_and_reuse_only_the_basis() {
+    let registry = Registry::standard();
+    let model = |upper: f64, integer: bool| {
+        let mut keywords = vec![(
+            "constraints",
+            record(vec![
+                (
+                    "inequality_matrix",
+                    Value::RealArray {
+                        shape: vec![1, 2],
+                        data: vec![1.0, 1.0],
+                    },
+                ),
+                ("inequality_rhs", vector(&[4.0])),
+            ]),
+        )];
+        if integer {
+            keywords.push(("integer_variables", Value::List(vec![Value::UInt(0)])));
+        }
+        let args = arguments(
+            vec![
+                vector(&[-3.0, -2.0]),
+                vector(&[0.0, 0.0]),
+                vector(&[upper, 5.0]),
+            ],
+            keywords,
+        );
+        Value::Object(registry.new_object("LinearProgram", &args).unwrap().object)
+    };
+    let solve = |program, options| {
+        registry.call(
+            "solve_linear_program",
+            &arguments(vec![program], vec![("options", options)]),
+        )
+    };
+    assert!(solve(model(2.0, true), record(vec![])).is_err());
+    let parent = solve(
+        model(2.0, false),
+        record(vec![("retain_tableau", Value::Bool(true))]),
+    )
+    .unwrap()
+    .value;
+    assert!(matches!(required(&parent,"tableau"),Value::RealArray{shape,..} if shape == &[1,4]));
+    let basis = required(&parent, "basis").clone();
+    assert_eq!(required(&basis, "inequality_count").as_usize().unwrap(), 1);
+    let warm = solve(model(1.0, false), record(vec![("warm_start", basis)]))
+        .unwrap()
+        .value;
+    assert_eq!(required(&warm, "status").as_text().unwrap(), "optimal");
+    assert!((required(&warm, "objective_value").as_real().unwrap() + 9.0).abs() < 1e-10);
+}
+
 struct StopProgram;
 impl HostCallback for StopProgram {
     /// Stop on the first live predictor-corrector or splitting step.

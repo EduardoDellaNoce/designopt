@@ -1,0 +1,88 @@
+{
+  "description": "LinearProgram and branch_and_bound minimize -3x - 2y for 2x + 2y <= 3 on the unit square. Vary integrality, node budget and Gomory cuts. Compare exactly.",
+  "cases": [
+    {
+      "integer_variables": [
+        0
+      ],
+      "cuts": "none",
+      "max_nodes": 5,
+      "status": "optimal",
+      "success": true,
+      "n_iterations": 1,
+      "point": [
+        1.0,
+        0.5
+      ],
+      "objective_value": -4.0,
+      "subproblems": 2,
+      "lower_bound": -4.0,
+      "absolute_gap": 0.0,
+      "global_cuts": 0,
+      "local_cuts": 0
+    },
+    {
+      "integer_variables": [
+        0,
+        1
+      ],
+      "cuts": "none",
+      "max_nodes": 2,
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 2,
+      "point": [
+        1.0,
+        0.0
+      ],
+      "objective_value": -3.0,
+      "subproblems": 3,
+      "lower_bound": -4.0,
+      "absolute_gap": 1.0,
+      "global_cuts": 0,
+      "local_cuts": 0
+    },
+    {
+      "integer_variables": [
+        0,
+        1
+      ],
+      "cuts": "none",
+      "max_nodes": 5,
+      "status": "optimal",
+      "success": true,
+      "n_iterations": 5,
+      "point": [
+        1.0,
+        0.0
+      ],
+      "objective_value": -3.0,
+      "subproblems": 6,
+      "lower_bound": -3.0,
+      "absolute_gap": 0.0,
+      "global_cuts": 0,
+      "local_cuts": 0
+    },
+    {
+      "integer_variables": [
+        0,
+        1
+      ],
+      "cuts": "gomory",
+      "max_nodes": 5,
+      "status": "optimal",
+      "success": true,
+      "n_iterations": 1,
+      "point": [
+        1.0,
+        0.0
+      ],
+      "objective_value": -3.0,
+      "subproblems": 3,
+      "lower_bound": -3.0,
+      "absolute_gap": 0.0,
+      "global_cuts": 1,
+      "local_cuts": 0
+    }
+  ]
+}

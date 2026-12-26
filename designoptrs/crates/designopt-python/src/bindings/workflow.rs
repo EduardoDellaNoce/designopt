@@ -123,6 +123,9 @@ const SOLVER_NAMES: &[&str] = &[
     "cobyqa",
     "gradient-projection",
     "nelder-mead",
+    "nonlinear-branch-and-bound",
+    "outer-approximation",
+    "spatial-branch-and-bound",
     "dividing-rectangles",
     "simulated-annealing",
     "basin-hopping",
@@ -253,6 +256,15 @@ pub(super) fn point_solver(
         Some("nelder-mead") => {
             PointSolver::NelderMead(super::local_methods::simplex_options(options)?)
         }
+        Some("nonlinear-branch-and-bound") => PointSolver::NonlinearBranchAndBound(
+            super::integer_search::nonlinear_options(py, options, errors)?,
+        ),
+        Some("outer-approximation") => PointSolver::OuterApproximation(
+            super::integer_search::outer_options(py, options, errors)?,
+        ),
+        Some("spatial-branch-and-bound") => PointSolver::SpatialBranchAndBound(
+            super::integer_search::spatial_options(py, options, errors)?,
+        ),
         Some("dividing-rectangles") => PointSolver::DividingRectangles(
             super::dividing_rectangles::options_from_python(py, options, errors)?,
         ),
@@ -622,6 +634,41 @@ fn details_to_python<'py>(
             "nelder-mead",
             Some(super::local_methods::simplex_result(py, record)?),
         ),
+        SolverDetails::NonlinearBranchAndBound(record) => {
+            let PointSolver::NonlinearBranchAndBound(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected nonlinear-branch-and-bound options for solver details",
+                ));
+            };
+            (
+                "nonlinear-branch-and-bound",
+                Some(super::integer_search::nonlinear_result(
+                    py, record, options,
+                )?),
+            )
+        }
+        SolverDetails::OuterApproximation(record) => {
+            let PointSolver::OuterApproximation(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected outer-approximation options for solver details",
+                ));
+            };
+            (
+                "outer-approximation",
+                Some(super::integer_search::outer_result(py, record, options)?),
+            )
+        }
+        SolverDetails::SpatialBranchAndBound(record) => {
+            let PointSolver::SpatialBranchAndBound(options) = solver else {
+                return Err(PyValueError::new_err(
+                    "expected spatial-branch-and-bound options for solver details",
+                ));
+            };
+            (
+                "spatial-branch-and-bound",
+                Some(super::integer_search::spatial_result(py, record, options)?),
+            )
+        }
         SolverDetails::DividingRectangles(record) => {
             let PointSolver::DividingRectangles(options) = solver else {
                 return Err(PyValueError::new_err(
@@ -846,7 +893,8 @@ pub(super) fn solve_result_to_python<'py>(
 ///   `optimize_constrained`. The tolerances need `constraints`.
 /// - `integer_variables` (list of int or None): zero-based integer coordinates, only for
 ///   "differential-evolution", "particle-swarm", "genetic-algorithm", "controlled-random-search",
-///   "artificial-bee-colony" and "sampling". Default None.
+///   "artificial-bee-colony", "sampling", "tree-parzen", "random-forest",
+///   "nonlinear-branch-and-bound", "outer-approximation" and "spatial-branch-and-bound". Default None.
 /// - `evaluation_budget` (int or None): maximum objective plus constraint rows of the whole solve.
 ///   Default None, no limit.
 /// - `vectorized` (bool): the callbacks take a matrix of rows. Default False.
@@ -879,6 +927,7 @@ pub(super) fn solve_result_to_python<'py>(
 /// `optimize_constrained` (an optional `common` dictionary plus the method keys). `pattern-search`
 /// takes the options of `pattern_search_with_constraints`. `nelder-mead`, `subplex`,
 /// `cobyla`, `uobyqa`, `newuoa`, `bobyqa`, `lincoa`,
+/// `nonlinear-branch-and-bound`, `outer-approximation`, `spatial-branch-and-bound`,
 /// `implicit-filtering`, `powell-conjugate-directions`, `dividing-rectangles`, `simulated-annealing`,
 /// `basin-hopping`, `multistart`, `simplicial-homology`, `radial-basis`, `tree-parzen` and `random-forest` take their standalone options. The other solvers take a record of wrapper fields, where each inner `options` is
 /// the record of the matching standalone function and `seed` defaults to 0:

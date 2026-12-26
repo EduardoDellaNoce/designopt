@@ -1,0 +1,32 @@
+{
+  "description": "PositiveSemidefiniteCone.pack and unpack for a symmetric matrix. Absolute tolerance 1e-15 for the square-root scaling.",
+  "cases": [
+    {
+      "matrix": [
+        [
+          1.0,
+          -2.0
+        ],
+        [
+          -2.0,
+          5.0
+        ]
+      ],
+      "packed": [
+        1.0,
+        -2.8284271247461903,
+        5.0
+      ],
+      "unpacked": [
+        [
+          1.0,
+          -2.0
+        ],
+        [
+          -2.0,
+          5.0
+        ]
+      ]
+    }
+  ]
+}

@@ -8,7 +8,13 @@ use crate::{
 use designopt_point::programming::*;
 use ndarray::{Array1, Array2};
 
-option_record!(SimplexOptions, "simplex" { pivot_rule, max_iterations, feasibility_tolerance, optimality_tolerance, retain_history,
+evidence_record!(SimplexBasis);
+read_record!(SimplexBasis {
+    columns,
+    at_upper,
+    inequality_count
+});
+option_record!(SimplexOptions, "simplex" { warm_start, pivot_rule, max_iterations, feasibility_tolerance, optimality_tolerance, retain_history,
     retain_tableau, history_limit });
 option_record!(ActiveSetOptions, "active-set" { max_iterations, feasibility_max_iterations,
     feasibility_tolerance, optimality_tolerance, rank_tolerance, tangent_basis, retain_history,
@@ -23,6 +29,7 @@ read_record!(InfeasibilityCandidate {
     stationarity_residual
 });
 value_record!(SimplexOptions {
+    warm_start,
     max_iterations,
     pivot_rule,
     feasibility_tolerance,
@@ -105,6 +112,11 @@ impl FromValue for ProgramIteration {
             objective_value: FromValue::read(field(value, "objective_value")?)?,
             active_inequalities: FromValue::read(field(value, "active_inequalities")?)?,
             basis: FromValue::read(field(value, "basis")?)?,
+            at_upper: value
+                .field("at_upper")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
             step_size: FromValue::read(field(value, "step_size")?)?,
             tableau: value
                 .field("tableau")?
@@ -129,6 +141,16 @@ impl FromValue for ProgramResult {
     fn read(value: &Value) -> BridgeResult<Self> {
         Ok(Self {
             point: FromValue::read(field(value, "point")?)?,
+            basis: value
+                .field("basis")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
+            tableau: value
+                .field("tableau")?
+                .map(FromValue::read)
+                .transpose()?
+                .flatten(),
             initial_point: FromValue::read(field(value, "initial_point")?)?,
             preparation_result: FromValue::read(field(value, "preparation_result")?)?,
             preparation_program: FromValue::read(field(value, "preparation_program")?)?,
@@ -238,6 +260,8 @@ impl ToValue for ProgramResult {
             initial_point,
             preparation_program,
             preparation_result,
+            basis,
+            tableau,
             objective_value,
             status,
             success,
@@ -312,6 +336,7 @@ fn linear_new(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     )?;
     program.constraints = constraints;
     program.constant = optional::<f64>(args, "constant")?.unwrap_or(0.0);
+    program.integer_variables = optional(args, "integer_variables")?.unwrap_or_default();
     program.validate()?;
     Ok(program.value())
 }
@@ -338,6 +363,7 @@ object_getter!(linear_lower, LinearProgram, bounds.lower);
 object_getter!(linear_upper, LinearProgram, bounds.upper);
 object_getter!(linear_constant, LinearProgram, constant);
 object_getter!(linear_constraints, LinearProgram, constraints);
+object_getter!(linear_integers, LinearProgram, integer_variables);
 object_getter!(quadratic_coefficients, QuadraticProgram, quadratic);
 object_getter!(quadratic_linear, QuadraticProgram, linear);
 object_getter!(quadratic_lower, QuadraticProgram, bounds.lower);
@@ -475,7 +501,7 @@ pub(super) fn register(registry: &mut Registry) {
             constructor: Some(Operation {
                 name: "LinearProgram",
                 family: "point",
-                doc: "Own finite coefficients and outward-infinite ordered bounds.",
+                doc: "Own coefficients and bounds. integer_variables lists distinct zero-based integer coordinates.",
                 params: const {
                     &[
                         p("linear", K::RealArray),
@@ -483,6 +509,7 @@ pub(super) fn register(registry: &mut Registry) {
                         p("upper", K::RealArray),
                         k("constraints", K::Any, "None"),
                         k("constant", K::Real, "0.0"),
+                        k("integer_variables", K::Any, "None"),
                     ]
                 },
                 run: linear_new,
@@ -513,6 +540,11 @@ pub(super) fn register(registry: &mut Registry) {
                     name: "constraints",
                     doc: "Original affine matrices and right sides.",
                     get: linear_constraints,
+                },
+                Getter {
+                    name: "integer_variables",
+                    doc: "Zero-based indices of integer variables.",
+                    get: linear_integers,
                 },
             ],
         })

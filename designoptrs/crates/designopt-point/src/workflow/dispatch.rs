@@ -54,6 +54,12 @@ use crate::lincoa::{LincoaOptions, LincoaResult, lincoa};
 use crate::multistart::{MultistartOptions, MultistartResult, multistart};
 use crate::nelder_mead::{NelderMeadOptions, NelderMeadResult, nelder_mead};
 use crate::newuoa::{NewuoaOptions, NewuoaResult, newuoa};
+use crate::nonlinear_branch_and_bound::{
+    NonlinearBranchAndBoundOptions, NonlinearBranchAndBoundResult, nonlinear_branch_and_bound,
+};
+use crate::outer_approximation::{
+    OuterApproximationOptions, OuterApproximationResult, outer_approximation,
+};
 use crate::population::{
     AntColonyOptions, ArtificialBeeColonyOptions, BruteForceOptions, ControlledRandomSearchOptions,
     CovarianceMatrixAdaptationOptions, DifferentialEvolutionOptions, DirectSamplingOptions,
@@ -83,6 +89,9 @@ use crate::simplicial_homology_global_optimization::{
 };
 use crate::simulated_annealing::{
     SimulatedAnnealingOptions, SimulatedAnnealingResult, simulated_annealing,
+};
+use crate::spatial_branch_and_bound::{
+    SpatialBranchAndBoundOptions, SpatialBranchAndBoundResult, spatial_branch_and_bound,
 };
 use crate::spectral_projected_gradient::{
     SpectralProjectedGradientOptions, SpectralProjectedGradientResult,
@@ -240,6 +249,12 @@ pub struct GradientSolver<O> {
 /// ([`WorkflowOptions::refinement`]). Each variant states its name ([`PointSolver::as_str`]).
 #[derive(Clone, Debug)]
 pub enum PointSolver {
+    /// Convex mixed-integer branching, `"nonlinear-branch-and-bound"`.
+    NonlinearBranchAndBound(NonlinearBranchAndBoundOptions),
+    /// Outer approximation, `"outer-approximation"`.
+    OuterApproximation(OuterApproximationOptions),
+    /// Spatial branching, `"spatial-branch-and-bound"`.
+    SpatialBranchAndBound(SpatialBranchAndBoundOptions),
     /// Dividing rectangles, `"dividing-rectangles"`.
     DividingRectangles(DividingRectanglesOptions),
     /// Simplicial homology global optimization, `"simplicial-homology"`.
@@ -383,6 +398,9 @@ impl PointSolver {
             Self::GeneticAlgorithm(_) => "genetic-algorithm",
             Self::CovarianceMatrixAdaptation(_) => "covariance-matrix-adaptation",
             Self::Sampling(_) => "sampling",
+            Self::NonlinearBranchAndBound(_) => "nonlinear-branch-and-bound",
+            Self::OuterApproximation(_) => "outer-approximation",
+            Self::SpatialBranchAndBound(_) => "spatial-branch-and-bound",
             Self::DividingRectangles(_) => "dividing-rectangles",
             Self::SimplicialHomology(_) => "simplicial-homology",
             Self::RadialBasis(_) => "radial-basis",
@@ -445,6 +463,9 @@ impl PointSolver {
                     "genetic-algorithm",
                     "covariance-matrix-adaptation",
                     "sampling",
+                    "nonlinear-branch-and-bound",
+                    "outer-approximation",
+                    "spatial-branch-and-bound",
                     "dividing-rectangles",
                     "simplicial-homology",
                     "radial-basis",
@@ -518,6 +539,11 @@ impl PointSolver {
                     Self::CovarianceMatrixAdaptation(PopulationSolver::default())
                 }
                 Some("sampling") => Self::Sampling(SamplingSolver::default()),
+                Some("nonlinear-branch-and-bound") => {
+                    Self::NonlinearBranchAndBound(Default::default())
+                }
+                Some("outer-approximation") => Self::OuterApproximation(Default::default()),
+                Some("spatial-branch-and-bound") => Self::SpatialBranchAndBound(Default::default()),
                 Some("dividing-rectangles") => Self::DividingRectangles(Default::default()),
                 Some("simplicial-homology") => Self::SimplicialHomology(Default::default()),
                 Some("radial-basis") => Self::RadialBasis(Default::default()),
@@ -582,6 +608,9 @@ impl PointSolver {
                 | Self::ControlledRandomSearch(_)
                 | Self::TreeParzenEstimator(_)
                 | Self::RandomForest(_)
+                | Self::NonlinearBranchAndBound(_)
+                | Self::OuterApproximation(_)
+                | Self::SpatialBranchAndBound(_)
                 | Self::ArtificialBeeColony(_)
         )
     }
@@ -601,6 +630,13 @@ impl PointSolver {
         if !problem.integer_variables.is_empty() && !self.accepts_integer_variables() {
             return input_error(format!("{name} does not support integer_variables"));
         }
+        if matches!(
+            self,
+            Self::NonlinearBranchAndBound(_) | Self::OuterApproximation(_)
+        ) && problem.integer_variables.is_empty()
+        {
+            return input_error(format!("{name} requires integer_variables"));
+        }
         let needs_constraints = matches!(
             self,
             Self::Slp(_) | Self::AugmentedLagrangian(_) | Self::MovingAsymptotes(_)
@@ -610,7 +646,9 @@ impl PointSolver {
         }
         let needs_finite_bounds = !matches!(
             self,
-            Self::Sqp(_)
+            Self::NonlinearBranchAndBound(_)
+                | Self::OuterApproximation(_)
+                | Self::Sqp(_)
                 | Self::Slp(_)
                 | Self::AugmentedLagrangian(_)
                 | Self::SteepestDescent(_)
@@ -719,6 +757,9 @@ impl PointSolver {
             ))
         };
         match self {
+            Self::NonlinearBranchAndBound(options) => options.validate(),
+            Self::OuterApproximation(options) => options.validate(),
+            Self::SpatialBranchAndBound(options) => options.validate(),
             Self::DividingRectangles(options) => options.validate(),
             Self::SimplicialHomology(options) => options.validate(),
             Self::RadialBasis(options) => options.validate(),
@@ -991,6 +1032,12 @@ impl ReturnedPhase {
 /// Keep the native result record of the solver that produced a `SolveResult`.
 #[derive(Clone, Debug)]
 pub enum SolverDetails {
+    /// Convex mixed-integer branching.
+    NonlinearBranchAndBound(Box<NonlinearBranchAndBoundResult>),
+    /// Outer approximation.
+    OuterApproximation(Box<OuterApproximationResult>),
+    /// Spatial branching.
+    SpatialBranchAndBound(Box<SpatialBranchAndBoundResult>),
     /// Dividing rectangles.
     DividingRectangles(Box<DividingRectanglesResult>),
     /// Simplicial homology global optimization.
@@ -1120,6 +1167,26 @@ pub struct SolveResult {
     pub feasibility_result: Option<Box<FeasibleStartResult>>,
     /// Native record of the solver.
     pub details: SolverDetails,
+}
+
+/// Custom solvers can return nested phases with bounds for the tightened domain.
+fn has_global_bound(result: &SolveResult) -> bool {
+    match &result.details {
+        SolverDetails::DividingRectangles(r) if r.lower_bound.is_some() => true,
+        SolverDetails::SpatialBranchAndBound(r) if r.bound_rigorous => true,
+        SolverDetails::NonlinearBranchAndBound(r) if r.lower_bound.is_some() => true,
+        SolverDetails::OuterApproximation(r) if r.lower_bound.is_some() => true,
+        _ => {
+            result
+                .search_result
+                .as_deref()
+                .is_some_and(has_global_bound)
+                || result
+                    .refinement_result
+                    .as_deref()
+                    .is_some_and(has_global_bound)
+        }
+    }
 }
 
 impl SolveResult {
@@ -1538,14 +1605,22 @@ fn run_two_phase(
     // original constraints, with the same tolerance and domain. Under a finite budget that verdict
     // is the witness and comes first, so the tightened phase costs one query and a budget that
     // admitted it is not exhausted by a second query of the same design.
-    let tightened_witness =
-        (workflow.constraint_backoff > 0.0 && phase == ReturnedPhase::Refinement && finite_budget)
-            .then(|| {
-                refined
-                    .feasible
-                    .map(|verdict| Witness::Known(verdict, refined.constraint_violation))
-            })
-            .flatten();
+    let tightened = workflow.constraint_backoff > 0.0 && phase == ReturnedPhase::Refinement;
+    let tightened_witness = if tightened
+        && problem
+            .constraints
+            .as_deref()
+            .is_some_and(|c| c.linear_rows().is_some())
+    {
+        // Original affine coefficients are available without spending a callback row.
+        Some(Witness::Tightened)
+    } else if tightened && finite_budget {
+        refined
+            .feasible
+            .map(|verdict| Witness::Known(verdict, refined.constraint_violation))
+    } else {
+        None
+    };
     let witness = tightened_witness.unwrap_or_else(|| {
         let observed = observations.borrow().verdict(
             combined.point.view(),
@@ -1736,6 +1811,11 @@ fn run_phase(
                 recover_and_dispatch(phase, solver, recovery, ledger)
             })?
         };
+    if tightening.is_some() && has_global_bound(&result) {
+        return input_error(
+            "constraint_backoff would restrict the domain of the global gap test".into(),
+        );
+    }
     result.feasibility_result = feasibility.map(Box::new);
     let mut replaced = false;
     if workflow.return_best_feasible {
@@ -1761,7 +1841,7 @@ fn run_phase(
             problem,
             result,
             ledger,
-            Witness::Query,
+            Witness::Tightened,
             custom,
             tolerance,
         )?;
@@ -1777,6 +1857,47 @@ fn run_phase(
     } else if let Some(tolerance) = tolerance {
         // A native verdict is judged once more with the one returned-design tolerance.
         result = policies::recheck_native(problem, result, ledger, tolerance)?;
+    }
+    // A stricter feasibility check can remove the upper bound without changing the domain.
+    if !replaced && result.feasible != Some(true) {
+        match &mut result.details {
+            SolverDetails::NonlinearBranchAndBound(record) => {
+                record.absolute_gap = None;
+                record.relative_gap = None;
+                record.heuristic_gap = None;
+                if record.status == OptimizationStatus::Optimal {
+                    record.status = result.status;
+                    record.solver_status = result.solver_status;
+                    record.feasible = result.feasible;
+                    record.success = false;
+                    record.message.clone_from(&result.message);
+                }
+            }
+            SolverDetails::OuterApproximation(record) => {
+                record.absolute_gap = None;
+                record.relative_gap = None;
+                record.heuristic_gap = None;
+                if record.status == OptimizationStatus::Optimal {
+                    record.status = result.status;
+                    record.solver_status = result.solver_status;
+                    record.feasible = result.feasible;
+                    record.success = false;
+                    record.message.clone_from(&result.message);
+                }
+            }
+            SolverDetails::SpatialBranchAndBound(record) => {
+                record.absolute_gap = None;
+                record.relative_gap = None;
+                if record.status == OptimizationStatus::Optimal {
+                    record.status = result.status;
+                    record.solver_status = result.solver_status;
+                    record.feasible = result.feasible;
+                    record.success = false;
+                    record.message.clone_from(&result.message);
+                }
+            }
+            _ => {}
+        }
     }
     // After replacement, the nested certificate still belongs to the original solver point.
     if let SolverDetails::DividingRectangles(record) = &mut result.details
@@ -1945,7 +2066,8 @@ fn recover_start(
     if rows == 0 {
         return Ok(None);
     }
-    let records = policies::required_residuals(constraints, problem.initial_design.view(), ledger)?;
+    let records =
+        policies::required_residuals(constraints, problem.initial_design.view(), ledger, None)?;
     for (row, record) in records.iter().enumerate() {
         if record.feasible(&constraints.tolerances)? {
             let start = problem.initial_design.row(row).to_owned();
@@ -2398,6 +2520,78 @@ fn run_native(
                 &options,
                 None,
             )?)
+        }
+        PointSolver::NonlinearBranchAndBound(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = nonlinear_branch_and_bound(problem, &options, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::NonlinearBranchAndBound(Box::new(result));
+            envelope
+        }
+        PointSolver::OuterApproximation(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = outer_approximation(problem, &options, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::OuterApproximation(Box::new(result));
+            envelope
+        }
+        PointSolver::SpatialBranchAndBound(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = spatial_branch_and_bound(problem, &options, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::SpatialBranchAndBound(Box::new(result));
+            envelope
         }
         PointSolver::DividingRectangles(options) => {
             let mut options = options.clone();
@@ -2982,7 +3176,7 @@ fn phase_ledger(remaining: Option<usize>) -> EvaluationLedger {
 ///
 /// SQP without constraints receives `NonlinearConstraints::bound_only`, whose empty callback is
 /// checked once and counted as one constraint row.
-fn run_constrained(
+pub(crate) fn run_constrained(
     problem: &mut PointProblem<'_, '_>,
     mut run: impl FnMut(
         &mut dyn Objective,

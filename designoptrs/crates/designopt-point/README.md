@@ -89,6 +89,10 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 | Reduced-space methods | `reduced_hessian_sqp`, `generalized_reduced_gradient` | Use a dense basis to work in fewer coordinates. The reduced-gradient method restores feasibility at each accepted step. |
 | Nonlinear quadratic interpolation | `cobyqa` | Fit objective and constraint models without derivatives. |
 | Penalty, barrier, augmented Lagrangian | `constrained` | Constraints turned into a merit function for an inner unconstrained solver. |
+| Conic programs | `conic_program`, `conic_interior_point` | Combine nonnegative, second-order and positive semidefinite blocks. Check the returned gap or infeasibility certificate. |
+| Integer linear programs | `branch_and_bound` | Mark integer variables explicitly. Compare branching with optional Gomory cuts. |
+| Convex integer problems | `nonlinear_branch_and_bound`, `outer_approximation` | Supply exact derivatives and confirm convexity before using tangent bounds. |
+| Nonconvex boxes | `spatial_branch_and_bound`, `intervals` | Use interval Hessian bounds for certification. Sampled curvature gives only an estimate. |
 | Linear and quadratic programs | `programming` | Use simplex for linear programs or the active set for convex quadratic programs. Both also accept `QuadraticInteriorPointOptions`. Use `AdmmOptions` for quadratic splitting. |
 | Nonlinear least squares | `least_squares`, `trust_region_reflective`, `dogbox` | Fit residuals with a robust loss. Compare reflected steps with rectangular trust regions near bounds. |
 | Linear least squares | `linear_least_squares` | Fit a matrix model with nonnegative or bounded coefficients. |

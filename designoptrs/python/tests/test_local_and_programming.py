@@ -14,12 +14,30 @@ from designoptrs import (
 )
 from designoptrs.contracts import (
     ActiveSetOptions, ConvergenceState, FloatArray, GradientMethod, GradientOptimizationResult, LimitedMemoryBfgsOptions, LocalOptions,
-    PointOptimizationResult, TrustRegionOptions, TrustRegionResult,
+    LinearConstraintsOptions, PointOptimizationResult, TrustRegionOptions, TrustRegionResult,
 )
 
 
 class NativeLocalAndProgrammingBehavior(unittest.TestCase):
     """Check public candidates and independent numerical result evidence."""
+
+    def test_linear_program_requires_relaxation_and_reuses_a_checked_basis(self) -> None:
+        """A continuous solve cannot silently discard integrality or reuse old prices."""
+        model = LinearProgram([-1.0], [0.0], [1.5], integer_variables=[0])
+        self.assertEqual(model.integer_variables, [0])
+        for method in ("simplex", "interior-point"):
+            with self.assertRaisesRegex(ValueError, "integer_variables"):
+                solve_linear_program(model, method=method)
+        rows: LinearConstraintsOptions = {"inequality_matrix": [[1.0, 1.0]], "inequality_rhs": [4.0]}
+        parent = LinearProgram([-3.0, -2.0], [0, 0], [2, 5], constraints=rows)
+        basis = solve_linear_program(parent)["basis"]
+        assert basis is not None
+        child = LinearProgram([-3.0, -2.0], [0, 0], [1, 5], constraints=rows)
+        warm = solve_linear_program(child, options={"warm_start": basis, "retain_tableau": True})
+        self.assertEqual(warm["status"], "optimal")
+        np.testing.assert_allclose(warm["point"], [1, 3])
+        assert warm["tableau"] is not None
+        self.assertEqual(warm["tableau"].shape, (1, 4))
 
     def test_program_pivot_policy_and_preparation_evidence_describe_partial_work(self) -> None:
         """One pivot exposes the selected rule; a denied repair keeps its supplied start."""

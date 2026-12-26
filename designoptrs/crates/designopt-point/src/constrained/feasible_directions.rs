@@ -265,6 +265,7 @@ fn direction_program(
         linear: cost,
         constant: 0.,
         bounds: ProgramBounds::new(lower, upper)?,
+        integer_variables: Vec::new(),
         constraints: LinearConstraints::new(
             matrix,
             rhs,

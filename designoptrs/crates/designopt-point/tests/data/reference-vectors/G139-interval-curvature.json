@@ -1,0 +1,25 @@
+{
+  "description": "Interval x = [-1.3, 0.1], y = [-3.7, -0.3]. hessian_eigenvalue_bounds for [[y, x*y], [x*y, x]]. Compare outward endpoints and rigor exactly.",
+  "cases": [
+    {
+      "input_rigorous": true,
+      "product": [
+        -0.3700000000000001,
+        4.810000000000001
+      ],
+      "lower": -8.510000000000003,
+      "upper": 4.910000000000002,
+      "bound_rigorous": true
+    },
+    {
+      "input_rigorous": false,
+      "product": [
+        -0.3700000000000001,
+        4.810000000000001
+      ],
+      "lower": -8.510000000000003,
+      "upper": 4.910000000000002,
+      "bound_rigorous": false
+    }
+  ]
+}

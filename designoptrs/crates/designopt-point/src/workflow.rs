@@ -82,12 +82,12 @@ mod logging;
 mod mapping;
 mod policies;
 
-pub(crate) use dispatch::run_custom;
 pub use dispatch::{
     BayesianSolver, CustomSolver, GradientSolver, ParetoSolver, PointProblem, PointSolver,
     PopulationSolver, ReturnedPhase, SamplingSolver, SolveResult, SolverDetails, SolverSelection,
     WorkflowOptions, solve,
 };
+pub(crate) use dispatch::{run_constrained, run_custom};
 pub use logging::{ConstraintLog, ConstraintLogger, ObjectiveLog, ObjectiveLogger};
 pub use mapping::{
     CombinedQuantityMapper, MappedOptimizationResult, MappedOptions, MappedParetoResult,

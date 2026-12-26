@@ -4,6 +4,19 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Recheck affine constraints from their coefficients when cancellation can hide a violation in `solve`.
+
+- Added integer variable indices to linear programs. Continuous solvers require an explicit relaxation.
+- Added simplex warm starts with dual pivots after bound changes.
+- Added branch-and-bound for mixed-integer linear programs.
+- Added optional Gomory cuts for mixed-integer linear programs.
+- Added nonlinear branch-and-bound with conditional convexity bounds.
+- Added outer approximation with a mixed-integer linear master.
+- Added interval arithmetic and Hessian eigenvalue bounds.
+- Added spatial branch-and-bound with separate rigorous and estimated bounds.
+- Added conic programs with nonnegative, second-order and positive semidefinite blocks.
+- Added an interior-point conic solver with checked bounds and infeasibility certificates.
+
 - Added six examples of grid refinement, model-based trial selection and Hyperband promotions.
 - Preserved small expected improvements when a large prediction uncertainty offsets a tiny tail probability.
 - Reported numerical failure when every sampled hypervolume gain rounds to zero despite a positive total.

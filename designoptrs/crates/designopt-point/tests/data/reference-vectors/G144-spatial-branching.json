@@ -1,0 +1,39 @@
+{
+  "description": "spatial_branch_and_bound minimizes -x^2 on [-1, 1] from 0 with exact gradient. The Hessian interval [-2, -2] has the indicated rigor. Compare counts and status exactly and local solve results within absolute tolerance 1e-12.",
+  "cases": [
+    {
+      "input_rigorous": true,
+      "max_iterations": 3,
+      "status": "optimal",
+      "success": true,
+      "n_iterations": 2,
+      "point": [
+        -1.0
+      ],
+      "objective_value": -1.0,
+      "subproblems": 4,
+      "lower_bound": -1.0,
+      "absolute_gap": 0.0,
+      "bound_rigorous": true
+    },
+    {
+      "input_rigorous": false,
+      "max_iterations": 3,
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 3,
+      "point": [
+        -1.0
+      ],
+      "objective_value": -1.0,
+      "subproblems": 6,
+      "lower_bound": {
+        "state": "unavailable"
+      },
+      "absolute_gap": {
+        "state": "unavailable"
+      },
+      "bound_rigorous": false
+    }
+  ]
+}

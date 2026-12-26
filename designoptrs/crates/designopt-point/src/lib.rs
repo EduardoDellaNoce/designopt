@@ -19,7 +19,10 @@
 //!   box), [`nelder_mead`], [`powell_conjugate_directions`], [`subplex`], [`implicit_filtering`]
 //!   and the population methods of [`population`].
 //! - Constraints: [`constrained`] for nonlinear constraints, and [`programming`] for linear and
-//!   convex quadratic programs.
+//!   convex quadratic programs. See [`conic_program`] and [`conic_interior_point`] for cone constraints.
+//! - Integer variables and global bounds include [`branch_and_bound`] for linear programs,
+//!   [`nonlinear_branch_and_bound`] and [`outer_approximation`] for convex models,
+//!   and [`spatial_branch_and_bound`] with curvature bounds from [`intervals`].
 //! - Interpolation without derivatives: [`uobyqa`] and [`newuoa`] for unconstrained search,
 //!   [`bobyqa`] for bounds, [`lincoa`] for affine rows, and [`cobyla`] for general constraints.
 //!   See [`interpolation`] for the shared result.
@@ -41,6 +44,9 @@
 pub mod accounting;
 pub mod basin_hopping;
 pub mod bayesian;
+pub mod branch_and_bound;
+pub mod conic_interior_point;
+pub mod conic_program;
 pub mod constrained;
 pub use accounting::{
     EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger, EvaluationReservation,
@@ -59,10 +65,12 @@ pub use differentiation::{
     hessian_vector_product,
 };
 mod evaluation;
+mod exact_bounds;
 pub mod factorization;
 pub use factorization::{BunchKaufmanFactorization, bunch_kaufman, trust_region_secular_equation};
 pub mod gradient_methods;
 pub mod hypervolume;
+pub mod intervals;
 mod limited_memory_bfgs;
 pub mod line_search;
 pub mod merit;
@@ -103,7 +111,9 @@ pub mod lincoa;
 pub mod linear_least_squares;
 pub mod local_run;
 pub mod newuoa;
+pub mod nonlinear_branch_and_bound;
 pub mod normal_boundary_intersection;
+pub mod outer_approximation;
 pub mod population;
 pub mod powell_conjugate_directions;
 pub mod powell_hybrid;
@@ -113,6 +123,7 @@ mod quadratic_interpolation;
 pub mod scalarization;
 pub mod scalarized_pareto_front;
 pub mod simulated_annealing;
+pub mod spatial_branch_and_bound;
 pub mod spectral_projected_gradient;
 pub mod stochastic;
 pub mod stochastic_gradient;

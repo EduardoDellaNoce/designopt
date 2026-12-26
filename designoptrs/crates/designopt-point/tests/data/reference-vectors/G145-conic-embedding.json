@@ -1,0 +1,35 @@
+{
+  "description": "solve_conic_program minimizes t with (t, 3, 4) in a second-order cone. Compare status, counts and flags exactly. Absolute tolerance 1e-9 on witnesses and bounds allows for different linear algebra implementations.",
+  "cases": [
+    {
+      "max_iterations": 0,
+      "status": "max_iterations",
+      "success": false,
+      "n_iterations": 0,
+      "point": [
+        0.0
+      ],
+      "objective_value": 0.0,
+      "feasible": false,
+      "dual_lower_bound": {
+        "state": "unavailable"
+      },
+      "duality_gap": {
+        "state": "unavailable"
+      }
+    },
+    {
+      "max_iterations": 100,
+      "status": "optimal",
+      "success": true,
+      "n_iterations": 7,
+      "point": [
+        5.000000000000057
+      ],
+      "objective_value": 5.000000000000057,
+      "feasible": true,
+      "dual_lower_bound": 4.999999999983206,
+      "duality_gap": 1.6850520978550776e-11
+    }
+  ]
+}

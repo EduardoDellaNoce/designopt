@@ -91,6 +91,10 @@ The box comes from finite samples. It does not certify that every design inside 
 | Smooth nonlinear steps | `optimize_constrained` | Choose `interior-point` for a log barrier, `trust-region-sqp` for split steps, or `filter-sqp` to compare cost with violation. |
 | Reduced-space steps | `optimize_constrained` | Use `reduced-hessian-sqp` for dense working sets or `generalized-reduced-gradient` for feasibility restoration. |
 | Nonlinear interpolation | `optimize_constrained("cobyqa", ...)` | Build quadratic constraint models without derivatives. |
+| Conic programs | `ConicProgram`, `solve_conic_program` | Combine nonnegative, second-order and positive semidefinite blocks. Check the returned gap or infeasibility certificate. |
+| Integer linear programs | `branch_and_bound` | Mark integer variables explicitly. Compare branching with optional Gomory cuts. |
+| Convex integer problems | `nonlinear_branch_and_bound`, `outer_approximation` | Supply exact derivatives and confirm convexity before using tangent bounds. |
+| Nonconvex boxes | `spatial_branch_and_bound`, `Interval` | Use interval Hessian bounds for certification. Sampled curvature gives only an estimate. |
 | Linear and quadratic programs | `solve_linear_program`, `solve_quadratic_program` | Use `method="interior-point"` for either program. Quadratic programs also accept `method="admm"`. Check the certificate separately from the splitting residuals. |
 | Nonlinear least squares | `optimize_least_squares` | Fit residuals with a robust loss. Compare reflected steps with rectangular trust regions near bounds. |
 | Linear least squares | `nonnegative_least_squares`, `bounded_least_squares` | Fit a matrix model with nonnegative or bounded coefficients. |

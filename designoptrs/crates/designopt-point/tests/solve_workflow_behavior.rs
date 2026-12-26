@@ -28,6 +28,125 @@ use designopt_point::{EvaluationBudget, EvaluationOptions, OptimizationStatus, P
 use ndarray::{Array1, Array2, ArrayView1, array};
 use serde_json::Value;
 
+/// A rounded matrix product must not certify a design that violates the original row by one.
+#[test]
+fn integer_workflow_rechecks_cancelled_affine_residuals() -> Result<()> {
+    for name in ["nonlinear-branch-and-bound", "outer-approximation"] {
+        for (tolerance, select, refine) in
+            [(2., false, false), (0., true, false), (0., false, true)]
+        {
+            let mut rows = LinearConstraints::new(
+                array![[1e16, 1.]],
+                array![1e16],
+                Array2::zeros((0, 2)),
+                Array1::zeros(0),
+            )?;
+            let mut source = NonlinearConstraints::from_linear(&mut rows, tolerance)?;
+            let mut cost = |x: ArrayView1<'_, f64>| Ok(-x[1]);
+            let lower = if tolerance == 0. { 0. } else { 1. };
+            let bounds = PointBounds::new(array![1., lower], array![1., 1.])?;
+            let mut problem = PointProblem::new(&mut cost, bounds, array![1., 1.].view());
+            problem.constraints = Some(&mut source);
+            problem.integer_variables = vec![0];
+            let mut solver = PointSolver::from_name(name).unwrap();
+            let iterations = usize::from(tolerance > 0.);
+            match &mut solver {
+                PointSolver::NonlinearBranchAndBound(opts) => opts.max_iterations = iterations,
+                PointSolver::OuterApproximation(opts) => opts.max_iterations = iterations,
+                _ => unreachable!(),
+            }
+            let workflow = WorkflowOptions {
+                return_constraint_tolerance: Some(0.),
+                return_best_feasible: select,
+                refinement: refine.then(|| solver.clone()),
+                ..Default::default()
+            };
+            let result = solve(&mut problem, SolverSelection::Native(&solver), &workflow)?;
+            assert_eq!(
+                result.feasible,
+                Some(false),
+                "{name}, select={select}, refine={refine}"
+            );
+            assert!(!result.success);
+            assert_eq!(result.constraint_violation, Some(1.));
+            assert_eq!(result.final_constraints.unwrap().inequality, array![1.]);
+        }
+    }
+    Ok(())
+}
+
+/// Integer searches must respect the common row budget, including their nested solves.
+#[test]
+fn integer_searches_use_the_workflow_budget() -> Result<()> {
+    for name in [
+        "nonlinear-branch-and-bound",
+        "outer-approximation",
+        "spatial-branch-and-bound",
+    ] {
+        let solver = PointSolver::from_name(name).unwrap();
+        assert_eq!(solver.as_str(), name);
+        for budget in [0, 50] {
+            let calls = Cell::new(0);
+            let mut objective = |x: ArrayView1<'_, f64>| {
+                calls.set(calls.get() + 1);
+                Ok((x[0] - 1.25).powi(2))
+            };
+            let bounds = PointBounds::new(array![0.], array![3.])?;
+            let mut problem = PointProblem::new(&mut objective, bounds, array![0.].view());
+            problem.integer_variables = vec![0];
+            problem.evaluation_budget = EvaluationBudget {
+                total: Some(budget),
+            };
+            let workflow = WorkflowOptions {
+                log_evaluations: true,
+                return_best_feasible: true,
+                ..Default::default()
+            };
+            let result = solve(&mut problem, SolverSelection::Native(&solver), &workflow)?;
+            assert_eq!(calls.get(), result.counts.objective, "{name}");
+            assert!(calls.get() <= budget);
+            assert!(!matches!(result.status, OptimizationStatus::Optimal));
+            if budget == 0 {
+                assert_eq!(result.status, OptimizationStatus::MaxEvaluations);
+                assert!(result.objective_value.is_none() && !result.success);
+            } else {
+                assert!(calls.get() > 0);
+                assert_eq!(result.point, array![1.], "{name}");
+                assert_eq!(result.objective_value, Some(0.0625));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A search bound inside a custom two-phase solve cannot certify the original box.
+#[test]
+fn nested_global_bounds_do_not_survive_backoff() -> Result<()> {
+    use designopt_point::dividing_rectangles::DividingRectanglesOptions;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok(x[0]);
+    let bounds = PointBounds::new(array![0.], array![1.])?;
+    let mut problem = PointProblem::new(&mut objective, bounds, array![0.5].view());
+    let mut nested = |inner: &mut PointProblem<'_, '_>| {
+        let search = PointSolver::DividingRectangles(DividingRectanglesOptions {
+            lipschitz_constant: Some(1.0),
+            gap_tolerance: 1.0,
+            ..Default::default()
+        });
+        let options = WorkflowOptions {
+            refinement: Some(PointSolver::default()),
+            ..Default::default()
+        };
+        solve(inner, SolverSelection::Native(&search), &options)
+    };
+    let options = WorkflowOptions {
+        constraint_backoff: 0.1,
+        ..Default::default()
+    };
+    let error = solve(&mut problem, SolverSelection::Custom(&mut nested), &options).unwrap_err();
+    assert!(error.to_string().contains("global gap"), "{error}");
+    Ok(())
+}
+
 /// A zero workflow budget denies the first observation without changing the solver options.
 #[test]
 fn interpolation_searches_preserve_an_empty_budget() -> Result<()> {
