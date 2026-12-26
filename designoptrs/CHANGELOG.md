@@ -4,6 +4,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added six illustrated Rust examples for simplex warm starts, integer search, cuts, bounds and cone geometry.
+
 - Recheck affine constraints from their coefficients when cancellation can hide a violation in `solve`.
 
 - Added integer variable indices to linear programs. Continuous solvers require an explicit relaxation.

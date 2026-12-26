@@ -150,6 +150,12 @@ After the tutorials, continue with the topic that you need.
 | [linear_least_squares](src/bin/linear_least_squares.rs) | Compare clipping a coefficient with refitting the free coefficient. |
 | [point_constrained_search](src/bin/point_constrained_search.rs) | Compare SLP, SQP, penalty, augmented Lagrangian, and barrier searches. |
 | [point_population_search](src/bin/point_population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. |
+| [conic_interior_point](src/bin/conic_interior_point.rs) | Use three cone constraints to verify the radius of the smallest enclosing circle. |
+| [simplex_warm_start](src/bin/simplex_warm_start.rs) | Reuse a simplex basis after a tighter time limit changes the optimal plan. |
+| [branch_and_bound](src/bin/branch_and_bound.rs) | Compare branching with a Gomory cut that removes fractional designs. |
+| [nonlinear_branch_and_bound](src/bin/nonlinear_branch_and_bound.rs) | Check whether the other integer branch can improve the incumbent. |
+| [outer_approximation](src/bin/outer_approximation.rs) | Trace how tangent cuts change the next integer choice. |
+| [spatial_branch_and_bound](src/bin/spatial_branch_and_bound.rs) | Split a box to improve the bound on a nonconvex cost. |
 | [programming_solver_demos](src/bin/programming_solver_demos.rs) | Solve LP, QP, SLP, SQP, and MMA programs with hand-derived solutions. |
 | [pareto_search_demo](src/bin/pareto_search_demo.rs) | Search a two-objective problem whose Pareto front and hypervolume are known. |
 | [dividing_rectangles](src/bin/dividing_rectangles.rs) | Link supporting slopes to the rectangles that DIRECT divides. |
