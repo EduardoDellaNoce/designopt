@@ -2691,7 +2691,11 @@ def expected_improvement(
     exploration = _as_real_scalar(exploration, name="exploration")
     prediction = model.predict(points, uncertainty_kind="latent")
     improvement = current_best - prediction.mean - exploration
-    standard_deviation = prediction.standard_deviation
+    return _normal_improvement(improvement, prediction.standard_deviation)
+
+
+def _normal_improvement(improvement: FloatArray, standard_deviation: FloatArray) -> FloatArray:
+    """Return expected positive gains for equal-shaped Gaussian means and deviations."""
     # Zero deviation: the deterministic limit max(I, 0).
     result = np.maximum(improvement, 0.0)
     positive = standard_deviation > 0.0
