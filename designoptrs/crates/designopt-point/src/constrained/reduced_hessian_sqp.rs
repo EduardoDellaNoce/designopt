@@ -587,6 +587,10 @@ struct Search<'a> {
     max_backtracks: usize,
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "The search returns one short-lived value. Keep the array descriptors inline to avoid a new allocation on every accepted step."
+)]
 enum SearchOutcome {
     Accepted(ModelPoint, Array1<f64>, f64),
     Stopped(OptimizationStatus),
