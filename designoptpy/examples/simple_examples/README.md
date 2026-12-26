@@ -64,6 +64,12 @@ Read [steepest_descent.py](steepest_descent.py) first.
 | [dividing_rectangles.py](dividing_rectangles.py) | Why the dividing rectangles method splits some small rectangles and keeps exploring large ones. |
 | [simulated_annealing.py](simulated_annealing.py) | How a temperature reset changes the chance of accepting an uphill move. |
 | [basin_hopping.py](basin_hopping.py) | Why basin hopping compares local minima after each perturbation. |
+| [simplicial_homology_global_optimization.py](simplicial_homology_global_optimization.py) | Why refining a triangular grid changes which vertices start local searches. |
+| [successive_halving.py](successive_halving.py) | How a cheap ranking can discard a promising design and why Hyperband starts fresh. |
+| [radial_basis_optimization.py](radial_basis_optimization.py) | How prediction and distance together select a design that wins neither comparison alone. |
+| [tree_parzen_estimator.py](tree_parzen_estimator.py) | Why the largest probability ratio can favor a less frequent design. |
+| [random_forest_optimization.py](random_forest_optimization.py) | Why disagreement between trees gives a trial a positive expected gain. |
+| [multiobjective_bayesian_optimization.py](multiobjective_bayesian_optimization.py) | How a predicted gain in dominated area compares with the measured gain. |
 | [multistart.py](multistart.py) | How three policies select local starts from the same nine samples. |
 | [controlled_random_search.py](controlled_random_search.py) | How a rejected simplex reflection guides a second trial. |
 | [stochastic_ranking_evolution_strategy.py](stochastic_ranking_evolution_strategy.py) | How an infeasible design can become the first parent in stochastic ranking. |

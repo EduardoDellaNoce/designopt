@@ -4,6 +4,7 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added six examples of grid refinement, model-based trial selection and Hyperband promotions.
 - Added `simplicial_homology_global_optimization` with grid refinement and local Nelder–Mead searches by default.
 - Added `radial_basis_optimization` with global and local candidates by default.
 - Added `tree_parzen_estimator` with joint density kernels by default.
