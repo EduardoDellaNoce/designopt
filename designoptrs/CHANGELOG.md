@@ -7,6 +7,8 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 - Added `cobyla` for constrained search with linear interpolation.
 - Added `uobyqa` for unconstrained search with a full quadratic model.
 - Added `newuoa` for unconstrained search with minimum-change curvature updates.
+- Added `bobyqa` for quadratic interpolation inside a finite box.
+- Added `lincoa` and `NonlinearConstraints::from_linear` for search with explicit affine constraints.
 - Fixed Moré–Sorensen steps when nearby eigenvalues mask a solution at the singular shift.
 - Added runnable figures for global search, population updates, Pareto selection and scalarization. Each example explains one solver decision.
 - Scalarized Pareto runs count interrupted transformed callbacks and flag incomplete local work.

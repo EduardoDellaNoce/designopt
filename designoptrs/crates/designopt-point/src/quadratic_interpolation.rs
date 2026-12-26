@@ -34,7 +34,21 @@ pub(crate) fn observe(
             "objective returned non-finite values".into(),
         ));
     }
-    merit_record(point.view(), values.view(), None, evaluation, false).map(Some)
+    // LINCOA evaluates the known affine rows directly. Only the objective costs a callback.
+    let residuals = problem
+        .constraints
+        .as_deref()
+        .and_then(|source| source.linear_rows())
+        .map(|rows| rows.residuals_at(point.view()))
+        .transpose()?;
+    merit_record(
+        point.view(),
+        values.view(),
+        residuals.as_ref(),
+        evaluation,
+        false,
+    )
+    .map(Some)
 }
 
 /// Validate the number of samples in the free coordinates.

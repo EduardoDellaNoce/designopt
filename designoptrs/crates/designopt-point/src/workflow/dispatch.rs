@@ -19,6 +19,7 @@ use super::policies::{
 use crate::accounting::{EvaluationBudget, EvaluationBudgetExceeded, EvaluationLedger};
 use crate::basin_hopping::{BasinHoppingOptions, BasinHoppingResult, basin_hopping};
 use crate::bayesian::{BayesianOptimizationResult, BayesianOptions, bayesian_optimization};
+use crate::bobyqa::{BobyqaOptions, BobyqaResult, bobyqa};
 use crate::cobyla::{CobylaOptions, CobylaResult, cobyla};
 use crate::constrained::{
     AugmentedLagrangianOptions, ConstrainedCallbacks, ConstrainedOptimizationResult,
@@ -43,6 +44,7 @@ use crate::implicit_filtering::{
     ImplicitFilteringOptions, ImplicitFilteringResult, implicit_filtering_with_budget,
 };
 use crate::interpolation::InterpolationResult;
+use crate::lincoa::{LincoaOptions, LincoaResult, lincoa};
 use crate::multistart::{MultistartOptions, MultistartResult, multistart};
 use crate::nelder_mead::{NelderMeadOptions, NelderMeadResult, nelder_mead};
 use crate::newuoa::{NewuoaOptions, NewuoaResult, newuoa};
@@ -92,7 +94,8 @@ use crate::{
 pub struct PointProblem<'model, 'constraint> {
     /// Scalar objective. Callback errors propagate unchanged.
     pub objective: &'model mut dyn Objective,
-    /// Optional nonlinear residuals with their tolerances and nonfinite policy.
+    /// Optional residuals with their tolerances and nonfinite policy.
+    /// [`NonlinearConstraints::from_linear`] preserves explicit affine rows for LINCOA.
     pub constraints: Option<&'model mut NonlinearConstraints<'constraint>>,
     /// Design bounds. Population, sampling, direct search, MMA, and Bayesian solvers
     /// need finite bounds.
@@ -265,6 +268,10 @@ pub enum PointSolver {
     Uobyqa(UobyqaOptions),
     /// Minimum-change quadratic interpolation without bounds, `"newuoa"`.
     Newuoa(NewuoaOptions),
+    /// Quadratic interpolation with box bounds, `"bobyqa"`.
+    Bobyqa(BobyqaOptions),
+    /// Quadratic interpolation with linear constraints, `"lincoa"`.
+    Lincoa(LincoaOptions),
     /// Stencil search at decreasing scales, `"implicit-filtering"`.
     ImplicitFiltering(ImplicitFilteringOptions),
     /// Differential evolution, `"differential-evolution"`.
@@ -321,6 +328,8 @@ impl PointSolver {
             Self::Cobyla(_) => "cobyla",
             Self::Uobyqa(_) => "uobyqa",
             Self::Newuoa(_) => "newuoa",
+            Self::Bobyqa(_) => "bobyqa",
+            Self::Lincoa(_) => "lincoa",
             Self::ImplicitFiltering(_) => "implicit-filtering",
             Self::DifferentialEvolution(_) => "differential-evolution",
             Self::ParticleSwarm(_) => "particle-swarm",
@@ -371,6 +380,8 @@ impl PointSolver {
                     "cobyla",
                     "uobyqa",
                     "newuoa",
+                    "bobyqa",
+                    "lincoa",
                     "implicit-filtering",
                     "differential-evolution",
                     "particle-swarm",
@@ -422,6 +433,8 @@ impl PointSolver {
                 Some("cobyla") => Self::Cobyla(Default::default()),
                 Some("uobyqa") => Self::Uobyqa(Default::default()),
                 Some("newuoa") => Self::Newuoa(Default::default()),
+                Some("bobyqa") => Self::Bobyqa(Default::default()),
+                Some("lincoa") => Self::Lincoa(Default::default()),
                 Some("implicit-filtering") => {
                     Self::ImplicitFiltering(ImplicitFilteringOptions::default())
                 }
@@ -532,6 +545,7 @@ impl PointSolver {
                 | Self::Cobyla(_)
                 | Self::Uobyqa(_)
                 | Self::Newuoa(_)
+                | Self::Lincoa(_)
                 | Self::BasinHopping(_)
         );
         let bounds = &problem.bounds;
@@ -545,6 +559,8 @@ impl PointSolver {
             return input_error(format!("{name} requires finite bounds"));
         }
         match self {
+            Self::Bobyqa(options) => crate::bobyqa::validate_problem(problem, options)?,
+            Self::Lincoa(options) => crate::lincoa::validate_problem(problem, options)?,
             Self::Cobyla(options) => crate::cobyla::validate_problem(problem, options)?,
             Self::Uobyqa(options) => crate::uobyqa::validate_problem(problem, options)?,
             Self::Newuoa(options) => crate::newuoa::validate_problem(problem, options)?,
@@ -671,6 +687,8 @@ impl PointSolver {
             Self::Cobyla(options) => options.validate(),
             Self::Uobyqa(options) => options.validate(),
             Self::Newuoa(options) => options.validate(),
+            Self::Bobyqa(options) => options.validate(),
+            Self::Lincoa(options) => options.validate(),
             Self::ImplicitFiltering(options) => options.validate(),
             Self::DifferentialEvolution(solver) => {
                 if solver.options.population.evaluation_ledger.is_some() {
@@ -779,7 +797,7 @@ impl PointSolver {
 /// [`solve`] counts the callback rows of a custom solver on its ledger and qualifies the returned
 /// design: no query without an objective value; a design outside the bounds or the integer
 /// lattice is infeasible without a query; the returned `final_constraints` decide under a finite
-/// budget; one counted query decides at an unlimited budget. A converged infeasible design becomes
+/// budget; one query decides at an unlimited budget. A converged infeasible design becomes
 /// `Infeasible`; a denied query, or a denial that the solver swallowed, gives `MaxEvaluations`. A
 /// denial error that the solver propagates is returned as an error.
 pub trait CustomSolver {
@@ -870,6 +888,10 @@ pub enum SolverDetails {
     Uobyqa(Box<UobyqaResult>),
     /// Minimum-change quadratic interpolation without bounds.
     Newuoa(Box<NewuoaResult>),
+    /// Quadratic interpolation with box bounds.
+    Bobyqa(Box<BobyqaResult>),
+    /// Quadratic interpolation with linear constraints.
+    Lincoa(Box<LincoaResult>),
     /// Stencil search at decreasing scales.
     ImplicitFiltering(Box<ImplicitFilteringResult>),
     /// DE, PSO, GA, CMA-ES, or direct sampling. Its `counts` are those of its own phase ledger.
@@ -1017,11 +1039,11 @@ pub struct WorkflowOptions {
     /// design and its objective, and the final design; a custom solver gives the start and the
     /// final design only. A candidate is feasible when its residuals meet the row tolerances and
     /// it lies in the bounds and on the integer lattice. The candidates without reused residuals
-    /// are evaluated in one counted batch; a denied batch is an `Evaluation` error. The lowest
+    /// are evaluated in one batch. A denied callback batch is an `Evaluation` error. The lowest
     /// feasible objective wins (the earliest on a tie) when it is strictly lower than the final
     /// objective or the final design is infeasible. A replacement reports `BestFeasibleSelected`
     /// and `success == false`; `solver_status` keeps the run termination. Its verdict comes from
-    /// the candidate residuals under a finite budget, and from one counted constraint query at an
+    /// the candidate residuals under a finite budget, and from one constraint query at an
     /// unlimited budget.
     pub return_best_feasible: bool,
     /// Reuse the residuals that history records hold for the best-feasible selection.
@@ -1036,11 +1058,11 @@ pub struct WorkflowOptions {
     ///
     /// The refinement design is returned only when its verdict is true and (the search verdict is
     /// not true, or its objective is at most the search objective). A tie keeps the refinement. A
-    /// phase without a verdict is checked at its design with one counted constraint query. The
+    /// phase without a verdict is checked at its design with one constraint query. The
     /// phase verdicts only select the phase: the returned design is then qualified once more, with
     /// the domain test first. Under a finite budget the
     /// [verified observations](crate::workflow#qualification-of-returned-designs) of the returned
-    /// design decide when they all agree; otherwise, and at an unlimited budget, one counted
+    /// design decide when they all agree. Otherwise, and at an unlimited budget, one
     /// constraint query decides. So `feasible`, `success`, and an `Infeasible` or
     /// `MaxEvaluations` status describe that final check. Both phase results stay;
     /// `initial_point` comes from the search phase; counts, iterations, and logs cover both phases
@@ -1049,7 +1071,7 @@ pub struct WorkflowOptions {
     /// Recover a feasible start before each phase with `constrained::feasible_start`. Default
     /// `None` (no recovery).
     ///
-    /// Before a phase whose problem has constraints and at least one start row, one counted
+    /// Before a phase whose problem has constraints and at least one start row, one
     /// constraint batch checks every start row with the source tolerances (never with
     /// `return_constraint_tolerance`). The phase then starts from the first feasible row, and no
     /// recovery runs. Otherwise recovery starts from the row with the smallest summed violation
@@ -1070,7 +1092,7 @@ pub struct WorkflowOptions {
     ///
     /// Behavior: with `Some(t)`, every residual column of a returned design passes when `c <= t`
     /// and `|h| <= t`; the bounds and integer coordinates stay exact. `t` judges the final verdict
-    /// (a native verdict becomes `native feasible && the witness passes t`; one counted query
+    /// (a native verdict becomes `native feasible && the witness passes t`; one query
     /// decides only when a constrained problem has no witness of the design), the best-feasible
     /// candidates, both phase verdicts of a refinement, and the final check of a two-phase solve.
     /// A nominal `Converged` that fails becomes `Infeasible`. The solvers keep searching with their
@@ -1106,7 +1128,7 @@ pub struct WorkflowOptions {
     /// phase runs on the tightened problem with the tightened tolerances.
     ///
     /// Final check: the records of a tightened phase (`final_constraints`, candidate residuals)
-    /// describe the tightened problem, so one counted query of the original constraints decides
+    /// describe the tightened problem, so one check of the original constraints decides
     /// `feasible` of its design, at any budget, with the source tolerances or
     /// `return_constraint_tolerance`. A denied query gives `MaxEvaluations` and `feasible == None`.
     /// Under a finite budget, a returned tightened refinement keeps the verdict of that query as the
@@ -1118,8 +1140,8 @@ pub struct WorkflowOptions {
     /// requirement with the margin `s - t >= 0.9 s` (default `t`), so a small model error cannot
     /// make it infeasible. Tradeoff: the design can cost more than a design on the original
     /// boundary; to first order, the extra cost is the sum of each active back-off times its
-    /// Lagrange multiplier. A [`PointProblem`] has no linear constraint source, so only nonlinear
-    /// inequalities and bounds move. Integer coordinates are an input error.
+    /// Lagrange multiplier. Explicit inequalities become `Ax <= b - d`. Equalities stay unchanged.
+    /// Integer coordinates are an input error.
     pub constraint_backoff: f64,
     /// Tolerance of every residual of the tightened problem, finite and nonnegative. Default
     /// `None` uses `s_min / 10`. It needs `constraint_backoff > 0`.
@@ -1368,10 +1390,10 @@ fn run_two_phase(
     };
     // Qualify the returned design once more. A phase verdict decided only the phase selection. Under a finite
     // budget the verified observations of the returned design decide when they all agree. When
-    // they disagree, or none exists, or the budget is unlimited, one counted query decides, so a
+    // they disagree, or none exists, or the budget is unlimited, one query decides, so a
     // noisy or stateful model can fail a design that its phase accepted.
     //
-    // A returned tightened refinement phase judged its design with one counted query of the
+    // A returned tightened refinement phase judged its design with one query of the
     // original constraints, with the same tolerance and domain. Under a finite budget that verdict
     // is the witness and comes first, so the tightened phase costs one query and a budget that
     // admitted it is not exhausted by a second query of the same design.
@@ -1414,6 +1436,13 @@ fn run_two_phase(
 /// values, and integer coordinates that repeat or are not below the dimension.
 fn validate_problem(problem: &PointProblem<'_, '_>) -> Result<()> {
     let dimension = problem.bounds.dimension();
+    if let Some(rows) = problem
+        .constraints
+        .as_deref()
+        .and_then(|source| source.linear_rows())
+    {
+        rows.validate(dimension)?;
+    }
     if problem.initial_design.ncols() != dimension {
         return input_error("initial_design must have one column per design variable".into());
     }
@@ -1532,7 +1561,7 @@ fn validate_workflow(problem: &PointProblem<'_, '_>, workflow: &WorkflowOptions)
 ///
 /// Inputs: the problem, the solver, the workflow options, the solve ledger, the budget rule, and
 /// the back-off of this phase (`0.0` for none; a positive value solves the tightened problem and
-/// qualifies the design with one counted query of the original constraints). Output: the phase
+/// qualifies the design with one query of the original constraints). Output: the phase
 /// result. Its `counts` hold the rows and batches that the phase charged to the ledger, its policy
 /// checks included, and the derivative counts of the solver.
 fn run_phase(
@@ -1585,7 +1614,7 @@ fn run_phase(
         };
     }
     if tightening.is_some() {
-        // The records of a tightened phase describe the tightened problem, so one counted query
+        // The records of a tightened phase describe the tightened problem, so one query
         // of the original constraints decides, at any budget, for native and custom solvers.
         result = policies::qualify_returned_design(
             problem,
@@ -1660,7 +1689,12 @@ fn with_phase_problem<T>(
     step: impl FnOnce(&mut PointProblem<'_, '_>) -> Result<T>,
 ) -> Result<WrappedPhase<T>> {
     let settings = match (problem.constraints.as_deref(), tightening) {
-        (Some(source), Some(tight)) => Some(source.settings().tightened(tight.tolerance)?),
+        (Some(source), Some(tight)) => Some(
+            source
+                .settings()
+                .tightened(tight.tolerance)?
+                .with_backoff(tight.backoff)?,
+        ),
         (Some(source), None) => Some(source.settings()),
         (None, _) => None,
     };
@@ -1749,7 +1783,7 @@ fn recover_and_dispatch(
 ///
 /// Input: the phase problem, whose start rows the function replaces, the recovery options, and the
 /// solve ledger. Without constraints or start rows the function does nothing and returns `None`.
-/// Otherwise one counted constraint batch checks every start row with the source tolerances. The
+/// Otherwise one constraint batch checks every start row with the source tolerances. The
 /// first feasible row becomes the only start, and the output is `None`. Without a feasible row,
 /// `constrained::feasible_start` runs from the row with the smallest summed violation
 /// `sum(max(c, 0)) + sum(|h|)` (the earliest on a tie), with the phase bounds and the smaller of
@@ -1770,9 +1804,7 @@ fn recover_start(
     if rows == 0 {
         return Ok(None);
     }
-    let mut reservation = ledger.reserve(0, rows).map_err(budget_error)?;
-    let records = constraints.evaluate_channel(problem.initial_design.view(), &mut reservation)?;
-    drop(reservation);
+    let records = policies::required_residuals(constraints, problem.initial_design.view(), ledger)?;
     for (row, record) in records.iter().enumerate() {
         if record.feasible(&constraints.tolerances)? {
             let start = problem.initial_design.row(row).to_owned();
@@ -2084,6 +2116,18 @@ fn run_native(
             remaining,
             |phase| newuoa(phase, options, None),
             SolverDetails::Newuoa,
+        )?,
+        PointSolver::Bobyqa(options) => run_interpolation(
+            problem,
+            remaining,
+            |phase| bobyqa(phase, options, None),
+            SolverDetails::Bobyqa,
+        )?,
+        PointSolver::Lincoa(options) => run_interpolation(
+            problem,
+            remaining,
+            |phase| lincoa(phase, options, None),
+            SolverDetails::Lincoa,
         )?,
         PointSolver::ImplicitFiltering(options) => {
             let result = implicit_filtering_with_budget(

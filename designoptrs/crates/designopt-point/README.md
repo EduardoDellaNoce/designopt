@@ -63,6 +63,8 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 | Linear interpolation | `cobyla::cobyla` | Reduce constraint violation before improving the objective. |
 | Full quadratic interpolation | `uobyqa::uobyqa` | Fit all curvature terms from samples without bounds. |
 | Minimum-change quadratic interpolation | `newuoa::newuoa` | Use fewer samples and retain curvature that the new observations cannot determine. |
+| Box-constrained quadratic interpolation | `bobyqa::bobyqa` | Keep every sample inside the box and rebuild a degenerate model. |
+| Linearly constrained quadratic interpolation | `lincoa::lincoa` | Use `NonlinearConstraints::from_linear` to keep trust steps feasible. The objective must also accept samples outside the affine constraints. |
 | Pattern search | `pattern_search`, `pattern_search_with_constraints` | Compare coordinate and mesh adaptive polls. A progressive barrier allows controlled infeasibility. |
 | Direction sets | `powell_conjugate_directions`, `line_search::brent_search` | Minimize along signed line intervals and update the directions. |
 | Subspaces and stencils | `subplex`, `implicit_filtering` | Search smaller variable groups or reduce the stencil size as the search progresses. |

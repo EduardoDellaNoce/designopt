@@ -13,8 +13,10 @@
 //!
 //! One evaluation ledger covers every phase and every policy check, so the budget limits the
 //! whole solve. Each native phase gets the smaller of its own row cap and the remaining rows, and
-//! its rows are charged to the ledger. A policy check reserves its constraint rows on the ledger
-//! before the call. A denied reservation runs no callback. A denied final check leaves the
+//! its rows are charged to the ledger. For explicit affine constraints, the workflow checks
+//! starts, candidates and returned designs directly from the matrices. These checks use no
+//! callback rows. Other constraint sources require a reservation before each policy query.
+//! A denied reservation runs no callback. A denied final check leaves the
 //! verdict unavailable; the denials that are errors are listed on [`solve`].
 //!
 //! # Qualification of returned designs
@@ -30,7 +32,7 @@
 //! A *verified observation* is one design row and its residual record, kept when the latest
 //! objective call and the latest constraint call had equal design rows. A result without its own
 //! residual witness, such as a two-phase result, is judged under a finite budget by the verified
-//! observations of its design when they all agree; otherwise one counted constraint query
+//! observations of its design when they all agree. Otherwise one constraint query
 //! decides. The rule matches designs by their coordinates only. Equal coordinates with different
 //! verdicts come only from a noisy or stateful model. Success does not certify a global optimum.
 //!

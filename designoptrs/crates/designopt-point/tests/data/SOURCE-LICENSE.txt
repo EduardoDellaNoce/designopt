@@ -256,6 +256,10 @@ Each entry names the source functions and the native test that reads the file.
   Test uobyqa_decisions_match_designoptpy in uobyqa.rs.
 - G117-newuoa.json: newuoa on (x - 2)^2 + 3(y - 1)^2 from the origin.
   Test minimum_change_matches_designoptpy in newuoa.rs.
+- G118-bobyqa.json: bobyqa on (x - 2)^2 + (x + y - 2)^2 with six samples.
+  Test bounded_steps_match_designoptpy in bobyqa.rs.
+- G119-lincoa.json: lincoa on (x - 0.3)^2 + (y - 0.7)^2 under x <= 0.1 and x + y <= 0.4.
+  Test active_set_and_geometry_match_designoptpy in lincoa.rs.
 
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in

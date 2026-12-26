@@ -66,6 +66,8 @@ impl PointSolver {
             Self::Cobyla(o) => Some(o.max_evaluations),
             Self::Uobyqa(o) => Some(o.max_evaluations),
             Self::Newuoa(o) => Some(o.max_evaluations),
+            Self::Bobyqa(o) => Some(o.max_evaluations),
+            Self::Lincoa(o) => Some(o.max_evaluations),
             Self::ImplicitFiltering(o) => Some(o.max_evaluations),
             Self::CovarianceMatrixAdaptation(s) => Some(s.options.max_evaluations),
             Self::SteepestDescent(s) => s.options.max_evaluations,

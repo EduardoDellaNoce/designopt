@@ -19,6 +19,7 @@ use designopt_point::population::{
     BruteForceOptions, ConstraintSelection, GeneticAlgorithmOptions, InfeasibleObjectiveEvaluation,
     ParticleSwarmOptions, PopulationFeasibilityOptions,
 };
+use designopt_point::programming::LinearConstraints;
 use designopt_point::workflow::{
     GradientSolver, PointProblem, PointSolver, PopulationSolver, ReturnedPhase, SamplingSolver,
     SolveResult, SolverDetails, SolverSelection, WorkflowOptions, backed_off_bounds, solve,
@@ -30,18 +31,19 @@ use serde_json::Value;
 /// A zero workflow budget denies the first observation without changing the solver options.
 #[test]
 fn interpolation_searches_preserve_an_empty_budget() -> Result<()> {
-    for name in ["cobyla", "uobyqa", "newuoa"] {
+    for name in ["cobyla", "uobyqa", "newuoa", "bobyqa", "lincoa"] {
         let solver = PointSolver::from_name(name).unwrap();
         assert!(solver.is_local());
         assert_eq!(solver.as_str(), name);
         let mut objective = |_: ArrayView1<'_, f64>| -> Result<f64> {
             panic!("a denied evaluation called the objective")
         };
-        let mut problem = PointProblem::new(
-            &mut objective,
-            PointBounds::unbounded(1)?,
-            array![0.].view(),
-        );
+        let bounds = if name == "bobyqa" {
+            PointBounds::new(array![-1.], array![1.])?
+        } else {
+            PointBounds::unbounded(1)?
+        };
+        let mut problem = PointProblem::new(&mut objective, bounds, array![0.].view());
         problem.evaluation_budget = EvaluationBudget { total: Some(0) };
         let result = solve(
             &mut problem,
@@ -53,6 +55,87 @@ fn interpolation_searches_preserve_an_empty_budget() -> Result<()> {
         assert_eq!(result.objective_value, None);
         assert_eq!(result.counts.objective, 0);
     }
+    Ok(())
+}
+
+/// Affine checks need no callback, even after the last objective row is spent.
+#[test]
+fn lincoa_qualifies_affine_rows_without_spending_callback_budget() -> Result<()> {
+    for (budget, backoff, refinement, select) in [
+        (1, 0.25, None, false),
+        (2, 0., PointSolver::from_name("lincoa"), false),
+        (1, 0., None, true),
+    ] {
+        let mut rows = LinearConstraints::new(
+            array![[1.]],
+            array![1.],
+            Array2::zeros((0, 1)),
+            Array1::zeros(0),
+        )?;
+        let mut source = NonlinearConstraints::from_linear(&mut rows, 0.)?;
+        let mut cost = |x: ArrayView1<'_, f64>| Ok(x[0].powi(2));
+        let bounds = PointBounds::new(array![0.], array![0.])?;
+        let mut problem = PointProblem::new(&mut cost, bounds, array![0.].view());
+        problem.constraints = Some(&mut source);
+        problem.evaluation_budget = EvaluationBudget {
+            total: Some(budget),
+        };
+        let solver = PointSolver::from_name("lincoa").unwrap();
+        let result = solve(
+            &mut problem,
+            SolverSelection::Native(&solver),
+            &WorkflowOptions {
+                refinement,
+                constraint_backoff: backoff,
+                backoff_tolerance: (backoff > 0.).then_some(0.),
+                return_best_feasible: select,
+                feasible_start: select.then(FeasibleStartOptions::default),
+                reuse_history_residuals: false,
+                ..Default::default()
+            },
+        )?;
+        assert_eq!(result.status, OptimizationStatus::Converged);
+        assert!(result.success);
+        assert_eq!(result.feasible, Some(true));
+        assert_eq!(result.counts.objective, budget);
+        assert_eq!(result.counts.constraints, 0);
+    }
+    Ok(())
+}
+
+/// Logging preserves the affine coefficients. Back-off changes only the phase constraint.
+#[test]
+fn lincoa_solves_the_tightened_linear_problem() -> Result<()> {
+    let mut rows = LinearConstraints::new(
+        array![[1.]],
+        array![1.],
+        Array2::zeros((0, 1)),
+        Array1::zeros(0),
+    )?;
+    let mut constraints = NonlinearConstraints::from_linear(&mut rows, 1e-6)?;
+    let mut objective = |x: ArrayView1<'_, f64>| Ok((x[0] - 2.).powi(2));
+    let mut problem = PointProblem::new(
+        &mut objective,
+        PointBounds::unbounded(1)?,
+        array![0.].view(),
+    );
+    problem.constraints = Some(&mut constraints);
+    let solver = PointSolver::from_name("lincoa").unwrap();
+    let result = solve(
+        &mut problem,
+        SolverSelection::Native(&solver),
+        &WorkflowOptions {
+            log_evaluations: true,
+            constraint_backoff: 0.25,
+            backoff_tolerance: Some(1e-8),
+            ..Default::default()
+        },
+    )?;
+    assert!(result.success, "{}", result.message);
+    assert!((result.point[0] - 0.75).abs() < 1e-6);
+    assert!(result.final_constraints.unwrap().inequality[0].abs() < 1e-6);
+    assert_eq!(result.constraint_violation, Some(0.));
+    assert_eq!(rows.inequality_rhs, array![1.]);
     Ok(())
 }
 

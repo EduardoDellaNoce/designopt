@@ -20,8 +20,9 @@
 //!   and the population methods of [`population`].
 //! - Constraints: [`constrained`] for nonlinear constraints, and [`programming`] for linear and
 //!   convex quadratic programs.
-//! - Interpolation without derivatives: [`cobyla`] for constraints, [`uobyqa`] and
-//!   [`newuoa`] for unconstrained search. See [`interpolation`] for the shared result.
+//! - Interpolation without derivatives: [`uobyqa`] and [`newuoa`] for unconstrained search,
+//!   [`bobyqa`] for bounds, [`lincoa`] for affine rows, and [`cobyla`] for general constraints.
+//!   See [`interpolation`] for the shared result.
 //! - Expensive objectives: [`bayesian`].
 //! - Several objectives: [`scalarization`], [`multiobjective`] and [`hypervolume`].
 //! - Solver selection and mapped problems: [`workflow`].
@@ -68,6 +69,7 @@ pub mod trajectory;
 pub mod trust_region;
 
 pub mod benchmarks;
+pub mod bobyqa;
 pub mod broyden;
 pub mod cobyla;
 pub mod coefficients;
@@ -80,6 +82,7 @@ pub mod implicit_filtering;
 pub mod interpolation;
 mod interpolation_models;
 pub mod least_squares;
+pub mod lincoa;
 pub mod linear_least_squares;
 pub mod local_run;
 pub mod newuoa;

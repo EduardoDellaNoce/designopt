@@ -387,6 +387,8 @@ where
 /// Associate a stateful residual callback with physical feasibility tolerances.
 pub struct NonlinearConstraints<'a> {
     callback: &'a mut dyn ConstraintCallback,
+    /// Known coefficients for a solver that needs the affine rows themselves.
+    linear: Option<Rc<LinearConstraints>>,
     /// Absolute physical tolerances, checked again at every public solver boundary.
     /// With an omitted tolerance, these vectors stay empty until the first residual evaluation.
     pub tolerances: ConstraintTolerances,
@@ -414,6 +416,7 @@ pub struct NonlinearConstraints<'a> {
 /// flag, and the nonfinite policy of the original source.
 #[derive(Clone, Debug)]
 pub(crate) struct ConstraintSettings {
+    linear: Option<Rc<LinearConstraints>>,
     /// Tolerance vectors; empty while `rows_pending` is true.
     tolerances: ConstraintTolerances,
     /// True until the first residual evaluation sizes an omitted tolerance.
@@ -436,6 +439,7 @@ impl ConstraintSettings {
     ) -> NonlinearConstraints<'b> {
         NonlinearConstraints {
             callback,
+            linear: self.linear.clone(),
             tolerances: self.tolerances.clone(),
             rows_pending: self.rows_pending,
             pending_tolerance: self.pending_tolerance,
@@ -468,12 +472,23 @@ impl ConstraintSettings {
             )?
         };
         Ok(ConstraintSettings {
+            linear: self.linear.clone(),
             tolerances,
             rows_pending: self.rows_pending,
             pending_tolerance: tolerance,
             bound_only: self.bound_only,
             nonfinite_policy: self.nonfinite_policy,
         })
+    }
+
+    /// A positive inequality back-off changes Ax <= b into Ax <= b - backoff.
+    pub(crate) fn with_backoff(mut self, backoff: f64) -> Result<Self> {
+        if let Some(linear) = &mut self.linear {
+            let rows = Rc::make_mut(linear);
+            rows.inequality_rhs -= backoff;
+            rows.validate(rows.inequality_matrix.ncols())?;
+        }
+        Ok(self)
     }
 }
 
@@ -745,7 +760,62 @@ impl ConstrainedCallbacks<'_> {
     }
 }
 
+impl ConstraintCallback for LinearConstraints {
+    fn evaluate(&mut self, point: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+        self.validate(point.len())?;
+        self.residuals_at(point)
+    }
+}
+
+impl LinearConstraints {
+    /// Evaluate validated affine rows without a model callback.
+    pub(crate) fn residuals_at(&self, point: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+        let residuals = ConstraintResiduals::new(
+            self.inequality_matrix.dot(&point) - &self.inequality_rhs,
+            self.equality_matrix.dot(&point) - &self.equality_rhs,
+        )?;
+        if !residuals
+            .inequality
+            .iter()
+            .chain(&residuals.equality)
+            .all(|x| x.is_finite())
+        {
+            return Err(DesignOptError::Evaluation(
+                "linear constraint residuals must be finite".into(),
+            ));
+        }
+        Ok(residuals)
+    }
+}
+
 impl<'a> NonlinearConstraints<'a> {
+    /// Bind affine constraints to a point problem and preserve the matrices for LINCOA.
+    ///
+    /// Each inequality uses `Ax <= b` and each equality uses `Ex = d`.
+    /// The absolute tolerance applies to every row. Use [`DEFAULT_CONSTRAINT_TOLERANCE`]
+    /// for the usual point-solver tolerance.
+    ///
+    /// # Errors
+    ///
+    /// Returns `InvalidInput` for invalid [`LinearConstraints`], no rows or a
+    /// negative or nonfinite tolerance.
+    pub fn from_linear(rows: &'a mut LinearConstraints, tolerance: f64) -> Result<Self> {
+        rows.validate(rows.inequality_matrix.ncols())?;
+        let tolerances = ConstraintTolerances::uniform(
+            rows.inequality_rhs.len(),
+            rows.equality_rhs.len(),
+            tolerance,
+        )?;
+        let linear = Rc::new(rows.clone());
+        let mut source = Self::new(rows, tolerances)?;
+        source.linear = Some(linear);
+        Ok(source)
+    }
+
+    pub(crate) fn linear_rows(&self) -> Option<&LinearConstraints> {
+        self.linear.as_deref()
+    }
+
     /// Bind a callback and validated tolerance vectors. At least one constraint is required.
     pub fn new(
         callback: &'a mut dyn ConstraintCallback,
@@ -759,6 +829,7 @@ impl<'a> NonlinearConstraints<'a> {
         }
         Ok(Self {
             callback,
+            linear: None,
             tolerances,
             rows_pending: false,
             pending_tolerance: DEFAULT_CONSTRAINT_TOLERANCE,
@@ -794,6 +865,7 @@ impl<'a> NonlinearConstraints<'a> {
         if inequality.is_none() && equality.is_none() {
             return Ok(Self {
                 callback,
+                linear: None,
                 tolerances: ConstraintTolerances {
                     inequality: Array1::zeros(0),
                     equality: Array1::zeros(0),
@@ -836,6 +908,7 @@ impl<'a> NonlinearConstraints<'a> {
     pub fn bound_only(callback: &'a mut dyn ConstraintCallback) -> Self {
         Self {
             callback,
+            linear: None,
             tolerances: ConstraintTolerances {
                 inequality: Array1::zeros(0),
                 equality: Array1::zeros(0),
@@ -855,6 +928,7 @@ impl<'a> NonlinearConstraints<'a> {
     /// a logger or a counter that wraps the callback of this source.
     pub(crate) fn settings(&self) -> ConstraintSettings {
         ConstraintSettings {
+            linear: self.linear.clone(),
             tolerances: self.tolerances.clone(),
             rows_pending: self.rows_pending,
             pending_tolerance: self.pending_tolerance,
