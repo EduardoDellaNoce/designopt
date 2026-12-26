@@ -253,6 +253,7 @@ accepted_trajectory!(crate::sequential_model::SequentialModelResult<crate::tree_
 accepted_trajectory!(crate::sequential_model::SequentialModelResult<crate::random_forest_optimization::RandomForestIteration>, record => None);
 accepted_trajectory!(crate::simulated_annealing::SimulatedAnnealingResult, record => None);
 accepted_trajectory!(crate::basin_hopping::BasinHoppingResult, record => None);
+accepted_trajectory!(crate::stogo::StogoResult, record => None);
 accepted_trajectory!(crate::multistart::MultistartResult, record => None);
 
 macro_rules! optional_gradient_trajectory {

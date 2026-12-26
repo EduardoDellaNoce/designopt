@@ -92,6 +92,7 @@ fn operator(value: Option<&Value>, name: &str) -> BridgeResult<Option<CallbackRe
 /// `designopt_core::choice_names`.
 const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
     "controlled-random-search",
+    "esch",
     "stochastic-ranking-evolution-strategy",
     "natural-evolution-strategy",
     "artificial-bee-colony",
@@ -164,6 +165,7 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     if matches!(
         method,
         "controlled-random-search"
+            | "esch"
             | "stochastic-ranking-evolution-strategy"
             | "natural-evolution-strategy"
             | "artificial-bee-colony"
@@ -180,10 +182,10 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
             ));
         }
     }
-    if method == "ant-colony" && sampling.is_some() {
-        return Err(BridgeError::invalid(
-            "ant-colony does not accept a sampling callback",
-        ));
+    if matches!(method, "ant-colony" | "esch") && sampling.is_some() {
+        return Err(BridgeError::invalid(format!(
+            "{method} does not accept a sampling callback"
+        )));
     }
     if convergence_options.is_some() && method == "sampling" {
         return Err(BridgeError::invalid(
@@ -396,6 +398,15 @@ fn solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let seed = optional(args, "seed")?.unwrap_or(0);
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let result = match method {
+        "esch" => esch(
+            &mut problem,
+            initial.as_ref().map(|array| array.view()),
+            &mut rng,
+            &options::<EschOptions>(args)?,
+            &feasibility,
+            &mut hooks,
+            progress,
+        ),
         "controlled-random-search" => controlled_random_search(
             &mut problem,
             initial.as_ref().map(|array| array.view()),

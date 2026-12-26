@@ -424,6 +424,8 @@ pub enum PopulationDetails {
     ArtificialBeeColony(Box<ArtificialBeeColonyIteration>),
     /// Method-specific evidence from [`ant_colony()`].
     AntColony(Box<AntColonyIteration>),
+    /// Parent choices, Cauchy replacements and survivors from [`esch()`].
+    Esch(Box<EschIteration>),
     /// Method-specific evidence from [`controlled_random_search()`].
     ControlledRandomSearch(Box<ControlledRandomSearchIteration>),
     /// Method-specific evidence from [`stochastic_ranking_evolution_strategy()`].
@@ -7273,6 +7275,8 @@ pub struct MultiobjectivePopulation {
     pub objectives: Vec<Option<Array1<f64>>>,
 }
 
+pub mod esch;
+pub use esch::{EschIteration, EschOptions, esch};
 pub mod controlled_random_search;
 pub use controlled_random_search::{
     ControlledRandomSearchIteration, ControlledRandomSearchOptions, controlled_random_search,

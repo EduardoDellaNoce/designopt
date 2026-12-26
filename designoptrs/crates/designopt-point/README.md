@@ -69,6 +69,8 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 | Direction sets | `powell_conjugate_directions`, `line_search::brent_search` | Minimize along signed line intervals and update the directions. |
 | Subspaces and stencils | `subplex`, `implicit_filtering` | Search smaller variable groups or reduce the stencil size as the search progresses. |
 | Partition a finite box | `dividing_rectangles` | Compare global and local divisions. Supply a valid Lipschitz constant to check a global gap. |
+| Subdivide a smooth domain | `stogo::stogo` | Rank boxes by sampled slopes and run local searches inside each box. The ranking gives no certificate. |
+| Evolve mixed-integer designs | `population::esch` | Recombine parents and replace coordinates with bounded Cauchy draws. |
 | Explore several basins | `simulated_annealing`, `basin_hopping`, `multistart` | Accept uphill moves, perturb local minima or filter starts. Local attempts share the outer row budget. |
 | Reflect a simplex or rank by constraints | `population::controlled_random_search`, `population::stochastic_ranking_evolution_strategy` | Choose reflection with mutation or stochastic comparisons of objective and violation. |
 | Learn where to sample | `population::natural_evolution_strategy`, `population::artificial_bee_colony`, `population::ant_colony` | Adapt a distribution, recruit around food sources or sample a ranked archive. |

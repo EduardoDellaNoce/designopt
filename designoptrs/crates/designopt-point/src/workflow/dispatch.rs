@@ -63,12 +63,12 @@ use crate::outer_approximation::{
 use crate::population::{
     AntColonyOptions, ArtificialBeeColonyOptions, BruteForceOptions, ControlledRandomSearchOptions,
     CovarianceMatrixAdaptationOptions, DifferentialEvolutionOptions, DirectSamplingOptions,
-    FeasiblePopulationCandidate, FeasiblePopulationResult, GeneticAlgorithmOptions,
+    EschOptions, FeasiblePopulationCandidate, FeasiblePopulationResult, GeneticAlgorithmOptions,
     InfeasibleObjectiveEvaluation, LAZY_SAMPLING_WITH_POINTS, NaturalEvolutionStrategyOptions,
     ParetoSearchOptions, ParticleSwarmOptions, PopulationCallbacks, PopulationFeasibilityOptions,
     PopulationProblem, StochasticRankingEvolutionStrategyOptions, ant_colony,
     artificial_bee_colony, brute_force_sampling_with_callbacks, controlled_random_search,
-    covariance_matrix_adaptation_with_domain, differential_evolution_with_domain,
+    covariance_matrix_adaptation_with_domain, differential_evolution_with_domain, esch,
     genetic_algorithm_with_domain, natural_evolution_strategy, particle_swarm_with_domain,
     stochastic_ranking_evolution_strategy, validate_feasibility_options,
 };
@@ -97,6 +97,7 @@ use crate::spectral_projected_gradient::{
     SpectralProjectedGradientOptions, SpectralProjectedGradientResult,
     spectral_projected_gradient_with_budget,
 };
+use crate::stogo::{StogoOptions, StogoResult, stogo};
 use crate::subplex::{SubplexOptions, SubplexResult, subplex_with_budget};
 use crate::tree_parzen_estimator::{
     TreeParzenEstimatorIteration, TreeParzenEstimatorOptions, tree_parzen_estimator,
@@ -267,10 +268,14 @@ pub enum PointSolver {
     RandomForest(RandomForestOptions),
     /// Simulated annealing, `"simulated-annealing"`.
     SimulatedAnnealing(SimulatedAnnealingOptions),
+    /// StoGO box search, `"stogo"`.
+    Stogo(StogoOptions),
     /// Basin hopping, `"basin-hopping"`.
     BasinHopping(BasinHoppingOptions),
     /// Multistart, `"multistart"`.
     Multistart(MultistartOptions),
+    /// Cauchy mutation and elitist selection, `"esch"`.
+    Esch(PopulationSolver<EschOptions>),
     /// Controlled random search, `"controlled-random-search"`.
     ControlledRandomSearch(PopulationSolver<ControlledRandomSearchOptions>),
     /// Stochastic ranking evolution strategy, `"stochastic-ranking-evolution-strategy"`.
@@ -407,8 +412,10 @@ impl PointSolver {
             Self::TreeParzenEstimator(_) => "tree-parzen",
             Self::RandomForest(_) => "random-forest",
             Self::SimulatedAnnealing(_) => "simulated-annealing",
+            Self::Stogo(_) => "stogo",
             Self::BasinHopping(_) => "basin-hopping",
             Self::Multistart(_) => "multistart",
+            Self::Esch(_) => "esch",
             Self::ControlledRandomSearch(_) => "controlled-random-search",
             Self::StochasticRankingEvolutionStrategy(_) => "stochastic-ranking-evolution-strategy",
             Self::NaturalEvolutionStrategy(_) => "natural-evolution-strategy",
@@ -473,6 +480,8 @@ impl PointSolver {
                     "random-forest",
                     "simulated-annealing",
                     "basin-hopping",
+                    "stogo",
+                    "esch",
                     "multistart",
                     "controlled-random-search",
                     "stochastic-ranking-evolution-strategy",
@@ -551,6 +560,8 @@ impl PointSolver {
                 Some("random-forest") => Self::RandomForest(Default::default()),
                 Some("simulated-annealing") => Self::SimulatedAnnealing(Default::default()),
                 Some("basin-hopping") => Self::BasinHopping(Default::default()),
+                Some("stogo") => Self::Stogo(Default::default()),
+                Some("esch") => Self::Esch(Default::default()),
                 Some("multistart") => Self::Multistart(Default::default()),
                 Some("controlled-random-search") => {
                     Self::ControlledRandomSearch(Default::default())
@@ -590,6 +601,7 @@ impl PointSolver {
                 | Self::RandomForest(_)
                 | Self::DividingRectangles(_)
                 | Self::Multistart(_)
+                | Self::Esch(_)
                 | Self::ControlledRandomSearch(_)
                 | Self::StochasticRankingEvolutionStrategy(_)
                 | Self::ArtificialBeeColony(_)
@@ -605,6 +617,7 @@ impl PointSolver {
                 | Self::ParticleSwarm(_)
                 | Self::GeneticAlgorithm(_)
                 | Self::Sampling(_)
+                | Self::Esch(_)
                 | Self::ControlledRandomSearch(_)
                 | Self::TreeParzenEstimator(_)
                 | Self::RandomForest(_)
@@ -684,6 +697,7 @@ impl PointSolver {
             return input_error(format!("{name} requires finite bounds"));
         }
         match self {
+            Self::Stogo(options) => crate::stogo::validate_problem(problem, options)?,
             Self::Bobyqa(options) => crate::bobyqa::validate_problem(problem, options)?,
             Self::Lincoa(options) => crate::lincoa::validate_problem(problem, options)?,
             Self::Cobyla(options) => crate::cobyla::validate_problem(problem, options)?,
@@ -692,6 +706,7 @@ impl PointSolver {
             _ => self.check_options()?,
         }
         let initial_count = match self {
+            Self::Esch(solver) => Some(solver.options.population_size),
             Self::RadialBasis(options) => {
                 crate::sequential_model::validate_batch(
                     "candidate_count",
@@ -768,6 +783,15 @@ impl PointSolver {
             Self::SimulatedAnnealing(options) => options.validate(),
             Self::BasinHopping(options) => options.validate(),
             Self::Multistart(options) => options.validate(),
+            Self::Stogo(options) => options.validate(),
+            Self::Esch(solver) => {
+                if solver.options.evaluation_ledger.is_some() {
+                    return owned("evaluation_ledger");
+                }
+                validate_feasibility_options(&solver.feasibility, true)?;
+                crate::population::esch::validate_feasibility(&solver.feasibility)?;
+                solver.options.validate()
+            }
             Self::ControlledRandomSearch(solver) => {
                 if solver.options.evaluation_ledger.is_some() {
                     return owned("evaluation_ledger");
@@ -1050,6 +1074,8 @@ pub enum SolverDetails {
     RandomForest(Box<SequentialModelResult<RandomForestIteration>>),
     /// Simulated annealing.
     SimulatedAnnealing(Box<SimulatedAnnealingResult>),
+    /// StoGO box visits and local runs.
+    Stogo(Box<StogoResult>),
     /// Basin hopping.
     BasinHopping(Box<BasinHoppingResult>),
     /// Multistart.
@@ -2695,6 +2721,30 @@ fn run_native(
             envelope.details = SolverDetails::SimulatedAnnealing(Box::new(result));
             envelope
         }
+        PointSolver::Stogo(options) => {
+            let mut options = options.clone();
+            if let Some(limit) = remaining {
+                options.max_evaluations = options.max_evaluations.min(limit);
+            }
+            let result = stogo(problem, &options, None, None)?;
+            let mut envelope = local_envelope(
+                &result.point,
+                result.objective_value,
+                result.status,
+                result.solver_status,
+                result.success,
+                result.feasible,
+                &result.message,
+                result.n_iterations,
+                result.counts,
+            );
+            envelope.initial_point = result.initial_point.clone();
+            envelope.initial_objective_value = result.initial_objective_value;
+            envelope.constraint_violation = result.constraint_violation;
+            envelope.final_constraints = result.final_constraints.clone();
+            envelope.details = SolverDetails::Stogo(Box::new(result));
+            envelope
+        }
         PointSolver::BasinHopping(options) => {
             let mut options = options.clone();
             if let Some(limit) = remaining {
@@ -2742,6 +2792,28 @@ fn run_native(
             envelope.final_constraints = result.final_constraints.clone();
             envelope.details = SolverDetails::Multistart(Box::new(result));
             envelope
+        }
+        PointSolver::Esch(solver) => {
+            let mut options = solver.options.clone();
+            options.evaluation_ledger = Some(phase_ledger(remaining));
+            run_population(
+                problem,
+                name,
+                None,
+                StartRule::Esch(solver.feasibility.constraint_selection),
+                |population, initial| {
+                    let mut rng = ChaCha8Rng::seed_from_u64(solver.seed);
+                    esch(
+                        population,
+                        initial,
+                        &mut rng,
+                        &options,
+                        &solver.feasibility,
+                        &mut PopulationCallbacks::default(),
+                        None,
+                    )
+                },
+            )?
         }
         PointSolver::ControlledRandomSearch(solver) => {
             let mut options = solver.options.clone();
@@ -3386,6 +3458,8 @@ pub(crate) enum StartRule {
     /// DE, PSO, GA: the initial member with the smallest violation, then the smallest finite
     /// objective (`None` last), the earliest on a tie.
     BestInitial,
+    /// ESCH applies its survivor ranking to the initial parents.
+    Esch(crate::population::ConstraintSelection),
     /// CMA-ES (the evaluated initial mean) and sampling (the first observed row).
     FirstInitial,
 }
@@ -3398,6 +3472,9 @@ pub(crate) fn population_start(
     let initial = result.initial_population.as_ref()?;
     match rule {
         StartRule::FirstInitial => initial.first(),
+        StartRule::Esch(selection) => initial
+            .iter()
+            .min_by(|a, b| crate::population::esch::selection_order(a, b, selection)),
         StartRule::BestInitial => {
             let mut best: Option<&FeasiblePopulationCandidate> = None;
             for candidate in initial {

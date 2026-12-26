@@ -85,6 +85,8 @@ The box comes from finite samples. It does not certify that every design inside 
 | Model-based search | `radial_basis_optimization`, `tree_parzen_estimator`, `random_forest_optimization` | Rank trials by interpolation, density ratios or predicted improvement. The last two accept integer variables. |
 | Increasing resources | `successive_halving` | Compare designs at a low cost before promoting a subset. Hyperband runs several starting budgets. |
 | Expensive tradeoffs | `multiobjective_bayesian_optimization` | Use ParEGO or expected hypervolume improvement. Above two objectives, the latter requires a sample count. |
+| Subdivide a smooth domain | `stogo` | Rank boxes by sampled slopes and run local searches inside each box. The ranking gives no certificate. |
+| Evolve mixed-integer designs | `optimize_population_domain("esch", ...)` | Recombine parents and replace coordinates with bounded Cauchy draws. |
 | Explore basins | `simulated_annealing`, `basin_hopping`, `multistart` | Compare uphill moves, local endpoints or filtered starts under one evaluation budget. |
 | Global search | `optimize_population`, `covariance_matrix_adaptation` | Try adaptive differential evolution, mixed-integer operators or covariance adaptation with restarts. |
 | Nonlinear constraints | `optimize_constrained` | Inequality and equality residuals. Use feasible directions for inequalities, gradient projection for active constraints or conservative quadratic models for moving asymptotes. Penalty, barrier, augmented Lagrangian and sequential programming methods are also available. |

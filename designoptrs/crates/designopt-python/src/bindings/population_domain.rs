@@ -472,6 +472,7 @@ pub(super) fn result_to_python<'py>(
 /// Accepted names of the `method` of `optimize_population_domain`.
 const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
     "controlled-random-search",
+    "esch",
     "stochastic-ranking-evolution-strategy",
     "natural-evolution-strategy",
     "artificial-bee-colony",
@@ -493,7 +494,7 @@ const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
 /// - `method` (str): "differential-evolution", "particle-swarm", "genetic-algorithm",
 ///   "covariance-matrix-adaptation", "sampling" (direct sampling), "controlled-random-search",
 ///   "stochastic-ranking-evolution-strategy", "natural-evolution-strategy",
-///   "artificial-bee-colony", or "ant-colony".
+///   "artificial-bee-colony", "ant-colony", or "esch" (evolutionary strategy with Cauchy distribution).
 /// - `objective` (callable): takes a copied 1D point and returns a float. With `vectorized=True`,
 ///   it takes a 2D array with one design per row and returns one value per row; each complete batch
 ///   then forms one call per channel.
@@ -512,8 +513,11 @@ const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
 ///   Default 0.
 /// - `options` (dict or None): the method's options mapping from `designoptrs.contracts`.
 ///   Stochastic ranking and artificial bee colony take shared population controls under
-///   `population`. Controlled random search, natural evolution strategy and ant colony
+///   `population`. Controlled random search, natural evolution strategy, ant colony and ESCH
 ///   take `max_iterations`, `max_evaluations`, `history` and `evaluation_budget` directly.
+///   ESCH uses `population_size` parents and `offspring_count` children per generation.
+///   See `EschOptions` for mutation controls. ESCH reports the best observation without
+///   a global optimality certificate.
 ///   With Laplace crossover and power mutation together, `offspring` can still hold fractional
 ///   integer coordinates. The solver draws the floor or ceiling before evaluating `candidates`.
 /// - `feasibility` (dict or None): the fields of the native `PopulationFeasibilityOptions`
@@ -524,11 +528,11 @@ const DOMAIN_POPULATION_METHOD_NAMES: &[&str] = &[
 ///   `evaluation` (the merit mapping of `optimize_constrained`), and `retain_evaluations` (keep one
 ///   `ObjectiveEvaluation` record per evaluated design).
 /// - `sampling` (callable or None): `sampling(lower, upper, count, seed)` returns `count` new rows;
-///   `seed` is an int drawn from the run stream. Natural evolution strategy and ant colony
+///   `seed` is an int drawn from the run stream. Natural evolution strategy, ant colony and ESCH
 ///   use their own sampling rules and reject this callback.
 /// - `convergence` (callable or None): `convergence(state, **convergence_options)` receives a
 ///   copied generation state and returns True to stop. Controlled random search, stochastic
-///   ranking, natural evolution strategy and both colony methods use `progress` for early
+///   ranking, natural evolution strategy, ESCH and both colony methods use `progress` for early
 ///   stopping and reject `convergence` and `convergence_options`.
 /// - `convergence_options` (dict or None): with `convergence`, keyword arguments for it. Without
 ///   it, `{"tolerance": float}` of the default rule; not for "sampling" or
@@ -626,6 +630,7 @@ fn optimize_population_domain<'py>(
     if matches!(
         method,
         "controlled-random-search"
+            | "esch"
             | "stochastic-ranking-evolution-strategy"
             | "natural-evolution-strategy"
             | "artificial-bee-colony"
@@ -642,10 +647,10 @@ fn optimize_population_domain<'py>(
             ));
         }
     }
-    if method == "ant-colony" && sampling.is_some() {
-        return Err(PyValueError::new_err(
-            "ant-colony does not accept a sampling callback",
-        ));
+    if matches!(method, "ant-colony" | "esch") && sampling.is_some() {
+        return Err(PyValueError::new_err(format!(
+            "{method} does not accept a sampling callback"
+        )));
     }
     if convergence_options.is_some() && method == "sampling" {
         return Err(PyValueError::new_err(
@@ -937,6 +942,15 @@ fn optimize_population_domain<'py>(
     let initial = initial.as_ref().map(|array| array.as_array());
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
     let result = match method {
+        "esch" => esch(
+            &mut problem,
+            initial,
+            &mut rng,
+            &super::esch::options(options)?,
+            &feasibility,
+            &mut callbacks,
+            progress,
+        ),
         "controlled-random-search" => controlled_random_search(
             &mut problem,
             initial,

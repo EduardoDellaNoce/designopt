@@ -721,24 +721,31 @@ fn mapped_runs_reject_a_second_merit_policy() {
         ..Default::default()
     };
     feasibility.evaluation.inequality_merit_weight = array![10.0];
-    let solver = PointSolver::DifferentialEvolution(PopulationSolver {
-        feasibility,
-        ..Default::default()
-    });
-    let calls = Calls::default();
-    let mut mapping = three_variable_mapping(&calls, f64::INFINITY, usize::MAX, 0.0);
-    let error = run_fixture(
-        &mut mapping,
-        SolverSelection::Native(&solver),
-        &QuantityOptions {
-            mapped: fixed_middle(),
+    for solver in [
+        PointSolver::DifferentialEvolution(PopulationSolver {
+            feasibility: feasibility.clone(),
             ..Default::default()
-        },
-    )
-    .unwrap_err();
-    assert!(
-        matches!(&error, DesignOptError::InvalidInput(message) if message.contains("inequality_merit_weight")),
-        "{error}"
-    );
-    assert!(calls.borrow().is_empty());
+        }),
+        PointSolver::Esch(PopulationSolver {
+            feasibility,
+            ..Default::default()
+        }),
+    ] {
+        let calls = Calls::default();
+        let mut mapping = three_variable_mapping(&calls, f64::INFINITY, usize::MAX, 0.0);
+        let error = run_fixture(
+            &mut mapping,
+            SolverSelection::Native(&solver),
+            &QuantityOptions {
+                mapped: fixed_middle(),
+                ..Default::default()
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(&error, DesignOptError::InvalidInput(message) if message.contains("inequality_merit_weight")),
+            "{error}"
+        );
+        assert!(calls.borrow().is_empty());
+    }
 }

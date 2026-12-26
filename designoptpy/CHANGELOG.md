@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- StoGO and ESCH are also available in DesignOptRs.
+
 - Added illustrated examples of StoGO box selection and ESCH mutation.
 
 - Added `stogo` with two random local starts per box. Its sampled slopes do not certify optimality.

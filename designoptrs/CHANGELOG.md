@@ -4,6 +4,9 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added `stogo` for smooth box objectives. Sampled gradients rank boxes without certifying a global minimum.
+- Added `esch` with bounded Cauchy mutation and integer coordinates to population search.
+
 - Added six illustrated Rust examples for simplex warm starts, integer search, cuts, bounds and cone geometry.
 
 - Recheck affine constraints from their coefficients when cancellation can hide a violation in `solve`.

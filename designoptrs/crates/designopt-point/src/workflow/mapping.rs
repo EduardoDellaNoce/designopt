@@ -1108,6 +1108,7 @@ struct MappedRun<'o> {
 /// Error: `InvalidInput` that names the terms, before any model call. Other solvers pass.
 fn reject_solver_merit_policy(solver: &PointSolver) -> Result<()> {
     let feasibility = match solver {
+        PointSolver::Esch(solver) => &solver.feasibility,
         PointSolver::DifferentialEvolution(solver) => &solver.feasibility,
         PointSolver::ParticleSwarm(solver) => &solver.feasibility,
         PointSolver::GeneticAlgorithm(solver) => &solver.feasibility,

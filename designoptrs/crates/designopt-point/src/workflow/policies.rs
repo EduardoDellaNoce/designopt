@@ -455,6 +455,11 @@ fn candidates(result: &SolveResult, custom: bool, reuse: bool) -> Vec<Candidate>
                     push(&item.point, Some(item.objective_value), None);
                 }
             }
+            SolverDetails::Stogo(record) => {
+                for item in &record.history {
+                    push(&item.point, Some(item.objective_value), None);
+                }
+            }
             SolverDetails::BasinHopping(record) => {
                 for item in &record.history {
                     push(&item.point, Some(item.objective_value), None);

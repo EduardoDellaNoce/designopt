@@ -79,8 +79,6 @@ from designoptpy.point.results import (
 class StogoOptions(ImmutableArrayRecord):
     """Control box visits and projected local searches in :func:`stogo`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     max_iterations : int, default=31
@@ -156,8 +154,6 @@ class StogoOptions(ImmutableArrayRecord):
 class StogoIteration(IterationRecord):
     """One visited box and the best observation across all boxes so far.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     bounds : Bounds
@@ -192,8 +188,6 @@ class StogoIteration(IterationRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class StogoResult(OptimizationResult):
     """Best observed merit and the separate local evidence of a StoGO search.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -260,8 +254,6 @@ def stogo(
     gradient_function: GradientFunction | None = None,
 ) -> StogoResult:
     """Minimize a smooth merit by splitting boxes and running random local searches.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

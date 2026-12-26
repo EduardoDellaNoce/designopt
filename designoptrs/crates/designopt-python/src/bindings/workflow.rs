@@ -135,6 +135,8 @@ const SOLVER_NAMES: &[&str] = &[
     "tree-parzen",
     "random-forest",
     "controlled-random-search",
+    "esch",
+    "stogo",
     "stochastic-ranking-evolution-strategy",
     "natural-evolution-strategy",
     "artificial-bee-colony",
@@ -291,6 +293,20 @@ pub(super) fn point_solver(
         Some("multistart") => {
             PointSolver::Multistart(super::multistart::options_from_python(py, options, errors)?)
         }
+        Some("esch") => {
+            let record = wrapper(options, name, &population)?;
+            PointSolver::Esch(PopulationSolver {
+                options: super::esch::options(
+                    dictionary_field(record.as_ref(), "options")?.as_ref(),
+                )?,
+                feasibility: super::population_domain::feasibility_options(
+                    dictionary_field(record.as_ref(), "feasibility")?.as_ref(),
+                    errors,
+                )?,
+                seed: seed_field(record.as_ref())?,
+            })
+        }
+        Some("stogo") => PointSolver::Stogo(super::stogo::options_from_python(options)?),
         Some("controlled-random-search") => {
             let record = wrapper(options, name, &population)?;
             PointSolver::ControlledRandomSearch(PopulationSolver {
@@ -502,6 +518,8 @@ pub(super) fn point_solver(
 fn solver_seed(solver: &PointSolver) -> u64 {
     match solver {
         PointSolver::SimulatedAnnealing(solver) => solver.seed,
+        PointSolver::Stogo(solver) => solver.seed,
+        PointSolver::Esch(solver) => solver.seed,
         PointSolver::BasinHopping(solver) => solver.seed,
         PointSolver::RadialBasis(solver) => solver.seed,
         PointSolver::TreeParzenEstimator(solver) => solver.seed,
@@ -695,6 +713,9 @@ fn details_to_python<'py>(
                 )?),
             )
         }
+        SolverDetails::Stogo(record) => {
+            ("stogo", Some(super::stogo::result_to_python(py, record)?))
+        }
         SolverDetails::BasinHopping(record) => {
             let PointSolver::BasinHopping(options) = solver else {
                 return Err(PyValueError::new_err(
@@ -881,7 +902,7 @@ pub(super) fn solve_result_to_python<'py>(
 /// Parameters:
 /// - `objective` (callable): `f(x) -> float`, or `f(rows) -> values` with `vectorized=True`.
 /// - `initial_design` (1D or 2D array of float): one design, or one design per row. The local
-///   solvers, "simulated-annealing", "basin-hopping", "natural-evolution-strategy" and
+///   solvers, "simulated-annealing", "basin-hopping", "stogo", "natural-evolution-strategy" and
 ///   "covariance-matrix-adaptation" need exactly one row.
 /// - `bounds` (`PointBounds` or `DesignBox`).
 /// - `solver` (str): one solver name (see Options records). Default "sqp", sequential quadratic
@@ -893,7 +914,7 @@ pub(super) fn solve_result_to_python<'py>(
 ///   `optimize_constrained`. The tolerances need `constraints`.
 /// - `integer_variables` (list of int or None): zero-based integer coordinates, only for
 ///   "differential-evolution", "particle-swarm", "genetic-algorithm", "controlled-random-search",
-///   "artificial-bee-colony", "sampling", "tree-parzen", "random-forest",
+///   "esch", "artificial-bee-colony", "sampling", "tree-parzen", "random-forest",
 ///   "nonlinear-branch-and-bound", "outer-approximation" and "spatial-branch-and-bound". Default None.
 /// - `evaluation_budget` (int or None): maximum objective plus constraint rows of the whole solve.
 ///   Default None, no limit.
@@ -929,10 +950,10 @@ pub(super) fn solve_result_to_python<'py>(
 /// `cobyla`, `uobyqa`, `newuoa`, `bobyqa`, `lincoa`,
 /// `nonlinear-branch-and-bound`, `outer-approximation`, `spatial-branch-and-bound`,
 /// `implicit-filtering`, `powell-conjugate-directions`, `dividing-rectangles`, `simulated-annealing`,
-/// `basin-hopping`, `multistart`, `simplicial-homology`, `radial-basis`, `tree-parzen` and `random-forest` take their standalone options. The other solvers take a record of wrapper fields, where each inner `options` is
+/// `basin-hopping`, `stogo`, `multistart`, `simplicial-homology`, `radial-basis`, `tree-parzen` and `random-forest` take their standalone options. The other solvers take a record of wrapper fields, where each inner `options` is
 /// the record of the matching standalone function and `seed` defaults to 0:
 /// - `{options, feasibility, seed}` for `differential-evolution`, `particle-swarm`,
-///   `genetic-algorithm`, `controlled-random-search`, `stochastic-ranking-evolution-strategy`,
+///   `genetic-algorithm`, `controlled-random-search`, `esch`, `stochastic-ranking-evolution-strategy`,
 ///   `natural-evolution-strategy`, `artificial-bee-colony`, `ant-colony` and `covariance-matrix-adaptation`;
 /// - `{options, direct, feasibility, points, seed}` for `sampling`;
 /// - `{options, seed}` for `bayesian`;

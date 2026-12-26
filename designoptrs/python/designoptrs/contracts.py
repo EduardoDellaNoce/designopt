@@ -1364,6 +1364,51 @@ class CovarianceMatrixAdaptationDetails(TypedDict):
     step_size_path: FloatArray
     selected_indices: list[int]
     recombination_weights: list[float]
+class EschOptions(TypedDict, total=False):
+    """Control the evolutionary strategy with Cauchy distribution (ESCH).
+
+    Keep at least two parents (default 40) and generate at least one child (default 60).
+    Smaller populations cost less but can lose diversity. The positive finite cauchy_scale
+    gives the scale relative to each coordinate width (default 0.1). Smaller values
+    concentrate replacements near the interval midpoint. mutation_count defaults to
+    one tenth of the offspring count times the number of free coordinates, rounded up.
+    Zero permits only recombination of existing coordinate values.
+
+    Nonnegative limits default to 200 generations and 100000 combined callback rows.
+    In solve, set evaluation_budget on the workflow. Use feasibility for constraint
+    selection and merit controls. ESCH evaluates all rows and rounds integer ties to even.
+    """
+    population_size: int
+    offspring_count: int
+    mutation_count: int | None
+    cauchy_scale: float
+    max_iterations: int
+    max_evaluations: int
+    evaluation_budget: EvaluationBudget | None
+    history: PopulationHistoryOptions
+
+
+class EschDetails(TypedDict):
+    """Replay crossover, mutation and selection for the evaluated offspring.
+
+    Each zero-based parent pair indexes starting_population. Each crossover point counts
+    leading coordinates from the first parent. Apply mutation_values to offspring at
+    successive (row, coordinate) pairs in mutation_indices to recover mutated.
+    survivor_indices select rows from starting_population followed by mutated.
+    """
+    kind: Literal['esch']
+    starting_population: FloatArray
+    parent_indices: NDArray[np.uintp]
+    crossover_points: list[int]
+    offspring: FloatArray
+    mutation_indices: NDArray[np.uintp]
+    mutation_values: list[float]
+    mutated: FloatArray
+    offspring_objectives: list[float]
+    offspring_constraint_excess: list[float]
+    survivor_indices: list[int]
+
+
 class ControlledRandomSearchOptions(TypedDict, total=False):
     """Set the population size, search limits and history of controlled random search."""
     population_size: int | None
@@ -1479,7 +1524,7 @@ class AntColonyDetails(TypedDict):
     trial_constraint_excess: FloatArray
     trial_evaluations: list[ObjectiveEvaluation | None] | None
 
-PopulationDetails: TypeAlias = ControlledRandomSearchDetails | StochasticRankingEvolutionStrategyDetails | NaturalEvolutionStrategyDetails | ArtificialBeeColonyDetails | AntColonyDetails | DifferentialEvolutionDetails | ParticleSwarmDetails | GeneticDetails | CovarianceMatrixAdaptationDetails
+PopulationDetails: TypeAlias = EschDetails | ControlledRandomSearchDetails | StochasticRankingEvolutionStrategyDetails | NaturalEvolutionStrategyDetails | ArtificialBeeColonyDetails | AntColonyDetails | DifferentialEvolutionDetails | ParticleSwarmDetails | GeneticDetails | CovarianceMatrixAdaptationDetails
 
 class PopulationIteration(TypedDict):
     """Describe completed native generation work and optional aligned algorithm evidence."""
@@ -2554,8 +2599,8 @@ class ParetoResult(TypedDict):
     hypervolume_target: HypervolumeTargetRecord | None
     initial_rng_state: ChaChaGeneratorState | None
 
-ScalarDomainMethod: TypeAlias = Literal['differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
-DomainPopulationOptions: TypeAlias = ControlledRandomSearchOptions | StochasticRankingEvolutionStrategyOptions | NaturalEvolutionStrategyOptions | ArtificialBeeColonyOptions | AntColonyOptions | DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions | BruteForceOptions
+ScalarDomainMethod: TypeAlias = Literal['differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'esch', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
+DomainPopulationOptions: TypeAlias = EschOptions | ControlledRandomSearchOptions | StochasticRankingEvolutionStrategyOptions | NaturalEvolutionStrategyOptions | ArtificialBeeColonyOptions | AntColonyOptions | DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions | BruteForceOptions
 
 ConstraintSelection: TypeAlias = Literal['feasible-first', 'scalar-merit']
 
@@ -4280,11 +4325,11 @@ class ConstrainedPatternSearchResult(TypedDict):
 if TYPE_CHECKING:
     from ._native import BayesianSurrogate, FeasibilityModel
 
-SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'feasible-directions', 'gradient-projection', 'interior-point', 'trust-region-sqp', 'filter-sqp', 'reduced-hessian-sqp', 'generalized-reduced-gradient', 'cobyqa', 'nonlinear-branch-and-bound', 'outer-approximation', 'spatial-branch-and-bound', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'simplicial-homology', 'radial-basis', 'tree-parzen', 'random-forest', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
+SolverName: TypeAlias = Literal['sqp', 'slp', 'augmented-lagrangian', 'mma', 'pattern-search', 'nelder-mead', 'differential-evolution', 'particle-swarm', 'genetic-algorithm', 'covariance-matrix-adaptation', 'sampling', 'bayesian', 'steepest-descent', 'conjugate-gradient', 'quasi-newton', 'modified-newton', 'limited-memory-bfgs', 'trust-region', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'feasible-directions', 'gradient-projection', 'interior-point', 'trust-region-sqp', 'filter-sqp', 'reduced-hessian-sqp', 'generalized-reduced-gradient', 'cobyqa', 'nonlinear-branch-and-bound', 'outer-approximation', 'spatial-branch-and-bound', 'dividing-rectangles', 'simulated-annealing', 'stogo', 'basin-hopping', 'multistart', 'simplicial-homology', 'radial-basis', 'tree-parzen', 'random-forest', 'esch', 'controlled-random-search', 'stochastic-ranking-evolution-strategy', 'natural-evolution-strategy', 'artificial-bee-colony', 'ant-colony']
 
 class PopulationSolverOptions(TypedDict, total=False):
     """Options record of a population solver of solve: method options, domain policies, and the seed (default 0)."""
-    options: ControlledRandomSearchOptions | StochasticRankingEvolutionStrategyOptions | NaturalEvolutionStrategyOptions | ArtificialBeeColonyOptions | AntColonyOptions | DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions
+    options: EschOptions | ControlledRandomSearchOptions | StochasticRankingEvolutionStrategyOptions | NaturalEvolutionStrategyOptions | ArtificialBeeColonyOptions | AntColonyOptions | DifferentialEvolutionOptions | ParticleSwarmOptions | GeneticAlgorithmOptions | CovarianceMatrixAdaptationOptions
     feasibility: PopulationFeasibilityOptions
     seed: int
 
@@ -4306,7 +4351,7 @@ class GradientSolverOptions(TypedDict, total=False):
     options: LocalOptions | ConjugateGradientOptions | QuasiNewtonOptions | ModifiedNewtonOptions | LimitedMemoryBfgsOptions | TrustRegionOptions | TruncatedNewtonOptions | SpectralProjectedGradientOptions
     evaluation: EvaluationOptions
 
-SolveOptions: TypeAlias = 'NonlinearBranchAndBoundOptions | OuterApproximationOptions | SpatialBranchAndBoundOptions | DividingRectanglesOptions | SimulatedAnnealingOptions | BasinHoppingOptions | MultistartOptions | SimplicialHomologyOptions | RadialBasisOptimizationOptions | TreeParzenEstimatorOptions | RandomForestOptions | SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | InteriorPointOptions | TrustRegionSqpOptions | FilterSqpOptions | ReducedHessianSqpOptions | GeneralizedReducedGradientOptions | CobyqaOptions | SubplexOptions | CobylaOptions | UobyqaOptions | NewuoaOptions | BobyqaOptions | LincoaOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
+SolveOptions: TypeAlias = 'NonlinearBranchAndBoundOptions | OuterApproximationOptions | SpatialBranchAndBoundOptions | DividingRectanglesOptions | SimulatedAnnealingOptions | StogoOptions | BasinHoppingOptions | MultistartOptions | SimplicialHomologyOptions | RadialBasisOptimizationOptions | TreeParzenEstimatorOptions | RandomForestOptions | SqpOptions | SlpOptions | AugmentedLagrangianOptions | MovingAsymptotesOptions | ConstrainedPatternSearchOptions | NelderMeadOptions | FeasibleDirectionsOptions | GradientProjectionOptions | InteriorPointOptions | TrustRegionSqpOptions | FilterSqpOptions | ReducedHessianSqpOptions | GeneralizedReducedGradientOptions | CobyqaOptions | SubplexOptions | CobylaOptions | UobyqaOptions | NewuoaOptions | BobyqaOptions | LincoaOptions | ImplicitFilteringOptions | PowellConjugateDirectionsOptions | PopulationSolverOptions | SamplingSolverOptions | BayesianSolverOptions | GradientSolverOptions'
 
 class ObjectiveLog(TypedDict):
     """Retained objective calls of solve: one design matrix and one value vector per call, in call order."""
@@ -4445,6 +4490,69 @@ class SimulatedAnnealingResult(TypedDict):
     history: list[SimulatedAnnealingIteration]
     local_runs: list[LocalRunRecord]
     initial_rng_state: ChaChaGeneratorState
+
+class StogoOptions(TypedDict, total=False):
+    """Control box visits and projected searches in stochastic global optimization (StoGO)."""
+    max_iterations: int
+    max_evaluations: int
+    starts_per_box: int
+    local_max_iterations: int
+    gradient_tolerance: float
+    gradient_step: CoordinateControl
+    seed: int
+    retain_history: bool
+    history_stride: int
+    history_limit: int | None
+
+class StogoIteration(TypedDict):
+    """Record a visited box and the best observation so far.
+
+    The estimated lower bound ranks boxes. It gives no optimality certificate.
+    Each row in starts matches one zero-based entry in local_run_indices.
+    """
+    iteration: int
+    point: FloatArray
+    objective_value: float
+    bounds: PointBounds
+    parent_iteration: int | None
+    split_dimension: int | None
+    sample: FloatArray
+    sample_value: float
+    sample_gradient: FloatArray
+    gradient_limits: FloatArray
+    estimated_lower_bound: float | None
+    starts: FloatArray
+    local_run_indices: list[int]
+    counts: EvaluationCounts
+    elapsed_seconds: float
+
+class StogoResult(TypedDict):
+    """Return the best observation and all local runs in call order.
+
+    Each entry in local_bounds gives the box of the corresponding local run.
+    Local convergence never sets the outer success flag. A denied initial
+    observation leaves objective_value and initial_rng_state unset.
+    """
+    point: FloatArray
+    objective_value: float | None
+    initial_point: FloatArray
+    initial_objective_value: float | None
+    final_constraints: ConstraintResiduals | None
+    status: OptimizationStatus
+    solver_status: OptimizationStatus
+    success: bool
+    budget_exhausted: bool
+    feasible: bool | None
+    constraint_violation: float | None
+    message: str
+    n_iterations: int
+    counts: EvaluationCounts
+    elapsed_seconds: float
+    initial_rng_state: ChaChaGeneratorState | None
+    history: list[StogoIteration]
+    local_runs: list[LocalRunRecord]
+    local_bounds: list[PointBounds]
+
 
 class BasinHoppingOptions(TypedDict, total=False):
     """Choose a local solver and control random displacements and uphill acceptance."""
@@ -5105,12 +5213,12 @@ class SpatialBranchAndBoundResult(_IntegerSearchResult):
     relaxation_runs: list[LocalRunRecord]
     bound_rigorous: bool
 
-SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'nonlinear-branch-and-bound', 'outer-approximation', 'spatial-branch-and-bound', 'dividing-rectangles', 'simulated-annealing', 'basin-hopping', 'multistart', 'simplicial-homology', 'radial-basis', 'tree-parzen', 'random-forest']
+SolverDetailsKind: TypeAlias = Literal['constrained', 'pattern-search', 'unconstrained-pattern-search', 'nelder-mead', 'population', 'bayesian', 'gradient', 'limited-memory-bfgs', 'trust-region', 'sequential', 'custom', 'truncated-newton', 'spectral-projected-gradient', 'powell-conjugate-directions', 'subplex', 'cobyla', 'uobyqa', 'newuoa', 'bobyqa', 'lincoa', 'implicit-filtering', 'nonlinear-branch-and-bound', 'outer-approximation', 'spatial-branch-and-bound', 'dividing-rectangles', 'simulated-annealing', 'stogo', 'basin-hopping', 'multistart', 'simplicial-homology', 'radial-basis', 'tree-parzen', 'random-forest']
 
 class SolverDetails(TypedDict):
     """Native record of the solver of one solve phase; result is None for a two-phase solve (sequential)."""
     kind: SolverDetailsKind
-    result: NonlinearBranchAndBoundResult | OuterApproximationResult | SpatialBranchAndBoundResult | DividingRectanglesResult | SimulatedAnnealingResult | BasinHoppingResult | MultistartResult | SimplicialHomologyResult | RadialBasisResult | TreeParzenEstimatorResult | RandomForestResult | ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | TruncatedNewtonResult | SpectralProjectedGradientResult | PowellConjugateDirectionsResult | SubplexResult | CobylaResult | UobyqaResult | NewuoaResult | BobyqaResult | LincoaResult | ImplicitFilteringResult | None
+    result: NonlinearBranchAndBoundResult | OuterApproximationResult | SpatialBranchAndBoundResult | DividingRectanglesResult | SimulatedAnnealingResult | StogoResult | BasinHoppingResult | MultistartResult | SimplicialHomologyResult | RadialBasisResult | TreeParzenEstimatorResult | RandomForestResult | ConstrainedOptimizationResult | ConstrainedPatternSearchResult | PatternSearchResult | NelderMeadResult | FeasiblePopulationResult | BayesianOptimizationResult | GradientOptimizationResult | PointOptimizationResult | TrustRegionResult | TruncatedNewtonResult | SpectralProjectedGradientResult | PowellConjugateDirectionsResult | SubplexResult | CobylaResult | UobyqaResult | NewuoaResult | BobyqaResult | LincoaResult | ImplicitFilteringResult | None
 
 class SolveResult(TypedDict):
     """Return one solve envelope. Success requires a feasible design and a successful solver status.

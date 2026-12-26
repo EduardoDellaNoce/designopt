@@ -127,6 +127,7 @@ pub mod spatial_branch_and_bound;
 pub mod spectral_projected_gradient;
 pub mod stochastic;
 pub mod stochastic_gradient;
+pub mod stogo;
 pub mod subplex;
 pub mod truncated_newton;
 pub mod trust_region_reflective;

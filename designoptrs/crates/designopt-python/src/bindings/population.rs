@@ -201,6 +201,11 @@ pub(super) fn details_to_python<'py>(
             detail.set_item("kind", "controlled-random-search")?;
             return Ok(detail);
         }
+        PopulationDetails::Esch(record) => {
+            let detail = super::point_records::record(py, record.as_ref(), &[])?;
+            detail.set_item("kind", "esch")?;
+            return Ok(detail);
+        }
         PopulationDetails::StochasticRankingEvolutionStrategy(record) => {
             let detail = super::stochastic_ranking_evolution_strategy::details(py, record)?;
             detail.set_item("kind", "stochastic-ranking-evolution-strategy")?;

@@ -312,6 +312,14 @@ The tests in integer_conic_reference.rs read these files.
 - G145-conic-embedding.json: ConicProgram, SecondOrderCone and solve_conic_program.
   Test conic_embedding_matches_designoptpy.
 
+The following vectors use designoptpy.point at f4420126b. The expected
+values do not depend on the random number generator.
+
+- G146-stogo.json: stogo on a linear function with a constant gradient.
+  Test stogo_matches_designoptpy in stogo.rs.
+- G147-esch.json: esch with identical parents and no mutation.
+  Test esch_matches_designoptpy in esch.rs.
+
 The tests of this crate compare the native results with these values within the
 tolerance that each test states, so the native and the Python behavior stay in
 agreement without the Python source tree.

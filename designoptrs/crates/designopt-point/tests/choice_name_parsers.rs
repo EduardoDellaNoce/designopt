@@ -14,5 +14,8 @@ fn solver_names_select_the_canonical_solver() {
         PointSolver::from_name("QUASI-NEWTON").map(|solver| solver.as_str()),
         Some("quasi-newton")
     );
+    for name in ["stogo", "esch"] {
+        assert_eq!(PointSolver::from_name(name).unwrap().as_str(), name);
+    }
     assert!(PointSolver::from_name("nelder mead").is_none());
 }

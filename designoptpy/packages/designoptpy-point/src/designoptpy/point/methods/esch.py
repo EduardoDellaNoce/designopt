@@ -3,8 +3,6 @@
 
 """Evolutionary strategy with Cauchy distribution (ESCH) for a finite box.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 ESCH searches without derivatives. Supplied designs seed the population.
 Independent Cauchy draws fill its remaining rows. Each coordinate distribution
 has its center at the interval midpoint and is truncated to that interval.
@@ -81,8 +79,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class EschOptions(ImmutableArrayRecord):
     """Controls for :func:`esch`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -173,8 +169,6 @@ class EschOptions(ImmutableArrayRecord):
 class EschIteration(PopulationIteration):
     """One generation from parent selection through survival.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     All indices are zero-based. The record covers only the m evaluated offspring,
     even when the row cap cuts a generation short.
 
@@ -222,8 +216,6 @@ def esch(
     problem: OptimizationProblem, *, options: EschOptions | None = None
 ) -> PopulationOptimizationResult:
     """Minimize a scalar objective with single-point crossover and Cauchy mutation.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

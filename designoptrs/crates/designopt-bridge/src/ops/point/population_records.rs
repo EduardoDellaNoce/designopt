@@ -196,6 +196,7 @@ impl ToValue for PopulationDetails {
             Self::ControlledRandomSearch(record) => {
                 tagged("controlled-random-search", record.as_ref())
             }
+            Self::Esch(record) => tagged("esch", record.as_ref()),
             Self::StochasticRankingEvolutionStrategy(record) => {
                 tagged("stochastic-ranking-evolution-strategy", record.as_ref())
             }
