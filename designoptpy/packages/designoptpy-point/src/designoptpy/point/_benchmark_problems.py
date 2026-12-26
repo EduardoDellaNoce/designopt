@@ -54,15 +54,19 @@ class ReferenceMinimum[T]:
 def hock_schittkowski(number: int) -> ReferenceMinimum[OptimizationProblem]:
     """Return a constrained problem with a published solution and its active set.
 
-    Source for each numbered problem and value is Hock and Schittkowski,
+    The problems come from Hock and Schittkowski,
     *Test Examples for Nonlinear Programming Codes* (1981), chapter IV,
     doi:10.1007/978-3-642-48320-2_4. The constraint signs follow DesignOptPy.
+    The reference designs for problems 71, 72, 76, 100 and 106 solve the active equations
+    and stationarity conditions to refine the tabulated values.
     Problem 30 uses the CUTEst HS30.SIF inequality ``x1² + x2² >= 1``.
 
     Parameters
     ----------
     number : int
-        Problem 1, 3-10, 12, 14, 15, 18, 22, 24, 26, 28-30 or 37.
+        Not yet in DesignOptRs: the DesignOptRs counterpart is incomplete (problems
+        71, 72, 76, 100 and 106). This contract can change in DesignOptPy alone.
+        Problem 1, 3-10, 12, 14, 15, 18, 22, 24, 26, 28-30, 37, 71, 72, 76, 100 or 106.
 
     Returns
     -------
@@ -295,6 +299,130 @@ def hock_schittkowski(number: int) -> ReferenceMinimum[OptimizationProblem]:
             ("g1",),
             box=((0, 42),) * 3,
             linear=LinearConstraints(3, np.array([[1, 2, 2], [-1, -2, -2]]), np.array([72, 0])),
+        )
+    if number == 71:
+        return case(
+            lambda x: x[:, 0] * x[:, 3] * np.sum(x[:, :3], axis=1) + x[:, 2],
+            (1, 5, 5, 1),
+            (1, 4.742999637264417, 3.821149984184874, 1.3794082931726723),
+            17.014017289156303,
+            ("lower1", "g1"),
+            box=((1, 5),) * 4,
+            inequality=lambda x: 25 - np.prod(x, axis=1),
+            equality=lambda x: np.sum(x**2, axis=1) - 40,
+        )
+    if number == 72:
+        coefficients = np.array([[4, 2.25, 1, 0.25], [0.16, 0.36, 0.64, 0.64]])
+        return case(
+            lambda x: 1 + np.sum(x, axis=1),
+            (1, 1, 1, 1),
+            (193.40742727194635, 179.54707603227456, 185.01806335815152, 168.70679112724054),
+            727.6793577896129,
+            ("g1", "g2"),
+            box=tuple((0.001, limit) for limit in (4e5, 3e5, 2e5, 1e5)),
+            inequality=lambda x: (1 / x) @ coefficients.T - np.array([0.0401, 0.010085]),
+        )
+    if number == 76:
+
+        def cost76(x: FloatArray) -> FloatArray:
+            a, b, c, d = x.T
+            return a**2 + 0.5 * b**2 + c**2 + 0.5 * d**2 - a * c + c * d - a - 3 * b + c - d
+
+        return case(
+            cost76,
+            (0.5,) * 4,
+            (3 / 11, 23 / 11, 0, 6 / 11),
+            -103 / 22,
+            ("lower3", "g1"),
+            box=((0, np.inf),) * 4,
+            linear=LinearConstraints(
+                4, np.array([[1, 2, 1, 1], [3, 1, 2, -1], [0, -1, -4, 0]]), np.array([5, 4, -1.5])
+            ),
+        )
+    if number == 100:
+
+        def cost100(x: FloatArray) -> FloatArray:
+            a, b, c, d, e, f, g = x.T
+            return (
+                (a - 10) ** 2
+                + 5 * (b - 12) ** 2
+                + c**4
+                + 3 * (d - 11) ** 2
+                + 10 * e**6
+                + 7 * f**2
+                + g**4
+                - 4 * f * g
+                - 10 * f
+                - 8 * g
+            )
+
+        def rows100(x: FloatArray) -> FloatArray:
+            a, b, c, d, e, f, g = x.T
+            return np.column_stack(
+                (
+                    2 * a**2 + 3 * b**4 + c + 4 * d**2 + 5 * e - 127,
+                    7 * a + 3 * b + 10 * c**2 + d - e - 282,
+                    23 * a + b**2 + 6 * f**2 - 8 * g - 196,
+                    4 * a**2 + b**2 - 3 * a * b + 2 * c**2 + 5 * f - 11 * g,
+                )
+            )
+
+        return case(
+            cost100,
+            (1, 2, 0, 4, 0, 1, 1),
+            (
+                2.33049937287957,
+                1.9513723728968888,
+                -0.47754139238887167,
+                4.365726233655811,
+                -0.6244869705268175,
+                1.0381310186079584,
+                1.5942267116118685,
+            ),
+            680.630057374402,
+            ("g1", "g4"),
+            inequality=rows100,
+        )
+    if number == 106:
+
+        def heat_balance(x: FloatArray) -> FloatArray:
+            a, b, c, d, e, f, g, h = x.T
+            return np.column_stack(
+                (
+                    833.3325 * d - 83333.33 - a * (f - 100),
+                    1250 * (e - d) - b * (g - d),
+                    1250000 - 2500 * e - c * (h - e),
+                )
+            )
+
+        return case(
+            lambda x: np.sum(x[:, :3], axis=1),
+            (5000, 5000, 5000, 200, 350, 150, 225, 425),
+            (
+                579.3066937011137,
+                1359.9706607000041,
+                5109.970660700004,
+                182.01770080912587,
+                295.6011735719998,
+                217.98229919087413,
+                286.41652723712605,
+                395.6011735719998,
+            ),
+            7049.248015101122,
+            ("g1", "g2", "g3", "g4", "g5", "g6"),
+            box=((100, 10000), (1000, 10000), (1000, 10000)) + ((10, 1000),) * 5,
+            linear=LinearConstraints(
+                8,
+                np.array(
+                    [
+                        [0, 0, 0, 0.0025, 0, 0.0025, 0, 0],
+                        [0, 0, 0, -0.0025, 0.0025, 0, 0.0025, 0],
+                        [0, 0, 0, 0, -0.01, 0, 0, 0.01],
+                    ]
+                ),
+                np.ones(3),
+            ),
+            inequality=heat_balance,
         )
     raise ValueError(f"number {number} is outside the Hock-Schittkowski selection")
 

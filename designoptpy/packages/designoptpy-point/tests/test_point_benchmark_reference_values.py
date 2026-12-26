@@ -83,7 +83,9 @@ def _check_solution(
     assert actual == set(active)
 
 
-@pytest.mark.parametrize("number", [1, *range(3, 11), 12, 14, 15, 18, 22, 24, 26, 28, 29, 30, 37])
+@pytest.mark.parametrize(
+    "number", [1, *range(3, 11), 12, 14, 15, 18, 22, 24, 26, 28, 29, 30, 37, 71, 72, 76, 100, 106]
+)
 def test_constrained_reference_values_and_active_sets(number: int) -> None:
     """The published solutions satisfy the signed constraints and attain the reported value."""
     case = reference.hock_schittkowski(number)
