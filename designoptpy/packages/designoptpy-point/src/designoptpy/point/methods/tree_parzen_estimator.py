@@ -3,8 +3,6 @@
 
 """Tree-structured Parzen estimator (TPE) search in a finite box.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 TPE (Bergstra et al., 2011) models where small merits occur. It ranks the
 finite observations by merit and splits them at a low quantile. The density
 ``l(x)`` describes the designs in the lower group. The density ``g(x)`` describes
@@ -64,8 +62,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class TreeParzenEstimatorOptions(ImmutableArrayRecord):
     """Controls for :func:`tree_parzen_estimator`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -146,8 +142,6 @@ class TreeParzenEstimatorOptions(ImmutableArrayRecord):
 class TreeParzenEstimatorIteration(IterationRecord):
     """One quantile split, its candidates and the observed trial.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     ranked_indices : IntArray
@@ -180,8 +174,6 @@ def tree_parzen_estimator(
     problem: OptimizationProblem, *, options: TreeParzenEstimatorOptions | None = None
 ) -> SequentialModelResult:
     """Minimize scalar merit by sampling and comparing bounded Parzen densities.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

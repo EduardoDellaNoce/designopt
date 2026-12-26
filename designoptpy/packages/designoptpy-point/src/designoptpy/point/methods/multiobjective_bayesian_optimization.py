@@ -3,8 +3,6 @@
 
 """Select expensive observations by expected improvement of a scalar score or Pareto volume.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Pareto efficient global optimization (ParEGO, Knowles, 2006) draws weights
 uniformly on the unit simplex at each step. Each objective spans its observed
 range from zero to one. Constant columns contribute zero. The augmented
@@ -51,7 +49,7 @@ from typing import Literal
 
 import numpy as np
 from numpy.random import Generator
-from scipy.special import erfcx, log_ndtr, logsumexp
+from scipy.special import log_ndtr, logsumexp
 
 from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, IntArray
 from designoptpy.core.choices import parse_choice
@@ -59,6 +57,7 @@ from designoptpy.core.validation import validate_integer
 from designoptpy.point._accounting import _domain_excess, account_evaluations, with_row_cap
 from designoptpy.point.methods.bayesian_optimization import (
     GaussianProcess,
+    _log_normal_shortfall,
     _normal_improvement,
     expected_improvement,
 )
@@ -88,8 +87,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class MultiobjectiveBayesianIteration(ParetoIteration):
     """One acquisition search and its new observation.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Population rows include all observations through this step. The models
     use the preceding observations. A stall means zero archive movement.
@@ -133,8 +130,6 @@ class MultiobjectiveBayesianIteration(ParetoIteration):
 class MultiobjectiveBayesianResult(MultiobjectiveOptimizationResult):
     """Feasible archive and total Gaussian process work.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     model_fits : int
@@ -157,8 +152,6 @@ class MultiobjectiveBayesianResult(MultiobjectiveOptimizationResult):
 @dataclass(frozen=True, slots=True, eq=False)
 class MultiobjectiveBayesianOptions(ImmutableArrayRecord):
     """Controls for :func:`multiobjective_bayesian_optimization`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -308,18 +301,9 @@ def _log_expected_length(gain: FloatArray, deviation: FloatArray) -> FloatArray:
     """Keep normal tail lengths in log units until both sides of the strip contribute."""
     with np.errstate(divide="ignore", over="ignore", under="ignore"):
         result = np.log(_normal_improvement(gain, deviation))
-        # For a shortfall of t standard deviations, factor out the normal density.
-        # The scaled complementary error function gives Phi(-t) / phi(t) without
-        # first rounding either small probability to zero.
         tail = (deviation > 0) & (gain < -6 * deviation)
         t = -gain[tail] / deviation[tail]
-        # Beyond 60 deviations even a product with two maximal float scales vanishes.
-        ratio = np.sqrt(np.pi / 2) * erfcx(np.minimum(t, 60) / np.sqrt(2))
-        result[tail] = (
-            np.log(deviation[tail])
-            - 0.5 * (t**2 + np.log(2 * np.pi))
-            + np.log1p(-np.minimum(t, 60) * ratio)
-        )
+        result[tail] = np.log(deviation[tail]) + _log_normal_shortfall(t)
     return result
 
 
@@ -409,7 +393,10 @@ def _sampled_ehvi(
             total = np.ldexp(total, units - peak) + np.sum(np.ldexp(volumes, power - peak), axis=0)
         units = peak
     with np.errstate(under="ignore", over="raise", invalid="raise"):
-        return np.asarray(np.ldexp(total / samples, units + exponent), dtype=np.float64)
+        scores = np.asarray(np.ldexp(total / samples, units + exponent), dtype=np.float64)
+    if not np.any(scores) and np.any(total > 0):
+        raise FloatingPointError("All positive sampled gains fall below the float64 range.")
+    return scores
 
 
 def _trials(
@@ -429,8 +416,6 @@ def multiobjective_bayesian_optimization(
     problem: OptimizationProblem, *, options: MultiobjectiveBayesianOptions | None = None
 ) -> MultiobjectiveBayesianResult:
     """Search for feasible tradeoffs with one new design per acquisition.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

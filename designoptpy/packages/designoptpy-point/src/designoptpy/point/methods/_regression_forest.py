@@ -3,8 +3,6 @@
 
 """Bootstrap regression trees for sequential model-based optimization.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Each tree draws as many training rows as the original sample, with
 replacement. The draw counts act as weights. A node splits at a threshold
 of one coordinate to minimize the squared error of the two child means.

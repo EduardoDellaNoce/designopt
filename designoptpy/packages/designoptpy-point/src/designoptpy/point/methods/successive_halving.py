@@ -71,8 +71,6 @@ from designoptpy.point.results import (
 class SuccessiveHalvingOptions(ImmutableArrayRecord):
     """Bracket selection, work limits and diagnostics for :func:`successive_halving`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     brackets : {"single", "hyperband"}, default="hyperband"
@@ -140,8 +138,6 @@ class SuccessiveHalvingOptions(ImmutableArrayRecord):
 class SuccessiveHalvingIteration(IterationRecord):
     """Observations at one resource in one bracket.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     iteration : int
@@ -176,8 +172,6 @@ class SuccessiveHalvingIteration(IterationRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SuccessiveHalvingResult(OptimizationResult):
     """Best design at the highest observed resource and the full record of observations.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -251,8 +245,6 @@ def successive_halving(
     problem: MultiFidelityProblem, *, options: SuccessiveHalvingOptions | None = None
 ) -> SuccessiveHalvingResult:
     """Minimize a multi-fidelity objective by promoting promising designs.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

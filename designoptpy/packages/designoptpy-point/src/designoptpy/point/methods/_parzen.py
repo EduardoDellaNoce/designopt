@@ -3,8 +3,6 @@
 
 """Bounded Gaussian mixtures for the tree-structured Parzen estimator (TPE).
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 Each observation contributes a product of Gaussian kernels. One broad
 kernel at the box center gives every region some probability, even with
 few observations. All components have equal weight. Each coordinate uses

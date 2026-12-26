@@ -82,8 +82,6 @@ from designoptpy.point.workflow_dispatch import SolverOptions, describe_solver
 class SimplicialHomologyOptions(ImmutableArrayRecord):
     """Controls for :func:`simplicial_homology_global_optimization`.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     initial_subdivisions : int, default=2
@@ -172,8 +170,6 @@ class SimplicialHomologyOptions(ImmutableArrayRecord):
 class SimplicialHomologyIteration(IterationRecord):
     """One completed triangulation and the best outer observation so far.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     subdivisions : int
@@ -198,8 +194,6 @@ class SimplicialHomologyIteration(IterationRecord):
 @dataclass(frozen=True, slots=True, kw_only=True, eq=False)
 class SimplicialHomologyResult(OptimizationResult):
     """Best outer observation and local evidence from the triangulations.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -267,8 +261,6 @@ def simplicial_homology_global_optimization(
     problem: OptimizationProblem, *, options: SimplicialHomologyOptions | None = None
 ) -> SimplicialHomologyResult:
     """Search a finite box by refining a triangulation and solving from its graph minima.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

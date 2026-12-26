@@ -144,6 +144,19 @@ def test_expected_improvement_is_never_negative_in_the_far_lower_tail(
 
     cancelling = expected_improvement(np.array([[38.4, 1.0]]), StoredPrediction(), current_best=0.0)
     assert cancelling[0] == 0.0
+    # At 40 deviations, the density alone vanishes but the scaled integral does not.
+    gain = expected_improvement(np.array([[4e307, 1e306]]), StoredPrediction(), current_best=0.0)
+    assert_allclose(gain, [9.128344722912972e-46], rtol=1e-10, atol=0)
+    # The unscaled difference overflows, but the shortfall is only two deviations.
+    gain = expected_improvement(
+        np.array([[1.7e308, 1.7e308]]), StoredPrediction(), current_best=-1.7e308
+    )
+    assert_allclose(gain, [1.443419444861043e306], rtol=1e-12)
+    # Dividing the final gain by four before rounding would lose both subnormal units.
+    gain = expected_improvement(
+        np.array([[1.7e308, 6.33265040044701e306]]), StoredPrediction(), current_best=-1.7e308
+    )
+    assert gain[0] == 1e-323
     # Each row holds the mean -z * s and the deviation s, so its improvement is z * s for best 0.
     z = np.linspace(-37.0, -38.7, 171)
     for deviation in (1e-3, 1.0, 1e3):
@@ -152,12 +165,11 @@ def test_expected_improvement_is_never_negative_in_the_far_lower_tail(
         assert np.all(scores >= 0.0), scores[scores < 0.0]
 
 
-def test_analytic_expected_improvement_gradient_is_zero_where_the_clamp_acts(
+def test_analytic_expected_improvement_gradient_is_zero_when_gain_rounds_to_zero(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The analytic EI gradient is zero where the zero clamp sets the value."""
-    # No public output exposes the acquisition gradient, and a public GaussianProcess cannot
-    # produce this subnormal tail. The test therefore calls the private helper.
+    """The search uses a zero gradient where the expected gain rounds to zero."""
+    # The acquisition gradient is internal to the search.
     from designoptpy.point.methods.bayesian_optimization import (
         _negative_acquisition_and_gradient,
     )
@@ -173,8 +185,7 @@ def test_analytic_expected_improvement_gradient_is_zero_where_the_clamp_acts(
             """Return the mean 38.4, the deviation 1, and gradients ``[1e308]`` and ``[0]``."""
             return 38.4, 1.0, np.array([1e308]), np.array([0.0])
 
-    # The stored prediction gives z = -38.4 for best 0. The raw sum is negative there and nearby,
-    # so the clamped value and its gradient are both zero.
+    # The expected gain at z = -38.4 is below half the smallest positive float.
     value, gradient = _negative_acquisition_and_gradient(
         np.array([0.0]),
         acquisition=expected_improvement,
@@ -184,6 +195,23 @@ def test_analytic_expected_improvement_gradient_is_zero_where_the_clamp_acts(
     )
     assert value == 0.0
     assert np.array_equal(gradient, [0.0])
+
+
+def test_large_response_preserves_the_expected_gain_gradient() -> None:
+    """A small tail probability can still give a measurable derivative."""
+    model = GaussianProcess(np.array([[0.0], [1.0]]), np.array([0.0, 1e150]))
+    offset = 9.015508289653964e150
+    value, gradient = bayesian_module._negative_acquisition_and_gradient(
+        np.array([0.5]),
+        acquisition=expected_improvement,
+        model=model,
+        current_best=0.0,
+        exploration=offset,
+    )
+    step = 1e-6
+    gains = expected_improvement(np.array([[0.5 - step], [0.5 + step]]), model, 0.0, offset)
+    assert value < 0.0
+    assert_allclose(gradient, [(gains[0] - gains[1]) / (2 * step)], rtol=1e-6, atol=0)
 
 
 def test_gp_response_default_and_acquisition_latent_quantity() -> None:

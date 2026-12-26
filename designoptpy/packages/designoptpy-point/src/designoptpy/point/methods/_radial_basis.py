@@ -3,8 +3,6 @@
 
 """Cubic radial basis interpolation for a scalar response.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The interpolant adds an affine tail to a sum of cubed distances from
 the sample points. Its weights w and tail coefficients b solve
 

@@ -3,8 +3,6 @@
 
 """Stochastic radial basis optimization of an expensive scalar merit in a finite box.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 The method of Regis and Shoemaker (2007) balances two reasons to evaluate a design.
 The model may predict a low merit there, or nearby observations may be scarce.
 Each iteration fits a cubic radial basis function with an affine tail to the finite
@@ -67,8 +65,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class RadialBasisOptions(ImmutableArrayRecord):
     """Controls for :func:`radial_basis_optimization`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -143,8 +139,6 @@ class RadialBasisOptions(ImmutableArrayRecord):
 class RadialBasisIteration(IterationRecord):
     """One evaluated trial and the evidence used to choose it.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     trial_point : FloatArray
@@ -207,8 +201,6 @@ def radial_basis_optimization(
     problem: OptimizationProblem, *, options: RadialBasisOptions | None = None
 ) -> SequentialModelResult:
     """Minimize a scalar merit by stochastic radial basis optimization.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

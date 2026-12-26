@@ -97,6 +97,18 @@ def test_each_trial_uses_its_own_volume_units() -> None:
     assert_allclose(gains, [1 / (2 * np.pi), 0.0])
 
 
+def test_sampled_volume_distinguishes_underflow_from_no_improvement() -> None:
+    """A positive volume below the numeric range cannot decide a tie among zero scores."""
+    reference = np.full(3, 2.0**-400)
+    means = np.array([[0.0] * 3, [-1.0] * 3])
+    front = np.empty((0, 3))
+    rng = np.random.default_rng(1)
+    with pytest.raises(FloatingPointError, match="positive sampled gains"):
+        _sampled_ehvi(means[:1], np.zeros((1, 3)), front, reference, 512, rng)
+    scores = _sampled_ehvi(means, np.zeros_like(means), front, reference, 512, rng)
+    assert_array_equal(scores, [0.0, 1.0])
+
+
 def test_small_deterministic_volume_survives_averaging_across_blocks() -> None:
     """Averaging several identical blocks must preserve a representable subnormal volume."""
     means = np.zeros((1, 3))

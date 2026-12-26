@@ -60,8 +60,6 @@ def _resource_amount(value: float, name: str) -> float:
 class MultiFidelityProblem(ImmutableArrayRecord):
     """A scalar objective with a range of evaluation costs per design.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     objective : callable
@@ -128,8 +126,6 @@ class MultiFidelityProblem(ImmutableArrayRecord):
 @dataclass(frozen=True, slots=True, eq=False)
 class MultiFidelityCounts(EvaluationCounts):
     """Objective rows, callback batches and resource spent in one solver call.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------

@@ -4,6 +4,9 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Preserved small expected improvements when a large prediction uncertainty offsets a tiny tail probability.
+- Reported numerical failure when every sampled hypervolume gain rounds to zero despite a positive total.
+- Aligned the six new search methods and resource accounting with DesignOptRs.
 - Added six examples of grid refinement, model-based trial selection and Hyperband promotions.
 - Added `simplicial_homology_global_optimization` with grid refinement and local Nelder–Mead searches by default.
 - Added `radial_basis_optimization` with global and local candidates by default.

@@ -3,8 +3,6 @@
 
 """Sequential model-based optimization with a random forest.
 
-Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
 This method follows Sequential Model-based Algorithm Configuration (SMAC,
 Hutter, Hoos and Leyton-Brown, 2011) for a bounded numerical design space.
 It models the scalar merit, including any constraint terms selected in
@@ -52,7 +50,7 @@ from designoptpy.point._accounting import account_evaluations, with_row_cap
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.methods._regression_forest import fit_regression_forest
 from designoptpy.point.methods._sequential_model import SequentialModelResult, SequentialSearch
-from designoptpy.point.methods.bayesian_optimization import _normal_improvement
+from designoptpy.point.methods.bayesian_optimization import _expected_gain
 from designoptpy.point.options import _validate_rng
 from designoptpy.point.problem import OptimizationProblem, _normalize_real_fields
 from designoptpy.point.results import (
@@ -66,8 +64,6 @@ from designoptpy.point.results import (
 @dataclass(frozen=True, slots=True, eq=False)
 class RandomForestOptions(ImmutableArrayRecord):
     """Controls for :func:`random_forest_optimization`.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Attributes
     ----------
@@ -150,8 +146,6 @@ class RandomForestOptions(ImmutableArrayRecord):
 class RandomForestIteration(IterationRecord):
     """One trial and the incumbent after its evaluation.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     trial_point : FloatArray
@@ -198,16 +192,7 @@ def _maximize_improvement(
 
     def score(points: FloatArray) -> FloatArray:
         mean, deviation = forest.predict_mean_std(points)
-        # A finite incumbent and prediction of opposite signs can overflow on subtraction.
-        # Halving both inputs halves expected improvement. Keep other queries in merit units.
-        with np.errstate(over="ignore"):
-            delta = search.value - mean
-        overflow = np.isneginf(delta)
-        delta[overflow] = search.value / 2 - mean[overflow] / 2
-        deviation[overflow] /= 2
-        gains = _normal_improvement(delta, deviation)
-        gains[overflow] *= 2
-        return gains
+        return _expected_gain(search.value, mean, deviation, 0.0)
 
     bounds = problem.bounds
     pool = problem.project(
@@ -273,8 +258,6 @@ def random_forest_optimization(
     problem: OptimizationProblem, *, options: RandomForestOptions | None = None
 ) -> SequentialModelResult:
     """Minimize a scalar merit with a random forest and expected improvement.
-
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
 
     Parameters
     ----------

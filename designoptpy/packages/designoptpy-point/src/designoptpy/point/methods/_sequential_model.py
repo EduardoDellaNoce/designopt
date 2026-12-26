@@ -34,8 +34,6 @@ from designoptpy.point.results import (
 class SequentialModelResult(OptimizationResult):
     """Observed incumbent and training data for a sequential model search.
 
-    Not yet in DesignOptRs: this contract can change in DesignOptPy alone.
-
     Attributes
     ----------
     observed_points : FloatArray, shape (m, d)
