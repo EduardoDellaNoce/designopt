@@ -4,6 +4,8 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added illustrated examples of StoGO box selection and ESCH mutation.
+
 - Added `stogo` with two random local starts per box. Its sampled slopes do not certify optimality.
 - Added `esch` with 40 parents, 60 offspring and bounded Cauchy mutation. Existing solver defaults are unchanged.
 

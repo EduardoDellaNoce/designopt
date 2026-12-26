@@ -63,6 +63,7 @@ Read [steepest_descent.py](steepest_descent.py) first.
 | [point_population_search.py](point_population_search.py) | The genetic algorithm, differential evolution, and particle swarm on the four minima of the Himmelblau function. |
 | [dividing_rectangles.py](dividing_rectangles.py) | Why the dividing rectangles method splits some small rectangles and keeps exploring large ones. |
 | [simulated_annealing.py](simulated_annealing.py) | How a temperature reset changes the chance of accepting an uphill move. |
+| [stogo.py](stogo.py) | See how sampled gradients guide the next box split. |
 | [basin_hopping.py](basin_hopping.py) | Why basin hopping compares local minima after each perturbation. |
 | [simplicial_homology_global_optimization.py](simplicial_homology_global_optimization.py) | Why refining a triangular grid changes which vertices start local searches. |
 | [successive_halving.py](successive_halving.py) | How a cheap ranking can discard a promising design and why Hyperband starts fresh. |
@@ -71,6 +72,7 @@ Read [steepest_descent.py](steepest_descent.py) first.
 | [random_forest_optimization.py](random_forest_optimization.py) | Why disagreement between trees gives a trial a positive expected gain. |
 | [multiobjective_bayesian_optimization.py](multiobjective_bayesian_optimization.py) | How a predicted gain in dominated area compares with the measured gain. |
 | [multistart.py](multistart.py) | How three policies select local starts from the same nine samples. |
+| [esch.py](esch.py) | Follow one child from crossover through Cauchy mutation and selection. |
 | [controlled_random_search.py](controlled_random_search.py) | How a rejected simplex reflection guides a second trial. |
 | [stochastic_ranking_evolution_strategy.py](stochastic_ranking_evolution_strategy.py) | How an infeasible design can become the first parent in stochastic ranking. |
 | [natural_evolution_strategy.py](natural_evolution_strategy.py) | How the same rank weights update full and diagonal covariance matrices. |
