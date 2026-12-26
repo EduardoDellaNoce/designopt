@@ -101,6 +101,7 @@ from designoptpy.point.methods._gradient import (
     objective_change_within_tolerance,
 )
 from designoptpy.point.methods._local_run import LocalRunRecord
+from designoptpy.point.methods._sequential_model import SequentialModelResult
 from designoptpy.point.methods.active_set import (
     ActiveSetOptions,
     QuadraticOptimalityCertificate,
@@ -315,6 +316,12 @@ from designoptpy.point.methods.multiobjective import (
     pareto_hypervolume,
     reference_directions,
 )
+from designoptpy.point.methods.multiobjective_bayesian_optimization import (
+    MultiobjectiveBayesianIteration,
+    MultiobjectiveBayesianOptions,
+    MultiobjectiveBayesianResult,
+    multiobjective_bayesian_optimization,
+)
 from designoptpy.point.methods.multistart import (
     MultistartIteration,
     MultistartOptions,
@@ -379,6 +386,16 @@ from designoptpy.point.methods.quadratic_interior_point import (
     QuadraticInteriorPointOptions,
 )
 from designoptpy.point.methods.quasi_newton import quasi_newton
+from designoptpy.point.methods.radial_basis_optimization import (
+    RadialBasisIteration,
+    RadialBasisOptions,
+    radial_basis_optimization,
+)
+from designoptpy.point.methods.random_forest_optimization import (
+    RandomForestIteration,
+    RandomForestOptions,
+    random_forest_optimization,
+)
 from designoptpy.point.methods.reduced_hessian_sqp import (
     ReducedHessianSqpIteration,
     ReducedHessianSqpOptions,
@@ -413,6 +430,12 @@ from designoptpy.point.methods.sequential_quadratic_programming import (
     sequential_quadratic_programming,
 )
 from designoptpy.point.methods.simplex import SimplexOptions, simplex
+from designoptpy.point.methods.simplicial_homology_global_optimization import (
+    SimplicialHomologyIteration,
+    SimplicialHomologyOptions,
+    SimplicialHomologyResult,
+    simplicial_homology_global_optimization,
+)
 from designoptpy.point.methods.simulated_annealing import (
     SimulatedAnnealingIteration,
     SimulatedAnnealingOptions,
@@ -445,6 +468,17 @@ from designoptpy.point.methods.subplex import (
     SubplexIteration,
     SubplexOptions,
     subplex,
+)
+from designoptpy.point.methods.successive_halving import (
+    SuccessiveHalvingIteration,
+    SuccessiveHalvingOptions,
+    SuccessiveHalvingResult,
+    successive_halving,
+)
+from designoptpy.point.methods.tree_parzen_estimator import (
+    TreeParzenEstimatorIteration,
+    TreeParzenEstimatorOptions,
+    tree_parzen_estimator,
 )
 from designoptpy.point.methods.truncated_newton import (
     TruncatedNewtonIteration,
@@ -673,6 +707,9 @@ __all__ = [
     "ModifiedNewtonOptions",
     "MultiFidelityCounts",
     "MultiFidelityProblem",
+    "MultiobjectiveBayesianIteration",
+    "MultiobjectiveBayesianOptions",
+    "MultiobjectiveBayesianResult",
     "MultiobjectiveOptimizationResult",
     "MultistartIteration",
     "MultistartOptions",
@@ -715,6 +752,10 @@ __all__ = [
     "QuadraticProgram",
     "QuadraticProgrammingResult",
     "QuasiNewtonOptions",
+    "RadialBasisIteration",
+    "RadialBasisOptions",
+    "RandomForestIteration",
+    "RandomForestOptions",
     "ReducedHessianSqpIteration",
     "ReducedHessianSqpOptions",
     "SamplingOptions",
@@ -724,9 +765,13 @@ __all__ = [
     "ScalarizedParetoFrontResult",
     "ScalarizedParetoIteration",
     "ScalarizedSubproblem",
+    "SequentialModelResult",
     "SequentialOptimizationResult",
     "SimplexDualCertificate",
     "SimplexOptions",
+    "SimplicialHomologyIteration",
+    "SimplicialHomologyOptions",
+    "SimplicialHomologyResult",
     "SimulatedAnnealingIteration",
     "SimulatedAnnealingOptions",
     "SimulatedAnnealingResult",
@@ -752,7 +797,12 @@ __all__ = [
     "StrongWolfeOptions",
     "SubplexIteration",
     "SubplexOptions",
+    "SuccessiveHalvingIteration",
+    "SuccessiveHalvingOptions",
+    "SuccessiveHalvingResult",
     "SurrogateModel",
+    "TreeParzenEstimatorIteration",
+    "TreeParzenEstimatorOptions",
     "TruncatedNewtonIteration",
     "TruncatedNewtonOptions",
     "TrustRegionIteration",
@@ -841,6 +891,7 @@ __all__ = [
     "minimax_problem",
     "mma_subproblem",
     "modified_newton",
+    "multiobjective_bayesian_optimization",
     "multistart",
     "nadir_estimate",
     "natural_evolution_strategy",
@@ -878,6 +929,8 @@ __all__ = [
     "prox_nonnegative",
     "proximal_gradient",
     "quasi_newton",
+    "radial_basis_optimization",
+    "random_forest_optimization",
     "reduced_hessian_sqp",
     "reference_directions",
     "relative_move_limits",
@@ -892,6 +945,7 @@ __all__ = [
     "sequential_linear_programming",
     "sequential_quadratic_programming",
     "simplex",
+    "simplicial_homology_global_optimization",
     "simulated_annealing",
     "solve",
     "solve_linear_program",
@@ -905,6 +959,8 @@ __all__ = [
     "strength_pareto_evolution",
     "strong_wolfe_search",
     "subplex",
+    "successive_halving",
+    "tree_parzen_estimator",
     "truncated_newton",
     "trust_region",
     "trust_region_reflective",

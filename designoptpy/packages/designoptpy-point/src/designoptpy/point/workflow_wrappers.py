@@ -29,6 +29,7 @@ from designoptpy.point.adapters import (
     scipy_minimize,
 )
 from designoptpy.point.evaluation import EvaluationOptions
+from designoptpy.point.methods._sequential_model import SequentialModelResult
 from designoptpy.point.methods.basin_hopping import BasinHoppingResult
 from designoptpy.point.methods.dividing_rectangles import DividingRectanglesResult
 from designoptpy.point.methods.filter_sqp import FilterSqpResult
@@ -39,6 +40,9 @@ from designoptpy.point.methods.pattern_search import PatternSearchResult
 from designoptpy.point.methods.scalarized_pareto_front import (
     ScalarizedParetoFrontResult,
     _restore_scalarized_callbacks,
+)
+from designoptpy.point.methods.simplicial_homology_global_optimization import (
+    SimplicialHomologyResult,
 )
 from designoptpy.point.methods.simulated_annealing import SimulatedAnnealingResult
 from designoptpy.point.methods.trust_region_sqp import TrustRegionSqpResult
@@ -526,7 +530,10 @@ def _with_caller_callbacks[R: (OptimizationResult, MultiobjectiveOptimizationRes
         result = replace(result, feasibility_result=recovery(result.feasibility_result))
     if isinstance(result, ScalarizedParetoFrontResult):
         return _restore_scalarized_callbacks(result, problem)
-    if isinstance(result, (SimulatedAnnealingResult, BasinHoppingResult, MultistartResult)):
+    if isinstance(
+        result,
+        (SimulatedAnnealingResult, BasinHoppingResult, MultistartResult, SimplicialHomologyResult),
+    ):
         result = replace(
             result,
             local_runs=tuple(replace(run, result=phase(run.result)) for run in result.local_runs),
@@ -1349,6 +1356,8 @@ def _return_best_feasible(
             DividingRectanglesResult,
             BasinHoppingResult,
             MultistartResult,
+            SimplicialHomologyResult,
+            SequentialModelResult,
         ),
     ):
         # Replace the residual record of the solver design by that of the selected design.

@@ -63,7 +63,10 @@ from designoptpy.point import (
     QuasiNewtonOptions,
     ReducedHessianSqpOptions,
     SamplingOptions,
+    SequentialModelResult,
     SequentialOptimizationResult,
+    SimplicialHomologyOptions,
+    SimplicialHomologyResult,
     SimulatedAnnealingOptions,
     SimulatedAnnealingResult,
     SlpOptions,
@@ -328,6 +331,12 @@ def test_unconstrained_interpolation_methods_use_unbounded_coordinates(
             ),
         ),
         (
+            "simplicial-homology",
+            SimplicialHomologyOptions(
+                max_iterations=1, local_options=NelderMeadOptions(max_iterations=1)
+            ),
+        ),
+        (
             "multistart",
             MultistartOptions(
                 rng=4,
@@ -339,7 +348,11 @@ def test_unconstrained_interpolation_methods_use_unbounded_coordinates(
     ],
 )
 def test_logged_local_runs_restore_caller_callbacks(
-    solver: str, options: SimulatedAnnealingOptions | BasinHoppingOptions | MultistartOptions
+    solver: str,
+    options: SimulatedAnnealingOptions
+    | BasinHoppingOptions
+    | MultistartOptions
+    | SimplicialHomologyOptions,
 ) -> None:
     """Inspecting local endpoints after a logged run must not charge the finished search."""
     problem = OptimizationProblem.from_bounds(
@@ -350,7 +363,10 @@ def test_logged_local_runs_restore_caller_callbacks(
         evaluation_budget=EvaluationBudget(total=40),
     )
     result = solve(problem, solver, options=options, log_evaluations=True)
-    assert isinstance(result, (SimulatedAnnealingResult, BasinHoppingResult, MultistartResult))
+    assert isinstance(
+        result,
+        (SimulatedAnnealingResult, BasinHoppingResult, MultistartResult, SimplicialHomologyResult),
+    )
     assert result.local_runs and not result.success
     for run in result.local_runs:
         local = run.result
@@ -359,10 +375,16 @@ def test_logged_local_runs_restore_caller_callbacks(
 
 
 @pytest.mark.parametrize(
-    "solver", ["strength-pareto-evolution", "hypervolume-evolution", "decomposition-evolution"]
+    "solver",
+    [
+        "strength-pareto-evolution",
+        "hypervolume-evolution",
+        "decomposition-evolution",
+        "multiobjective-bayesian",
+    ],
 )
 def test_named_pareto_search_spends_only_the_initial_budget(solver: str) -> None:
-    """All three survival methods retain a tradeoff archive when the initial batch uses the cap."""
+    """Pareto solvers retain a tradeoff archive when the initial batch uses the cap."""
     problem = OptimizationProblem.from_bounds(
         lambda x: np.column_stack((x[:, 0], 1 - x[:, 0])),
         [0.5],
@@ -372,13 +394,38 @@ def test_named_pareto_search_spends_only_the_initial_budget(solver: str) -> None
     )
     _, controls = describe_solver(solver).load()
     assert controls is not None
-    result = solve(
-        problem, solver, options=controls(population_size=6, rng=3), log_evaluations=True
+    options = (
+        controls(initial_evaluations=6, rng=3)
+        if solver == "multiobjective-bayesian"
+        else controls(population_size=6, rng=3)
     )
+    result = solve(problem, solver, options=options, log_evaluations=True)
     assert isinstance(result, MultiobjectiveOptimizationResult)
     assert result.budget_exhausted and not result.success
     assert result.counts.objective == 6 and len(result.pareto_designs) == 6
     assert_allclose(result.pareto_objectives.sum(axis=1), 1.0)
+
+
+@pytest.mark.parametrize("solver", ["radial-basis", "tree-parzen", "random-forest"])
+def test_sequential_models_keep_the_incumbent_witness_under_a_row_cap(solver: str) -> None:
+    """A final constraint check must not consume the last row after a complete trial."""
+    problem = OptimizationProblem.from_bounds(
+        _distance_to_point_two,
+        [0.8],
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=lambda x: x[:, 0] - 0.5),
+        evaluation_budget=EvaluationBudget(total=23),
+    )
+    _, controls = describe_solver(solver).load()
+    assert controls is not None
+    result = solve(problem, solver, options=controls(rng=3), log_evaluations=True)
+    assert isinstance(result, SequentialModelResult)
+    assert result.status == OptimizationStatus.MAX_EVALUATIONS and not result.success
+    assert result.counts.objective == result.counts.constraints == 11
+    assert result.n_iterations == 1
+    assert_allclose(result.final_constraints.inequality, [[result.point[0] - 0.5]])
+    assert_allclose(result.observed_values.min(), result.objective_value)
 
 
 @pytest.mark.parametrize("start", [0.2, 0.5])
@@ -899,7 +946,9 @@ def test_recovery_has_an_independent_hard_callback_budget() -> None:
     assert result.counts.objective > 1
 
 
-@pytest.mark.parametrize("solver", ["simulated-annealing", "basin-hopping", "multistart"])
+@pytest.mark.parametrize(
+    "solver", ["simulated-annealing", "basin-hopping", "multistart", "simplicial-homology"]
+)
 def test_best_feasible_selection_needs_an_observed_merit(solver: str) -> None:
     """An unevaluated start cannot replace a budget stop even if it satisfies every constraint."""
     problem = OptimizationProblem.from_bounds(

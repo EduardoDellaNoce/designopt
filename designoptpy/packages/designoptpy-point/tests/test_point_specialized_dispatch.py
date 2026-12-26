@@ -8,14 +8,18 @@ import pytest
 from numpy.testing import assert_allclose
 
 from designoptpy.point import (
+    Bounds,
     CompositeProblem,
     EquationProblem,
     EquationResult,
+    MultiFidelityProblem,
     OptimizationStatus,
     ProximalGradientResult,
     StochasticGradientOptions,
     StochasticGradientResult,
     StochasticProblem,
+    SuccessiveHalvingOptions,
+    SuccessiveHalvingResult,
     describe_solver,
     list_solvers,
     prox_l1,
@@ -66,3 +70,18 @@ def test_stochastic_dispatch_keeps_sample_counts() -> None:
     assert_allclose(result.point, [1.0])
     with pytest.raises(ValueError, match="workflow"):
         solve(problem, "stochastic-gradient", return_best_feasible=True)
+
+
+def test_halving_dispatch_preserves_resource_accounting() -> None:
+    """A promotion consumes another row and charges the full higher resource."""
+    problem = MultiFidelityProblem(
+        lambda x, r: x[:, 0] / r, Bounds(np.zeros(1), np.ones(1)), 1, 3, resource_budget=6
+    )
+    spec = describe_solver("successive-halving")
+    assert spec in list_solvers(problem_family="multi-fidelity")
+    result = solve(problem, spec, options=SuccessiveHalvingOptions(rng=42))
+    assert isinstance(result, SuccessiveHalvingResult)
+    assert result.status is OptimizationStatus.MAX_EVALUATIONS and not result.success
+    assert (result.counts.objective, result.counts.resource) == (4, 6)
+    with pytest.raises(ValueError, match="MultiFidelityProblem"):
+        solve(problem, "bayesian")

@@ -22,16 +22,22 @@ from designoptpy.core.arrays import FloatArray
 from designoptpy.point import (
     ControlledRandomSearchOptions,
     EvaluationBudgetExceededError,
+    MultiobjectiveBayesianOptions,
     NaturalEvolutionStrategyOptions,
     ant_colony,
     artificial_bee_colony,
     basin_hopping,
     controlled_random_search,
+    multiobjective_bayesian_optimization,
     multistart,
     natural_evolution_strategy,
+    radial_basis_optimization,
+    random_forest_optimization,
+    simplicial_homology_global_optimization,
     simulated_annealing,
     solve,
     stochastic_ranking_evolution_strategy,
+    tree_parzen_estimator,
 )
 from designoptpy.point.adapters import ScipyMinimizeOptions, scipy_minimize
 from designoptpy.point.methods.augmented_lagrangian import augmented_lagrangian
@@ -325,7 +331,14 @@ def test_final_feasibility_uses_both_configured_channels(
 
 @pytest.mark.parametrize(
     "method",
-    ["sampling", "pareto_search", "bayesian", "steepest_descent", "differential_evolution"],
+    [
+        "sampling",
+        "pareto_search",
+        "multiobjective_bayesian",
+        "bayesian",
+        "steepest_descent",
+        "differential_evolution",
+    ],
 )
 def test_budget_stop_is_never_success(method: str) -> None:
     """A feasible run that ends at its iteration or evaluation budget is not a success."""
@@ -337,17 +350,27 @@ def test_budget_stop_is_never_success(method: str) -> None:
     result: OptimizationResult | MultiobjectiveOptimizationResult
     if method == "sampling":
         result = sampling_optimization(scalar, options=SamplingOptions(max_evaluations=3, rng=1))
-    elif method == "pareto_search":
+    elif method in ("pareto_search", "multiobjective_bayesian"):
         tradeoff = OptimizationProblem.from_bounds(
             lambda points: np.column_stack((points[:, 0] ** 2, (1.0 - points[:, 0]) ** 2)),
             [[0.0], [1.0]],
             [0.0],
             [1.0],
         )
-        result = pareto_search(
-            tradeoff,
-            options=ParetoSearchOptions(max_iterations=2, population_size=4, rng=default_rng(5)),
-        )
+        if method == "pareto_search":
+            result = pareto_search(
+                tradeoff,
+                options=ParetoSearchOptions(
+                    max_iterations=2, population_size=4, rng=default_rng(5)
+                ),
+            )
+        else:
+            result = multiobjective_bayesian_optimization(
+                tradeoff,
+                options=MultiobjectiveBayesianOptions(
+                    initial_evaluations=2, max_evaluations=2, rng=5
+                ),
+            )
     elif method == "bayesian":
         result = bayesian_optimization(
             scalar, options=BayesianOptions(initial_evaluations=1, max_iterations=0)
@@ -444,6 +467,10 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         simulated_annealing,
         basin_hopping,
         multistart,
+        simplicial_homology_global_optimization,
+        radial_basis_optimization,
+        tree_parzen_estimator,
+        random_forest_optimization,
         controlled_random_search,
         stochastic_ranking_evolution_strategy,
         natural_evolution_strategy,
@@ -483,6 +510,10 @@ def test_native_budget_includes_derivative_and_line_search_rows() -> None:
         "simulated_annealing",
         "basin_hopping",
         "multistart",
+        "simplicial_homology_global_optimization",
+        "radial_basis_optimization",
+        "tree_parzen_estimator",
+        "random_forest_optimization",
         "controlled_random_search",
         "stochastic_ranking_evolution_strategy",
         "natural_evolution_strategy",

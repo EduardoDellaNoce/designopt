@@ -96,6 +96,7 @@ from designoptpy.point.composite import CompositeProblem
 from designoptpy.point.equations import EquationProblem
 from designoptpy.point.evaluation import EvaluationOptions
 from designoptpy.point.least_squares import LeastSquaresProblem
+from designoptpy.point.multi_fidelity import MultiFidelityProblem
 from designoptpy.point.options import FeasibleStartOptions
 from designoptpy.point.problem import OptimizationProblem, _as_real_scalar
 from designoptpy.point.results import MultiobjectiveOptimizationResult, OptimizationResult
@@ -108,7 +109,7 @@ type SolverResult = OptimizationResult | MultiobjectiveOptimizationResult
 # Every solver is called as solver(problem) or solver(problem, options=options).
 type SolverFunction = Callable[..., SolverResult]
 type _ProblemFamily = Literal[
-    "scalar", "multiobjective", "residual", "equation", "composite", "stochastic"
+    "scalar", "multiobjective", "residual", "equation", "composite", "stochastic", "multi-fidelity"
 ]
 _PROBLEM_FAMILIES: tuple[_ProblemFamily, ...] = (
     "scalar",
@@ -117,15 +118,23 @@ _PROBLEM_FAMILIES: tuple[_ProblemFamily, ...] = (
     "equation",
     "composite",
     "stochastic",
+    "multi-fidelity",
 )
 _SPECIALIZED_PROBLEMS: dict[
     _ProblemFamily,
-    type[LeastSquaresProblem | EquationProblem | CompositeProblem | StochasticProblem],
+    type[
+        LeastSquaresProblem
+        | EquationProblem
+        | CompositeProblem
+        | StochasticProblem
+        | MultiFidelityProblem
+    ],
 ] = {
     "residual": LeastSquaresProblem,
     "equation": EquationProblem,
     "composite": CompositeProblem,
     "stochastic": StochasticProblem,
+    "multi-fidelity": MultiFidelityProblem,
 }
 
 
@@ -150,8 +159,8 @@ class SolverSpec:
         Whether the solver accepts declared integer variables.
     problem_family : str, default="scalar"
         Input and result family. Use "scalar" or "multiobjective" for an optimization problem.
-        The "residual", "equation", "composite" and "stochastic" families each require a
-        matching problem type. The spec stores the canonical spelling.
+        The "residual", "equation", "composite", "stochastic" and "multi-fidelity" families
+        each require a matching problem type. The spec stores the canonical spelling.
     local : bool, default=False
         A bundled scalar solver with this flag can run a local search from one supplied design.
         Its own bounds and constraint requirements still apply.
@@ -443,6 +452,13 @@ _SOLVERS = (
         "designoptpy.point.methods.basin_hopping.BasinHoppingOptions",
     ),
     SolverSpec(
+        "simplicial-homology",
+        "designoptpy.point.methods.simplicial_homology_global_optimization."
+        "simplicial_homology_global_optimization",
+        "designoptpy.point.methods.simplicial_homology_global_optimization."
+        "SimplicialHomologyOptions",
+    ),
+    SolverSpec(
         "multistart",
         "designoptpy.point.methods.multistart.multistart",
         "designoptpy.point.methods.multistart.MultistartOptions",
@@ -479,6 +495,31 @@ _SOLVERS = (
         "designoptpy.point.methods.sampling_optimization.sampling_optimization",
         "designoptpy.point.methods.sampling_optimization.SamplingOptions",
         True,
+    ),
+    SolverSpec(
+        "radial-basis",
+        "designoptpy.point.methods.radial_basis_optimization.radial_basis_optimization",
+        "designoptpy.point.methods.radial_basis_optimization.RadialBasisOptions",
+    ),
+    SolverSpec(
+        "tree-parzen",
+        "designoptpy.point.methods.tree_parzen_estimator.tree_parzen_estimator",
+        "designoptpy.point.methods.tree_parzen_estimator.TreeParzenEstimatorOptions",
+        True,
+    ),
+    SolverSpec(
+        "random-forest",
+        "designoptpy.point.methods.random_forest_optimization.random_forest_optimization",
+        "designoptpy.point.methods.random_forest_optimization.RandomForestOptions",
+        True,
+    ),
+    SolverSpec(
+        "multiobjective-bayesian",
+        "designoptpy.point.methods.multiobjective_bayesian_optimization."
+        "multiobjective_bayesian_optimization",
+        "designoptpy.point.methods.multiobjective_bayesian_optimization.MultiobjectiveBayesianOptions",
+        True,
+        problem_family="multiobjective",
     ),
     SolverSpec(
         "bayesian",
@@ -581,6 +622,12 @@ _SPECIALIZED_SOLVERS = (
         "designoptpy.point.methods.stochastic_gradient.StochasticGradientOptions",
         problem_family="stochastic",
     ),
+    SolverSpec(
+        "successive-halving",
+        "designoptpy.point.methods.successive_halving.successive_halving",
+        "designoptpy.point.methods.successive_halving.SuccessiveHalvingOptions",
+        problem_family="multi-fidelity",
+    ),
 )
 # Check names across all families before building the lookup table.
 _ALL_SOLVERS = (*_SOLVERS, *_SPECIALIZED_SOLVERS)
@@ -654,7 +701,8 @@ def solve(
     | LeastSquaresProblem
     | EquationProblem
     | CompositeProblem
-    | StochasticProblem,
+    | StochasticProblem
+    | MultiFidelityProblem,
     solver: str | SolverFunction | SolverSpec = "scipy-minimize",
     *,
     options: SolverOptions | None = None,
@@ -679,8 +727,9 @@ def solve(
     ----------
     problem : OptimizationProblem or specialized problem
         Scalar and Pareto solvers use ``OptimizationProblem``. A ``LeastSquaresProblem``,
-        ``EquationProblem``, ``CompositeProblem`` or ``StochasticProblem`` requires a named solver
-        or specification of the matching family. These problems do not accept workflow policies.
+        ``EquationProblem``, ``CompositeProblem``, ``StochasticProblem`` or ``MultiFidelityProblem``
+        requires a named solver or specification of the matching family. These problems
+        do not accept workflow policies.
     solver : str | SolverFunction | SolverSpec
         Bundled solver name, solver specification, or custom solver callable; default
         ``"scipy-minimize"``. A name matches under the choice-name rule of
@@ -819,7 +868,14 @@ def solve(
         or constraint_backoff > 0.0
     )
     if isinstance(
-        problem, (LeastSquaresProblem, EquationProblem, CompositeProblem, StochasticProblem)
+        problem,
+        (
+            LeastSquaresProblem,
+            EquationProblem,
+            CompositeProblem,
+            StochasticProblem,
+            MultiFidelityProblem,
+        ),
     ):
         problem_name = type(problem).__name__
         if callable(solver) or workflow_requested:

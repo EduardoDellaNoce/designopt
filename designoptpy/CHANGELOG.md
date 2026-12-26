@@ -4,8 +4,13 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added `simplicial_homology_global_optimization` with grid refinement and local Nelder–Mead searches by default.
+- Added `radial_basis_optimization` with global and local candidates by default.
+- Added `tree_parzen_estimator` with joint density kernels by default.
+- Added `random_forest_optimization` with a uniform draw every fifth iteration by default.
+- Added `successive_halving` with all Hyperband brackets by default.
+- Added `multiobjective_bayesian_optimization` with ParEGO by default and optional expected hypervolume improvement.
 - Added `MultiFidelityProblem` with an optional resource cap. Each promotion costs the full requested amount.
-
 - Added `POOL_SIZE_STABLE` for a stable count of candidate minima without a convergence claim.
 
 - Added eight examples that illustrate constrained steps, filter decisions, predictor corrections and polishing.
