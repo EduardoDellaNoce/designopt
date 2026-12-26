@@ -30,9 +30,10 @@ proves infeasibility (a Farkas certificate).
 The simplex method proposes a basis or multipliers. The search recomputes
 bounds in exact arithmetic on the supplied binary coefficients. Rounding
 an integer assignment can violate a constraint. The search fixes that
-assignment, solves again and checks the original rows. If numerical
-errors prevent this check with at most one variable unfixed, the search
-solves that assignment by exact interval intersection. The smallest bound
+assignment, solves again and checks the original rows. If a near tie defeats
+the basis check, exact row intersections can repair a single cost coordinate
+at the proposed values of the other variables. This gives a candidate only.
+The smallest bound
 among the remaining and completed leaves bounds the global minimum.
 A numerical failure can leave a node unresolved. Infinite integer ranges
 can require an infinite search. See Land and Doig (1960), Dakin (1965)
@@ -392,14 +393,20 @@ def _basis_point(program: LinearProgram, solved: LinearProgrammingResult) -> lis
     return [Fraction(float(x)) for x in solved.point]
 
 
-def _interval_point(fixed: LinearProgram) -> list[Fraction] | None:
-    """Propose the exact endpoint when at most one variable can move."""
+def _interval_point(fixed: LinearProgram, proposed: FloatArray) -> list[Fraction] | None:
+    """Intersect the original rows along one coordinate of a proposed design."""
     lo, hi = fixed.bounds.lower, fixed.bounds.upper
     free = np.flatnonzero(lo < hi)
     if not free.size:
         return [Fraction(float(x)) for x in lo]
     if free.size > 1:
-        return None
+        # In an outer approximation master, several nearly parallel cuts can
+        # disagree on the last bit of the cost at the same proposed design.
+        free = free[fixed.linear[free] != 0.0]
+        if free.size != 1 or not np.all(np.isfinite(proposed)):
+            return None
+        lo = np.clip(proposed, lo, hi)
+        lo[free] = fixed.bounds.lower[free]
     j = int(free[0])
     point = [Fraction(float(x)) if i != j else Fraction() for i, x in enumerate(lo)]
     lower: Fraction | float = float(lo[j])
@@ -642,7 +649,7 @@ def branch_and_bound(
                     and checked is not None
                     and checked.status
                     in (OptimizationStatus.OPTIMAL, OptimizationStatus.NUMERICAL_ERROR)
-                    and (exact := _interval_point(fixed)) is not None
+                    and (exact := _interval_point(fixed, checked.point)) is not None
                 ):
                     candidate = _checked_design(program, problem, fixed.bounds, exact)
                 if candidate is not None and candidate[1] < upper:

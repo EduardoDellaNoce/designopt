@@ -40,17 +40,17 @@ def test_fixed_assignment_resolves_nearly_tied_lower_bounds() -> None:
     slopes = np.array([-2.2, 3.8, -0.20000000000000018])
     rhs = np.array([-1.2100000000000002, 7.79, -0.2100000000000002])
     model = LinearProgram(
-        np.array([0.0, 1.0]),
+        np.array([0.0, 0.0, 1.0]),
         0.0,
-        Bounds(np.array([0.0, -np.inf]), np.array([3.0, np.inf])),
-        np.column_stack((slopes, -np.ones(3))),
+        Bounds([0.0, 0.0, -np.inf], [3.0, 1.0, np.inf]),
+        np.column_stack((slopes, [0.0, 1.0, 0.0], -np.ones(3))),
         rhs,
         integer_variables=np.array([0]),
     )
     result = branch_and_bound(model)
     endpoint = 2 * slopes[2] - rhs[2]
     assert result.status is OptimizationStatus.OPTIMAL and result.feasible
-    np.testing.assert_array_equal(result.point, [2.0, endpoint])
+    np.testing.assert_array_equal(result.point[[0, 2]], [2.0, endpoint])
     assert result.objective_value == endpoint
     assert result.lower_bound is not None and result.lower_bound <= endpoint
 
