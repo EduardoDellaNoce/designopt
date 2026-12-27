@@ -3,32 +3,30 @@
 
 """See how constrained optimization by linear approximations (COBYLA) chooses a trial.
 
-Run ``python examples/simple_examples/cobyla.py`` from ``designoptpy``.
 Minimize y subject to x <= 2 in a square with sides from 0 to 10.
 The objective and constraint are affine, so the interpolation models are exact.
 The initial design (5, 5) violates the constraint by 3. The other two initial
 samples are (10, 5) and (5, 10). Neither improves the merit.
+The horizontal sample raises only the constraint residual by 5.
+The vertical sample raises only the cost by 5. Dividing by the spacing
+gives slopes (1, 0) for the residual and (0, 1) for the cost.
 
 The trust region is a disk of radius 5 about the initial design.
 The smallest possible violation in the disk is zero. Every point in its
 shaded cap attains this value. Among those points, COBYLA selects the one
 with the lowest y. Moving at least 3 units left leaves at most 4 units
-of downward movement. The two legs in the figure explain one trial.
+of downward movement. The two legs in decision.png explain one trial.
 The solver evaluates only their combined displacement.
 
-The example stops after that trial. The accepted point minimizes y in the
-cap. The full square allows a lower value at (2, 0). See
-:mod:`designoptpy.point.methods.cobyla` for the algorithm.
+The first trial minimizes y in the cap. The full square allows a lower
+value. All points with y = 0 and 0 <= x <= 2 are global minimizers.
 
-The script saves console output and a figure in ``RESULTS/cobyla/<timestamp>``.
-Use ``--no-save`` to skip recording. Use ``--no-show`` to suppress the window.
+Inspect solve().history[0].simplex. Which point did the trial replace?
+How far could the solver move down if the disk radius were only 3?
 
-Inspect the accepted point and the updated simplex from ``designoptpy``::
-
-    from examples.simple_examples.cobyla import run
-    result = run(results_folder=None, keep_figures=True)
-    step = result.history[0]
-    print(step.point, step.radius, step.simplex)
+Run this file directly. Use --no-show to save the figures without windows.
+Use --no-save to skip the run folder. After import, run(keep_figures=True)
+leaves the views open for inspection.
 """
 
 from __future__ import annotations
@@ -37,15 +35,12 @@ import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle
 from matplotlib.patheffects import withStroke
 
 from designoptpy.core.io import RunArchive
-from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import GOOD_COLOR, darker_color
 from designoptpy.point import (
     CobylaIteration,
@@ -53,9 +48,113 @@ from designoptpy.point import (
     ConstrainedOptimizationResult,
     LinearConstraints,
     OptimizationProblem,
-    OptimizationStatus,
     cobyla,
 )
+
+
+def solve() -> ConstrainedOptimizationResult:
+    """Predict the first feasible trial and solve over the full square."""
+    constraint = LinearConstraints(
+        dimension=2, inequality_matrix=np.array([[1.0, 0.0]]), inequality_rhs=np.array([2.0])
+    )
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 1], [5, 5], [0, 0], [10, 10], linear_constraints=constraint
+    )
+    options = CobylaOptions(initial_radius=5, retain_simplex=True)
+    result = cobyla(problem, options=options)
+
+    first = result.history[0]
+    assert isinstance(first, CobylaIteration)
+    x, y = result.initial_point
+    assert constraint.inequality_rhs is not None
+    left = x - constraint.inequality_rhs[0]
+    down = np.sqrt(options.initial_radius**2 - left**2)
+    print("Motion to the boundary", left, "Remaining downward reach", down)
+    print("Lowest point in the cap", np.array([x - left, y - down]), "Recorded", first.point)
+    print("First updated simplex", first.simplex)
+    print(result.status.value, result.point, "Residual x - 2", result.point[0] - 2)
+    print("Cost", result.objective_value, "Minimum 0")
+    print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
+    return result
+
+
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> ConstrainedOptimizationResult:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+
+    Returns
+    -------
+    ConstrainedOptimizationResult
+        Full run with the recorded decisions.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("cobyla", results_folder=Path(results_folder))
+    ) as archive:
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        result = solve()
+        if folder is not None or show_figures or keep_figures:
+            _show_run(result, folder, show_figures, keep_figures)
+        return result
+
+
+def _show_run(
+    result: ConstrainedOptimizationResult, folder: Path | None, show: bool, keep: bool
+) -> None:
+    """Draw the recorded run and close only the figures created here."""
+    import matplotlib.pyplot as plt
+
+    from designoptpy.core.plotting import figure_style
+    from designoptpy.core.plotting.figures import save_figure
+    from designoptpy.point import plotting as plots
+
+    method = "COBYLA"
+    existing = set(plt.get_fignums())
+    try:
+        with plt.ioff():
+            views = {
+                "dashboard": plots.plot_point_optimization_results(result),
+                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
+                "constraints": plots.plot_constraint_optimization_progress(
+                    result, optimization_method=method
+                ),
+            }
+            for number, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+                views[f"variable_{number}"] = view
+            with plt.rc_context(figure_style(font_size=14)):
+                figure = plt.figure(figsize=(11.5, 6.5), layout="none")
+                first = result.history[0]
+                assert isinstance(first, CobylaIteration)
+                _draw(figure, result, first)
+            if folder is not None:
+                save_figure(figure, folder / "decision.png")
+                for label, plot in views.items():
+                    save_figure(plot.figure, folder / f"{label}.png")
+        if show:
+            plt.show(block=not keep)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)
 
 
 def _draw(figure: Figure, result: ConstrainedOptimizationResult, step: CobylaIteration) -> None:
@@ -185,91 +284,9 @@ def _draw(figure: Figure, result: ConstrainedOptimizationResult, step: CobylaIte
     )
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> ConstrainedOptimizationResult:
-    """Take one COBYLA step from an infeasible center.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figure after recording the run.
-    keep_figures : bool, default=False
-        Leave the figure open for inspection and return without waiting.
-
-    Returns
-    -------
-    ConstrainedOptimizationResult
-        The accepted design, its observed constraint and the updated simplex.
-
-    Raises
-    ------
-    ArithmeticError
-        The trust step or its recorded values differ from the illustration.
-    """
-    constraint = LinearConstraints(
-        dimension=2, inequality_matrix=np.array([[1.0, 0.0]]), inequality_rhs=np.array([2.0])
-    )
-    problem = OptimizationProblem.from_bounds(
-        lambda points: points[:, 1], [5, 5], [0, 0], [10, 10], linear_constraints=constraint
-    )
-    options = CobylaOptions(initial_radius=5, max_iterations=1, retain_simplex=True)
-    result = cobyla(problem, options=options)
-    if result.status != OptimizationStatus.MAX_ITERATIONS or result.n_iterations != 1:
-        raise ArithmeticError("The solve must stop at the one-step limit.")
-    step = result.history[0]
-    if not (
-        isinstance(step, CobylaIteration)
-        and step.step_type == "trust"
-        and step.accepted
-        and step.simplex is not None
-        and np.allclose(step.simplex[np.argsort(step.simplex[:, 0])], [[2, 1], [5, 10], [10, 5]])
-        and np.allclose(step.point, [2, 1])
-        and np.isclose(np.linalg.norm(step.point - result.initial_point), step.radius)
-        and np.isclose(step.objective_value, 1)
-        and np.allclose(step.constraints.inequality, 0)
-        and result.feasible
-    ):
-        raise ArithmeticError("The accepted trial must be the lowest point of the feasible cap.")
-
-    figure: Figure | None = None
-    completed = False
-    try:
-        with (
-            nullcontext()
-            if results_folder is None
-            else RunArchive("cobyla", results_folder=Path(results_folder))
-        ) as archive:
-            if archive is not None:
-                print(f"Run folder: {archive.path}", flush=True)
-            print(f"Start at {result.initial_point} with trust radius {step.radius:g}.")
-            print(f"Accepted {step.point} with cost {step.objective_value:g}.")
-            print(f"Constraint residual {step.constraints.inequality[0, 0]:g}.")
-            print("The one-step limit ends the run before convergence.")
-            if archive is not None or show_figures or keep_figures:
-                with plt.ioff(), plt.rc_context(figure_style(font_size=14)):
-                    figure = plt.figure(figsize=(11.5, 6.5), layout="none")
-                    _draw(figure, result, step)
-                    if archive is not None:
-                        assert archive.path is not None
-                        save_figure(figure, archive.path / "cobyla.png")
-        if show_figures:
-            plt.show(block=not keep_figures)
-        completed = True
-    finally:
-        if figure is not None and (not completed or not keep_figures):
-            plt.close(figure)
-    return result
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Inspect one two-stage COBYLA step.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
-    parser.add_argument("--no-show", action="store_true", help="show no figure window")
-    arguments = parser.parse_args()
-    run(results_folder=None if arguments.no_save else "RESULTS", show_figures=not arguments.no_show)
+    args = parser.parse_args()
+    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)

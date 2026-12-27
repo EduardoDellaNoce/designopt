@@ -30,16 +30,6 @@ Read [steepest_descent.py](../optimization_algorithms/tier_01_first_steps/steepe
 | [conjugate_gradient_restarts.py](conjugate_gradient_restarts.py) | How a Powell restart changes the second conjugate-gradient direction. |
 | [robust_fit.py](robust_fit.py) | How Huber loss limits the effect of one shifted observation on a fitted line. |
 | [quadratic_approximation.py](quadratic_approximation.py) | Why reciprocal and quadratic models with the same initial slope lead to different steps. |
-| [cobyqa.py](cobyqa.py) | How five samples determine a quadratic model and a correction before the first trial. |
-| [cobyla.py](cobyla.py) | How reducing the constraint violation leaves room to lower the cost in one step. |
-| [uobyqa.py](uobyqa.py) | Why a sixth sample away from both axes determines the mixed curvature. |
-| [newuoa.py](newuoa.py) | How the previous fit supplies curvature that the current samples cannot determine. |
-| [bobyqa.py](bobyqa.py) | How the search continues along a box face after a coordinate reaches its bound. |
-| [lincoa.py](lincoa.py) | Why a model can use infeasible samples while the trust step follows the constraint boundary. |
-| [mesh_adaptive_search.py](mesh_adaptive_search.py) | Why refining the mesh lets the orthogonal poll change direction. |
-| [implicit_filtering.py](implicit_filtering.py) | How a narrower stencil finds an improving sample on a rippled objective. |
-| [proximal_gradient.py](proximal_gradient.py) | How a restart changes the next step after an overshoot. |
-| [stochastic_gradient.py](stochastic_gradient.py) | Why mean batch loss can rise as full loss falls. |
 | [point_constrained_search.py](point_constrained_search.py) | SLP, SQP, penalty, augmented-Lagrangian, and barrier searches toward a constrained minimum, with its multiplier. |
 | [point_population_search.py](point_population_search.py) | The genetic algorithm, differential evolution, and particle swarm on the four minima of the Himmelblau function. |
 | [dividing_rectangles.py](dividing_rectangles.py) | Why the dividing rectangles method splits some small rectangles and keeps exploring large ones. |

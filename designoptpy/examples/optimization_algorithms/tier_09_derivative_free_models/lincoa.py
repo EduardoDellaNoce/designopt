@@ -3,7 +3,6 @@
 
 """See why LINCOA can sample outside a linear constraint and step along its boundary.
 
-Run ``python examples/simple_examples/lincoa.py`` from ``designoptpy``.
 Linearly constrained optimization by quadratic approximation (LINCOA)
 fits a model to the cost at five initial designs in this example.
 The cost is ``2(x - 1)^2 + 2y^2``. The linear constraint is ``x + y <= 0``.
@@ -21,16 +20,12 @@ trust step reaches its minimum within the trust radius. Each cost contour
 is a circle around (1, 0). The smallest circle that touches the feasible
 region gives the solution. See :mod:`designoptpy.point.methods.lincoa`.
 
-The script saves console output and a figure in ``RESULTS/lincoa/<timestamp>``.
-Use ``--no-save`` to skip recording. Use ``--no-show`` to suppress the window.
+Compare decision.png with solve().history[0].interpolation_points.
+Remove the samples with x + y > 0. Can the remaining costs still determine both curvatures?
 
-Inspect the samples and first trial in Python from ``designoptpy``::
-
-    from examples.simple_examples.lincoa import run
-    result = run(results_folder=None, keep_figures=True)
-    first = result.history[0]
-    print(first.interpolation_points, first.interpolation_values)
-    print(first.model_center, first.trial_point, first.active_set_changes)
+Run this file directly. Use --no-show to save the figures without windows.
+Use --no-save to skip the run folder. After import, run(keep_figures=True)
+leaves the views open for inspection.
 """
 
 from __future__ import annotations
@@ -39,7 +34,6 @@ import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle
@@ -47,8 +41,6 @@ from matplotlib.patheffects import withStroke
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
-from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, darker_color
 from designoptpy.point import (
     ConstrainedOptimizationResult,
@@ -65,6 +57,118 @@ def _cost(points: FloatArray) -> FloatArray:
     x, y = points.T
     cost: FloatArray = 2 * (x - 1) ** 2 + 2 * y**2
     return cost
+
+
+def solve() -> ConstrainedOptimizationResult:
+    """Compare initial samples with the first feasible LINCOA step."""
+    limit = LinearConstraints(2, np.array([[1.0, 1.0]]), np.zeros(1))
+    problem = OptimizationProblem.from_bounds(
+        _cost, [0, 0], [-2, -2], [2, 2], linear_constraints=limit
+    )
+    result = lincoa(problem, options=LincoaOptions(retain_model=True))
+
+    first = result.history[0]
+    assert isinstance(first, LincoaIteration)
+    points, values = first.interpolation_points, first.interpolation_values
+    assert points is not None and values is not None
+    samples = np.eye(2)
+    curvatures = _cost(samples) - 2 * _cost(np.zeros((1, 2))) + _cost(-samples)
+    print(
+        "Cheapest sample",
+        points[values.argmin()],
+        "Infeasible samples",
+        points[~limit.evaluate(points).feasible()],
+    )
+    print("Second differences", curvatures, "Recorded Hessian", first.model_hessian)
+    print("Minimum on y = -x at (0.5, -0.5). Recorded trial", first.trial_point)
+    print("Final residual x + y", result.point.sum())
+
+    target = np.array([0.5, -0.5])
+    print(result.status.value, result.point, "Cost", result.objective_value)
+    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
+    print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
+    return result
+
+
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> ConstrainedOptimizationResult:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+
+    Returns
+    -------
+    ConstrainedOptimizationResult
+        Full run with the recorded decisions.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("lincoa", results_folder=Path(results_folder))
+    ) as archive:
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        result = solve()
+        if folder is not None or show_figures or keep_figures:
+            _show_run(result, folder, show_figures, keep_figures)
+        return result
+
+
+def _show_run(
+    result: ConstrainedOptimizationResult, folder: Path | None, show: bool, keep: bool
+) -> None:
+    """Draw the recorded run and close only the figures created here."""
+    import matplotlib.pyplot as plt
+
+    from designoptpy.core.plotting import figure_style
+    from designoptpy.core.plotting.figures import save_figure
+    from designoptpy.point import plotting as plots
+
+    method = "LINCOA"
+    existing = set(plt.get_fignums())
+    try:
+        with plt.ioff():
+            views = {
+                "dashboard": plots.plot_point_optimization_results(result),
+                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
+                "constraints": plots.plot_constraint_optimization_progress(
+                    result, optimization_method=method
+                ),
+            }
+            for number, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+                views[f"variable_{number}"] = view
+            with plt.rc_context(figure_style(font_size=14)):
+                figure = plt.figure(figsize=(11.5, 7.5), layout="none")
+                first = result.history[0]
+                assert isinstance(first, LincoaIteration)
+                limit = result.problem.linear_constraints
+                assert limit is not None
+                _draw(figure, first, limit)
+            if folder is not None:
+                save_figure(figure, folder / "decision.png")
+                for label, plot in views.items():
+                    save_figure(plot.figure, folder / f"{label}.png")
+        if show:
+            plt.show(block=not keep)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)
 
 
 def _draw(figure: Figure, first: LincoaIteration, limit: LinearConstraints) -> None:
@@ -227,95 +331,9 @@ def _draw(figure: Figure, first: LincoaIteration, limit: LinearConstraints) -> N
     )
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> ConstrainedOptimizationResult:
-    """Compare initial samples with the first feasible LINCOA step.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figure after recording the run.
-    keep_figures : bool, default=False
-        Leave the figure open for inspection and return without waiting.
-
-    Returns
-    -------
-    ConstrainedOptimizationResult
-        The constrained minimum and the recorded models of the solve.
-
-    Raises
-    ------
-    ArithmeticError
-        The initial samples, first step or result differ from the illustration.
-    """
-    limit = LinearConstraints(2, np.array([[1.0, 1.0]]), np.zeros(1))
-    problem = OptimizationProblem.from_bounds(
-        _cost, [0, 0], [-2, -2], [2, 2], linear_constraints=limit
-    )
-    result = lincoa(problem, options=LincoaOptions(retain_model=True))
-    if not result.success or not result.history or not np.allclose(result.point, [0.5, -0.5]):
-        raise ArithmeticError("The solve must reach the minimum at (0.5, -0.5).")
-    first = result.history[0]
-    assert isinstance(first, LincoaIteration)
-    points, values = first.interpolation_points, first.interpolation_values
-    assert points is not None and values is not None and first.model_hessian is not None
-    if not (
-        np.allclose(first.model_center, [0, 0])
-        and np.allclose(np.sort(values), [0, 2, 4, 4, 8])
-        and np.allclose(points[values.argmin()], [1, 0])
-        and np.count_nonzero(~limit.evaluate(points).feasible()) == 2
-        and np.allclose(first.model_hessian, 4 * np.eye(2))
-    ):
-        raise ArithmeticError("Two infeasible samples must help determine the model curvature.")
-    if not (
-        first.step_kind == "trust-region"
-        and first.active_set_changes == 1
-        and first.trial_point is not None
-        and np.allclose(first.trial_point, result.point)
-        and np.allclose(first.point, result.point)
-        and np.isclose(first.objective_value, 1)
-    ):
-        raise ArithmeticError("The first trust step must reach the minimum on the boundary.")
-
-    figure: Figure | None = None
-    completed = False
-    try:
-        with (
-            nullcontext()
-            if results_folder is None
-            else RunArchive("lincoa", results_folder=Path(results_folder))
-        ) as archive:
-            if archive is not None:
-                print(f"Run folder: {archive.path}", flush=True)
-            print(f"The cheapest sample {points[values.argmin()]} has cost {values.min():.0f}.")
-            print("It violates the linear constraint x + y <= 0.")
-            print(f"First step from {first.model_center} to {first.trial_point}.")
-            print(f"Feasible minimum at {result.point}, cost {result.objective_value:.2f}.")
-            if archive is not None or show_figures or keep_figures:
-                with plt.ioff(), plt.rc_context(figure_style(font_size=14)):
-                    figure = plt.figure(figsize=(11.5, 7.5), layout="none")
-                    _draw(figure, first, limit)
-                    if archive is not None:
-                        assert archive.path is not None
-                        save_figure(figure, archive.path / "lincoa.png")
-        if show_figures:
-            plt.show(block=not keep_figures)
-        completed = True
-    finally:
-        if figure is not None and (not completed or not keep_figures):
-            plt.close(figure)
-    return result
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Inspect one LINCOA step on a linear boundary.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
-    parser.add_argument("--no-show", action="store_true", help="show no figure window")
-    arguments = parser.parse_args()
-    run(results_folder=None if arguments.no_save else "RESULTS", show_figures=not arguments.no_show)
+    args = parser.parse_args()
+    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)

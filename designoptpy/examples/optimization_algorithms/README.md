@@ -95,6 +95,34 @@ In `gradient_norm.png`, compare the gradient at each step start with the accepte
 | [Trust-region SQP](tier_08_nonlinear_constraints/trust_region_sqp.py) | Which part of the step reduces the violation? |
 | [Filter SQP](tier_08_nonlinear_constraints/filter_sqp.py) | When can the filter reject a cheaper trial? |
 
+## Tier 09 · Derivative-free models and meshes
+
+| Lesson | Question to investigate |
+| --- | --- |
+| [COBYLA](tier_09_derivative_free_models/cobyla.py) | How do linear approximations guide a trial? |
+| [UOBYQA](tier_09_derivative_free_models/uobyqa.py) | Why does mixed curvature require a sixth sample? |
+| [NEWUOA](tier_09_derivative_free_models/newuoa.py) | Which curvature survives when a sample leaves the model? |
+| [BOBYQA](tier_09_derivative_free_models/bobyqa.py) | How can a step keep moving along a bound? |
+| [LINCOA](tier_09_derivative_free_models/lincoa.py) | Why sample outside a linear constraint? |
+| [COBYQA](tier_09_derivative_free_models/cobyqa.py) | How does a quadratic model correct a tangent step? |
+| [Orthogonal mesh adaptive direct search](tier_09_derivative_free_models/mesh_adaptive_search.py) | How does a finer mesh change the poll directions? |
+| [Lower triangular mesh adaptive direct search](tier_09_derivative_free_models/ltmads.py) | Can a random basis find a valley between the axes? |
+| [Implicit filtering](tier_09_derivative_free_models/implicit_filtering.py) | When should the sample spacing shrink? |
+
+## Tier 10 · Stochastic updates and proximal steps
+
+| Lesson | Question to investigate |
+| --- | --- |
+| [Stochastic gradient](tier_10_stochastic_and_proximal/stochastic_gradient.py) | Why does the average training loss differ from the final loss? |
+| [Momentum](tier_10_stochastic_and_proximal/momentum.py) | How does a previous step carry the design past its target? |
+| [Nesterov momentum](tier_10_stochastic_and_proximal/nesterov.py) | Where does the method sample the next gradient? |
+| [AdaGrad](tier_10_stochastic_and_proximal/adagrad.py) | Why does the second update shrink? |
+| [RMSProp](tier_10_stochastic_and_proximal/rmsprop.py) | How can a step exceed the learning rate? |
+| [Adam](tier_10_stochastic_and_proximal/adam.py) | Why correct both averages for their initial zeros? |
+| [AMSGrad](tier_10_stochastic_and_proximal/amsgrad.py) | What happens after a large squared gradient? |
+| [Proximal gradient](tier_10_stochastic_and_proximal/proximal_gradient.py) | Why does one coordinate become exactly zero? |
+| [Fast iterative shrinkage-thresholding (FISTA)](tier_10_stochastic_and_proximal/fista.py) | How does a restart change the step after an overshoot? |
+
 ## Experiment
 
 Open a Python prompt in `designoptpy`. Check the first two designs without drawing any figures.

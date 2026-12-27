@@ -3,12 +3,11 @@
 
 """See how BOBYQA continues along a bound within one trust-region step.
 
-Run ``python examples/simple_examples/bobyqa.py`` from ``designoptpy``.
 Bound optimization by quadratic approximation (BOBYQA) fits a model
 to objective values. Here six samples determine the full quadratic
 ``q(x, y) = (x - 2)^2 + (x + y - 2)^2``. It matches the cost exactly.
 
-The figure enlarges the first step from the best sample at (1, 1).
+The view in decision.png enlarges the first step from the best sample at (1, 1).
 The model gradient there is (-2, 0), so the first direction increases x.
 The line minimum at x = 1.5 lies beyond the upper bound of 1.4.
 The box trust-region solver (TRSBOX) fixes x at 1.4 and restarts in y.
@@ -16,16 +15,12 @@ Both moves fit inside the trust region. The solver evaluates the cost
 only at the endpoint of this step. The intermediate contact in the figure
 comes from the recorded model. See :mod:`designoptpy.point.methods.bobyqa`.
 
-The script saves console output and a figure in ``RESULTS/bobyqa/<timestamp>``.
-Use ``--no-save`` to skip recording. Use ``--no-show`` to suppress the window.
+Inspect solve().history[0].interpolation_points. Which sample reveals
+that moving in x also changes the slope in y?
 
-Inspect the samples and the first trial in Python from ``designoptpy``::
-
-    from examples.simple_examples.bobyqa import run
-    result = run(results_folder=None, keep_figures=True)
-    first = result.history[0]
-    print(first.interpolation_points, first.interpolation_values)
-    print(first.model_center, first.model_gradient, first.trial_point)
+Run this file directly. Use --no-show to save the figures without windows.
+Use --no-save to skip the run folder. After import, run(keep_figures=True)
+leaves the views open for inspection.
 """
 
 from __future__ import annotations
@@ -34,14 +29,11 @@ import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
-from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import GOOD_COLOR, darker_color
 from designoptpy.point import (
     BobyqaIteration,
@@ -66,6 +58,110 @@ def _model(first: BobyqaIteration, points: FloatArray) -> FloatArray:
     steps = points - first.model_center
     slopes = first.model_gradient + 0.5 * (steps @ first.model_hessian)
     return first.interpolation_values.min() + np.sum(steps * slopes, axis=1)
+
+
+def solve() -> ConstrainedOptimizationResult:
+    """Follow the first BOBYQA step to the minimum on a box face."""
+    problem = OptimizationProblem.from_bounds(_cost, [0, 0], [-2, -2], [1.4, 2])
+    options = BobyqaOptions(n_interpolation_points=6, retain_model=True)
+    result = bobyqa(problem, options=options)
+
+    first = result.history[0]
+    assert isinstance(first, BobyqaIteration)
+    _, y = first.model_center
+    # At fixed y, the x derivative is 4x + 2y - 8.
+    line_minimum = 2 - y / 2
+    bound = problem.bounds.upper[0]
+    contact = np.array([bound, y])
+    # On the face, the y derivative vanishes at y = 2 - bound.
+    print("Samples", first.interpolation_points)
+    print("Model center", first.model_center, "Model gradient", first.model_gradient)
+    print("Line minimum at x =", line_minimum, "Contact at", contact)
+    print("Predicted cost at contact", _model(first, contact[None, :])[0])
+    print("Face minimum", np.array([bound, 2 - bound]), "Recorded trial", first.trial_point)
+
+    target = np.array([1.4, 0.6])
+    print(result.status.value, result.point, "Cost", result.objective_value)
+    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
+    print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
+    return result
+
+
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> ConstrainedOptimizationResult:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+
+    Returns
+    -------
+    ConstrainedOptimizationResult
+        Full run with the recorded decisions.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("bobyqa", results_folder=Path(results_folder))
+    ) as archive:
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        result = solve()
+        if folder is not None or show_figures or keep_figures:
+            _show_run(result, folder, show_figures, keep_figures)
+        return result
+
+
+def _show_run(
+    result: ConstrainedOptimizationResult, folder: Path | None, show: bool, keep: bool
+) -> None:
+    """Draw the recorded run and close only the figures created here."""
+    import matplotlib.pyplot as plt
+
+    from designoptpy.core.plotting import figure_style
+    from designoptpy.core.plotting.figures import save_figure
+    from designoptpy.point import plotting as plots
+
+    method = "BOBYQA"
+    existing = set(plt.get_fignums())
+    try:
+        with plt.ioff():
+            views = {
+                "dashboard": plots.plot_point_optimization_results(result),
+                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
+            }
+            for number, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+                views[f"variable_{number}"] = view
+            with plt.rc_context(figure_style(font_size=14)):
+                figure = plt.figure(figsize=(10.5, 7.7), layout="none")
+                first = result.history[0]
+                assert isinstance(first, BobyqaIteration)
+                contact = np.array([result.problem.bounds.upper[0], first.model_center[1]])
+                _draw(figure, first, contact)
+            if folder is not None:
+                save_figure(figure, folder / "decision.png")
+                for label, plot in views.items():
+                    save_figure(plot.figure, folder / f"{label}.png")
+        if show:
+            plt.show(block=not keep)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)
 
 
 def _draw(figure: Figure, first: BobyqaIteration, contact: FloatArray) -> None:
@@ -179,91 +275,9 @@ def _draw(figure: Figure, first: BobyqaIteration, contact: FloatArray) -> None:
     )
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> ConstrainedOptimizationResult:
-    """Follow the first BOBYQA step to the minimum on a box face.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figure after recording the run.
-    keep_figures : bool, default=False
-        Leave the figure open for inspection and return without waiting.
-
-    Returns
-    -------
-    ConstrainedOptimizationResult
-        The bounded minimum and the recorded models.
-
-    Raises
-    ------
-    ArithmeticError
-        The model, first trial or returned design differs from the illustration.
-    """
-    problem = OptimizationProblem.from_bounds(_cost, [0, 0], [-2, -2], [1.4, 2])
-    options = BobyqaOptions(n_interpolation_points=6, retain_model=True)
-    result = bobyqa(problem, options=options)
-    if not result.success or not result.history or not np.allclose(result.point, [1.4, 0.6]):
-        raise ArithmeticError("The solve must reach the bounded minimum at (1.4, 0.6).")
-    first = result.history[0]
-    assert isinstance(first, BobyqaIteration)
-    center = first.model_center
-    contact = np.array([problem.bounds.upper[0], center[1]])
-    predicted = _model(first, contact[None, :])[0]
-    if not (
-        first.step_kind == "trust-region"
-        and first.model_gradient is not None
-        and first.model_hessian is not None
-        and np.allclose(center, [1, 1])
-        and np.allclose(first.model_gradient, [-2, 0])
-        and np.allclose(first.model_hessian, [[4, 2], [2, 2]])
-        and first.trial_point is not None
-        and np.allclose(first.trial_point, result.point)
-        and np.linalg.norm(first.trial_point - center) < first.trust_radius
-        and first.trial_objective_value is not None
-        and np.allclose([predicted, first.trial_objective_value], [0.52, 0.36])
-    ):
-        raise ArithmeticError("The first trial must reduce cost along the upper bound of x.")
-
-    figure: Figure | None = None
-    completed = False
-    try:
-        with (
-            nullcontext()
-            if results_folder is None
-            else RunArchive("bobyqa", results_folder=Path(results_folder))
-        ) as archive:
-            if archive is not None:
-                print(f"Run folder: {archive.path}", flush=True)
-            print(f"First model center {center}, gradient {first.model_gradient}.")
-            print(f"Contact at {contact}, predicted cost {predicted:.2f}.")
-            print(f"Trial at {first.trial_point}, observed cost {first.trial_objective_value:.2f}.")
-            print(f"Bounded minimum at {result.point}, cost {result.objective_value:.2f}.")
-            if archive is not None or show_figures or keep_figures:
-                with plt.ioff(), plt.rc_context(figure_style(font_size=14)):
-                    figure = plt.figure(figsize=(10.5, 7.7), layout="none")
-                    _draw(figure, first, contact)
-                    if archive is not None:
-                        assert archive.path is not None
-                        save_figure(figure, archive.path / "bobyqa.png")
-        if show_figures:
-            plt.show(block=not keep_figures)
-        completed = True
-    finally:
-        if figure is not None and (not completed or not keep_figures):
-            plt.close(figure)
-    return result
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Follow a BOBYQA step along a box face.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
-    parser.add_argument("--no-show", action="store_true", help="show no figure window")
-    arguments = parser.parse_args()
-    run(results_folder=None if arguments.no_save else "RESULTS", show_figures=not arguments.no_show)
+    args = parser.parse_args()
+    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
