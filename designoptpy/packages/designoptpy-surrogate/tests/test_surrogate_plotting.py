@@ -8,21 +8,28 @@ Analytic models give formula-based boundaries that the plotted coordinates must 
 
 from __future__ import annotations
 
+import os
+import random
 import warnings
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
-from typing import Never, cast
+from importlib import import_module
+from typing import Never, TypedDict
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+from matplotlib.artist import Artist
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.collections import Collection
+from matplotlib.collections import Collection, PathCollection
 from matplotlib.colors import to_rgb
 from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
+from matplotlib.patches import Rectangle
+from matplotlib.path import Path
 from mpl_toolkits.mplot3d import proj3d
-from mpl_toolkits.mplot3d.art3d import Poly3DCollection
+from mpl_toolkits.mplot3d.art3d import Line3D, Poly3DCollection
 from numpy.testing import assert_allclose
 from scipy.spatial import ConvexHull
 
@@ -133,16 +140,25 @@ def surfaces_of(figures: Sequence[Figure], gid: str | None = None) -> list[Poly3
     ]
 
 
+class _PlotSnapshot:
+    """Reject retraining while a plot reads a fixed model snapshot."""
+
+    measures: FloatArray | None = None
+
+    def fit(self, design_samples: FloatArray, measures: FloatArray) -> Never:
+        """A plot must use the stored model."""
+        raise AssertionError("plot attempted to fit a snapshot")
+
+    def update(self, design_samples: FloatArray, measures: FloatArray) -> Never:
+        """A plot must preserve the state of the model."""
+        raise AssertionError("plot attempted to update a snapshot")
+
+
 @dataclass(slots=True)
-class CoordinateSumModel:
+class CoordinateSumModel(_PlotSnapshot):
     """Predict the coordinate sum of each design as a single measure."""
 
     design_samples: FloatArray
-
-    def fit(self, design_samples: FloatArray, measures: FloatArray) -> CoordinateSumModel:
-        """Retain the supplied training designs."""
-        self.design_samples = np.asarray(design_samples, dtype=float)
-        return self
 
     def predict(self, design_samples: FloatArray) -> Prediction:
         """Return the coordinate sum of every queried design."""
@@ -150,7 +166,7 @@ class CoordinateSumModel:
 
 
 @dataclass(slots=True)
-class ScaledSumModel:
+class ScaledSumModel(_PlotSnapshot):
     """Predict output k (counted from one) as k times the coordinate sum."""
 
     design_samples: FloatArray
@@ -169,6 +185,7 @@ class AffineField:
 
     design_samples: np.ndarray
     scale: float = 1.0
+    measures: FloatArray | None = None
 
     def predict(self, x: np.ndarray) -> Prediction:
         """Return the scaled first coordinate."""
@@ -180,22 +197,21 @@ class PlanarClassifier:
 
     def decision_function(self, design_samples: np.ndarray) -> np.ndarray:
         """Return the coordinate sum minus half the dimension as the signed score."""
-        return np.sum(design_samples, axis=1) - design_samples.shape[1] / 2.0
+        return np.asarray(np.sum(design_samples, axis=1) - design_samples.shape[1] / 2.0)
 
 
-class RowCountingSumModel:
+class RowCountingSumModel(CoordinateSumModel):
     """Predict the coordinate sum as one measure and record the rows of every call."""
 
     def __init__(self, design_samples: FloatArray) -> None:
         """Store the training designs and start an empty call record."""
-        self.design_samples = np.asarray(design_samples, dtype=float)
+        super().__init__(np.asarray(design_samples, dtype=float))
         self.calls: list[int] = []
 
     def predict(self, design_samples: FloatArray) -> Prediction:
         """Record the row count of the call and return the coordinate sum of each row."""
-        rows = np.asarray(design_samples, dtype=float)
-        self.calls.append(rows.shape[0])
-        return Prediction(np.sum(rows, axis=1, keepdims=True))
+        self.calls.append(len(design_samples))
+        return super().predict(design_samples)
 
 
 class RowCountingPlanarClassifier(PlanarClassifier):
@@ -295,6 +311,12 @@ def multi_output_result(dimension: int, rounds: int = 3) -> TopDownActiveLearnin
     )
 
 
+def _boundary_x(artist: Artist) -> np.ndarray:
+    """Return the crossing coordinates of a one-dimensional boundary line."""
+    assert isinstance(artist, Line2D)
+    return np.asarray(artist.get_xdata())
+
+
 def test_surrogate_boundary_locates_both_quadratic_roots() -> None:
     """The one-dimensional boundary of x**2 = 0.25 shows both analytic roots."""
     x = np.linspace(-1, 1, 10)[:, None]
@@ -303,21 +325,28 @@ def test_surrogate_boundary_locates_both_quadratic_roots() -> None:
     artists = plot_surrogate_boundary(axes, model, 0.25)
     assert artists
     assert all(artist.axes is axes for artist in artists)
-    crossings = np.concatenate([artist.get_xdata() for artist in artists])
+    crossings = np.concatenate([_boundary_x(artist) for artist in artists])
     # Linear interpolation on a 100-node grid gives O(h^2) root error for grid spacing h.
     assert_allclose(np.sort(crossings), [-0.5, 0.5], atol=2e-4, rtol=0)
 
 
+class _BoundaryOptions(TypedDict, total=False):
+    """Boundary parameters that these cases can omit to exercise defaults."""
+
+    y_value: float
+    fixed_variables: np.ndarray
+
+
 @pytest.mark.parametrize("options,expected_y", [({"y_value": 2.5}, 2.5), ({}, 0.0)])
 def test_one_dimensional_boundary_uses_the_requested_or_default_y_value(
-    options: dict[str, float], expected_y: float
+    options: _BoundaryOptions, expected_y: float
 ) -> None:
     """A one-dimensional crossing is drawn at the requested y_value or the default height 0."""
     _, axes = plt.subplots()
     artists = plot_surrogate_boundary(
         axes, CoordinateSumModel(np.array([[0.0], [1.0]])), 0.5, **options
     )
-    boundary = next(artist for artist in artists if hasattr(artist, "get_ydata"))
+    boundary = next(artist for artist in artists if isinstance(artist, Line2D))
     horizontal = np.asarray(boundary.get_xdata(), dtype=float)
     vertical = np.asarray(boundary.get_ydata(), dtype=float)
     assert horizontal.size > 0
@@ -334,10 +363,11 @@ def test_surrogate_boundary_returns_usable_contour_and_interpolated_root() -> No
     axis = Figure().subplots()
     handles = plot_surrogate_boundary(axis, model, 0.5, interpolation_points=8)
     assert handles and handles[0].axes is axis
-    assert any(path.vertices.size for path in handles[0].get_paths())
+    assert isinstance(handles[0], QuadContourSet)
+    assert any(np.asarray(path.vertices).size for path in handles[0].get_paths())
     one = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
     line = plot_surrogate_boundary(axis, one, 0.5, interpolation_points=3)[0]
-    assert_allclose(line.get_xdata(), [0.5], atol=1e-12)
+    assert_allclose(_boundary_x(line), [0.5], atol=1e-12)
 
 
 @pytest.mark.parametrize("scale", [1.0, 1e-200, 1e200])
@@ -347,7 +377,7 @@ def test_affine_boundary_root_is_independent_of_response_scale(scale: float) -> 
     artists = plot_surrogate_boundary(
         axes, AffineField(np.array([[-1.0], [1.0]]), scale), 0.0, interpolation_points=4
     )
-    assert_allclose(artists[0].get_xdata(), [0.0], atol=1e-12)
+    assert_allclose(_boundary_x(artists[0]), [0.0], atol=1e-12)
 
 
 @pytest.mark.parametrize("shape", [(3,), (1, 3), (3, 1)])
@@ -362,7 +392,7 @@ def test_boundary_fixed_slice_accepts_vector_orientations(shape: tuple[int, ...]
         interpolation_points=4,
     )
     # The fixed coordinates sum to 0.3, so the total 0.75 has its root at x = 0.45.
-    assert_allclose(artists[0].get_xdata(), [0.45], atol=1e-12)
+    assert_allclose(_boundary_x(artists[0]), [0.45], atol=1e-12)
 
 
 @pytest.mark.parametrize("dimension,displayed_sum,resolution", [(3, 1.5, 6), (4, 1.25, 5)])
@@ -382,7 +412,7 @@ def test_three_free_dimensions_preserve_unrestricted_and_fixed_planes(
     samples = np.array([np.zeros(dimension), np.ones(dimension)])
     model = CoordinateSumModel(samples) if dimension == 3 else FixedSliceModel(samples)
     # Fixing the fourth coordinate at 0.25 lowers the displayed plane from sum 1.5 to 1.25.
-    options = (
+    options: _BoundaryOptions = (
         {} if dimension == 3 else {"fixed_variables": np.array([np.nan, np.nan, np.nan, 0.25])}
     )
     axes = plt.figure().add_subplot(projection="3d")
@@ -481,7 +511,7 @@ def test_boundary_plot_predicts_only_the_plotted_output(
         domain_bounds=np.array([[0.0], [1e160]]),
         interpolation_points=5,
     )
-    crossings = np.concatenate([artist.get_xdata() for artist in artists])
+    crossings = np.concatenate([_boundary_x(artist) for artist in artists])
     # Output 0 is the first coordinate, so the level 5e159 crosses at x = 5e159.
     assert_allclose(crossings, [5e159], rtol=1e-9)
 
@@ -531,7 +561,7 @@ def test_boundary_failure_preserves_existing_artists_on_borrowed_axes() -> None:
             invalid_artist_option=1,
         )
     assert sentinel.axes is axes
-    assert_allclose(sentinel.get_ydata(), [1.0, 0.0], atol=1e-12)
+    assert_allclose(np.asarray(sentinel.get_ydata()), [1.0, 0.0], atol=1e-12)
 
 
 def test_classifier_two_dimensional_contour_lies_on_the_affine_level() -> None:
@@ -554,7 +584,8 @@ def test_classifier_two_dimensional_contour_lies_on_the_affine_level() -> None:
         figure.subplots(), field, field.design_samples, resolution=3, level=0.25
     )
     assert contour
-    segments = contour[0].allsegs[0]  # type: ignore[attr-defined]
+    assert isinstance(contour[0], QuadContourSet)
+    segments = contour[0].allsegs[0]
     assert segments
     assert_allclose(np.concatenate(segments)[:, 0], 0.25, atol=1e-12)
 
@@ -571,13 +602,13 @@ def test_two_dimensional_classifier_boundary_returns_configured_artists() -> Non
         linewidths=2.0,
     )
     assert artists
-    assert all(isinstance(artist, Collection) for artist in artists)
     for artist in artists:
+        assert isinstance(artist, Collection)
         vertices = np.concatenate([path.vertices for path in artist.get_paths()])
         assert np.ptp(vertices[:, 0]) > 0.9
         assert_allclose(vertices.sum(axis=1), 1.0, atol=1e-10)
-        assert_allclose(artist.get_edgecolor(), [[0.2, 0.4, 0.6, 1.0]], atol=1e-12)
-        assert_allclose(artist.get_linewidths(), 2.0, atol=1e-12)
+        assert_allclose(np.asarray(artist.get_edgecolor()), [[0.2, 0.4, 0.6, 1.0]], atol=1e-12)
+        assert_allclose(np.asarray(artist.get_linewidth()), 2.0, atol=1e-12)
 
 
 def test_three_dimensional_classifier_boundary_returns_surface_collection() -> None:
@@ -686,7 +717,8 @@ def draw_batched_boundary(case: str, batch_size: int | None) -> tuple[list[int],
                 axes, planar, unit[:, :2], resolution=5, prediction_batch_size=batch_size
             )
             calls = planar.calls
-        paths = cast(QuadContourSet, artists[0]).get_paths()
+        assert isinstance(artists[0], QuadContourSet)
+        paths = artists[0].get_paths()
     plt.close(figure)
     return calls, np.concatenate([path.vertices for path in paths])
 
@@ -714,27 +746,52 @@ def test_boundary_plots_predict_in_bounded_batches(
 
 
 @pytest.mark.parametrize("value,error", [(0, ValueError), (True, TypeError), (2.5, TypeError)])
-def test_boundary_batch_size_is_validated(value: object, error: type[Exception]) -> None:
+def test_boundary_batch_size_is_validated(value: float, error: type[Exception]) -> None:
     """An invalid ``prediction_batch_size`` raises before any model or classifier call."""
     unit = np.array([[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]])
     model = RowCountingSumModel(unit[:, :2])
     classifier = RowCountingPlanarClassifier()
     _, axes = plt.subplots()
     axes_3d = plt.figure().add_subplot(projection="3d")
+    # Pass a fractional size unchanged to test rejection by each public entry point.
     with pytest.raises(error, match="prediction_batch_size"):
-        plot_surrogate_boundary(axes, model, 1.0, prediction_batch_size=value)
-    with pytest.raises(error, match="prediction_batch_size"):
-        plot_classifier_decision_boundary_2d(
-            axes, classifier, unit[:, :2], prediction_batch_size=value
+        plot_surrogate_boundary(
+            axes,
+            model,
+            1.0,
+            prediction_batch_size=value,  # type: ignore[arg-type]
         )
     with pytest.raises(error, match="prediction_batch_size"):
-        plot_classifier_decision_boundary_3d(axes_3d, classifier, unit, prediction_batch_size=value)
+        plot_classifier_decision_boundary_2d(
+            axes,
+            classifier,
+            unit[:, :2],
+            prediction_batch_size=value,  # type: ignore[arg-type]
+        )
+    with pytest.raises(error, match="prediction_batch_size"):
+        plot_classifier_decision_boundary_3d(
+            axes_3d,
+            classifier,
+            unit,
+            prediction_batch_size=value,  # type: ignore[arg-type]
+        )
     assert model.calls == []
     assert classifier.calls == []
 
 
 def test_real_classifier_training_composes_with_boundary_plotting() -> None:
     """A fitted linear classifier draws its separating line at x = 0.5 and its support vectors."""
+    # The first scikit-learn import sets OpenMP defaults and consumes Python random state.
+    # Restore them before training so the state guard still checks the model and plot.
+    missing = [key for key in ("KMP_DUPLICATE_LIB_OK", "KMP_INIT_AT_FORK") if key not in os.environ]
+    stream = random.getstate()
+    try:
+        import_module("sklearn.svm")
+    finally:
+        random.setstate(stream)
+        for key in missing:
+            os.environ.pop(key, None)
+
     samples = np.array([[0.0, 0.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]])
     classifier = train_svm_classifier(
         samples, samples[:, 0] > 0.5, two_class_options={"kernel": "linear"}
@@ -745,7 +802,11 @@ def test_real_classifier_training_composes_with_boundary_plotting() -> None:
     axis = figure.subplots()
     handles = plot_classifier_decision_boundary_2d(axis, classifier, samples, resolution=8)
     assert handles and all(handle.axes is axis for handle in handles)
-    vertices = np.concatenate([path.vertices for handle in handles for path in handle.get_paths()])
+    paths: list[Path] = []
+    for handle in handles:
+        assert isinstance(handle, Collection)
+        paths.extend(handle.get_paths())
+    vertices = np.concatenate([path.vertices for path in paths])
     assert vertices.size
     # The symmetric data place the linear support-vector machine (SVM) boundary halfway.
     assert_allclose(vertices[:, 0], 0.5, atol=1e-10)
@@ -766,6 +827,7 @@ def test_training_points_and_support_vectors_plot_in_two_and_three_dimensions() 
     for artist, expected in zip(
         artists_2d, ([[1.0, 1.0], [0.4, 0.6]], [[0.0, 0.0]], [[0.4, 0.6]]), strict=True
     ):
+        assert isinstance(artist, Line2D)
         assert_allclose(np.column_stack(artist.get_data()), expected, atol=1e-12)
     samples_3d = np.column_stack((samples_2d, [0.0, 1.0, 0.5]))
     axes_3d = plt.figure().add_subplot(projection="3d")
@@ -777,6 +839,7 @@ def test_training_points_and_support_vectors_plot_in_two_and_three_dimensions() 
         ([[1.0, 1.0, 1.0], [0.4, 0.6, 0.5]], [[0.0, 0.0, 0.0]], [[0.4, 0.6, 0.5]]),
         strict=True,
     ):
+        assert isinstance(artist, Line3D)
         assert_allclose(np.column_stack(artist.get_data_3d()), expected, atol=1e-12)
 
 
@@ -793,12 +856,15 @@ def test_training_plot_option_precedence_and_support_coordinates() -> None:
         true_options={"color": (0.25, 0.5, 0.75)},
         support_options={"markersize": 9},
     )
-    assert_allclose(true_artist.get_xdata(), [1.0, 3.0])
-    assert_allclose(false_artist.get_xdata(), [0.0])
-    assert_allclose(support_artist.get_xdata(), [10.0, 12.0])
-    assert_allclose(support_artist.get_ydata(), [20.0, 23.0])
+    assert isinstance(true_artist, Line2D)
+    assert isinstance(false_artist, Line2D)
+    assert isinstance(support_artist, Line2D)
+    assert_allclose(np.asarray(true_artist.get_xdata()), [1.0, 3.0])
+    assert_allclose(np.asarray(false_artist.get_xdata()), [0.0])
+    assert_allclose(np.asarray(support_artist.get_xdata()), [10.0, 12.0])
+    assert_allclose(np.asarray(support_artist.get_ydata()), [20.0, 23.0])
     assert true_artist.get_marker() == "x"
-    assert_allclose(true_artist.get_color(), [0.25, 0.5, 0.75])
+    assert_allclose(np.asarray(true_artist.get_color()), [0.25, 0.5, 0.75])
     assert_allclose(support_artist.get_markersize(), 9, rtol=0.0, atol=1e-12)
 
 
@@ -868,6 +934,7 @@ def test_positive_class_selects_the_accepted_group(
         (accepted, accepted_rows, accepted_label),
         (rejected, others, rejected_label),
     ):
+        assert isinstance(artist, Line2D)
         assert_allclose(
             np.column_stack(artist.get_data()).reshape(-1, 2), samples[rows], atol=1e-12
         )
@@ -938,11 +1005,15 @@ def test_data_cross_validation_and_section_plots_show_the_affine_data() -> None:
     assert data_artists
     for artist in data_artists:
         # In the lower scatter matrix, plot design horizontally and response vertically.
-        assert_allclose(artist.get_offsets(), np.column_stack((x[:, 0], y[:, 0])), atol=1e-12)
+        assert_allclose(
+            np.asanyarray(artist.get_offsets()), np.column_stack((x[:, 0], y[:, 0])), atol=1e-12
+        )
     cv_artists = collections(validation_plot, "held-out")
     assert cv_artists
     for artist in cv_artists:
-        assert_allclose(artist.get_offsets(), np.column_stack((y[:, 0], y[:, 0])), atol=1e-12)
+        assert_allclose(
+            np.asanyarray(artist.get_offsets()), np.column_stack((y[:, 0], y[:, 0])), atol=1e-12
+        )
     lines = [
         line
         for axis in sections.axes
@@ -951,8 +1022,9 @@ def test_data_cross_validation_and_section_plots_show_the_affine_data() -> None:
     ]
     assert lines
     for line in lines:
-        assert np.ptp(line.get_xdata()) > 1.0
-        assert_allclose(line.get_ydata(), 2.0 * line.get_xdata() + 3.0, atol=1e-12)
+        horizontal = np.asarray(line.get_xdata())
+        assert np.ptp(horizontal) > 1.0
+        assert_allclose(np.asarray(line.get_ydata()), 2.0 * horizontal + 3.0, atol=1e-12)
 
 
 def test_section_plot_renders_analytic_output_values() -> None:
@@ -968,8 +1040,8 @@ def test_section_plot_renders_analytic_output_values() -> None:
     ]
     assert lines
     assert any(
-        np.allclose(line.get_ydata(), 3.0 * (line.get_xdata() + 0.5), atol=1e-10)
-        and np.ptp(line.get_xdata()) > 0.5
+        np.allclose(line.get_ydata(), 3.0 * (np.asarray(line.get_xdata()) + 0.5), atol=1e-10)
+        and np.ptp(np.asarray(line.get_xdata())) > 0.5
         for line in lines
     )
 
@@ -981,7 +1053,7 @@ def test_section_band_note_holds_when_the_axis_span_overflows(
 ) -> None:
     """The narrow-band note follows the band width when the axis span overflows to infinity."""
 
-    class WideRange:
+    class WideRange(_PlotSnapshot):
         """Predict a zero mean and a constant deviation for the measures -1e308 and 1e308."""
 
         design_samples = np.array([[0.0], [1.0]])
@@ -1016,7 +1088,7 @@ def test_failed_section_predictions_do_not_leak_figures() -> None:
     """A failed section prediction closes the figures that the plotting function created."""
     model = LinearSurrogate().fit(np.array([[0.0], [1.0]]), np.array([0.0, 1.0]))
 
-    class Broken:
+    class Broken(_PlotSnapshot):
         """Expose stored training arrays but fail every prediction to test error propagation."""
 
         design_samples = model.design_samples
@@ -1038,7 +1110,7 @@ def test_two_dimensional_progress_draws_both_limit_contours() -> None:
         plot_top_down_iteration_progress(single_iteration_result(2), interpolation_points=8)
     )
     for level in (0.5, 1.5):
-        selected = [contour for contour in contours if np.allclose(contour.levels, [level])]
+        selected = [contour for contour in contours if np.allclose(tuple(contour.levels), [level])]
         assert selected
         for contour in selected:
             assert_sum_contour(contour, level)
@@ -1096,7 +1168,7 @@ def test_two_dimensional_progress_plot_renders_multi_output_histories() -> None:
         )
     )
     for response_level, coordinate_sum in ((0.5, 0.5), (1.5, 1.5), (0.8, 0.4), (2.5, 1.25)):
-        selected = [c for c in contours if np.allclose(c.levels, [response_level])]
+        selected = [c for c in contours if np.allclose(tuple(c.levels), [response_level])]
         assert selected
         for contour in selected:
             assert_sum_contour(contour, coordinate_sum)
@@ -1184,7 +1256,7 @@ def test_two_dimensional_progress_contour_uses_the_explicit_plot_domain(
         LinearSurrogate,
         lambda x: x[:, :1],
         np.array([[0.2, 0.2], [0.8, 0.2], [0.2, 0.8], [0.8, 0.8]]),
-        Box([0.0, 0.0], [1.0, 1.0]),
+        Box(np.zeros(2), np.ones(2)),
         lower_limits=np.array([0.5]),
         upper_limits=np.array([0.6]),
         iterations=1,
@@ -1206,7 +1278,7 @@ def test_progress_tick_labels_keep_math_text_after_the_final_layout() -> None:
         LinearSurrogate,
         lambda x: x[:, :1],
         np.array([[-0.8, -0.8], [0.8, -0.8], [-0.8, 0.8], [0.8, 0.8]]),
-        Box([-1.0, -1.0], [1.0, 1.0]),
+        Box(-np.ones(2), np.ones(2)),
         lower_limits=np.array([-0.5]),
         upper_limits=np.array([0.5]),
         iterations=1,
@@ -1258,12 +1330,12 @@ def test_top_down_progress_plot_renders_model_boundaries_and_sample_sets() -> No
             ("selected", [[0.5, 0.5]]),
         ):
             artist = next(item for item in collections if item.get_gid() == identifier)
-            assert_allclose(artist.get_offsets(), expected, atol=1e-12)
+            assert_allclose(np.asanyarray(artist.get_offsets()), expected, atol=1e-12)
         contours = [
             item for item in collections if isinstance(item, QuadContourSet) and not item.filled
         ]
         for limit in (0.25, 0.75):
-            contour = next(item for item in contours if np.isclose(item.levels[0], limit))
+            contour = next(item for item in contours if np.isclose(next(iter(item.levels)), limit))
             vertices = np.vstack([path.vertices for path in contour.get_paths()])
             assert vertices.shape[0] > 0
             assert_allclose(vertices[:, 0], limit, atol=1e-12)
@@ -1279,7 +1351,7 @@ def gid_offsets(figure: Figure, gid: str) -> np.ndarray:
 def progress_record(
     iteration: int,
     selected: list[list[float]],
-    model: CoordinateSumModel | RowCountingSumModel | None,
+    model: CoordinateSumModel | None,
 ) -> TopDownIteration:
     """Build one learning record on the unit square; a model of None means no snapshot."""
     designs = np.asarray(selected, dtype=float).reshape(-1, 2)
@@ -1338,6 +1410,7 @@ def test_progress_plot_without_snapshots_warns_and_shows_observed_designs() -> N
     assert not contours_of([figure])
     assert "model snapshot unavailable" in figure.legends[0].get_title().get_text()
     # The observed designs are the ones measured before the round: the initial designs.
+    assert result.initial_designs is not None
     assert_allclose(gid_offsets(figure, "observed"), result.initial_designs, atol=1e-12)
     assert_allclose(gid_offsets(figure, "observed"), [[0.0, 0.0], [1.0, 1.0]], atol=1e-12)
     assert_allclose(gid_offsets(figure, "selected"), [[0.5, 0.5]], atol=1e-12)
@@ -1355,9 +1428,12 @@ def test_progress_plot_default_selection_and_final_checkpoint() -> None:
         second,
         progress_record(3, [], None),
     )
-    options = {"training_options": {"gid": "observed"}, "interpolation_points": 5}
     with pytest.warns(MissingModelSnapshotWarning, match=r"iterations \[2\]"):
-        figures = plot_top_down_iteration_progress(unit_square_history(records), **options)
+        figures = plot_top_down_iteration_progress(
+            unit_square_history(records),
+            training_options={"gid": "observed"},
+            interpolation_points=5,
+        )
     titles = [figure.legends[0].get_title().get_text().split(",")[0] for figure in figures]
     assert titles == ["Round 1: $f_{1}$", "Round 2: $f_{1}$"]
     assert contours_of(figures[:1])
@@ -1372,13 +1448,18 @@ def test_progress_plot_default_selection_and_final_checkpoint() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error", MissingModelSnapshotWarning)
         checkpointed = plot_top_down_iteration_progress(
-            unit_square_history(records, final_checkpoint=checkpoint), **options
+            unit_square_history(records, final_checkpoint=checkpoint),
+            training_options={"gid": "observed"},
+            interpolation_points=5,
         )
     assert len(checkpointed) == 2
     assert all(contours_of([figure]) for figure in checkpointed)
     with pytest.warns(MissingModelSnapshotWarning, match=r"iterations \[3\]"):
         (explicit,) = plot_top_down_iteration_progress(
-            unit_square_history(records), iterations=[3], **options
+            unit_square_history(records),
+            iterations=[3],
+            training_options={"gid": "observed"},
+            interpolation_points=5,
         )
     assert "model snapshot unavailable" in explicit.legends[0].get_title().get_text()
     assert not contours_of([explicit])
@@ -1408,7 +1489,10 @@ def test_progress_plot_applies_figure_options_and_prediction_batches() -> None:
     assert figure.dpi == 72
     with pytest.raises(TypeError, match="figure_options"):
         # A sequence of pairs is not a mapping.
-        plot_top_down_iteration_progress(result, figure_options=[("dpi", 72)])
+        plot_top_down_iteration_progress(
+            result,
+            figure_options=[("dpi", 72)],  # type: ignore[arg-type]
+        )
 
 
 def test_cross_validation_residual_panels_show_prediction_minus_observation() -> None:
@@ -1429,7 +1513,9 @@ def test_cross_validation_residual_panels_show_prediction_minus_observation() ->
             (points,) = residual_axis.collections
             truth = np.asarray(validation.true_measures)[:, index]
             error = np.asarray(validation.predictions)[:, index] - truth
-            assert_allclose(points.get_offsets(), np.column_stack((truth, error)), atol=1e-12)
+            assert_allclose(
+                np.asanyarray(points.get_offsets()), np.column_stack((truth, error)), atol=1e-12
+            )
             low, high = residual_axis.get_ylim()
             assert low == pytest.approx(-high)
         figure.canvas.draw()
@@ -1475,7 +1561,7 @@ def test_per_fold_panels_show_each_fold_with_its_metrics() -> None:
         expected = np.column_stack(
             (np.asarray(result.true_measures)[mask, 0], np.asarray(result.predictions)[mask, 0])
         )
-        assert_allclose(points.get_offsets(), expected, atol=1e-12)
+        assert_allclose(np.asanyarray(points.get_offsets()), expected, atol=1e-12)
         assert axis.get_title().startswith(f"fold {fold + 1}:")
         assert axis.get_xlim() == figure.axes[0].get_xlim()
         assert axis.get_ylim() == figure.axes[0].get_ylim()
@@ -1513,7 +1599,9 @@ def test_section_selection_draws_only_the_selected_pairs() -> None:
         assert figure.axes[0].get_ylabel() == "$f_{2}$"
         for axis, slope in zip(figure.axes, (1.0, 3.0), strict=True):
             line = axis.lines[0]
-            assert_allclose(np.ptp(line.get_ydata()) / np.ptp(line.get_xdata()), slope)
+            assert_allclose(
+                np.ptp(np.asarray(line.get_ydata())) / np.ptp(np.asarray(line.get_xdata())), slope
+            )
     finally:
         plt.close(figure)
     with pytest.raises(ValueError, match="variable_indices"):
@@ -1537,23 +1625,23 @@ def test_three_dimensional_slices_show_the_limits_at_each_slice_height() -> None
                 for item in axis.collections
                 if isinstance(item, QuadContourSet) and not item.filled
             ]
-            levels = sorted(float(item.levels[0]) for item in contours)
+            levels = sorted(float(next(iter(item.levels))) for item in contours)
             assert levels == [level for level in (0.5, 1.5) if 0.0 <= level - height <= 2.0]
             for contour in contours:
-                assert_sum_contour(contour, float(contour.levels[0]) - height)
+                assert_sum_contour(contour, float(next(iter(contour.levels))) - height)
         # Two slabs split x3 at 0.5. The design (1, 1, 1) on the upper box face is in the last slab.
         offsets = [
             next(item for item in axis.collections if item.get_gid() == "training").get_offsets()
             for axis in maps
         ]
-        assert_allclose(offsets[0], [[0.0, 0.0]])
-        assert_allclose(offsets[1], [[1.0, 1.0]])
+        assert_allclose(np.asanyarray(offsets[0]), [[0.0, 0.0]])
+        assert_allclose(np.asanyarray(offsets[1]), [[1.0, 1.0]])
     finally:
         plt.close(figure)
 
 
 @dataclass(slots=True)
-class ShiftedSumModel:
+class ShiftedSumModel(_PlotSnapshot):
     """Predict the coordinate sum plus a shift as output 1 and twice the sum as output 2."""
 
     design_samples: FloatArray
@@ -1575,17 +1663,21 @@ def test_learning_history_measures_the_changed_share_against_the_final_model() -
         first, second = share_axis.lines[:2]
         # Output 1 changes class where the sum s is in [0.25, 0.5) or (1.25, 1.5]: areas 0.09375
         # and 0.15625. The 20 000 Monte Carlo points give a standard error below 0.3 points.
-        assert_allclose(first.get_ydata(), 25.0, atol=1.5)
-        assert_allclose(second.get_ydata(), 0.0)
+        assert_allclose(np.asarray(first.get_ydata()), 25.0, atol=1.5)
+        assert_allclose(np.asarray(second.get_ydata()), 0.0)
         # Each round evaluated one design.
-        heights = [patch.get_height() for patch in count_axis.patches if patch.get_height() > 0]
+        heights = []
+        for patch in count_axis.patches:
+            assert isinstance(patch, Rectangle)
+            if patch.get_height() > 0:
+                heights.append(patch.get_height())
         assert heights == [1.0, 1.0, 1.0]
     finally:
         plt.close(figure)
 
 
 @dataclass(slots=True)
-class SecondCoordinateModel:
+class SecondCoordinateModel(_PlotSnapshot):
     """Predict the second design coordinate as the single measure."""
 
     design_samples: FloatArray
@@ -1677,14 +1769,13 @@ def test_three_dimensional_depth_cue_handles_two_opaque_surfaces_and_per_mark_si
     )
     try:
         figure.canvas.draw()
-        sizes = sorted(
-            float(size)
-            for item in figure.axes[0].collections
-            if item.get_gid() == "selected"
-            for size in np.atleast_1d(item.get_sizes())
-        )
+        sizes: list[float] = []
+        for item in figure.axes[0].collections:
+            if item.get_gid() == "selected":
+                assert isinstance(item, PathCollection)
+                sizes.extend(float(size) for size in np.atleast_1d(item.get_sizes()))
         # The front design keeps 60, the hidden design keeps 40; each is drawn once.
-        assert sizes == [40.0, 60.0]
+        assert sorted(sizes) == [40.0, 60.0]
     finally:
         plt.close(figure)
 
@@ -1716,6 +1807,9 @@ def test_classifier_predicted_sides_are_filled_and_named() -> None:
     )
     limits = (axis.get_xlim(), axis.get_ylim())
     accepted, rejected, hatch_layer = artists[1], artists[2], artists[3]
+    assert isinstance(accepted, QuadContourSet)
+    assert isinstance(rejected, QuadContourSet)
+    assert isinstance(hatch_layer, QuadContourSet)
     vertices = np.concatenate([path.vertices for path in accepted.get_paths()])
     # The planar score is x + y - 1, so the accepted side lies above the diagonal.
     assert np.all(vertices.sum(axis=1) >= 1.0 - 1e-9)
@@ -1726,7 +1820,7 @@ def test_classifier_predicted_sides_are_filled_and_named() -> None:
     hatched = np.concatenate([path.vertices for path in hatch_layer.get_paths()])
     assert np.all(hatched.sum(axis=1) <= 1.0 + 1e-9)
     (hatch,) = hatch_layer.hatches
-    assert set(hatch) == {"/"}
+    assert hatch is not None and set(hatch) == {"/"}
     labels = axis.get_legend_handles_labels()[1]
     assert any(label.startswith("predicted accepted") for label in labels)
     assert any(label.startswith("predicted rejected") for label in labels)
@@ -1763,7 +1857,7 @@ def test_measure_variable_matrix_plots_each_measure_against_each_variable() -> N
             row, column = divmod(index, 3)
             (points,) = axis.collections
             expected = np.column_stack((designs[:, column], measures[:, row]))
-            assert_allclose(points.get_offsets(), expected)
+            assert_allclose(np.asanyarray(points.get_offsets()), expected)
     finally:
         plt.close(figure)
     with pytest.raises(ValueError, match="pairs"):
@@ -1777,7 +1871,9 @@ def test_progress_map_without_violations_leaves_the_figure_corner_blank() -> Non
         figure.canvas.draw()
         # The fixture keeps no measures, so no violation cross shows. An unclipped empty
         # scatter would draw one marker at the figure corner.
-        pixels = np.asarray(figure.canvas.buffer_rgba())[-12:, :12, :3]
+        assert isinstance(figure.canvas, FigureCanvasAgg)
+        buffer_rgba: Callable[[], memoryview] = figure.canvas.buffer_rgba
+        pixels = np.asarray(buffer_rgba())[-12:, :12, :3]
         background = np.round(255 * np.asarray(to_rgb(figure.get_facecolor())))
         assert np.all(pixels == background)
     finally:
@@ -1815,6 +1911,8 @@ def test_three_dimensional_classifier_markers_behind_the_surface_are_dimmed() ->
         axis, SphereClassifier(), samples, labels, support_vectors=np.empty((0, 3))
     )
     # The returned artists keep every point; markevery selects the markers in front.
+    assert isinstance(accepted, Line3D)
+    assert isinstance(rejected, Line3D)
     assert_allclose(np.asarray(accepted.get_data_3d()).T, samples[:1])
     assert list(accepted.get_markevery()) == []
     assert 0 in list(rejected.get_markevery())
@@ -1867,7 +1965,11 @@ def test_classifier_slices_put_at_most_max_columns_panels_in_a_row() -> None:
     )
     try:
         # The panels of one row share their grid row, so two rows hold two panels each.
-        rows = [axis.get_subplotspec().rowspan.start for axis in figure.axes]
+        rows = []
+        for axis in figure.axes:
+            spec = axis.get_subplotspec()
+            assert spec is not None
+            rows.append(spec.rowspan.start)
         assert sorted(rows) == [0, 0, 1, 1]
     finally:
         plt.close(figure)

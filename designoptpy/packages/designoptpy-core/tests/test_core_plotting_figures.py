@@ -19,7 +19,7 @@ import warnings
 from collections.abc import Iterator
 from io import BytesIO
 from pathlib import Path
-from typing import Literal
+from typing import Literal, TypedDict
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -35,6 +35,7 @@ from matplotlib.text import Text
 from matplotlib.ticker import FixedLocator, ScalarFormatter
 from numpy.testing import assert_allclose
 from PIL import Image, ImageSequence
+from PIL.GifImagePlugin import GifImageFile
 
 from designoptpy.core.plotting import (
     ExactDecimalFormatter,
@@ -231,7 +232,7 @@ def test_legend_valid_without_valid_entries_removes_the_old_legend(figure: Figur
 
 def test_figure_text_formatting_applies_title_size_and_interpreter(figure: Figure) -> None:
     """Panel titles on every side and figure titles, also of nested subfigures, get their sizes."""
-    nested = figure.subfigures(1, 2)[1].subfigures(1, 1)
+    nested = figure.subfigures(1, 2, squeeze=False)[0, 1].subfigures(1, 1)
     nested.suptitle("nested")
     axes = figure.subfigs[0].subplots()
     axes.plot([0, 1], [0, 1], label="series")
@@ -253,11 +254,11 @@ def test_figure_text_formatting_applies_title_size_and_interpreter(figure: Figur
     )
     left_title = next(text for text in figure.findobj(match=Text) if text.get_text() == "left")
     suptitle = next(text for text in figure.findobj(match=Text) if text.get_text() == "figure")
-    assert_allclose(axes.title.get_fontsize(), 11, rtol=1e-12)
-    assert_allclose(left_title.get_fontsize(), 11, rtol=1e-12)
-    assert_allclose(suptitle.get_fontsize(), 13, rtol=1e-12)
+    assert_allclose(float(axes.title.get_fontsize()), 11, rtol=1e-12)
+    assert_allclose(float(left_title.get_fontsize()), 11, rtol=1e-12)
+    assert_allclose(float(suptitle.get_fontsize()), 13, rtol=1e-12)
     nested_title = next(text for text in figure.findobj(match=Text) if text.get_text() == "nested")
-    assert_allclose(nested_title.get_fontsize(), 13, rtol=1e-12)
+    assert_allclose(float(nested_title.get_fontsize()), 13, rtol=1e-12)
     assert not axes.title.get_parse_math()
 
 
@@ -285,12 +286,12 @@ def test_figure_text_formatting_changes_only_the_selected_figure(figure: Figure)
     other = Figure()
     other_axes = other.subplots()
     other_axes.set_xlabel("unrelated")
-    unrelated_size = other_axes.xaxis.label.get_fontsize()
+    unrelated_size = float(other_axes.xaxis.label.get_fontsize())
     before = dict(rcParams)
     try:
         assert format_figure_text(figure, label_font_size=19, use_minimum_font_size=False) is figure
-        assert_allclose(axes.xaxis.label.get_fontsize(), 19, rtol=1e-12)
-        assert_allclose(other_axes.xaxis.label.get_fontsize(), unrelated_size, rtol=1e-12)
+        assert_allclose(float(axes.xaxis.label.get_fontsize()), 19, rtol=1e-12)
+        assert_allclose(float(other_axes.xaxis.label.get_fontsize()), unrelated_size, rtol=1e-12)
         assert dict(rcParams) == before
     finally:
         rcParams.update(before)
@@ -312,7 +313,7 @@ def test_axes_grid_disable_and_minimum_tick_sizes_are_honored(figure: Figure) ->
     assert_allclose(axis.get_yticks(), [-1.0, 0.0, 1.0], atol=1e-12)
     for labels in (axis.get_xticklabels(), axis.get_yticklabels()):
         assert labels
-        assert all(label.get_visible() and label.get_fontsize() >= 20 for label in labels)
+        assert all(label.get_visible() and float(label.get_fontsize()) >= 20 for label in labels)
 
 
 def test_figure_size_in_pixels_is_the_saved_image_size(figure: Figure, tmp_path: Path) -> None:
@@ -468,7 +469,7 @@ def test_unsupported_print_format_is_rejected_before_any_change(tmp_path: Path) 
             figure, tmp_path / "unsupported", size=(1.0, 1.0), print_format=("eps-b&w",)
         )
     assert_allclose(figure.get_size_inches(), original_size, atol=1e-12)
-    assert_allclose(figure.get_facecolor(), [0.0, 0.0, 1.0, 1.0], atol=1e-12)
+    assert_allclose(np.asarray(figure.get_facecolor()), [0.0, 0.0, 1.0, 1.0], atol=1e-12)
     assert not list(tmp_path.iterdir())
 
 
@@ -671,7 +672,7 @@ def test_print_render_failure_preserves_destination_and_figure(tmp_path: Path) -
         save_print_figure(figure, output, size=(2.0, 2.0), color="red")
     assert output.read_bytes() == b"previous-completed-output"
     assert_allclose(figure.get_size_inches(), original_size, atol=1e-12)
-    assert_allclose(figure.get_facecolor(), [0.0, 0.0, 1.0, 1.0], atol=1e-12)
+    assert_allclose(np.asarray(figure.get_facecolor()), [0.0, 0.0, 1.0, 1.0], atol=1e-12)
 
 
 def test_print_failure_restores_layout_engine_and_dependent_properties(
@@ -703,7 +704,7 @@ def test_invalid_second_print_destination_preserves_existing_output(tmp_path: Pa
     with pytest.raises(ValueError, match="destinations"):
         save_print_figure(figure, output, print_format=("png", "pdf"), color="red", size=(1.0, 1.0))
     assert output.read_bytes() == b"previous-completed-output"
-    assert_allclose(figure.get_facecolor(), [0.0, 0.0, 1.0, 1.0], atol=1e-12)
+    assert_allclose(np.asarray(figure.get_facecolor()), [0.0, 0.0, 1.0, 1.0], atol=1e-12)
 
 
 def test_rotation_gif_encodes_timing_and_restores_view(tmp_path: Path) -> None:
@@ -726,6 +727,7 @@ def test_rotation_gif_encodes_timing_and_restores_view(tmp_path: Path) -> None:
     assert isinstance(output, Path)
     assert output.is_file()
     with Image.open(output) as animation:
+        assert isinstance(animation, GifImageFile)
         # Two frames per second over one second give two frames of 500 ms.
         assert animation.n_frames == 2
         assert animation.info["loop"] == 0
@@ -751,6 +753,7 @@ def test_rotation_gif_writes_every_view_even_when_views_repeat(
     )
     assert isinstance(output, Path)
     with Image.open(output) as animation:
+        assert isinstance(animation, GifImageFile)
         assert animation.n_frames == 4
         delays = [frame.info["duration"] for frame in ImageSequence.Iterator(animation)]
     # A writer that merges identical frames would store one frame of 1000 ms.
@@ -772,7 +775,7 @@ def test_rotation_gif_keeps_a_bounded_number_of_captured_frames(tmp_path: Path) 
         def draw(self) -> None:
             """Record the live image count, then draw the figure."""
             counts.append(live_image_count())
-            super().draw()
+            super().draw()  # type: ignore[no-untyped-call]  # Agg omits the return annotation.
 
     figure = Figure(figsize=(1, 1))
     CountingCanvas(figure)
@@ -786,6 +789,7 @@ def test_rotation_gif_keeps_a_bounded_number_of_captured_frames(tmp_path: Path) 
         )
         assert isinstance(output, Path)
         with Image.open(output) as animation:
+            assert isinstance(animation, GifImageFile)
             assert animation.n_frames == 12
     finally:
         figure.clear()
@@ -824,7 +828,7 @@ def test_hidden_rotation_capture_preserves_borrowed_figure_selection(tmp_path: P
             """Draw the figure and raise RuntimeError if capture made it visible."""
             if self.figure.get_visible():
                 raise RuntimeError("visible capture")
-            super().draw()
+            super().draw()  # type: ignore[no-untyped-call]  # Agg omits the return annotation.
 
     caller, caller_axes = plt.subplots()
     caller_line = caller_axes.plot([0, 1], [2, 3])[0]
@@ -836,12 +840,13 @@ def test_hidden_rotation_capture_preserves_borrowed_figure_selection(tmp_path: P
         output = save_gif_video_3d_azimuth_rotation(
             figure, tmp_path / "hidden.png", duration=1, frames_per_second=2, save_video=False
         )
+        assert isinstance(output, Path)
         with Image.open(output) as animation:
             animation.load()
             assert animation.size == (200, 200)
         assert not figure.get_visible()
         assert plt.gcf() is caller
-        assert_allclose(caller_line.get_ydata(), [2, 3], atol=1e-12)
+        assert_allclose(np.asarray(caller_line.get_ydata()), [2, 3], atol=1e-12)
     finally:
         figure.clear()
 
@@ -863,6 +868,18 @@ def test_rotation_failure_preserves_output_and_restores_view(tmp_path: Path) -> 
     assert axes.azim == pytest.approx(25.0)
 
 
+class _RotationOptions(TypedDict, total=False):
+    """Rotation arguments whose values or combinations must fail validation."""
+
+    save_gif: bool
+    save_video: bool
+    duration: float
+    frames_per_second: float
+    gif_options: tuple[str, ...] | dict[str, bool | float]
+    camera_position: list[int]
+    initial_azimuth: float
+
+
 @pytest.mark.parametrize(
     ("options", "token"),
     [
@@ -880,7 +897,7 @@ def test_rotation_failure_preserves_output_and_restores_view(tmp_path: Path) -> 
     ],
 )
 def test_rotation_export_rejects_invalid_options(
-    options: dict[str, bool | float | tuple[str, ...] | dict[str, bool | float] | list[int]],
+    options: _RotationOptions,
     token: str,
 ) -> None:
     """Invalid or ineffective rotation export options raise ValueError."""

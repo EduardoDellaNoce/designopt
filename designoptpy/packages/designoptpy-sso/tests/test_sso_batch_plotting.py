@@ -15,10 +15,9 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pytest
 from matplotlib.figure import Figure
-from matplotlib.text import Text
+from matplotlib.text import Annotation, Text
 from numpy.typing import ArrayLike
 
-from designoptpy.core.arrays import FloatArray, IntArray
 from designoptpy.sso import (
     BatchCase,
     BoxRunMetrics,
@@ -42,11 +41,12 @@ def test_run_name_color_accepts_rgb_tuples_and_reaches_text_contrast() -> None:
     assert _label_color({"color": "#8888ee"}) == "#6363ad"
 
 
-def _sampled_metrics(
+def _sampled_metrics[T: BoxRunMetrics](
+    record: type[T],
     final_measure: float | None = None,
-) -> dict[str, tuple[OptimizationPhase, ...] | FloatArray | IntArray | float | None]:
+) -> T:
     """Build one sampled history whose last measure, 20, differs from the returned measure."""
-    return dict(
+    return record(
         phase=(OptimizationPhase.EXPLORATION,),
         evaluations=np.array([2]),
         cumulative_evaluations=np.array([2]),
@@ -160,7 +160,7 @@ def test_heterogeneous_options_select_all_and_individual_numeric_sensitivity() -
     )
     figures = plot_batch_box_metrics(
         cases,
-        (BoxRunMetrics(**_sampled_metrics()),) * len(cases),
+        (_sampled_metrics(BoxRunMetrics),) * len(cases),
         plot_families=("comparison", "sensitivity"),
     )
     lines = [line for figure in figures for axes in figure.axes for line in axes.lines]
@@ -202,8 +202,8 @@ def test_batch_without_a_single_reference_still_plots() -> None:
 def test_final_measure_is_an_explicit_denominator() -> None:
     """The final returned box measure, not the last sampled measure, can be the denominator."""
     cases = (BatchCase("base", "", {}),)
-    box = BoxRunMetrics(**_sampled_metrics(final_measure=5.0))
-    component = ComponentRunMetrics(**_sampled_metrics())
+    box = _sampled_metrics(BoxRunMetrics, final_measure=5.0)
+    component = _sampled_metrics(ComponentRunMetrics)
     # The returned measure 5 gives 20 / 5 = 4; the sampled measure 20 gives 1.
     final = plot_batch_component_metrics(
         cases, (component,), box_result=box, box_measure_stage="final_returned"
@@ -223,8 +223,8 @@ def test_unavailable_final_measure_is_not_inferred_from_last_history() -> None:
     with pytest.raises(ValueError, match="unavailable"):
         plot_batch_component_metrics(
             cases,
-            (ComponentRunMetrics(**_sampled_metrics()),),
-            box_result=BoxRunMetrics(**_sampled_metrics()),
+            (_sampled_metrics(ComponentRunMetrics),),
+            box_result=_sampled_metrics(BoxRunMetrics),
             box_measure_stage="final_returned",
         )
 
@@ -249,7 +249,7 @@ def test_all_exports_stay_in_original_root_including_parent_fixture(
         BatchCase("../escaped", "../escaped", {"../gain": 1}),
         BatchCase("../../other", "../escaped", {"../gain": 2}),
     )
-    values = record(**_sampled_metrics())
+    values = _sampled_metrics(record)
     plotter(cases, (values, values), save_folder=root)
     outputs = list(parent.rglob("*.png"))
     assert outputs
@@ -436,7 +436,8 @@ def test_extreme_final_measure_keeps_the_comparison_views_drawable(
 ) -> None:
     """Extreme final measures are drawn exactly in units of their power of ten, inside the axis."""
     _, box, _component = _metric_fixture()
-    shape = np.shape(box.normalized_measure)
+    assert box.normalized_measure is not None
+    shape = box.normalized_measure.shape
     runs = tuple(replace(box, normalized_measure=np.full(shape, value)) for value in measures)
     # A coarse caller decimal context must neither round nor trap the shift.
     with localcontext(Context(prec=2, traps=[Inexact])):
@@ -445,10 +446,12 @@ def test_extreme_final_measure_keeps_the_comparison_views_drawable(
     axis = final.axes[0]
     assert f"10^{{{power}}}" in axis.get_xlabel()
     low, high = axis.get_xlim()
-    points = [point for line in axis.lines for point in line.get_xdata()]
+    points = [point for line in axis.lines for point in np.asarray(line.get_xdata())]
     assert len(set(points)) == len(measures)
     assert all(low < point < high for point in points)
-    assert all(low < text.xy[0] < high for text in axis.texts)
+    for text in axis.texts:
+        assert isinstance(text, Annotation)
+        assert low < text.xy[0] < high
     assert 0.01 < high - low < 100.0 and np.all(np.isfinite(axis.get_xticks()))
     labels = [label.get_text().lower() for label in axis.get_xticklabels()]
     assert labels and not any("inf" in label or "nan" in label for label in labels)
@@ -551,17 +554,17 @@ def test_one_column_comparison_views_print_at_column_width() -> None:
     many = tuple(BatchCase(f"run_{index}", "", {"gain": index}) for index in range(50))
     # The dot chart, one row per run, is the last figure of the comparison family.
     wide = plot_batch_box_metrics(
-        many, (BoxRunMetrics(**_sampled_metrics()),) * len(many), plot_families=("comparison",)
+        many, (_sampled_metrics(BoxRunMetrics),) * len(many), plot_families=("comparison",)
     )[-1]
     assert {label.get_fontsize() for label in wide.axes[0].get_yticklabels()} == {10.0}
     large = plot_batch_box_metrics(
         many,
-        (BoxRunMetrics(**_sampled_metrics()),) * len(many),
+        (_sampled_metrics(BoxRunMetrics),) * len(many),
         plot_families=("comparison", "sensitivity"),
         column="single",
     )
     sizes = [
-        text.get_fontsize()
+        float(text.get_fontsize())
         for figure in large
         for text in figure.findobj(Text)
         if text.get_visible() and text.get_text().strip()

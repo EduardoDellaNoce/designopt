@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from numpy.testing import assert_allclose
 
+from designoptpy.core.arrays import FloatArray
 from designoptpy.surrogate import (
     FitMetadataPolicy,
     GaussianProcessSurrogate,
@@ -20,6 +21,7 @@ from designoptpy.surrogate import (
     ModelSelectionPolicy,
     cross_validate,
 )
+from designoptpy.surrogate.model_protocols import TrainableModel
 
 
 def test_cross_validation_is_reproducible() -> None:
@@ -49,6 +51,7 @@ def test_cross_validation_preserves_explicit_fold_data_and_compact_metrics() -> 
     assert_allclose(full.folds[0].design_validation, [[0.0], [2.0]], rtol=1e-12, atol=1e-12)
     assert_allclose(full.folds[0].predicted_measure_validation, y[[0, 2]])
     assert_allclose(full.fold_metrics[0].mae, 0.0, atol=1e-12)
+    assert full.model is not None
     assert_allclose(full.model.predict(x).mean, y, atol=1e-12)
     compact = cross_validate(
         LinearSurrogate,
@@ -169,7 +172,7 @@ def test_cross_validation_without_refit_uses_the_common_fold_predictor_count() -
         """Linear test model that reports its training row count as its predictor count."""
 
         @property
-        def n_predictors(self) -> int:  # type: ignore[override]
+        def n_predictors(self) -> int:
             """Return the training row count, which differs between unequal folds."""
             assert self.design_samples is not None
             return int(self.design_samples.shape[0])
@@ -211,7 +214,7 @@ def test_unknown_cv_predictor_count_keeps_adjusted_metric_unavailable() -> None:
         """Fitted linear test model that reports an unavailable predictor count."""
 
         @property
-        def n_predictors(self) -> None:  # type: ignore[override]
+        def n_predictors(self) -> None:
             """Return None: the predictor count is unknown."""
             return None
 
@@ -233,13 +236,14 @@ def test_weighted_cv_subsets_training_and_diagnostic_weights(covariance: bool) -
     result = cross_validate(
         LinearSurrogate,
         np.zeros((4, 1)),
-        [0.0, 4.0, 4.0, 0.0],
+        np.array([0.0, 4.0, 4.0, 0.0]),
         data_validation_partition=[1, 1, 2, 2],
         training_weights=np.diag(weights) if covariance else weights,
         diagnostic_weights=np.array([1.0, 0.0, 3.0, 0.0]),
     )
     assert_allclose(result.predictions, [[1.0], [1.0], [3.0], [3.0]], atol=1e-12)
-    assert_allclose(result.model.predict([[0.0]]).mean, [[2.0]], atol=1e-12)
+    assert result.model is not None
+    assert_allclose(result.model.predict(np.array([[0.0]])).mean, [[2.0]], atol=1e-12)
     assert_allclose(result.metrics.mse, [1.0], atol=1e-12)
 
 
@@ -247,13 +251,15 @@ def test_cv_fit_adapter_receives_aligned_metadata_and_covariance() -> None:
     """A fit adapter receives fold-subset metadata and covariance and gives the weighted means."""
 
     def adapter(
-        model: LinearSurrogate,
-        x: np.ndarray,
-        y: np.ndarray,
-        weights: np.ndarray,
+        model: TrainableModel,
+        x: FloatArray,
+        y: FloatArray,
+        weights: FloatArray | None,
         metadata: FitMetadataPolicy,
     ) -> LinearSurrogate:
         """Fit the responses plus the fold row offsets with the fold covariance."""
+        assert isinstance(model, LinearSurrogate)
+        assert weights is not None
         adjusted = y + np.asarray(metadata.row_metadata["offset"])[:, None]
         return model.fit(x, adjusted, sample_weight=weights)
 
@@ -269,7 +275,8 @@ def test_cv_fit_adapter_receives_aligned_metadata_and_covariance() -> None:
         fit_adapter=adapter,
     )
     assert_allclose(result.predictions, [[2.0], [2.0], [4.0], [4.0]], atol=1e-12)
-    assert_allclose(result.model.predict([[0.0]]).mean, [[3.0]], atol=1e-12)
+    assert result.model is not None
+    assert_allclose(result.model.predict(np.array([[0.0]])).mean, [[3.0]], atol=1e-12)
 
 
 def test_cross_validation_checks_every_diagnostic_fold_before_model_creation() -> None:
@@ -336,7 +343,7 @@ def test_model_selection_groups_and_weighted_loss_have_independent_expectations(
         noise_standard_deviation=np.sqrt(0.1),
     ).fit(x, 1.0 + 2.0 * x)
     assert model.selected_basis == ("linear",)
-    assert_allclose(model.predict([[1.5]]).mean, [[4.0]], atol=1e-8)
+    assert_allclose(model.predict(np.array([[1.5]])).mean, np.array([[4.0]]), atol=1e-8)
     # Two basis candidates over two groups give four selection fits.
     assert model.model_selection_fit_count == (4,)
 
@@ -367,4 +374,4 @@ def test_gp_selects_the_basis_of_each_output_separately() -> None:
         model_selection_folds=2,
     ).fit(x, y)
     assert model.selected_basis == ("linear", "zero")
-    assert_allclose(model.predict([[0.25]]).mean[:, 0], [2.25], atol=1e-8)
+    assert_allclose(model.predict(np.array([[0.25]])).mean[:, 0], np.array([2.25]), atol=1e-8)
