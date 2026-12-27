@@ -1,10 +1,5 @@
 //! See how reannealing changes the chance of accepting an uphill move.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin simulated_annealing`.
-//! A plain run saves `Console Output.txt` and `simulated_annealing.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! The merit `f(x) = (x² − 1)² + (x + 1)² / 4` has two valleys.
 //! The search starts at 1.3, in the right valley. The deeper valley has its
 //! minimum at −1, where both terms vanish.
@@ -19,6 +14,10 @@
 //! Only trial 13 tested this move. The next two trials find the deeper valley.
 //! Each square marks a rejected move. The current design then stays in place.
 //! See [`designopt_point::simulated_annealing`] for the acceptance law.
+//!
+//! Compare trials 12 and 13. Which temperature makes the same increase more likely?
+//! Run `cargo run -p designopt-examples --bin simulated_annealing` from DesignOptRs.
+//! Add `-- --no-show` to save the figures without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,7 +25,12 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{
+    Capabilities, RunOptions,
+    gradient_views::{recorded_path, show_path},
+    population_views::check_best,
+    say,
+};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BLUE, FONT_FAMILY, PURPLE, darker_color};
 use designopt_point::simulated_annealing::{
@@ -119,6 +123,38 @@ fn main() -> Result<()> {
             &annealing_svg(trials, increase, cold, warm),
         )?;
     }
+
+    let evaluate = |x: ArrayView1<'_, f64>| (x[0].powi(2) - 1.).powi(2) + (x[0] + 1.).powi(2) / 4.;
+    check_best(
+        &out,
+        result.point.view(),
+        result.objective_value,
+        evaluate,
+        0.,
+    )?;
+    say!(
+        out,
+        "Stop {} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let history = recorded_path(
+        result.initial_point.view(),
+        result.initial_objective_value,
+        result
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Simulated annealing",
+        &history,
+        &problem.bounds,
+        evaluate,
+        &[],
+    )?;
     out.finish()
 }
 

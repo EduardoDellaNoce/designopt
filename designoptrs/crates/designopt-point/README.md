@@ -121,6 +121,6 @@ holds the theory of each method in its module, and every option, default, status
 ## Learn more
 
 - [DesignOptRs examples](../../examples/README.md): `steepest_descent`, `point_gradient_search`,
-  `point_population_search`, `point_constrained_search`, `bayesian_point_optimization`, `pareto_search_demo`,
+  `point_population_search`, `point_constrained_search`, `bayesian_optimization`, `pareto_search`,
   `programming_solver_demos`, and `tutorial_06_point_optimization`.
 - [CONTRIBUTING.md](../../CONTRIBUTING.md) explains the local tests.

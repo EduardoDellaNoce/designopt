@@ -1,10 +1,5 @@
 //! See how an ant selects a center and samples a new design.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin ant_colony`.
-//! A plain run saves `Console Output.txt` and `ant_colony.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! The cost `(x + y/2)² + 15(y - x/2)²` rises slowly along y = x/2
 //! and steeply across it. Seven archived designs lie near this valley.
 //! The lowest cost has the highest probability of selection. Both runs use
@@ -20,6 +15,10 @@
 //! Each run keeps the seven lowest costs. Only the rotated trial enters
 //! the archive here. A different draw can reverse that outcome.
 //! See [`designopt_point::population::ant_colony()`] for the sampling rules.
+//!
+//! Does the first successful trial predict which kernel finds the lowest final cost?
+//! Run `cargo run -p designopt-examples --bin ant_colony` from DesignOptRs.
+//! Add `-- --no-show` to save the figures without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -27,7 +26,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, RunOptions, population_views::show_domain, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::population::{
@@ -67,7 +66,7 @@ fn main() -> Result<()> {
         ants: 1,
         q: 0.32,
         xi: 0.85,
-        max_iterations: 1,
+        max_iterations: 70,
         ..Default::default()
     };
     let solve = |rotate| {
@@ -99,14 +98,14 @@ fn main() -> Result<()> {
         .map(|row| row.objective_value.expect("finite cost"))
         .collect();
     let cutoff = costs[costs.len() - 1];
-    let unchanged = fixed.final_population.as_ref().is_some_and(|rows| {
+    let unchanged = fixed.history[0].population.as_ref().is_some_and(|rows| {
         rows.len() == costs.len()
             && rows
                 .iter()
                 .enumerate()
                 .all(|(i, row)| row.point == a.starting_population.row(i))
     });
-    let replaced = rotated.final_population.as_ref().is_some_and(|rows| {
+    let replaced = rotated.history[0].population.as_ref().is_some_and(|rows| {
         rows.len() == costs.len()
             && rows.iter().any(|row| row.point == b.trials.row(0))
             && rows
@@ -152,17 +151,32 @@ fn main() -> Result<()> {
     );
     say!(
         out,
-        "Both runs stop after one generation. Neither tests for convergence."
+        "Final costs with fixed and rotated axes are {:.4e} and {:.4e}. The history follows the rotated run.",
+        fixed
+            .objective_value
+            .ok_or_else(|| DesignOptError::Numerical(fixed.public_status().as_str().into()))?,
+        rotated
+            .objective_value
+            .ok_or_else(|| DesignOptError::Numerical(rotated.public_status().as_str().into()))?
     );
     if out.folder().is_some() {
         out.write_svg("ant_colony.svg", &sampling_svg(a, b, &costs, ellipses))?;
     }
+
+    show_domain(
+        &out,
+        "Ant colony",
+        &rotated,
+        |x| (x[0] + x[1] / 2.).powi(2) + 15. * (x[1] - x[0] / 2.).powi(2),
+        0.,
+        None,
+    )?;
     out.finish()
 }
 
 /// Read the center, directions and trial from the single generation.
 fn draw(result: &FeasiblePopulationResult) -> Result<&AntColonyIteration> {
-    if let [record] = result.history.as_slice()
+    if let [record, ..] = result.history.as_slice()
         && let Some(PopulationDetails::AntColony(step)) = &record.details
     {
         return Ok(step);

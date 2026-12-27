@@ -1,10 +1,5 @@
 //! See how basin hopping can accept a higher minimum and keep the lower one.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin basin_hopping`.
-//! A plain run saves `Console Output.txt` and `basin_hopping.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! The cost has two wells. Local descent on either side of the peak leads to
 //! the minimum on that side. The dashed stairs show these ideal minimum costs.
 //! The stationary peak at zero belongs to neither stair.
@@ -15,6 +10,10 @@
 //! becomes the current design. The search returns the best endpoint seen.
 //! The hop limit gives no global certificate.
 //! See [`designopt_point::basin_hopping`] for the algorithm.
+//!
+//! When does the current point return to the left well after the first hop?
+//! Run `cargo run -p designopt-examples --bin basin_hopping` from DesignOptRs.
+//! Add `-- --no-show` to save the figures without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +21,12 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{
+    Capabilities, RunOptions,
+    gradient_views::{recorded_path, show_path},
+    population_views::check_best,
+    say,
+};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_point::basin_hopping::{BasinHoppingOptions, BasinHoppingResult, basin_hopping};
@@ -55,14 +59,16 @@ fn main() -> Result<()> {
     let bounds = PointBounds::new(array![-5.5], array![5.5])?;
     let mut problem = PointProblem::new(&mut objective, bounds, array![-4.0].view());
     let options = BasinHoppingOptions {
-        max_iterations: 1,
+        max_iterations: 12,
         step_size: 8.0,
         temperature: 1.0,
         seed: 123,
         ..Default::default()
     };
     let result = basin_hopping(&mut problem, &options, None)?;
-    let ([first, second], [hop]) = (result.local_runs.as_slice(), result.history.as_slice()) else {
+    let ([first, second, ..], [hop, ..]) =
+        (result.local_runs.as_slice(), result.history.as_slice())
+    else {
         return Err(DesignOptError::Numerical(result.message));
     };
     let SolverDetails::LimitedMemoryBfgs(local) = &second.result.details else {
@@ -142,6 +148,38 @@ fn main() -> Result<()> {
             &hop_svg(&result, &path, draw, options.temperature),
         )?;
     }
+
+    let evaluate = |x: ArrayView1<'_, f64>| cost(x[0]);
+    check_best(
+        &out,
+        result.point.view(),
+        result.objective_value,
+        evaluate,
+        0.,
+    )?;
+    say!(
+        out,
+        "Stop {} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let history = recorded_path(
+        result.initial_point.view(),
+        result.initial_objective_value,
+        result
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Basin hopping",
+        &history,
+        &problem.bounds,
+        evaluate,
+        &[],
+    )?;
     out.finish()
 }
 

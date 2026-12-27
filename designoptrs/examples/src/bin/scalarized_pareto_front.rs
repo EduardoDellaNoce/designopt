@@ -1,4 +1,4 @@
-//! Compare two ways to choose a tradeoff on the Zitzler-Deb-Thiele problem 1 (ZDT1).
+//! Compare three ways to choose a tradeoff on the Zitzler-Deb-Thiele problem 1 (ZDT1).
 //!
 //! From `designoptrs`, run `cargo run -p designopt-examples --bin scalarized_pareto_front`.
 //! A plain run saves `Console Output.txt` and `scalarized_pareto_front.svg` below
@@ -10,17 +10,23 @@
 //! the other. Minimizing each alone gives the two rows of the payoff table.
 //!
 //! Scalarization turns a tradeoff into one scalar optimization problem.
-//! Each grid has two intervals. Compare the middle choices on the two grids.
+//! Each grid has two intervals. Compare the middle choices on the three grids.
 //!
 //! * The epsilon constraint limits f2 to 0.5. The smallest attainable f1
 //!   within the limit is `(1 - 0.5)^2`. The area below the curve is unattainable.
 //! * Equal Chebyshev weights bound both 0.5 f1 and 0.5 f2 by t. Minimizing t
 //!   finds the smallest square of side 2t that touches the front. Its corner
 //!   has equal objective values. Zero augmentation isolates this maximum.
+//! * Achievement scalarization divides deviations from (0.25, 0) by the weights.
+//!   At equal weights the deviations tie at f1 - 0.25 = f2.
 //!
 //! The curve comes from the benchmark formula. The markers come from local
 //! solves. The driver checks dominance among observed feasible points.
 //! See [`designopt_point::scalarized_pareto_front`] for the archive rules.
+//!
+//! A small initial bound can violate both inequalities. Check feasibility before comparing costs.
+//! The middle solves minimize f1 for epsilon constraints and the auxiliary bound t otherwise.
+//! Try four partitions. Which points enter each archive?
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -39,7 +45,13 @@ use designopt_point::scalarized_pareto_front::{
 use designopt_point::{OptimizationStatus, PointBounds};
 use ndarray::{Array2, ArrayView1, Axis, array};
 
-/// Run both grids on the same pair of minimized objectives.
+/// Evaluate the original design coordinates. The optional third coordinate is the scalar bound.
+fn costs(x: ArrayView1<'_, f64>) -> Result<ndarray::Array1<f64>> {
+    let point = x.slice_axis(Axis(0), ndarray::Slice::from(..2));
+    Ok(zdt(point.insert_axis(Axis(0)), 1)?.row(0).to_owned())
+}
+
+/// Run all three grids on the same pair of minimized objectives.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -53,8 +65,7 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
-    let mut objective =
-        |x: ArrayView1<'_, f64>| Ok(zdt(x.insert_axis(Axis(0)), 1)?.row(0).to_owned());
+    let mut objective = costs;
     let bounds = PointBounds::new(array![0., 0.], array![1., 1.])?;
     let mut problem = VectorProblem::new(&mut objective, bounds, array![0.5, 0.].view());
     let mut options = ScalarizedParetoFrontOptions {
@@ -68,6 +79,19 @@ fn main() -> Result<()> {
     options.method = ScalarizationMethod::Chebyshev;
     let chebyshev = scalarized_pareto_front(&mut problem, &options, None)?;
     let (balanced, side) = selection(&chebyshev, options.method)?;
+    options.method = ScalarizationMethod::Achievement;
+    options.reference = Some(array![0.25, 0.]);
+    let achievement = scalarized_pareto_front(&mut problem, &options, None)?;
+    let (shifted, deviation) = selection(&achievement, options.method)?;
+    say!(
+        out,
+        "The cap predicts f1 = 0.25. Equal Chebyshev weights predict f1 = {:.6}.",
+        (3. - 5_f64.sqrt()) / 2.
+    );
+    say!(
+        out,
+        "Aspiration (0.25, 0) gives {shifted:.6?} with equal deviations {deviation:.6}."
+    );
 
     say!(
         out,
@@ -89,6 +113,133 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         let figure = tradeoffs_svg(&epsilon.payoff_table, limited, cap, balanced, side);
         out.write_svg("scalarized_pareto_front.svg", &figure)?;
+    }
+
+    for (method, study) in [
+        (ScalarizationMethod::EpsilonConstraint, &epsilon),
+        (ScalarizationMethod::Chebyshev, &chebyshev),
+        (ScalarizationMethod::Achievement, &achievement),
+    ] {
+        let name = method.as_str();
+        say!(
+            out,
+            "{name}   {}   {} objective rows",
+            study.status.as_str(),
+            study.counts.objective
+        );
+        let middle = study
+            .subproblems
+            .iter()
+            .find(|r| {
+                r.method == Some(method) && r.parameters.iter().all(|v| (*v - 0.5).abs() < 1e-6)
+            })
+            .ok_or_else(|| DesignOptError::Numerical("Missing middle grid point.".into()))?;
+
+        if out.folder().is_some() {
+            let side = designopt_examples::PANEL_SIZE[0] / 2;
+            let front = designopt_plotting::pareto_archive_svg(
+                &designopt_plotting::ParetoArchiveData {
+                    pareto_designs: study.pareto_designs.view(),
+                    pareto_objectives: study.pareto_objectives.view(),
+                    final_population_objectives: None,
+                    lower_bounds: &[0., 0.],
+                    upper_bounds: &[1., 1.],
+                },
+                &Default::default(),
+                &designopt_plotting::FigureOptions {
+                    width: side,
+                    height: side,
+                    ..Default::default()
+                },
+            )?;
+            out.write_svg(&format!("{name}_front.svg"), &front)?;
+        }
+
+        let scalar = &middle.result;
+        let designopt_point::workflow::SolverDetails::Constrained(local) = &scalar.details else {
+            return Err(DesignOptError::Numerical(
+                "Expected a constrained local search.".into(),
+            ));
+        };
+        let path = designopt_examples::gradient_views::recorded_path(
+            scalar.initial_point.view(),
+            scalar.initial_objective_value,
+            local
+                .history
+                .iter()
+                .map(|r| (r.iteration, r.point.view(), r.objective_value)),
+        );
+
+        let bounded = method == ScalarizationMethod::EpsilonConstraint;
+        let limits = if bounded {
+            PointBounds::new(array![0., 0.], array![1., 1.])?
+        } else {
+            PointBounds::new(
+                array![0., 0., f64::NEG_INFINITY],
+                array![1., 1., f64::INFINITY],
+            )?
+        };
+        use designopt_point::constrained::{
+            ConstraintResiduals, ConstraintTolerances, DEFAULT_CONSTRAINT_TOLERANCE,
+        };
+        // Evaluate the middle grid's inequalities at the start and on the two-dimensional slice.
+        // Each stored step already includes its own residuals.
+        let residuals = |x: ArrayView1<'_, f64>| {
+            let f = costs(x)?;
+            let weights = &middle.parameters;
+            let inequality = match method {
+                ScalarizationMethod::EpsilonConstraint => array![f[1] - weights[0]],
+                ScalarizationMethod::Chebyshev => {
+                    (f - study.ideal.as_ref().expect("checked ideal")) * weights - x[2]
+                }
+                ScalarizationMethod::Achievement => {
+                    (f - options.reference.as_ref().expect("specified aspiration")) / weights - x[2]
+                }
+                ScalarizationMethod::NormalBoundaryIntersection => unreachable!("separate lesson"),
+            };
+            ConstraintResiduals::new(inequality, array![])
+        };
+        designopt_examples::gradient_views::show_named_constrained(
+            &out,
+            &format!("{name}_"),
+            name,
+            local,
+            scalar.initial_point.view(),
+            &limits,
+            |x| if bounded { x[0] } else { x[2] },
+            residuals,
+            &ConstraintTolerances::uniform(
+                if bounded { 1 } else { 2 },
+                0,
+                DEFAULT_CONSTRAINT_TOLERANCE,
+            )?,
+        )?;
+
+        if out.folder().is_some() {
+            let raw = zdt(
+                path.points.slice_axis(Axis(1), ndarray::Slice::from(..2)),
+                1,
+            )?;
+            let scalar: Vec<_> = path
+                .objective_values
+                .iter()
+                .map(|x| x.unwrap_or(f64::NAN))
+                .collect();
+            let view = designopt_plotting::scalarized_objectives_svg(
+                &designopt_plotting::ScalarizedObjectiveData {
+                    iterations: &path.iterations,
+                    base_objectives: raw.view(),
+                    scalar_objectives: &scalar,
+                },
+                &Default::default(),
+                &designopt_plotting::FigureOptions {
+                    width: 640,
+                    height: 440,
+                    ..Default::default()
+                },
+            )?;
+            out.write_svg(&format!("{name}_objectives.svg"), &view)?;
+        }
     }
     out.finish()
 }
@@ -134,7 +285,14 @@ fn selection(
                 }
                 side
             }
-            _ => unreachable!("only the two illustrated grids are requested"),
+            ScalarizationMethod::Achievement => {
+                let deviation = run.result.point[2] * run.parameters[0];
+                if !close(first - 0.25, deviation) {
+                    break;
+                }
+                deviation
+            }
+            ScalarizationMethod::NormalBoundaryIntersection => unreachable!("separate lesson"),
         };
         if close(second, limit) {
             return Ok(([first, second], limit));

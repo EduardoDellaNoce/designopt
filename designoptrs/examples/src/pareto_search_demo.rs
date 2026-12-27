@@ -396,3 +396,78 @@ pub fn front_check_svg(demo: &ParetoDemoResult) -> Result<SvgPlot> {
         },
     )
 }
+
+/// Check the two squared distances against the exact segment and draw the observed front.
+///
+/// The designs have two coordinates. The first is between zero and one.
+/// The complete front encloses area 5/6 up to (1, 1). A finite sample covers less.
+///
+/// # Errors
+///
+/// Returns an error for an empty or inconsistent archive, unavailable area, or failed drawing.
+pub fn show_distance_archive<I>(
+    out: &crate::RunOutput,
+    result: &FeasibleParetoResult<I>,
+) -> Result<()> {
+    use designopt_plotting::{ParetoArchiveData, ParetoArchivePlotOptions, pareto_archive_svg};
+    let n = result.archive.len();
+    let mut points = Array2::zeros((n, 2));
+    let mut costs = Array2::zeros((n, 2));
+    for (i, candidate) in result.archive.iter().enumerate() {
+        let values = candidate.objectives.as_ref().ok_or_else(|| {
+            DesignOptError::Numerical("Archive row without objective values.".into())
+        })?;
+        if candidate.point.len() != 2 || values != distance_objectives(candidate.point.view()) {
+            return Err(DesignOptError::Numerical(
+                "The stored values must match the two squared distances.".into(),
+            ));
+        }
+        points.row_mut(i).assign(&candidate.point);
+        costs.row_mut(i).assign(values);
+    }
+    let check = check_front(points.view(), costs.view())?;
+    let (Some(residual), Some(area)) = (check.front_residual, check.archive_hypervolume) else {
+        return Err(DesignOptError::Numerical(
+            "Expected a nonempty front with finite area.".into(),
+        ));
+    };
+    crate::say!(
+        out,
+        "Full search {:?}   {} objective rows   {n} archived designs",
+        result.status,
+        result.counts.objective
+    );
+    crate::say!(
+        out,
+        "Largest absolute front residual {residual:.5}. Dominated area {area:.6} of 5/6."
+    );
+    if area > 5. / 6. + 1e-12 || !result.feasible {
+        return Err(DesignOptError::Numerical(
+            "Expected a feasible archive within the exact front.".into(),
+        ));
+    }
+    if out.folder().is_some() {
+        let population = result.final_population.as_ref().map(|rows| {
+            Array2::from_shape_fn((rows.len(), 2), |(i, j)| {
+                rows[i].objectives.as_ref().map_or(f64::NAN, |f| f[j])
+            })
+        });
+        let front = pareto_archive_svg(
+            &ParetoArchiveData {
+                pareto_designs: points.view(),
+                pareto_objectives: costs.view(),
+                final_population_objectives: population.as_ref().map(|p| p.view()),
+                lower_bounds: &result.bounds.lower().to_vec(),
+                upper_bounds: &result.bounds.upper().to_vec(),
+            },
+            &ParetoArchivePlotOptions::default(),
+            &FigureOptions {
+                width: crate::PANEL_SIZE[0] / 2,
+                height: crate::PANEL_SIZE[0] / 2,
+                ..Default::default()
+            },
+        )?;
+        out.write_svg("front.svg", &front)?;
+    }
+    Ok(())
+}

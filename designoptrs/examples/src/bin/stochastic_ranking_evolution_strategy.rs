@@ -1,11 +1,5 @@
 //! See how an infeasible design can become the first parent in stochastic ranking.
 //!
-//! From `designoptrs`, run
-//! `cargo run -p designopt-examples --bin stochastic_ranking_evolution_strategy`.
-//! A plain run saves `Console Output.txt` and `stochastic_ranking_evolution_strategy.svg`
-//! below `RESULTS` and opens the figure index. Use `--no-show` to keep it closed.
-//! Use `--no-save` to check the calculation without writing files.
-//!
 //! Minimize x squared for x between 0 and 5, subject to x >= 3.
 //! The first generation starts with A at 1, B at 3 and C at 4.
 //! Stochastic ranking compares neighboring designs over successive passes.
@@ -18,6 +12,10 @@
 //! Here A ranks first. B still has the lowest objective among all feasible
 //! observations, including the offspring. The solver returns B when the generation
 //! limit stops the search. See [designopt_point::population::stochastic_ranking_evolution_strategy()].
+//!
+//! Inspect the second generation. Does its first parent satisfy the constraint?
+//! Run `cargo run -p designopt-examples --bin stochastic_ranking_evolution_strategy` from DesignOptRs.
+//! Add `-- --no-show` to save the figures without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,7 +23,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, RunOptions, population_views::show_domain, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, INFEASIBLE_RING_COLOR};
 use designopt_point::OptimizationStatus;
@@ -40,7 +38,7 @@ use ndarray::{ArrayView1, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Run one generation and compare parent selection with the best feasible observation.
+/// Inspect the first generation and compare parent selection with the best feasible observation.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -66,7 +64,7 @@ fn main() -> Result<()> {
     let options = StochasticRankingEvolutionStrategyOptions {
         population: PopulationOptions {
             population_size: initial.nrows(),
-            max_iterations: 1,
+            max_iterations: 20,
             ..Default::default()
         },
         parent_count: Some(2),
@@ -126,6 +124,15 @@ fn main() -> Result<()> {
         let figure = ranking_svg([a, b, c], options.objective_probability);
         out.write_svg("stochastic_ranking_evolution_strategy.svg", &figure)?;
     }
+
+    show_domain(
+        &out,
+        "Stochastic ranking",
+        &result,
+        |x| x[0].powi(2),
+        9.,
+        Some(|x| ConstraintResiduals::new(array![3. - x[0]], array![])),
+    )?;
     out.finish()
 }
 

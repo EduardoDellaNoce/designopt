@@ -24,6 +24,11 @@
 //! To inspect the rank reversal, compare `designs` and `values` in the first
 //! two records of `result.rungs` after the solver call.
 
+//!
+//! The dashboard updates once per full-resource rung. Each point shows the best
+//! full-resource observation so far. The five tests form three rungs, one per bracket.
+//! Compare the first bracket alone with all brackets. Which extra tests improve the winner?
+
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -98,6 +103,26 @@ fn main() -> Result<()> {
         out,
         "To fill the next rung of a bracket, keep the best half and round the count down."
     );
+    // Rank the first rung independently and check the promoted rows.
+    let mut starts = first.designs.column(0).to_vec();
+    starts.sort_by(|x, y| (x - 0.25).abs().total_cmp(&(y - 0.25).abs()));
+    if !second
+        .designs
+        .column(0)
+        .iter()
+        .copied()
+        .eq(starts[..2].iter().copied())
+    {
+        return Err(DesignOptError::Numerical(
+            "The two best low-resource observations must advance.".into(),
+        ));
+    }
+    say!(
+        out,
+        "At r = 1, the two designs nearest 0.25 advance. They are {:.4} and {:.4}.",
+        starts[0],
+        starts[1]
+    );
     for rung in &result.rungs {
         let n = rung.designs.nrows();
         if rung.rung == 0 {
@@ -137,6 +162,45 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg("successive_halving.svg", &schedule_svg(&result, dropped))?;
     }
+
+    let full: Vec<_> = result
+        .rungs
+        .iter()
+        .filter(|r| r.resource == problem.max_resource())
+        .collect();
+    let mut best = full[0];
+    let path = designopt_examples::gradient_views::recorded_path(
+        best.point.view(),
+        Some(best.objective_value),
+        full.iter().skip(1).enumerate().map(|(i, &r)| {
+            if r.objective_value < best.objective_value {
+                best = r;
+            }
+            (i + 1, best.point.view(), best.objective_value)
+        }),
+    );
+    if result.objective_value != Some(best.objective_value)
+        || (best.point[0] - 1.).powi(2) != best.objective_value
+    {
+        return Err(DesignOptError::Numerical(
+            "The selected design must win at full resource.".into(),
+        ));
+    }
+    say!(
+        out,
+        "{}   Full-resource cost {:.6}   minimum 0 at x = 1",
+        result.status.as_str(),
+        best.objective_value
+    );
+    designopt_examples::gradient_views::show_path(
+        &out,
+        "Successive halving",
+        &path,
+        &PointBounds::new(array![0.], array![1.])?,
+        |x| (x[0] - 1.).powi(2),
+        &[],
+    )?;
+
     out.finish()
 }
 

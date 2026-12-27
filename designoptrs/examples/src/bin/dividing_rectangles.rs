@@ -1,10 +1,5 @@
 //! See how dividing rectangles (DIRECT) balances refinement and exploration.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin dividing_rectangles`.
-//! A plain run saves `Console Output.txt` and `dividing_rectangles.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! The objective is the distance to (0.54, 0.48) in a unit square. Each rectangle
 //! has one sample at its center. Its value f measures the distance to the target.
 //! The distance d from that center to a corner measures room to explore.
@@ -18,6 +13,10 @@
 //! The solver considers all positive slopes without a slope input. The iteration
 //! limit ends this run without a global certificate. See
 //! [`designopt_point::dividing_rectangles`] for the selection and stopping rules.
+//!
+//! Inspect the next update. Does a wide rectangle still qualify for division?
+//! Run `cargo run -p designopt-examples --bin dividing_rectangles` from DesignOptRs.
+//! Add `-- --no-show` to save the figures without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,7 +24,12 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{
+    Capabilities, RunOptions,
+    gradient_views::{recorded_path, show_path},
+    population_views::check_best,
+    say,
+};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
 use designopt_point::dividing_rectangles::{
     DividingRectanglesOptions, DividingRectanglesResult, dividing_rectangles,
@@ -57,12 +61,12 @@ fn main() -> Result<()> {
         array![0.5, 0.5].view(),
     );
     let options = DividingRectanglesOptions {
-        max_iterations: 3,
+        max_iterations: 18,
         retain_trials: true,
         ..Default::default()
     };
     let result = dividing_rectangles(&mut problem, &options, None)?;
-    if result.status != OptimizationStatus::MaxIterations || result.history.len() != 3 {
+    if result.status != OptimizationStatus::MaxIterations || result.history.len() < 3 {
         return Err(DesignOptError::Numerical(result.message));
     }
     let cells = partition(&result)?;
@@ -82,12 +86,44 @@ fn main() -> Result<()> {
     }
     say!(
         out,
-        "The iteration limit stops the search. The best sampled distance is {:.4}.",
+        "The iteration limit stops the search. The best sampled distance is {:.4e}.",
         result.objective_value.expect("three complete updates")
     );
     if out.folder().is_some() {
         out.write_svg("dividing_rectangles.svg", &selection_svg(&cells, selected))?;
     }
+
+    let evaluate = |x: ArrayView1<'_, f64>| (x[0] - 0.54).hypot(x[1] - 0.48);
+    check_best(
+        &out,
+        result.point.view(),
+        result.objective_value,
+        evaluate,
+        0.,
+    )?;
+    say!(
+        out,
+        "Stop {} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let history = recorded_path(
+        result.initial_point.view(),
+        result.initial_objective_value,
+        result
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Dividing rectangles",
+        &history,
+        &problem.bounds,
+        evaluate,
+        &[],
+    )?;
     out.finish()
 }
 

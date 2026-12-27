@@ -1,10 +1,5 @@
 //! See how controlled random search uses a rejected reflection.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin controlled_random_search`.
-//! A plain run saves `Console Output.txt` and `controlled_random_search.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! Four designs compete to minimize the squared distance to the origin.
 //! The best member and two random members form a triangle, the simplex in two dimensions.
 //! Reflecting one vertex through the midpoint of the opposite edge gives the first trial.
@@ -15,6 +10,10 @@
 //! The shaded rectangle shows the range of possible mutations. The recorded mutation
 //! replaces the worst member while the best member keeps its lead.
 //! See [`designopt_point::population::controlled_random_search()`] for the selection rule.
+//!
+//! Find a later reflection that succeeds without local mutation.
+//! Run `cargo run -p designopt-examples --bin controlled_random_search` from DesignOptRs.
+//! Add `-- --no-show` to save the figures without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,7 +21,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, RunOptions, population_views::show_domain, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::population::{
@@ -33,7 +32,7 @@ use ndarray::{ArrayView1, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Run one iteration and check the strict replacement decision.
+/// Follow the first iteration and check the strict replacement decision.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -51,7 +50,7 @@ fn main() -> Result<()> {
     let initial = array![[1., 0.], [1., 2.], [-2., 1.], [-2., -2.]];
     let options = ControlledRandomSearchOptions {
         population_size: Some(initial.nrows()),
-        max_iterations: 1,
+        max_iterations: 60,
         ..Default::default()
     };
     let mut sphere = |point: ArrayView1<'_, f64>| Ok(point.dot(&point));
@@ -64,7 +63,7 @@ fn main() -> Result<()> {
         &mut Default::default(),
         None,
     )?;
-    let [record] = result.history.as_slice() else {
+    let [record, ..] = result.history.as_slice() else {
         return Err(DesignOptError::Numerical(
             "Expected one completed iteration.".into(),
         ));
@@ -99,7 +98,10 @@ fn main() -> Result<()> {
             .population
             .as_ref()
             .is_some_and(|rows| rows[step.worst_index].point == mutation)
-        && result.point.as_ref().is_some_and(|point| *point == best))
+        && record
+            .best_feasible
+            .as_ref()
+            .is_some_and(|row| row.point == best))
     {
         return Err(DesignOptError::Numerical(
             "Only the mutation should beat the worst member and replace it.".into(),
@@ -122,11 +124,20 @@ fn main() -> Result<()> {
     );
     say!(
         out,
-        "The best member stays at {best}. The one-iteration limit ends the search."
+        "The best member stays at {best} after the first iteration."
     );
     if out.folder().is_some() {
         out.write_svg("controlled_random_search.svg", &trials_svg(step, cutoff))?;
     }
+
+    show_domain(
+        &out,
+        "Controlled random search",
+        &result,
+        |x| x.dot(&x),
+        0.,
+        None,
+    )?;
     out.finish()
 }
 

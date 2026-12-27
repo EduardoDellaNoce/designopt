@@ -1,9 +1,9 @@
 //! Find the smallest circle that covers three points.
 //!
 //! From `designoptrs`, run `cargo run -p designopt-examples --bin conic_interior_point`.
-//! A plain run saves `Console Output.txt` and `conic_interior_point.svg` below
-//! `RESULTS` and opens the figure index. Use `--no-show` to keep it closed.
-//! Use `--no-save` to check the calculation without writing files.
+//! Add `-- --no-show` to save the figures without opening them.
+//! Add `-- --diagnostics` to stop a second run after the first predictor-corrector pair.
+//! How much does that trial circle miss by? Compare the final circle in `decision.svg`.
 //!
 //! A second-order cone requires its first coordinate to equal or exceed
 //! the Euclidean norm of the remaining coordinates. For each point `(a, b)`,
@@ -16,7 +16,18 @@
 //! onto this line reduces the greatest distance. Between heights 0 and 4,
 //! the distance to C decreases while the distances to A and B increase.
 //! They meet at `9 + y² = (4 - y)²`, so `y = 7/8` and `r = 25/8`.
-//! The example checks the solver bounds and all three distances against this solution.
+//!
+//! The predictor estimates how close a step comes to the cone boundary.
+//! The corrector adjusts that direction. Internal slack blocks stay inside
+//! the cones, but the trial circle can still miss a point.
+//! In `constraints.svg`, the largest positive distance minus the radius
+//! measures how far a point still lies outside the circle. Zero means
+//! the circle covers all three points. The dual bound checks optimality.
+//!
+//! To verify a lower bound, take multiplier blocks z in the same cones as the slacks.
+//! Each dot product of a block with its slack is nonnegative by the Cauchy-Schwarz inequality.
+//! The vector h stacks (0, -a, -b) for the three points. When the blocks sum to (1, 0, 0),
+//! the products sum to r + h · z. Thus every feasible radius is at least -h · z.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,21 +35,31 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::{recorded_path, show_constraint_replay};
+use designopt_examples::progress_views::ConstraintReplay;
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BLUE, FONT_FAMILY, GOOD_COLOR, darker_color};
-use designopt_point::OptimizationStatus;
-use designopt_point::conic_interior_point::{ConicProgrammingResult, solve_conic_program};
+use designopt_plotting::{ConstraintRecord, SvgPlot};
+use designopt_point::conic_interior_point::{
+    ConicInteriorPointOptions, ConicProgrammingResult, solve_conic_program,
+};
 use designopt_point::conic_program::{ConicProgram, SecondOrderCone};
-use ndarray::{Array1, Array2, array};
+use designopt_point::constrained::ConstraintResiduals;
+use designopt_point::{OptimizationStatus, PointBounds};
+use ndarray::{Array1, Array2, ArrayView1, array};
 
 const POINTS: [(f64, f64); 3] = [(0., 0.), (6., 0.), (3., 4.)];
+
+fn residuals(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+    let uncovered = POINTS.map(|(a, b)| (p[1] - a).hypot(p[2] - b) - p[0]);
+    ConstraintResiduals::new(Array1::from_iter(uncovered), array![])
+}
 
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Find the smallest circle covering three points.",
@@ -57,7 +78,32 @@ fn main() -> Result<()> {
         Array1::from_iter(POINTS.iter().flat_map(|&(a, b)| [0., -a, -b])),
         vec![SecondOrderCone::new(3)?.into(); POINTS.len()],
     )?;
+    // Integer numerators in units of 1/64 give an exact witness.
+    let z = array![[25., -24., -7.], [25., 24., -7.], [14., 0., 14.]];
+    let bound = -program.h().iter().zip(&z).map(|(h, v)| h * v).sum::<f64>() / 64.;
+    if z.rows()
+        .into_iter()
+        .any(|b| b[0] < 0. || b[0] * b[0] != b[1] * b[1] + b[2] * b[2])
+        || z.sum_axis(ndarray::Axis(0)) != array![64., 0., 0.]
+        || bound != 25. / 8.
+    {
+        return Err(DesignOptError::Numerical(
+            "The cone multipliers must balance and give a lower bound of 25/8.".into(),
+        ));
+    }
+    say!(out, "The three multiplier blocks give radius >= {bound}.");
     let result = solve_conic_program(&program, &Default::default())?;
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("Missing first step.".into()))?;
+    let missed = residuals(first.point.view())?.violation();
+    say!(
+        out,
+        "First step length {:.5}. Largest uncovered distance {missed:.6}. Recorded residual {:.6}.",
+        first.step_length,
+        first.primal_residual
+    );
     let (radius, x, y) = (result.point[0], result.point[1], result.point[2]);
     let distances = POINTS.map(|(a, b)| (x - a).hypot(y - b));
     let (Some(lower), Some(gap)) = (result.dual_lower_bound, result.duality_gap) else {
@@ -87,7 +133,8 @@ fn main() -> Result<()> {
     }
     say!(
         out,
-        "After {} steps the solver verified both bounds.",
+        "{} after {} steps. The solver verified both bounds.",
+        result.status.as_str(),
         result.n_iterations
     );
     say!(out, "{lower:.17} <= minimum radius <= {upper:.17}.");
@@ -95,12 +142,84 @@ fn main() -> Result<()> {
         out,
         "The duality gap is {gap:.2e}. The geometric check gives 25/8."
     );
-    if out.folder().is_some() {
-        out.write_svg(
-            "conic_interior_point.svg",
-            &circle_svg(&result, distances, gap),
+    if out.diagnostics() {
+        let short = solve_conic_program(
+            &program,
+            &ConicInteriorPointOptions {
+                max_iterations: 1,
+                ..Default::default()
+            },
         )?;
+        say!(
+            out,
+            "After one step the solver reports {} at {}. Feasible {}   dual lower bound {:?}.",
+            short.status.as_str(),
+            short.point,
+            short.feasible,
+            short.dual_lower_bound
+        );
+        if short.feasible
+            || short.duality_gap.is_some()
+            || short.status != OptimizationStatus::MaxIterations
+        {
+            return Err(DesignOptError::Numerical(
+                "A circle missing a point cannot certify the minimum radius.".into(),
+            ));
+        }
     }
+    if out.folder().is_some() {
+        out.write_svg("decision.svg", &circle_svg(&result, distances, gap))?;
+    }
+    let path = recorded_path(
+        result.initial_point.view(),
+        Some(result.initial_objective_value),
+        result
+            .history
+            .iter()
+            .map(|step| (step.iteration, step.point.view(), step.objective_value)),
+    );
+    let mut records = Vec::new();
+    for (path_row, p) in path.points.rows().into_iter().enumerate() {
+        let violation = residuals(p)?.violation();
+        if path_row > 0 && (violation - result.history[path_row - 1].primal_residual).abs() > 1e-10
+        {
+            return Err(DesignOptError::Numerical(
+                "Each primal residual must match the largest uncovered distance.".into(),
+            ));
+        }
+        records.push(ConstraintRecord {
+            path_row,
+            violation,
+            feasible: violation == 0.,
+        });
+    }
+    if records[0].feasible
+        || records[1].feasible
+        || !records
+            .last()
+            .is_some_and(|r| r.feasible == result.feasible)
+        || path.points.row(result.history.len()) != result.point
+    {
+        return Err(DesignOptError::Numerical(
+            "The first trial must miss a point and the certified circle must cover all three."
+                .into(),
+        ));
+    }
+    let replay = ConstraintReplay {
+        iterations: path.iterations.iter().map(|&k| k as usize).collect(),
+        objective: path.points.column(0).to_vec(),
+        path: path.points,
+        records,
+        tolerance: Some(0.),
+    };
+    show_constraint_replay(
+        &out,
+        "Conic interior point",
+        &replay,
+        &PointBounds::unbounded(3)?,
+        |p| p[0],
+        residuals,
+    )?;
     out.finish()
 }
 

@@ -9,8 +9,7 @@ from pathlib import Path
 
 import matplotlib.pyplot as plt
 from numpy.testing import assert_allclose
-
-from examples.optimization_algorithms.tier_01_first_steps import steepest_descent
+from optimization_algorithms.tier_01_first_steps import steepest_descent
 
 PNG_SIGNATURE = b"\x89PNG"
 

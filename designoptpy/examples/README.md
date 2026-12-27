@@ -152,7 +152,6 @@ The length class follows the measured time: short below 15 s, medium to 2 min, l
 | `simple_examples/point_gradient_search.py` | about 1.4 | none | short |
 | `simple_examples/color_gallery.py` | about 1.4 | none | short |
 | `simple_examples/ellipse_classification.py` | about 1.5 | none | short |
-| `simple_examples/pareto_search_demo.py` | about 1.8 | none | short |
 | `simple_examples/product_family_clique_policies.py` | about 1.8 | none | short |
 | `simple_examples/point_constrained_search.py` | about 2.1 | none | short |
 | `simple_examples/surrogate_cross_validation_plots.py` | about 2.1 | none | short |

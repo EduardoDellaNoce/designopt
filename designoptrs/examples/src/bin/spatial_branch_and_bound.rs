@@ -1,9 +1,9 @@
 //! See why spatial branch-and-bound can find a minimum before it can prove one.
 //!
 //! From `designoptrs`, run `cargo run -p designopt-examples --bin spatial_branch_and_bound`.
-//! A plain run saves `Console Output.txt` and `spatial_branch_and_bound.svg` below
-//! `RESULTS` and opens the figure index. Use `--no-show` to keep it closed.
-//! Use `--no-save` to check the calculation without writing files.
+//! Add `-- --no-show` to save the figures without opening them.
+//! Add `-- --diagnostics` to stop a second run after the three boxes in `decision.svg`.
+//! How much improvement does the global lower bound still allow?
 //!
 //! Minimize `f(x) = (x² - 1)²` on [-2, 2]. The cost is a square.
 //! It reaches zero at both -1 and 1. Can the search prove this in three boxes?
@@ -19,6 +19,10 @@
 //! Each half has a horizontal tangent at its midpoint, where the value is -2.
 //! Convexity on each half makes these tangents lower bounds.
 //! The other half inherits -7 until the search checks it too.
+//!
+//! The full search recomputes the curvature interval on every smaller box.
+//! If the lower endpoint becomes nonnegative, the original curve is already convex there.
+//! The correction vanishes and the search can use the original curve directly.
 //! See [`designopt_point::spatial_branch_and_bound`] for the method.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
@@ -27,15 +31,16 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_path;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BLUE, FONT_FAMILY};
 use designopt_point::constrained::ConstrainedCallbacks;
-use designopt_point::intervals::Interval;
 use designopt_point::spatial_branch_and_bound::{
     SpatialBranchAndBoundOptions, SpatialBranchAndBoundResult,
     spatial_branch_and_bound_with_callbacks,
 };
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::workflow::PointProblem;
 use designopt_point::{OptimizationStatus, PointBounds};
 use ndarray::{ArrayView1, array};
@@ -48,10 +53,10 @@ fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
-        "Inspect one spatial branch-and-bound split.",
+        "Compare the first split with the full search for a certified minimum.",
     )?
     else {
         return Ok(());
@@ -60,30 +65,33 @@ fn main() -> Result<()> {
     let mut objective = |x: ArrayView1<'_, f64>| Ok(cost(x[0]));
     let bounds = PointBounds::new(array![-2.], array![2.])?;
     let mut problem = PointProblem::new(&mut objective, bounds, array![0.].view());
-    let options = SpatialBranchAndBoundOptions {
-        max_iterations: 3,
-        ..Default::default()
+    let mut solve = |options: &SpatialBranchAndBoundOptions| {
+        let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![4. * x[0] * (x[0].powi(2) - 1.)]);
+        spatial_branch_and_bound_with_callbacks(
+            &mut problem,
+            options,
+            &mut ConstrainedCallbacks {
+                gradient: Some(&mut gradient),
+                ..Default::default()
+            },
+            Some(&mut |interval| Ok(vec![array![[12. * interval[0].powi(2) - 4.]]])),
+            None,
+        )
     };
-    let mut gradient = |x: ArrayView1<'_, f64>| Ok(array![4. * x[0] * (x[0].powi(2) - 1.)]);
-    let result = spatial_branch_and_bound_with_callbacks(
-        &mut problem,
-        &options,
-        &mut ConstrainedCallbacks {
-            gradient: Some(&mut gradient),
-            ..Default::default()
-        },
-        Some(&mut |_| Ok(vec![array![[Interval::new(-4., 44.)?]]])),
-        None,
-    )?;
+    let options = SpatialBranchAndBoundOptions::default();
+    let result = solve(&options)?;
     check_bounds(&result)?;
     say!(
         out,
         "The curvature is at least -4. The quadratic correction adds 4 to it."
     );
-    for step in &result.history {
+    for step in &result.history[..3] {
+        let width = step.bounds.lengths()[0];
+        let mid = (step.bounds.lower()[0] + step.bounds.upper()[0]) / 2.;
+        let predicted = cost(mid) - width.powi(2) / 2.;
         say!(
             out,
-            "Box [{}, {}] has lower bound {}. The global lower bound is {}.",
+            "Box [{}, {}] gives {predicted} at its midpoint. Checked bound {:.6}. Global bound {:.6}.",
             step.bounds.lower()[0],
             step.bounds.upper()[0],
             step.node_bound.unwrap(),
@@ -92,42 +100,84 @@ fn main() -> Result<()> {
     }
     say!(
         out,
-        "The best cost is {} at x = {}. The search stops at the box limit with a gap of {}.",
+        "{} after {} boxes and {} objective evaluations. Best cost {} at x = {}. Final gap {:.3e}.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective,
         result.objective_value.unwrap(),
         result.point[0],
         result.absolute_gap.unwrap()
     );
-    if out.folder().is_some() {
-        out.write_svg("spatial_branch_and_bound.svg", &split_svg(&result))?;
+    if out.diagnostics() {
+        let short = solve(&SpatialBranchAndBoundOptions {
+            max_iterations: 3,
+            ..options
+        })?;
+        say!(
+            out,
+            "After three boxes the solver reports {}. Best cost {:?}   lower bound {:?}   gap {:?}.",
+            short.status.as_str(),
+            short.objective_value,
+            short.lower_bound,
+            short.absolute_gap
+        );
+        if short.status != OptimizationStatus::MaxIterations
+            || short.objective_value != Some(0.)
+            || !short.bound_rigorous
+            || !short
+                .absolute_gap
+                .is_some_and(|gap| (gap - 2.).abs() < 1e-12)
+        {
+            return Err(DesignOptError::Numerical(
+                "The third box must leave a gap of 2 at a best cost of zero.".into(),
+            ));
+        }
     }
+    if out.folder().is_some() {
+        out.write_svg("decision.svg", &split_svg(&result))?;
+    }
+    show_path(
+        &out,
+        "Spatial branch-and-bound",
+        &result.trajectory(),
+        &problem.bounds,
+        |p| cost(p[0]),
+        &[],
+    )?;
     out.finish()
 }
 
 /// Check the observed minima and the inherited bound against the two polynomial formulas.
 fn check_bounds(result: &SpatialBranchAndBoundResult) -> Result<()> {
-    if result.status != OptimizationStatus::MaxIterations
-        || result.success
+    if result.status != OptimizationStatus::Optimal
+        || !result.success
         || !result.bound_rigorous
-        || result.history.len() != 3
-        || result.relaxation_runs.len() != 3
+        || result.feasible != Some(true)
+        || result.history.len() < 3
+        || result.relaxation_runs.len() < 3
         || result.objective_value != Some(0.)
         || result.point[0].abs() != 1.
-        || result.lower_bound != Some(-2.)
-        || result.absolute_gap != Some(2.)
+        || result.history[2].objective_value != 0.
+        || !result.lower_bound.is_some_and(|v| v <= 0.)
+        || !result
+            .absolute_gap
+            .is_some_and(|gap| (0.0..=1e-5).contains(&gap))
     {
         return Err(DesignOptError::Numerical(
-            "The third box must leave a gap of 2 at a best cost of zero.".into(),
+            "The full search must certify a minimum of zero.".into(),
         ));
     }
-    for (i, step) in result.history.iter().enumerate() {
+    let close =
+        |value: Option<f64>, target: f64| value.is_some_and(|v| (v - target).abs() <= 1e-12);
+    for (i, step) in result.history[..3].iter().enumerate() {
         let run = &result.relaxation_runs[i].result;
         let mid = (step.bounds.lower()[0] + step.bounds.upper()[0]) / 2.;
         let minimum = if i == 0 { -7. } else { -2. };
-        if step.alpha[0] != 2.
-            || run.point[0] != mid
-            || run.objective_value != Some(minimum)
-            || step.node_bound != Some(minimum)
-            || step.lower_bound != Some(if i < 2 { -7. } else { -2. })
+        if !close(Some(step.alpha[0]), 2.)
+            || !close(Some(run.point[0]), mid)
+            || !close(run.objective_value, minimum)
+            || !close(step.node_bound, minimum)
+            || !close(step.lower_bound, if i < 2 { -7. } else { -2. })
         {
             return Err(DesignOptError::Numerical(
                 "Both midpoint minima must be checked before the global bound rises.".into(),
@@ -163,10 +213,11 @@ fn split_svg(result: &SpatialBranchAndBoundResult) -> SvgPlot {
 </g>
 <text transform="translate(43 405) rotate(-90)" font-size="22">Value</text>"#
     );
-    let best = result.objective_value.unwrap();
-    let gap = result.absolute_gap.unwrap();
+    let third = &result.history[2];
+    let best = third.objective_value;
+    let gap = best - third.lower_bound.unwrap();
     let py = |value: f64| 424. - 18. * value;
-    let signed = |value: f64| value.to_string().replace('-', "−");
+    let signed = |value: f64| format!("{value:.0}").replace('-', "−");
     for (center, label, indices) in [(346., "Original box", 0..1), (960., "Two halves", 1..3)] {
         let px = |x: f64| center + 120. * x;
         let first = &result.history[indices.start];
@@ -176,7 +227,7 @@ fn split_svg(result: &SpatialBranchAndBoundResult) -> SvgPlot {
         let bottom = py(bound);
         write!(svg, r#"<text x="{center}" y="226" font-size="24">{label} of width {width}</text>
 <text x="{center}" y="615" font-size="22">Design <tspan font-style="italic">x</tspan></text>
-<text x="{center}" y="660">Midpoint drop<tspan dx="20">width</tspan><tspan dy="-8" font-size="15">2</tspan><tspan dy="8">/2 = {width}</tspan><tspan dy="-8" font-size="15">2</tspan><tspan dy="8">/2 = {drop}</tspan></text>
+<text x="{center}" y="660">Midpoint drop<tspan dx="20">width</tspan><tspan dy="-8" font-size="15">2</tspan><tspan dy="8">/2 = {width}</tspan><tspan dy="-8" font-size="15">2</tspan><tspan dy="8">/2 = {drop:.0}</tspan></text>
 <text x="{center}" y="695" fill="{gold}">Global lower bound<tspan dx="20">{}</tspan></text>"#, signed(bound)).unwrap();
         for tick in [-7., -2., 0., 4., 9.] {
             let y = py(tick);
@@ -235,7 +286,7 @@ fn split_svg(result: &SpatialBranchAndBoundResult) -> SvgPlot {
                 svg,
                 r#"<circle cx="{x}" cy="{bottom}" r="8" fill="{gold}" stroke="white" stroke-width="2"/>"#
             ).unwrap();
-            if i > 0 && mid == result.point[0] {
+            if i > 0 && (mid - third.point[0]).abs() < 1e-12 {
                 let y = py(best);
                 write!(
                     svg,
@@ -243,7 +294,7 @@ fn split_svg(result: &SpatialBranchAndBoundResult) -> SvgPlot {
 <path d="M{x} 382V{}" stroke="{ink}" stroke-width="1.5"/>
 <path transform="translate({x} {y})" d="M0 -10L10 0L0 10L-10 0Z" stroke="white" stroke-width="2"/>
 <path d="M{} {y}h-13V{bottom}h13" stroke="{ink}" stroke-width="2.2" fill="none"/>
-<text x="{}" y="{}">Gap {gap}</text>"#,
+<text x="{}" y="{}">Gap {gap:.0}</text>"#,
                     y - 10.,
                     px(-2.) + 8.,
                     px(-2.) + 33.,
@@ -262,13 +313,13 @@ fn split_svg(result: &SpatialBranchAndBoundResult) -> SvgPlot {
     }
     write!(
         svg,
-        r#"<text x="640" y="746" font-size="22">The search stops after the original box and its two halves. The gap is still {best} − ({}) = {gap}.</text>
+        r#"<text x="640" y="746" font-size="22">After the first split the gap is still {best} − ({}) = {gap:.0}. The full search checks {} boxes.</text>
 </g></svg>"#,
-        signed(result.lower_bound.unwrap())
+        signed(third.lower_bound.unwrap()),result.n_iterations
     ).unwrap();
     SvgPlot {
         svg,
-        plotted: result.history.len(),
+        plotted: 3,
         skipped: 0,
         hidden_back_faces: 0,
     }

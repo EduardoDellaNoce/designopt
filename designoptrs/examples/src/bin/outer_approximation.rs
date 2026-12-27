@@ -1,9 +1,9 @@
 //! See how a tangent cut changes the next integer choice in outer approximation.
 //!
 //! From `designoptrs`, run `cargo run -p designopt-examples --bin outer_approximation`.
-//! A plain run saves `Console Output.txt` and `outer_approximation.svg` below
-//! `RESULTS` and opens the figure index. Use `--no-show` to keep it closed.
-//! Use `--no-save` to check the calculation without writing files.
+//! Add `-- --no-show` to save the figures without opening them.
+//! Add `-- --diagnostics` to start another search at the optimal pair (1, 3).
+//! Does the first tangent already certify its cost? Compare with `decision.svg`.
 //!
 //! Minimize the continuous cost y with `y >= f(k) = 2k² - 3k + 4`.
 //! Fixing k at 0, 1, 2 or 3 gives a least feasible y of 4, 3, 6 or 13.
@@ -30,6 +30,10 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{
+    gradient_views::show_constraint_replay, progress_views::ConstraintReplay,
+};
+use designopt_plotting::ConstraintRecord;
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BLUE, FONT_FAMILY};
 use designopt_point::constrained::{
@@ -39,6 +43,7 @@ use designopt_point::constrained::{
 use designopt_point::outer_approximation::{
     OuterApproximationOptions, OuterApproximationResult, outer_approximation_with_callbacks,
 };
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::workflow::PointProblem;
 use designopt_point::{OptimizationStatus, PointBounds};
 use ndarray::{Array2, ArrayView1, array};
@@ -53,11 +58,15 @@ fn slope(k: f64) -> f64 {
     4. * k - 3.
 }
 
+fn residuals(x: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+    ConstraintResiduals::new(array![cost(x[0]) - x[1]], array![])
+}
+
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Follow the integer choices in outer approximation.",
@@ -67,8 +76,7 @@ fn main() -> Result<()> {
     };
     let out = run.start()?;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x[1]);
-    let mut rows =
-        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![cost(x[0]) - x[1]], array![]);
+    let mut rows = residuals;
     let mut constraints =
         NonlinearConstraints::new(&mut rows, ConstraintTolerances::uniform(1, 0, 0.)?)?;
     let bounds = PointBounds::new(array![0., -8.], array![3., 24.])?;
@@ -95,28 +103,91 @@ fn main() -> Result<()> {
     let anchors = check_masters(&result)?;
     say!(
         out,
-        "The least feasible costs at k = 0, 1, 2, 3 are 4, 3, 6, 13."
+        "Fixed integer costs {:?}. The tangent at zero gives {:?}.",
+        INTEGERS.map(cost),
+        INTEGERS.map(|k| 4. - 3. * k)
     );
     for (step, &a) in result.history.iter().zip(&anchors) {
         say!(
             out,
-            "Master {} adds y >= {} k {:+} and chooses k = {}, y = {}. The best feasible cost is {}.",
+            "Master {} adds y >= {} k {:+} and chooses k = {}, y = {}. The curve requires y >= {}. Best feasible cost {}.",
             step.iteration,
             slope(a),
             cost(a) - slope(a) * a,
             step.master.point[0],
             step.master.point[1],
+            cost(step.master.point[0]),
             step.objective_value
         );
     }
     say!(
         out,
-        "The checked lower bound is {}. The absolute gap is {}.",
+        "{} at {} after {} master solves and {} continuous solves. Lower bound {}. Absolute gap {}.",
+        result.status.as_str(),
+        result.point,
+        result.n_iterations,
+        result.local_runs.len(),
         result.lower_bound.expect("checked bound"),
         result.absolute_gap.expect("checked gap")
     );
+    if out.diagnostics() {
+        problem.initial_design = array![[1., 3.]];
+        let trial =
+            outer_approximation_with_callbacks(&mut problem, &options, &mut callbacks, None)?;
+        let first = trial
+            .history
+            .first()
+            .ok_or_else(|| DesignOptError::Numerical("Missing first master.".into()))?;
+        say!(
+            out,
+            "Starting at (1, 3) gives first master {}. Bound {:?}   feasible cost {}. Final status {}.",
+            first.master.point,
+            first.lower_bound,
+            first.objective_value,
+            trial.status.as_str()
+        );
+        if first.lower_bound != Some(2.)
+            || first.objective_value != 3.
+            || trial.status != OptimizationStatus::Optimal
+            || trial.lower_bound != Some(3.)
+        {
+            return Err(DesignOptError::Numerical(
+                "The first tangent at k = 1 must underestimate the cost at k = 0.".into(),
+            ));
+        }
+    }
     if out.folder().is_some() {
-        out.write_svg("outer_approximation.svg", &decision_svg(&result, &anchors))?;
+        out.write_svg("decision.svg", &decision_svg(&result, &anchors))?;
+        let path = result.trajectory();
+        let initial = residuals(result.initial_point.view())?;
+        let records = std::iter::once(&initial)
+            .chain(result.history.iter().map(|s| &s.constraints))
+            .enumerate()
+            .map(|(path_row, row)| ConstraintRecord {
+                path_row,
+                violation: row.violation(),
+                feasible: row.violation() == 0.,
+            })
+            .collect();
+        let replay = ConstraintReplay {
+            path: path.points,
+            iterations: path.iterations.iter().map(|&k| k as usize).collect(),
+            objective: path
+                .objective_values
+                .iter()
+                .map(|v| v.unwrap_or(f64::NAN))
+                .collect(),
+            records,
+            tolerance: Some(0.),
+        };
+        show_constraint_replay(
+            &out,
+            "Outer approximation",
+            &replay,
+            &problem.bounds,
+            |p| p[1],
+            residuals,
+        )?;
     }
     out.finish()
 }
@@ -145,6 +216,8 @@ fn check_masters(result: &OuterApproximationResult) -> Result<Vec<f64>> {
         || result.objective_value != Some(best)
         || result.lower_bound != Some(best)
         || result.absolute_gap != Some(0.)
+        || result.feasible != Some(true)
+        || result.point != array![1., best]
         || cost(result.point[0]) != best
     {
         return Err(DesignOptError::Numerical(

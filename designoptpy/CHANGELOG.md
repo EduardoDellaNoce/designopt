@@ -4,6 +4,12 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added integer and conic lessons on branching, cuts and optimality certificates.
+
+- Added Pareto selection and model-based search lessons with separate predictions and measurements.
+
+- Added global and population search lessons with seeded selection and independent cost checks.
+
 - Added individual lessons on interpolation models, mesh searches, stochastic updates and proximal steps.
 
 - Added individual lessons on linear and quadratic programs and nonlinear constraint methods.

@@ -53,6 +53,7 @@ pub mod lesson_records;
 pub mod pareto_search_demo;
 pub mod point_lessons;
 pub mod population_stages;
+pub mod population_views;
 pub mod product_family_demos;
 pub mod programming_solver_demos;
 pub mod progress_blocks;

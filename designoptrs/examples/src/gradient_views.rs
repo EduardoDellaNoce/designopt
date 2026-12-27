@@ -292,7 +292,7 @@ pub fn recorded_path<'a>(
     }
 }
 
-type ResidualFunction = fn(ArrayView1<'_, f64>) -> Result<ConstraintResiduals>;
+type ResidualFunction<'a> = dyn Fn(ArrayView1<'_, f64>) -> Result<ConstraintResiduals> + 'a;
 
 /// Show the recorded path and constraint violations against the original residuals.
 ///
@@ -307,7 +307,25 @@ pub fn show_constrained(
     start: ArrayView1<'_, f64>,
     bounds: &PointBounds,
     cost: impl Fn(ArrayView1<'_, f64>) -> f64,
-    residuals: ResidualFunction,
+    residuals: impl Fn(ArrayView1<'_, f64>) -> Result<ConstraintResiduals>,
+    tolerances: &ConstraintTolerances,
+) -> Result<()> {
+    show_named_constrained(
+        out, "", name, result, start, bounds, cost, residuals, tolerances,
+    )
+}
+
+/// Prefix the files from [`show_constrained`] when a lesson compares several solves.
+#[allow(clippy::too_many_arguments)]
+pub fn show_named_constrained(
+    out: &RunOutput,
+    prefix: &str,
+    name: &str,
+    result: &ConstrainedOptimizationResult,
+    start: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    cost: impl Fn(ArrayView1<'_, f64>) -> f64,
+    residuals: impl Fn(ArrayView1<'_, f64>) -> Result<ConstraintResiduals>,
     tolerances: &ConstraintTolerances,
 ) -> Result<()> {
     if out.folder().is_none() {
@@ -339,13 +357,13 @@ pub fn show_constrained(
     path.gradients = gradients;
     draw_path(
         out,
-        "",
+        prefix,
         name,
         &path,
         bounds,
         cost,
         directions.as_deref().unwrap_or_default(),
-        Some((&replay, residuals)),
+        Some((&replay, &residuals)),
     )
 }
 
@@ -358,7 +376,7 @@ pub fn show_constraint_replay(
     replay: &ConstraintReplay,
     bounds: &PointBounds,
     cost: impl Fn(ArrayView1<'_, f64>) -> f64,
-    residuals: ResidualFunction,
+    residuals: impl Fn(ArrayView1<'_, f64>) -> Result<ConstraintResiduals>,
 ) -> Result<()> {
     draw_path(
         out,
@@ -368,7 +386,7 @@ pub fn show_constraint_replay(
         bounds,
         cost,
         &[],
-        Some((replay, residuals)),
+        Some((replay, &residuals)),
     )
 }
 
@@ -395,7 +413,7 @@ fn draw_path(
     bounds: &PointBounds,
     cost: impl Fn(ArrayView1<'_, f64>) -> f64,
     directions: &[ArrayView1<'_, f64>],
-    constraints: Option<(&ConstraintReplay, ResidualFunction)>,
+    constraints: Option<(&ConstraintReplay, &ResidualFunction<'_>)>,
 ) -> Result<()> {
     if out.folder().is_none() {
         return Ok(());

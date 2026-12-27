@@ -19,6 +19,10 @@
 //! sums explain why these particular solutions minimize their bounds.
 //! See [`designopt_point::goal_attainment`] for other weights.
 
+//!
+//! The dashboard shows the goal attainment solve. Compare its upper bound with both raw costs.
+//! Try equal goals. Does the minimax design move?
+
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -62,6 +66,12 @@ fn main() -> Result<()> {
             &WorkflowOptions::default(),
         )
     };
+    let tie = (1. - GOALS.iter().sum::<f64>()) / 2.;
+    say!(
+        out,
+        "The larger deviation is at least {tie:.2}. At equality x = {:.2}.",
+        tie + GOALS[0]
+    );
     let minimax = minimax_problem().with_problem(&mut problem, minimize)?;
     let transformation = goal_attainment_problem(ArrayView1::from(&GOALS), array![1., 1.].view())?;
     let goals = transformation.with_problem(&mut problem, minimize)?;
@@ -108,6 +118,69 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg("goal_attainment.svg", &comparison(&minimax, &goals))?;
     }
+
+    let scalar = &goals;
+    let designopt_point::workflow::SolverDetails::Constrained(local) = &scalar.details else {
+        return Err(DesignOptError::Numerical(
+            "Expected a constrained local search.".into(),
+        ));
+    };
+    let path = designopt_examples::gradient_views::recorded_path(
+        scalar.initial_point.view(),
+        scalar.initial_objective_value,
+        local
+            .history
+            .iter()
+            .map(|r| (r.iteration, r.point.view(), r.objective_value)),
+    );
+
+    let limits = PointBounds::new(array![0., f64::NEG_INFINITY], array![1., f64::INFINITY])?;
+    use designopt_point::constrained::{ConstraintResiduals, ConstraintTolerances};
+    designopt_examples::gradient_views::show_constrained(
+        &out,
+        "Goal attainment",
+        local,
+        scalar.initial_point.view(),
+        &limits,
+        |x| x[1],
+        |x| {
+            ConstraintResiduals::new(
+                array![x[0] - GOALS[0] - x[1], 1. - x[0] - GOALS[1] - x[1]],
+                array![],
+            )
+        },
+        &ConstraintTolerances::uniform(2, 0, 1e-6)?,
+    )?;
+
+    if out.folder().is_some() {
+        let raw = ndarray::Array2::from_shape_fn((path.points.nrows(), 2), |(i, j)| {
+            if j == 0 {
+                path.points[[i, 0]]
+            } else {
+                1. - path.points[[i, 0]]
+            }
+        });
+        let scalar: Vec<_> = path
+            .objective_values
+            .iter()
+            .map(|x| x.unwrap_or(f64::NAN))
+            .collect();
+        let view = designopt_plotting::scalarized_objectives_svg(
+            &designopt_plotting::ScalarizedObjectiveData {
+                iterations: &path.iterations,
+                base_objectives: raw.view(),
+                scalar_objectives: &scalar,
+            },
+            &Default::default(),
+            &designopt_plotting::FigureOptions {
+                width: 640,
+                height: 440,
+                ..Default::default()
+            },
+        )?;
+        out.write_svg("objectives.svg", &view)?;
+    }
+
     out.finish()
 }
 

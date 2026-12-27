@@ -10,13 +10,13 @@ from pathlib import Path
 import numpy as np
 import pytest
 from numpy.testing import assert_allclose
-
-from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
-from examples.simple_examples.pareto_search_demo import (
+from optimization_algorithms.tier_13_multiple_objectives.pareto_search import (
     EXACT_FRONT_HYPERVOLUME,
     check_front,
     pareto_search_demo,
 )
+
+from designoptpy.core.io import RUN_RESULTS_FILE, read_run_results
 from examples.simple_examples.programming_solver_demos import (
     first_step_length,
     linear_programming_demo,
