@@ -5,6 +5,20 @@
 
 import numpy as np
 from numpy.testing import assert_allclose
+from optimization_algorithms.tier_03_direct_search import (
+    nelder_mead,
+    pattern_search,
+    powell_conjugate_directions,
+    subplex,
+)
+from optimization_algorithms.tier_04_step_control import (
+    limited_memory_bfgs,
+    truncated_newton,
+    trust_region,
+    trust_region_dogleg,
+    trust_region_lanczos,
+    trust_region_sr1,
+)
 
 from designoptpy.point import (
     LimitedMemoryBFGSIteration,
@@ -13,20 +27,6 @@ from designoptpy.point import (
     SubplexIteration,
     TruncatedNewtonIteration,
     TrustRegionIteration,
-)
-from examples.optimization_algorithms.tier_03_direct_search import (
-    nelder_mead,
-    pattern_search,
-    powell_conjugate_directions,
-    subplex,
-)
-from examples.optimization_algorithms.tier_04_step_control import (
-    limited_memory_bfgs,
-    truncated_newton,
-    trust_region,
-    trust_region_dogleg,
-    trust_region_lanczos,
-    trust_region_sr1,
 )
 
 

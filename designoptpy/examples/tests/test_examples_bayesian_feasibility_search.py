@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from examples.optimization_algorithms.tier_14_expensive_evaluations import (
+from optimization_algorithms.tier_14_expensive_evaluations import (
     bayesian_feasibility_search,
 )
 
