@@ -4,6 +4,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added derivative-free, stochastic and proximal lessons with recorded step checks.
+
+- Added worked lessons for mathematical programs and nonlinear constraints.
+
 - Added least-squares, equation and feasible direction lessons with independent checks.
 
 - Added full direct search and step control lessons with trial order and result views.

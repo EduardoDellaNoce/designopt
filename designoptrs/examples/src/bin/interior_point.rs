@@ -1,10 +1,5 @@
 //! See why two full interior-point steps stop short of an active bound.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin interior_point`.
-//! A plain run saves `Console Output.txt` and `interior_point.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! The cost `1 - x` falls as x increases. The bound `x <= 1` sets the minimum at x = 1.
 //! The log barrier subtracts `mu * ln(1 - x)` from the cost. The resulting objective
 //! grows without limit as x approaches 1 from below. Its slope `-1 + mu / (1 - x)`
@@ -19,11 +14,18 @@
 //! reduces the weight before each step shown. It moves from 0 to 0.5 and then to 0.9.
 //! Later steps approach the bound while staying inside.
 //! See [the interior-point method](designopt_point::interior_point) for the algorithm.
+//!
+//! Compare the first two gaps in `decision.svg`. Does the final gap also equal its weight?
+//! Run `cargo run -p designopt-examples --bin interior_point` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::fmt::Write;
+
+use designopt_examples::gradient_views::show_constrained;
+use designopt_point::constrained::ConstraintTolerances;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{Capabilities, RunOptions, say};
@@ -51,6 +53,8 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    let bounds = PointBounds::new(array![f64::NEG_INFINITY], array![1.])?;
+    let tolerances = ConstraintTolerances::uniform(0, 0, 1e-6)?;
     let mut rows = |_: ArrayView1<'_, f64>| ConstraintResiduals::new(array![], array![]);
     let mut constraints = NonlinearConstraints::bound_only(&mut rows);
     let mut gradient = |_: ArrayView1<'_, f64>| Ok(array![-1.]);
@@ -59,7 +63,7 @@ fn main() -> Result<()> {
     let result = interior_point_with_callbacks(
         &mut |x: ArrayView1<'_, f64>| Ok(1. - x[0]),
         array![0.].view(),
-        &PointBounds::new(array![f64::NEG_INFINITY], array![1.])?,
+        &bounds,
         &mut constraints,
         &InteriorPointOptions {
             initial_mu: 2.5,
@@ -100,8 +104,25 @@ fn main() -> Result<()> {
     }
     say!(out, "The final gap to x = 1 is {final_gap:.2e}.");
     if out.folder().is_some() {
-        out.write_svg("interior_point.svg", &barrier_svg(&steps))?;
+        out.write_svg("decision.svg", &barrier_svg(&steps))?;
     }
+    say!(
+        out,
+        "{} after {} objective evaluations. Final design {:.10}.",
+        result.status.as_str(),
+        result.counts.objective,
+        result.point
+    );
+    show_constrained(
+        &out,
+        "Primal-dual interior point",
+        &result,
+        array![0.].view(),
+        &bounds,
+        |p| 1. - p[0],
+        rows,
+        &tolerances,
+    )?;
     out.finish()
 }
 

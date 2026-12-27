@@ -1,12 +1,5 @@
 //! See the product term that Mehrotra's corrector adds to the first step.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin quadratic_interior_point`.
-//! A plain run saves `Console Output.txt` and `quadratic_interior_point.svg` below
-//! `RESULTS` and opens the figure index. For a PNG copy, add
-//! `--features figure-export -- --figure-formats svg,png` to the command.
-//! Use `--no-show` to keep the index closed. Use `--no-save` to check the
-//! calculation without writing files. Use `--help` for all options.
-//!
 //! The cost `(x - 2)^2` decreases up to the bound x = 1. The minimum cost is 1.
 //! The slack s = 1 - x measures the remaining distance to that bound.
 //! The solver divides the variable part of the cost by 4. The multiplier
@@ -23,6 +16,11 @@
 //! Its cubed ratio sets the centering weight sigma. The corrector solves
 //! 1 - 3x/2 + 2/9 = sigma. The solver takes 99.6% of this step to keep a
 //! margin from kappa = 0. See [`designopt_point::programming::quadratic_interior_point`].
+//!
+//! In `decision.svg`, compare the predictor and the corrected step.
+//! What would happen if the product term vanished?
+//! Run `cargo run -p designopt-examples --bin quadratic_interior_point` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,12 +28,15 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::{recorded_path, show_path};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color};
+use designopt_point::PointBounds;
 use designopt_point::programming::{
     ProgramBounds, QuadraticInteriorPointOptions, QuadraticProgram, solve_quadratic_program,
 };
+use ndarray::ArrayView1;
 use ndarray::array;
 
 /// Return the slack times the multiplier along the stationary path.
@@ -130,10 +131,29 @@ fn main() -> Result<()> {
     );
     if out.folder().is_some() {
         out.write_svg(
-            "quadratic_interior_point.svg",
+            "decision.svg",
             &step_svg(predictor, zero, corrected, accepted, percent),
         )?;
     }
+
+    say!(
+        out,
+        "{} after {} iterations. Final design {}.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.point
+    );
+    let cost = |p: ArrayView1<'_, f64>| (p[0] - 2.).powi(2);
+    let path = recorded_path(
+        result.initial_point.view(),
+        Some(cost(result.initial_point.view())),
+        result
+            .history
+            .iter()
+            .map(|step| (step.iteration, step.point.view(), cost(step.point.view()))),
+    );
+    let bounds = PointBounds::new(model.bounds.lower.clone(), model.bounds.upper.clone())?;
+    show_path(&out, "Quadratic interior point", &path, &bounds, cost, &[])?;
     out.finish()
 }
 

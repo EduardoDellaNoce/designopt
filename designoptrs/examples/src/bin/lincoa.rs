@@ -1,26 +1,26 @@
 //! See why LINCOA can sample outside a linear constraint and step along its boundary.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin lincoa`.
-//! A plain run saves `Console Output.txt` and `lincoa.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! Linearly constrained optimization by quadratic approximation (LINCOA)
-//! fits a model to five initial designs here. The cost is `2(x - 1)^2 + 2y^2`.
-//! The linear constraint is `x + y <= 0`.
+//! fits a model to the cost at five initial designs in this example.
+//! The cost is `2(x - 1)^2 + 2y^2`. The linear constraint is `x + y <= 0`.
 //!
 //! The samples one unit to either side of the start determine the curvature
 //! along each axis. Along x, the second difference is 8 - 2(2) + 0 = 4.
-//! Along y, it is 4 - 2(2) + 4 = 4. Each calculation uses an infeasible
-//! sample, so the cost must be defined there. The first model sets the
-//! unknown mixed derivative to zero. This reproduces the cost exactly here.
+//! Along y, it is 4 - 2(2) + 4 = 4. Both calculations use an infeasible
+//! sample. The cost must be defined there. The first model sets the unknown
+//! mixed derivative to zero. This reproduces the cost exactly here.
 //!
 //! At the start, moving toward the cheapest sample violates the constraint.
 //! The active constraint restricts the search to directions along the boundary.
-//! There, y = -x and the cost is `4(x - 0.5)^2 + 1`. The first trust step
-//! reaches the minimum within the trust radius. Each cost contour is a circle
-//! around (1, 0). The smallest circle that touches the feasible region gives
-//! the solution. See [`designopt_point::lincoa`] for the algorithm.
+//! On that line, y = -x and the cost is `4(x - 0.5)^2 + 1`. The first
+//! trust step reaches its minimum within the trust radius. Each cost contour
+//! is a circle around (1, 0). The smallest circle that touches the feasible
+//! region gives the solution. See [`designopt_point::lincoa`].
+//!
+//! Remove the samples with x + y > 0 from decision.svg.
+//! Can the remaining costs determine both curvatures?
+//! Run `cargo run -p designopt-examples --bin lincoa` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,22 +28,36 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_constraint_replay;
+use designopt_examples::progress_views::ConstraintReplay;
 use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_plotting::ConstraintRecord;
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_point::PointBounds;
-use designopt_point::constrained::{DEFAULT_CONSTRAINT_TOLERANCE, NonlinearConstraints};
+use designopt_point::constrained::{
+    ConstraintResiduals, DEFAULT_CONSTRAINT_TOLERANCE, NonlinearConstraints,
+};
 use designopt_point::lincoa::{LincoaIteration, LincoaOptions, lincoa};
 use designopt_point::programming::LinearConstraints;
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::workflow::PointProblem;
 use ndarray::{ArrayView1, array};
+
+fn residuals(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+    ConstraintResiduals::new(array![p[0] + p[1]], array![])
+}
+
+fn objective(p: ArrayView1<'_, f64>) -> f64 {
+    2.0 * (p[0] - 1.0).powi(2) + 2.0 * p[1].powi(2)
+}
 
 /// Check the model, the active constraint and the accepted first trial.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Inspect one LINCOA step on a linear boundary.",
@@ -52,13 +66,13 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
-    let mut cost = |p: ArrayView1<'_, f64>| Ok(2.0 * (p[0] - 1.0).powi(2) + 2.0 * p[1].powi(2));
+    let mut cost = |p: ArrayView1<'_, f64>| Ok(objective(p));
     let mut rows = LinearConstraints::empty(2);
     rows.inequality_matrix = array![[1., 1.]];
     rows.inequality_rhs = array![0.];
     let mut limits = NonlinearConstraints::from_linear(&mut rows, DEFAULT_CONSTRAINT_TOLERANCE)?;
     let bounds = PointBounds::new(array![-2., -2.], array![2., 2.])?;
-    let mut problem = PointProblem::new(&mut cost, bounds, array![0., 0.].view());
+    let mut problem = PointProblem::new(&mut cost, bounds.clone(), array![0., 0.].view());
     problem.constraints = Some(&mut limits);
     let options = LincoaOptions {
         retain_model: true,
@@ -130,6 +144,13 @@ fn main() -> Result<()> {
         ));
     }
 
+    let along_x = objective(array![1., 0.].view()) - 2. * objective(array![0., 0.].view())
+        + objective(array![-1., 0.].view());
+    say!(
+        out,
+        "Second difference along x = {along_x}. Recorded curvature {:.1}.",
+        hessian[[0, 0]]
+    );
     let cheapest = values
         .iter()
         .position(|&v| near(v, 0.))
@@ -162,7 +183,56 @@ fn main() -> Result<()> {
         first.objective_value
     );
     if out.folder().is_some() {
-        out.write_svg("lincoa.svg", &step_svg(first, cheapest, initial))?;
+        out.write_svg("decision.svg", &step_svg(first, cheapest, initial))?;
+    }
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    if out.diagnostics() {
+        for step in &result.history {
+            say!(
+                out,
+                "Iteration {}   design {}   cost {:.6e}",
+                step.iteration,
+                step.point,
+                step.objective_value
+            );
+        }
+    }
+    if out.folder().is_some() {
+        let path = result.trajectory();
+        let initial = residuals(result.initial_point.view())?;
+        let mut records = Vec::new();
+        // The trajectory stores the designs. Residuals belong to the interpolation records.
+        for (path_row, row) in std::iter::once(Some(&initial))
+            .chain(result.history.iter().map(|s| s.constraints.as_ref()))
+            .enumerate()
+        {
+            let row = row.ok_or_else(|| {
+                DesignOptError::Numerical("Missing constraint observation.".into())
+            })?;
+            records.push(ConstraintRecord {
+                path_row,
+                violation: row.violation(),
+                feasible: row.feasible(&limits.tolerances)?,
+            });
+        }
+        let replay = ConstraintReplay {
+            path: path.points,
+            iterations: path.iterations.iter().map(|&k| k as usize).collect(),
+            objective: path
+                .objective_values
+                .iter()
+                .map(|v| v.unwrap_or(f64::NAN))
+                .collect(),
+            records,
+            tolerance: Some(limits.tolerances.inequality[0]),
+        };
+        show_constraint_replay(&out, "LINCOA", &replay, &bounds, objective, residuals)?;
     }
     out.finish()
 }

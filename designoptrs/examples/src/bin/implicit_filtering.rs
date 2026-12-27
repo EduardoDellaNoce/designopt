@@ -1,20 +1,24 @@
-//! See why implicit filtering halves the distance from the center to each sample.
+//! See why implicit filtering halves the spacing between samples.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin implicit_filtering`.
-//! A plain run saves `Console Output.txt` and `implicit_filtering.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
+//! With z = x - 0.5, the cost is z^2 + 0.04 sin(10 pi z). Each stencil samples
+//! one point a distance h to each side of the center on this unit interval.
+//! The line through the samples gives the central difference slope.
+//! The solver compares each sample with the center.
 //!
-//! On the unit interval, the stencil samples the objective a distance h to each
-//! side of the center. The line through the two samples gives the central difference
-//! slope. The wide stencil spans three full waves. Its samples have equal heights,
-//! both above the center. This stencil failure makes the solver halve h.
+//! The wide stencil spans three full waves. Its samples have equal heights, both
+//! above the center. This stencil failure makes the solver halve the step.
+//! The narrower stencil estimates a negative slope. Its right sample gives a
+//! lower value than either line search trial and becomes the new center.
 //!
-//! The narrow stencil gives a negative slope. Its right sample beats both line
-//! search trials and becomes the new center. The gray curve shows the objective
-//! between samples. Both stencils miss a deeper trough to the left. Even a failure
-//! at the minimum scale cannot certify a global minimum.
-//! See [`designopt_point::implicit_filtering`] for the step and stopping rules.
+//! On `[0.6, 0.65]`, the derivative changes from negative to positive.
+//! The second derivative is positive there, so bisection locates the unique local minimum.
+//! The curve in decision.svg shows values between samples. The first two stencils miss
+//! the deeper trough just left of the center. Even a failure at the minimum scale
+//! cannot certify a global minimum. See [`designopt_point::implicit_filtering`].
+//!
+//! Compare the slopes of the first two stencils. What happens to the sign when the spacing halves?
+//! Run `cargo run -p designopt-examples --bin implicit_filtering` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,6 +27,7 @@ use std::f64::consts::PI;
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_path;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
@@ -30,6 +35,7 @@ use designopt_point::PointBounds;
 use designopt_point::implicit_filtering::{
     ImplicitFilteringIteration, ImplicitFilteringOptions, implicit_filtering,
 };
+use designopt_point::trajectory::RetainedTrajectory;
 use ndarray::{ArrayView1, array};
 
 /// Superimpose a sine wave on a quadratic trend.
@@ -43,7 +49,7 @@ fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Compare two implicit filtering stencils on a rippled quadratic.",
@@ -57,10 +63,11 @@ fn main() -> Result<()> {
         retain_stencil: true,
         ..Default::default()
     };
+    let bounds = PointBounds::new(array![0.0], array![1.0])?;
     let result = implicit_filtering(
         &mut |x: ArrayView1<'_, f64>| Ok(objective(x[0])),
         array![0.5].view(),
-        &PointBounds::new(array![0.0], array![1.0])?,
+        &bounds,
         None,
         &options,
         None,
@@ -116,9 +123,67 @@ fn main() -> Result<()> {
         last.scale,
         last.point[0]
     );
-    if out.folder().is_some() {
-        out.write_svg("implicit_filtering.svg", &stencils_svg(wide, narrow))?;
+    for step in [wide, narrow] {
+        let values = step.stencil_objectives.as_ref().expect("retained samples");
+        let slope = (values[1] - values[0]) / (2. * step.scale);
+        say!(
+            out,
+            "Spacing {}. Difference slope {slope:.6}. Recorded {:.6}.",
+            step.scale,
+            step.gradient[0]
+        );
     }
+    // The derivative increases across this trough. Bisect its zero as a separate check.
+    let (mut left, mut right) = (0.6, 0.65);
+    for _ in 0..32 {
+        let midpoint = (left + right) / 2.;
+        let offset = midpoint - 0.5;
+        if 2. * offset + 0.4 * PI * (10. * PI * offset).cos() < 0. {
+            left = midpoint;
+        } else {
+            right = midpoint;
+        }
+    }
+    let distance = (result.point[0] - (left + right) / 2.).abs();
+    say!(
+        out,
+        "Local minimum near {left:.7}. Distance {distance:.3e}. A lower cost at x = 0.45 is {:.5}.",
+        objective(0.45)
+    );
+    if !(distance < options.minimum_scale && objective(result.point[0]) > objective(0.45)) {
+        return Err(DesignOptError::Numerical(
+            "Expected the local minimum in the right trough.".into(),
+        ));
+    }
+    if out.folder().is_some() {
+        out.write_svg("decision.svg", &stencils_svg(wide, narrow))?;
+    }
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    if out.diagnostics() {
+        for step in &result.history {
+            say!(
+                out,
+                "Iteration {}   design {}   cost {:.6e}",
+                step.iteration,
+                step.point,
+                step.objective_value
+            );
+        }
+    }
+    show_path(
+        &out,
+        "Implicit filtering",
+        &result.trajectory(),
+        &bounds,
+        |p| objective(p[0]),
+        &[],
+    )?;
     out.finish()
 }
 

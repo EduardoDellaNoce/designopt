@@ -1,10 +1,5 @@
 //! See how one Newton correction restores a curved constraint.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin generalized_reduced_gradient`.
-//! A plain run saves `Console Output.txt` and `generalized_reduced_gradient.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! The generalized reduced gradient (GRG) method minimizes `f = y - 1.5x + 0.5`
 //! on the parabola `c = 2y - x² - x = 0`. At the origin, GRG chooses y as
 //! the basic variable. It can change y to restore the constraint after moving x.
@@ -15,11 +10,18 @@
 //! the Newton correction `-c / (∂c/∂y) = 0.5`. It is exact because c is linear in y.
 //! The accepted point (1, 1) minimizes the cost on the curve. Substitution gives
 //! `f = (x - 1)² / 2`. See [`designopt_point::generalized_reduced_gradient`].
+//!
+//! In `decision.svg`, which coordinate moves to restore feasibility?
+//! Run `cargo run -p designopt-examples --bin generalized_reduced_gradient` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::fmt::Write;
+
+use designopt_examples::gradient_views::show_constrained;
+use designopt_point::constrained::ConstraintTolerances;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{Capabilities, RunOptions, say};
@@ -35,6 +37,10 @@ use designopt_point::generalized_reduced_gradient::{
 };
 use ndarray::{Array2, ArrayView1, array};
 
+fn residual(p: ArrayView1<'_, f64>) -> f64 {
+    2. * p[1] - p[0].powi(2) - p[0]
+}
+
 /// Reconstruct the tangent prediction and check the recorded Newton correction.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
@@ -49,10 +55,11 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    let bounds = PointBounds::unbounded(2)?;
+    let tolerances = ConstraintTolerances::uniform(0, 1, 1e-6)?;
     let cost = |p: ArrayView1<'_, f64>| p[1] - 1.5 * p[0] + 0.5;
-    let residual = |p: ArrayView1<'_, f64>| 2. * p[1] - p[0].powi(2) - p[0];
     let mut rows = |p: ArrayView1<'_, f64>| ConstraintResiduals::new(array![], array![residual(p)]);
-    let mut constraints = NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?;
+    let mut constraints = NonlinearConstraints::new(&mut rows, tolerances.clone())?;
     let mut gradient = |_: ArrayView1<'_, f64>| Ok(array![-1.5, 1.]);
     let mut jacobian = |p: ArrayView1<'_, f64>| {
         Ok(ConstraintJacobians {
@@ -63,7 +70,7 @@ fn main() -> Result<()> {
     let result = generalized_reduced_gradient_with_callbacks(
         &mut |p: ArrayView1<'_, f64>| Ok(cost(p)),
         array![0., 0.].view(),
-        &PointBounds::unbounded(2)?,
+        &bounds,
         &mut constraints,
         &GeneralizedReducedGradientOptions::default(),
         &mut ConstrainedCallbacks {
@@ -156,10 +163,27 @@ fn main() -> Result<()> {
     );
     if out.folder().is_some() {
         out.write_svg(
-            "generalized_reduced_gradient.svg",
+            "decision.svg",
             &step_svg(start, prediction.view(), first.point.view()),
         )?;
     }
+    say!(
+        out,
+        "{} after {} objective evaluations. Final design {:.7}.",
+        result.status.as_str(),
+        result.counts.objective,
+        result.point
+    );
+    show_constrained(
+        &out,
+        "Generalized reduced gradient",
+        &result,
+        array![0., 0.].view(),
+        &bounds,
+        cost,
+        rows,
+        &tolerances,
+    )?;
     out.finish()
 }
 

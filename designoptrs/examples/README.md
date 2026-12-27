@@ -103,6 +103,40 @@ Open `progress.svg` to see the zigzag. Then check the first trial steps in `line
 | 06 | [Spectral projected gradient](src/bin/spectral_projected_gradient.rs) | Why accept a temporary increase in cost? |
 | 06 | [Gradient projection](src/bin/gradient_projection.rs) | Which constraint limits the step? |
 | 06 | [Feasible directions](src/bin/feasible_directions.rs) | How can a constraint with slack influence the direction? |
+| 07 | [Simplex](src/bin/simplex.rs) | How does the dual simplex reassign hours after a bound changes? |
+| 07 | [Active set](src/bin/active_set.rs) | Which variables can still move after a step reaches a bound? |
+| 07 | [Quadratic interior point](src/bin/quadratic_interior_point.rs) | What does the corrector add to the first step? |
+| 07 | [Alternating direction method of multipliers](src/bin/admm.rs) | Why can polishing improve the answer while raising the cost? |
+| 08 | [Penalty](src/bin/penalty.rs) | Why can the cheapest point violate the constraint? |
+| 08 | [Log barrier](src/bin/barrier.rs) | What keeps the solution away from an active bound? |
+| 08 | [Augmented Lagrangian](src/bin/augmented_lagrangian.rs) | How can the next solve use the previous constraint violation? |
+| 08 | [Interior point](src/bin/interior_point.rs) | Why do full steps stop short of the bound? |
+| 08 | [Sequential linear programming](src/bin/sequential_linear_programming.rs) | How reliable is a linear approximation to a disk? |
+| 08 | [Method of moving asymptotes](src/bin/method_of_moving_asymptotes.rs) | Why do the asymptotes move closer after a reversal? |
+| 08 | [Conservative moving asymptotes](src/bin/conservative_mma.rs) | When does the model need a second try? |
+| 08 | [Generalized reduced gradient](src/bin/generalized_reduced_gradient.rs) | How does a Newton correction restore feasibility? |
+| 08 | [Sequential quadratic programming (SQP)](src/bin/sequential_quadratic_programming.rs) | Why does the first quadratic step stop short? |
+| 08 | [Reduced-Hessian SQP](src/bin/reduced_hessian_sqp.rs) | How do two slopes reveal curvature along a feasible line? |
+| 08 | [Trust-region SQP](src/bin/trust_region_sqp.rs) | Which part of the step reduces the violation? |
+| 08 | [Filter SQP](src/bin/filter_sqp.rs) | When can the filter reject a cheaper trial? |
+| 09 | [COBYLA](src/bin/cobyla.rs) | How do linear approximations guide a trial? |
+| 09 | [UOBYQA](src/bin/uobyqa.rs) | Why does mixed curvature require a sixth sample? |
+| 09 | [NEWUOA](src/bin/newuoa.rs) | Which curvature survives when a sample leaves the model? |
+| 09 | [BOBYQA](src/bin/bobyqa.rs) | How can a step keep moving along a bound? |
+| 09 | [LINCOA](src/bin/lincoa.rs) | Why sample outside a linear constraint? |
+| 09 | [COBYQA](src/bin/cobyqa.rs) | How does a quadratic model correct a tangent step? |
+| 09 | [Orthogonal mesh adaptive direct search](src/bin/mesh_adaptive_search.rs) | How does a finer mesh change the poll directions? |
+| 09 | [Lower triangular mesh adaptive direct search](src/bin/ltmads.rs) | Can a random basis find a valley between the axes? |
+| 09 | [Implicit filtering](src/bin/implicit_filtering.rs) | When should the sample spacing shrink? |
+| 10 | [Stochastic gradient](src/bin/stochastic_gradient.rs) | Why does the average training loss differ from the final loss? |
+| 10 | [Momentum](src/bin/momentum.rs) | How does a previous step carry the design past its target? |
+| 10 | [Nesterov momentum](src/bin/nesterov.rs) | Where does the method sample the next gradient? |
+| 10 | [AdaGrad](src/bin/adagrad.rs) | Why does the second update shrink? |
+| 10 | [RMSProp](src/bin/rmsprop.rs) | How can a step exceed the learning rate? |
+| 10 | [Adam](src/bin/adam.rs) | Why correct both averages for their initial zeros? |
+| 10 | [AMSGrad](src/bin/amsgrad.rs) | What happens after a large squared gradient? |
+| 10 | [Proximal gradient](src/bin/proximal_gradient.rs) | Why does one coordinate become exactly zero? |
+| 10 | [Fast iterative shrinkage-thresholding (FISTA)](src/bin/fista.rs) | How does a restart change the step after an overshoot? |
 
 The first four lessons start on the same bowl. The two Newton methods also solve the Rosenbrock problem.
 Compare their full paths in `directions.svg` and the final costs in `dashboard.svg`.
@@ -153,39 +187,20 @@ After the tutorials, continue with the topic that you need.
 | [robust_fit](src/bin/robust_fit.rs) | Compare how a shifted observation affects least squares and a Huber fit. |
 | [quasi_newton_updates](src/bin/quasi_newton_updates.rs) | Compare the contours and steps predicted by two inverse Hessian updates. |
 | [conjugate_gradient_restarts](src/bin/conjugate_gradient_restarts.rs) | See why Powell’s test discards the previous direction. |
-| [conservative_mma](src/bin/conservative_mma.rs) | Follow the retry when a moving-asymptote model underestimates a trial value. |
 | [cma_covariance](src/bin/cma_covariance.rs) | Compare the sampling ellipses of full and diagonal covariance adaptation. |
 | [cma_restarts](src/bin/cma_restarts.rs) | Compare how increasing and bi-population restarts spend the evaluation budget. |
 | [mixed_integer_operators](src/bin/mixed_integer_operators.rs) | Follow two children through Laplace crossover, power mutation and randomized truncation. |
 | [pareto_survival](src/bin/pareto_survival.rs) | Compare survival by crowding, reference directions and aspiration points. |
 | [quadratic_approximation](src/bin/quadratic_approximation.rs) | Compare quadratic and moving-asymptote models with the same initial slope. |
-| [mesh_adaptive_search](src/bin/mesh_adaptive_search.rs) | Compare the poll frame with its finer mesh. |
-| [cobyla](src/bin/cobyla.rs) | Follow the two stages that reduce violation and then lower cost inside the trust region. |
-| [uobyqa](src/bin/uobyqa.rs) | See how a sixth sample determines mixed curvature. |
-| [newuoa](src/bin/newuoa.rs) | Compare a fresh fit with the curvature retained after a sample changes. |
-| [bobyqa](src/bin/bobyqa.rs) | Trace the model step to a bound and along it to the trial point. |
-| [lincoa](src/bin/lincoa.rs) | See how infeasible samples help predict a minimum on a linear constraint. |
-| [interior_point](src/bin/interior_point.rs) | Follow the minimum as the logarithmic barrier weakens. |
-| [trust_region_sqp](src/bin/trust_region_sqp.rs) | Fit a normal step and a tangential step inside one trust region. |
-| [filter_sqp](src/bin/filter_sqp.rs) | Compare two filter decisions for the same trial point. |
-| [reduced_hessian_sqp](src/bin/reduced_hessian_sqp.rs) | Learn the curvature along an equality constraint from two slopes. |
-| [generalized_reduced_gradient](src/bin/generalized_reduced_gradient.rs) | Correct a tangent prediction with one Newton step. |
-| [cobyqa](src/bin/cobyqa.rs) | Use five samples to predict constraint curvature and correct a trial. |
-| [quadratic_interior_point](src/bin/quadratic_interior_point.rs) | See the product term that corrects the affine predictor. |
-| [admm](src/bin/admm.rs) | See how polishing repairs a bound violation after a residual test passes. |
 | [simplicial_homology_global_optimization](src/bin/simplicial_homology_global_optimization.rs) | See how a finer grid changes the starts of local searches. |
 | [radial_basis_optimization](src/bin/radial_basis_optimization.rs) | Balance predicted merit against distance from earlier observations. |
 | [tree_parzen_estimator](src/bin/tree_parzen_estimator.rs) | Rank integer designs by the ratio of two bin probabilities. |
 | [random_forest_optimization](src/bin/random_forest_optimization.rs) | Compare the probability of improvement with the expected gain. |
 | [successive_halving](src/bin/successive_halving.rs) | Trace promotions and resource charges through three Hyperband brackets. |
 | [multiobjective_bayesian_optimization](src/bin/multiobjective_bayesian_optimization.rs) | Compare the predicted gain in area with the area a new cost pair adds. |
-| [implicit_filtering](src/bin/implicit_filtering.rs) | Check how a change of scale affects a stencil near a local minimum. |
-| [proximal_gradient](src/bin/proximal_gradient.rs) | Follow an accelerated step and its restart after the objective rises. |
-| [stochastic_gradient](src/bin/stochastic_gradient.rs) | Compare the mean batch loss during an epoch with the full loss at its end. |
 | [point_constrained_search](src/bin/point_constrained_search.rs) | Compare SLP, SQP, penalty, augmented Lagrangian, and barrier searches. |
 | [point_population_search](src/bin/point_population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. |
 | [conic_interior_point](src/bin/conic_interior_point.rs) | Use three cone constraints to verify the radius of the smallest enclosing circle. |
-| [simplex_warm_start](src/bin/simplex_warm_start.rs) | Reuse a simplex basis after a tighter time limit changes the optimal plan. |
 | [branch_and_bound](src/bin/branch_and_bound.rs) | Compare branching with a Gomory cut that removes fractional designs. |
 | [nonlinear_branch_and_bound](src/bin/nonlinear_branch_and_bound.rs) | Check whether the other integer branch can improve the incumbent. |
 | [outer_approximation](src/bin/outer_approximation.rs) | Trace how tangent cuts change the next integer choice. |

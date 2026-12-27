@@ -1,26 +1,25 @@
-//! Compare the losses during stochastic updates with the loss at the epoch endpoint.
+//! Compare the loss during stochastic updates with the loss at the epoch endpoint.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin stochastic_gradient`.
-//! A plain run saves `Console Output.txt` and `stochastic_gradient.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files.
-//!
-//! Fit one number x to six targets. Each target y contributes `(x - y)² / 2`.
-//! The full loss averages all six terms. Its derivative is x minus the mean
+//! Fit one number x to six targets. Each target y contributes (x - y)² / 2.
+//! The full loss averages these six terms. Its derivative is x minus the mean
 //! target, so the minimum occurs at x = 4.
 //!
-//! Each epoch shuffles the targets into three pairs. A pair's gradient is x
-//! minus the pair mean. A learning rate of one moves x to that mean.
-//! The mean batch loss combines losses measured before each update, at
-//! different values of x. With `record_full_objective` enabled, the solver
-//! also evaluates all six targets at the same x after each epoch.
-//! Each earlier endpoint costs six extra loss rows. The last pass supplies
-//! the final objective even when recording is off.
+//! Stochastic gradient descent (SGD) uses a subset of targets at each step.
+//! Each epoch shuffles the targets into three pairs. The gradient for a pair
+//! is x minus the pair mean. A learning rate of one moves x to that mean.
+//! The solver measures each pair's loss before its update. Their average
+//! combines losses at different values of x. With `record_full_objective=True`,
+//! the solver also evaluates all six targets at the same x after each epoch.
+//! This extra pass costs six objective rows per epoch.
 //!
 //! In the fifth epoch the mean batch loss rises. The last pair happens to
-//! have mean 4, so the full loss reaches its minimum. Another shuffle can
-//! move x away again. See [`designopt_point::stochastic_gradient`] for the
-//! update rules and the limits of the full-gradient test.
+//! have mean 4, so the full loss reaches its minimum. The final full gradient
+//! confirms stationarity. Another shuffle can move x away again.
+//! See [`designopt_point::stochastic_gradient`] for the update rules.
+//!
+//! Compare the last two epochs in decision.svg. Which loss compares the two final designs?
+//! Run `cargo run -p designopt-examples --bin stochastic_gradient` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,18 +27,24 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::{recorded_path, show_path};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
+use designopt_point::PointBounds;
 use designopt_point::stochastic::StochasticProblem;
 use designopt_point::stochastic_gradient::{
     StochasticGradientIteration, StochasticGradientOptions, stochastic_gradient,
 };
 use ndarray::{Array1, Array2, ArrayView2, array};
-use rand::SeedableRng;
+use rand::{SeedableRng, seq::SliceRandom};
 use rand_chacha::ChaCha8Rng;
 
 const TARGETS: [f64; 6] = [1., 2., 3., 5., 6., 7.];
+
+fn full_loss(p: ndarray::ArrayView1<'_, f64>) -> f64 {
+    TARGETS.iter().map(|y| (p[0] - y).powi(2) / 2.).sum::<f64>() / TARGETS.len() as f64
+}
 
 /// Check the final pair, both losses and the independent full-gradient test.
 fn main() -> Result<()> {
@@ -87,12 +92,26 @@ fn main() -> Result<()> {
     };
     // This shuffle illustrates opposite changes in the two measured losses.
     let mut rng = ChaCha8Rng::seed_from_u64(3667);
+    // Replay the first epoch with a copy of the seeded generator.
+    let mut pairs = TARGETS;
+    pairs.shuffle(&mut rng.clone());
+    let mut predicted = 0.;
+    for pair in pairs.chunks_exact(options.batch_size) {
+        let slope = predicted - (pair[0] + pair[1]) / 2.;
+        predicted -= options.learning_rate * slope;
+        say!(
+            out,
+            "Pair {pair:?}   gradient {slope}   predicted x {predicted}"
+        );
+    }
     let result = stochastic_gradient(&mut problem, &mut rng, &options, None)?;
     let history = &result.history;
+    say!(out, "Recorded first endpoint {}", history[0].point);
     let mean = TARGETS.iter().sum::<f64>() / TARGETS.len() as f64;
     let [a, b] = last_pair;
     if !(result.success
         && history.len() == 5
+        && history[0].point[0] == predicted
         && result.point[0] == mean
         && (a + b) / 2.0 == mean
         && result.projected_gradient_norm == Some(0.0))
@@ -109,8 +128,7 @@ fn main() -> Result<()> {
         let full = epoch.objective_value.ok_or_else(|| {
             DesignOptError::Numerical("Missing full loss at an epoch endpoint.".into())
         })?;
-        let expected =
-            TARGETS.iter().map(|y| (x - y).powi(2) / 2.0).sum::<f64>() / TARGETS.len() as f64;
+        let expected = full_loss(epoch.point.view());
         if full != expected {
             return Err(DesignOptError::Numerical(
                 "The full loss must use the same endpoint for every target.".into(),
@@ -146,9 +164,31 @@ fn main() -> Result<()> {
         result.counts.objective,
         result.counts.gradient
     );
-    out.write_svg(
-        "stochastic_gradient.svg",
-        &loss_figure(history, last_pair, norm),
+    out.write_svg("decision.svg", &loss_figure(history, last_pair, norm))?;
+    say!(
+        out,
+        "{} after {} epochs.",
+        result.status.as_str(),
+        result.n_iterations
+    );
+    let path = recorded_path(
+        result.initial_point.view(),
+        result.initial_objective_value,
+        result.history.iter().map(|s| {
+            (
+                s.iteration,
+                s.point.view(),
+                s.objective_value.expect("full objective retained"),
+            )
+        }),
+    );
+    show_path(
+        &out,
+        "Stochastic gradient descent",
+        &path,
+        &PointBounds::unbounded(1)?,
+        full_loss,
+        &[],
     )?;
     out.finish()
 }

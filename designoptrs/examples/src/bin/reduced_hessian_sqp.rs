@@ -1,10 +1,5 @@
 //! See how two slopes determine the curvature along a feasible line.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin reduced_hessian_sqp`.
-//! A plain run saves `Console Output.txt` and `reduced_hessian_sqp.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! Reduced-Hessian sequential quadratic programming (SQP) minimizes
 //! `f(x, y) = x^2 / 2 + 2(y - 5)^2` subject to `y = x / 2`.
 //! The solver chooses x as the independent coordinate. Every feasible step is
@@ -23,6 +18,10 @@
 //! The second step reaches `x = 8 - 6 / 2 = 5`. Substitution gives
 //! `f(x, x / 2) = (x - 5)^2 + 25`, which confirms the minimum.
 //! See [`designopt_point::reduced_hessian_sqp`] for the algorithm.
+//!
+//! Use the slopes in `decision.svg` to predict the second step before reading the output.
+//! Run `cargo run -p designopt-examples --bin reduced_hessian_sqp` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -30,10 +29,13 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_constrained;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_point::PointBounds;
+use designopt_point::constrained::ConstraintResiduals;
+use designopt_point::constrained::ConstraintTolerances;
 use designopt_point::constrained::{
     ConstrainedCallbacks, ConstrainedDiagnostics, ConstrainedIteration,
     DEFAULT_CONSTRAINT_TOLERANCE, NonlinearConstraints,
@@ -81,6 +83,8 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    let bounds = PointBounds::unbounded(2)?;
+    let tolerances = ConstraintTolerances::uniform(0, 1, DEFAULT_CONSTRAINT_TOLERANCE)?;
     let mut rows = LinearConstraints::empty(2);
     rows.equality_matrix = array![[1., -2.]];
     rows.equality_rhs = array![0.];
@@ -89,7 +93,7 @@ fn main() -> Result<()> {
     let result = reduced_hessian_sqp_with_callbacks(
         &mut |p: ArrayView1<'_, f64>| Ok(cost(p[0], p[1])),
         array![0., 0.].view(),
-        &PointBounds::unbounded(2)?,
+        &bounds,
         &mut limits,
         &ReducedHessianSqpOptions::default(),
         &mut ConstrainedCallbacks {
@@ -191,10 +195,27 @@ fn main() -> Result<()> {
     );
     if out.folder().is_some() {
         out.write_svg(
-            "reduced_hessian_sqp.svg",
+            "decision.svg",
             &steps_svg(first, second, &initial, &updated),
         )?;
     }
+    say!(
+        out,
+        "{} after {} objective evaluations. Final design {:.7}.",
+        result.status.as_str(),
+        result.counts.objective,
+        result.point
+    );
+    show_constrained(
+        &out,
+        "Reduced-Hessian sequential quadratic programming",
+        &result,
+        array![0., 0.].view(),
+        &bounds,
+        |p| cost(p[0], p[1]),
+        |p| ConstraintResiduals::new(array![], array![p[0] - 2. * p[1]]),
+        &tolerances,
+    )?;
     out.finish()
 }
 

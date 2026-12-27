@@ -133,6 +133,11 @@ def _show_run(
             }
             for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
                 views[f"variable_{index}"] = view
+            # Polishing follows the last recorded split. It is not another splitting iteration.
+            for history_view in views.values():
+                history_view.figure.suptitle(
+                    f"History before polishing (polished cost {result.objective_value:g})"
+                )
             with plt.rc_context(figure_style(font_size=14)):
                 figure = plt.figure(figsize=(11.5, 7.5), layout="none")
                 steps = [step for step in result.history if isinstance(step, AdmmIteration)]

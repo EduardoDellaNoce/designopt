@@ -1,10 +1,5 @@
 //! See how the dual simplex reassigns three hours after a bound changes.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin simplex_warm_start`.
-//! A plain run saves `Console Output.txt` and `simplex_warm_start.svg` below
-//! `RESULTS` and opens the figure index. Use `--no-show` to keep it closed.
-//! Use `--no-save` to check the calculation without writing files.
-//!
 //! A workshop can spend six hours on two jobs. Each hour on job x saves two
 //! cost units. Each hour on job y saves one. Minimize the remaining cost
 //! `12 - 2x - y` with nonnegative hours and `x + y <= 6`.
@@ -21,9 +16,17 @@
 //! One pivot fixes x at its new upper bound and lets the row determine y.
 //! The plan attains the lower bound `12 - (x + y) - x >= 12 - 6 - 3 = 3`.
 //!
+//! A fresh solve starts at the origin. A pivot exchanges a basic variable
+//! with another variable and can move to an adjacent vertex. The first
+//! pivot assigns three hours to x. The second spends the rest on y.
+//!
 //! Pivot counts on the revised problem exclude the original solve and the
 //! work to reconstruct the basis. A warm start can take more pivots on other
 //! problems. See [bounded dual simplex](designopt_point::programming#bounded-dual-simplex).
+//!
+//! Compare the paths in `decision.svg`. Why can the first cold pivot leave three hours idle?
+//! Run `cargo run -p designopt-examples --bin simplex` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -31,14 +34,23 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::{recorded_path, show_constraint_replay};
+use designopt_examples::progress_views::ConstraintReplay;
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BLUE, FONT_FAMILY, GOOD_COLOR, darker_color};
+use designopt_plotting::{ConstraintRecord, SvgPlot};
 use designopt_point::OptimizationStatus;
+use designopt_point::PointBounds;
+use designopt_point::constrained::ConstraintResiduals;
 use designopt_point::programming::{
     LinearProgram, ProgramBounds, ProgramResult, SimplexOptions, solve_linear_program,
 };
+use ndarray::ArrayView1;
 use ndarray::{Array1, array};
+
+fn hours(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+    ConstraintResiduals::new(array![p[0] + p[1] - 6.], array![])
+}
 
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
@@ -82,7 +94,12 @@ fn main() -> Result<()> {
 
     // Since x + y <= 6 and x <= 3, no plan costs less than 12 - 6 - 3.
     let bound = 12. - 6. - program.bounds.upper[0];
-    let idle = array![program.bounds.upper[0], 0.];
+    let first_x = program.bounds.upper[0].min(6.);
+    let idle = array![first_x, 0.];
+    say!(
+        out,
+        "A fresh solve can spend {first_x} hours on x before the new bound blocks it."
+    );
     let idle_cost = 12. - 2. * idle[0];
     for result in [&warm, &cold] {
         if result.status != OptimizationStatus::Optimal
@@ -154,11 +171,46 @@ fn main() -> Result<()> {
         );
     }
     if out.folder().is_some() {
-        out.write_svg(
-            "simplex_warm_start.svg",
-            &paths_svg(&old, &warm, &cold, idle_cost),
-        )?;
+        out.write_svg("decision.svg", &paths_svg(&old, &warm, &cold, idle_cost))?;
     }
+
+    say!(
+        out,
+        "{} after {} iterations. Final design {}.",
+        cold.status.as_str(),
+        cold.n_iterations,
+        cold.point
+    );
+    let cost = |p: ArrayView1<'_, f64>| 12. - 2. * p[0] - p[1];
+    let path = recorded_path(
+        cold.initial_point.view(),
+        Some(cost(cold.initial_point.view())),
+        cold.history
+            .iter()
+            .map(|step| (step.iteration, step.point.view(), cost(step.point.view()))),
+    );
+    // x >= 0 and x + y <= 6 imply y <= 6. Show the entire feasible polygon.
+    let bounds = PointBounds::new(
+        program.bounds.lower.clone(),
+        array![program.bounds.upper[0], 6.],
+    )?;
+    let mut records = Vec::new();
+    for (path_row, p) in path.points.rows().into_iter().enumerate() {
+        let violation = hours(p)?.violation();
+        records.push(ConstraintRecord {
+            path_row,
+            violation,
+            feasible: violation == 0.,
+        });
+    }
+    let replay = ConstraintReplay {
+        iterations: path.iterations.iter().map(|&k| k as usize).collect(),
+        objective: path.points.rows().into_iter().map(cost).collect(),
+        path: path.points,
+        records,
+        tolerance: Some(0.),
+    };
+    show_constraint_replay(&out, "Simplex", &replay, &bounds, cost, hours)?;
     out.finish()
 }
 

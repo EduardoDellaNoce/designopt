@@ -1,10 +1,5 @@
 //! See why polishing can increase the cost and still improve the answer.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin admm`.
-//! A plain run saves `Console Output.txt` and `admm.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! The alternating direction method of multipliers (ADMM) minimizes
 //! `f(x) = (x - 2)^2` subject to `x <= 1`. The feasible point closest to 2
 //! is 1, so the minimum cost is 1.
@@ -19,6 +14,13 @@
 //! never exceeds the cost for feasible x and has minimum 1. The lower bound
 //! equals the feasible cost, so the duality gap is zero.
 //! See [`designopt_point::programming::admm`] for the algorithm.
+//!
+//! The history plots show the start at zero and the splits at their iteration numbers.
+//! The next position shows the polished result. Polishing adds no splitting iteration.
+//! Find the first split that passes both residual tests in `decision.svg`.
+//! Why is the polished design more expensive?
+//! Run `cargo run -p designopt-examples --bin admm` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -26,12 +28,15 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::{recorded_path, show_path};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, BLUE, FONT_FAMILY, GOOD_COLOR, PURPLE, darker_color};
+use designopt_point::PointBounds;
 use designopt_point::programming::{
     AdmmOptions, ProgramBounds, ProgramResult, QuadraticProgram, solve_quadratic_program,
 };
+use ndarray::ArrayView1;
 use ndarray::array;
 
 /// Compare the last recorded splitting step with the certified solution.
@@ -63,6 +68,19 @@ fn main() -> Result<()> {
     let Some(last) = result.history.last() else {
         return Err(DesignOptError::Numerical(result.message));
     };
+    // At zero the two quadratic regularizers add rho and sigma to curvature 2.
+    let relaxed = options.relaxation * 4. / (2. + options.rho + options.sigma);
+    let projected = relaxed.min(1.);
+    let predicted = (relaxed - projected).abs();
+    say!(
+        out,
+        "The first relaxation gives x = {relaxed:.5}. Projection gives {projected}. Predicted disagreement {predicted:.5}."
+    );
+    if (result.history[0].point[0] - relaxed).abs() > 1e-10 {
+        return Err(DesignOptError::Numerical(
+            "The first relaxed step differs from the split model.".into(),
+        ));
+    }
     let limit = options.absolute_tolerance;
     say!(out, "Both residuals must be at most {limit}.");
     for record in &result.history {
@@ -119,8 +137,51 @@ fn main() -> Result<()> {
     say!(out, "Polishing sets x = 1. The cost is 1.");
     say!(out, "The lower bound is 1. The duality gap is zero.");
     if out.folder().is_some() {
-        out.write_svg("admm.svg", &polishing_svg(&result))?;
+        out.write_svg("decision.svg", &polishing_svg(&result))?;
     }
+
+    say!(
+        out,
+        "{} after {} iterations. Final design {}.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.point
+    );
+    let cost = |p: ArrayView1<'_, f64>| (p[0] - 2.).powi(2);
+    // Polishing changes the returned design after the last recorded split.
+    let polished = last.iteration + 1;
+    say!(
+        out,
+        "Plot position {polished} shows polishing after {} splitting iterations.",
+        last.iteration
+    );
+    let mut path = recorded_path(
+        result.initial_point.view(),
+        Some(cost(result.initial_point.view())),
+        result
+            .history
+            .iter()
+            .map(|step| (step.iteration, step.point.view(), cost(step.point.view())))
+            .chain([(polished, result.point.view(), cost(result.point.view()))]),
+    );
+    path.feasible = path
+        .points
+        .column(0)
+        .iter()
+        .map(|&x| Some(x <= 1.))
+        .collect();
+    let bounds = PointBounds::new(program.bounds.lower.clone(), program.bounds.upper.clone())?;
+    show_path(
+        &out,
+        &format!(
+            "ADMM · {} splits, then polishing at {polished}",
+            last.iteration
+        ),
+        &path,
+        &bounds,
+        cost,
+        &[],
+    )?;
     out.finish()
 }
 

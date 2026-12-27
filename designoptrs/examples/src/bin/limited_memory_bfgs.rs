@@ -164,6 +164,7 @@ fn main() -> Result<()> {
     })?;
     show_search(
         &out,
+        "",
         step.iteration,
         &step.line_search,
         step.step_size,

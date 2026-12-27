@@ -1,10 +1,5 @@
 //! See why UOBYQA needs a sixth sample to determine mixed curvature.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin uobyqa`.
-//! A plain run saves `Console Output.txt` and `uobyqa.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! Unconstrained optimization by quadratic approximation (UOBYQA) fits a
 //! quadratic to objective values. In two variables, the model has six terms.
 //! The value at the origin fixes the constant. The values one unit either
@@ -13,9 +8,15 @@
 //!
 //! The mixed curvature is the coefficient c of xy. It measures how the
 //! slope in x changes with y. On either axis, xy vanishes. At (1, 1),
-//! the product is one, so the observed cost minus the prediction with
-//! c = 0 gives the missing coefficient. The figure compares the model
-//! with c = 0 and the first complete fit from [`designopt_point::uobyqa`].
+//! the product is one, so the error of the model with c = 0 gives the
+//! missing coefficient. The view in decision.svg uses these samples.
+//! The complete run starts at (-3, -3). Its first unit square gives the
+//! same mixed curvature. The cost equals (x^2 + y^2 + (x - y)^2)/2,
+//! so only (0, 0) attains zero.
+//!
+//! Set x = y = 1 in the two models in decision.svg. Which prediction matches the sixth sample?
+//! Run `cargo run -p designopt-examples --bin uobyqa` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,19 +25,25 @@ use std::f64::consts::TAU;
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_path;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
+use designopt_point::PointBounds;
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::uobyqa::{UobyqaOptions, uobyqa};
 use designopt_point::workflow::PointProblem;
-use designopt_point::{OptimizationStatus, PointBounds};
 use ndarray::{Array2, ArrayView1, array};
 
-/// Fit the quadratic once and check that all six samples explain the recorded Hessian.
+fn objective(p: ArrayView1<'_, f64>) -> f64 {
+    p[0].powi(2) + p[1].powi(2) - p[0] * p[1]
+}
+
+/// Compare the mixed differences for two different unit squares.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "See how the sixth UOBYQA sample determines mixed curvature.",
@@ -45,61 +52,84 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
-    let mut cost = |p: ArrayView1<'_, f64>| Ok(p[0].powi(2) + p[1].powi(2) - p[0] * p[1]);
-    let mut problem =
-        PointProblem::new(&mut cost, PointBounds::unbounded(2)?, array![0., 0.].view());
+    let mut cost = |p: ArrayView1<'_, f64>| Ok(objective(p));
+    let mut problem = PointProblem::new(
+        &mut cost,
+        PointBounds::unbounded(2)?,
+        array![-3., -3.].view(),
+    );
     let options = UobyqaOptions {
-        max_iterations: 1,
         retain_model: true,
         ..Default::default()
     };
     let result = uobyqa(&mut problem, &options, None)?;
-    if result.status != OptimizationStatus::MaxIterations || result.n_iterations != 1 {
+    let Some(first) = result.history.first() else {
         return Err(DesignOptError::Numerical(result.message));
-    }
-    let first = &result.history[0];
-    let points = first
-        .interpolation_points
-        .as_ref()
-        .expect("retained samples");
-    let values = first
-        .interpolation_values
-        .as_ref()
-        .expect("retained merits");
-    let gradient = first
-        .model_gradient
-        .as_ref()
-        .expect("retained model gradient");
-    let hessian = first
-        .model_hessian
-        .as_ref()
-        .expect("retained model Hessian");
-    if !(*points == array![[0., 0.], [1., 0.], [-1., 0.], [0., 1.], [0., -1.], [1., 1.]]
-        && *values == array![0., 1., 1., 1., 1., 1.]
-        && first.model_center == array![0., 0.]
-        && gradient.iter().all(|v| v.abs() < 1e-12)
-        && (hessian - &array![[2., -1.], [-1., 2.]])
-            .iter()
-            .all(|v| v.abs() < 1e-12))
-    {
+    };
+    let hessian = first.model_hessian.as_ref().expect("retained Hessian");
+    // Difference the two horizontal slopes on the unit square at the start.
+    let start = &result.initial_point;
+    let edge = |dy: f64| {
+        objective(array![start[0] + 1., start[1] + dy].view())
+            - objective(array![start[0], start[1] + dy].view())
+    };
+    let mixed = edge(1.) - edge(0.);
+    let distance = result.point[0].hypot(result.point[1]);
+    say!(
+        out,
+        "Mixed difference {mixed}. Recorded curvature {:.6}.",
+        hessian[[0, 1]]
+    );
+    say!(
+        out,
+        "Final design {:.3e}. Distance to the origin {distance:.3e}.",
+        result.point
+    );
+    if !(result.success && distance < 1e-7 && (hessian[[0, 1]] - mixed).abs() < 1e-10) {
         return Err(DesignOptError::Numerical(
-            "The sixth sample must give the mixed coefficient at (1, 1).".into(),
+            "Expected mixed curvature -1 and convergence at the origin.".into(),
         ));
     }
+    // Translate the square to the origin to isolate the mixed term in the figure.
+    let points = array![[0., 0.], [1., 0.], [-1., 0.], [0., 1.], [0., -1.], [1., 1.]];
+    let measured = objective(points.row(5));
     say!(
         out,
         "The five axis samples fit x^2 + y^2 + cxy for every c."
     );
-    say!(out, "At (1, 1), UOBYQA observes {}.", values[5]);
     say!(
         out,
-        "Mixed curvature = {} - 2 = {:.0}.",
-        values[5],
-        hessian[[0, 1]]
+        "At (1, 1) the cost is {measured}. This gives c = {measured} - 2 = {mixed}."
     );
     if out.folder().is_some() {
-        out.write_svg("uobyqa.svg", &contours_svg(points, values[5], hessian))?;
+        out.write_svg("decision.svg", &contours_svg(&points, measured, hessian))?;
     }
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    if out.diagnostics() {
+        for step in &result.history {
+            say!(
+                out,
+                "Iteration {}   design {}   cost {:.6e}",
+                step.iteration,
+                step.point,
+                step.objective_value
+            );
+        }
+    }
+    show_path(
+        &out,
+        "UOBYQA",
+        &result.trajectory(),
+        &problem.bounds,
+        objective,
+        &[],
+    )?;
     out.finish()
 }
 
