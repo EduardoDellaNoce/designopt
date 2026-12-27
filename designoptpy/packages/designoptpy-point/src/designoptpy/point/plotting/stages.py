@@ -1402,9 +1402,11 @@ def _label_candidates(
     rows: list[tuple[float, float, float, float, float, float]] = []
     px, py = float(point[0]), float(point[1])
     for form, (width, height) in enumerate(sizes):
-        # Slide labels above and below an edge point inward so they clear the bound.
-        inset = min(height, max(0.0, 0.5 * (area.width - width)))
-        centered = max(area.x0 + inset, min(px - 0.5 * width, area.x1 - inset - width))
+        # Slide labels inward only if both margins fit. A narrow swarm panel needs
+        # centered labels to avoid pushing its neighbor out of the layout.
+        centered = px - 0.5 * width
+        if area.width > width + 2.0 * height:
+            centered = max(area.x0 + height, min(centered, area.x1 - height - width))
         corners: list[tuple[float, float]] = []
         for distance in distances:
             diagonal = np.sqrt(0.5) * distance
