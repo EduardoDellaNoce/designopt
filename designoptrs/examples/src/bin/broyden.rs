@@ -1,10 +1,5 @@
 //! See why Broyden's two updates can predict different zeros from the same observation.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin broyden`.
-//! A plain run saves `Console Output.txt` and `broyden.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files.
-//!
 //! The residuals are `F₁ = u + u² - 1` and `F₂ = v - u² - 1`.
 //! At the origin the Jacobian is the identity. Both methods step to (1, 1).
 //! This step `s = (1, 1)` changes the residual by `y = (2, 0)`.
@@ -18,6 +13,10 @@
 //! where both residuals vanish. Each straight line shows a model prediction
 //! from the shared point to its next trial. Both solvers accept their full steps.
 //! The names "good" and "bad" identify the direct and inverse formulas.
+//!
+//! Compare the second predictions in `decision.svg`. Follow the direct update in `progress.svg`.
+//! Run `cargo run -p designopt-examples --bin broyden` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,10 +24,12 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::{recorded_path, show_path};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::EquationProblem;
+use designopt_point::PointBounds;
 use designopt_point::broyden::{BroydenIteration, BroydenOptions, BroydenUpdate, broyden};
 use ndarray::{Array1, ArrayView1, array};
 
@@ -73,8 +74,17 @@ fn main() -> Result<()> {
 
     // Adding the two equations gives u + v = 2. Solve the first for the positive u.
     let root = (5.0_f64.sqrt() - 1.0) / 2.0;
-    for result in [&direct, &inverse] {
+    for (name, result) in [("Direct", &direct), ("Inverse", &inverse)] {
+        let error = residual(result.point[0], result.point[1]);
+        say!(
+            out,
+            "{name}   {} after {} steps and {} residual evaluations. Residuals {error:.3e}",
+            result.status.as_str(),
+            result.n_iterations,
+            result.counts.objective
+        );
         if !result.success
+            || !error.iter().all(|e| e.abs() <= 1e-8)
             || result.history.len() < 2
             || (result.point[0] - root).abs() > 1e-8
             || (result.point[1] - (2.0 - root)).abs() > 1e-8
@@ -132,8 +142,29 @@ fn main() -> Result<()> {
     }
     say!(out, "Both methods reach the root {:.8}.", direct.point);
     out.write_svg(
-        "broyden.svg",
+        "decision.svg",
         &predictions(first, second, alternative, root),
+    )?;
+    let path = recorded_path(
+        direct.initial_point.view(),
+        direct.initial_objective_value,
+        direct
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Broyden, direct update",
+        &path,
+        &PointBounds::unbounded(2)?,
+        |x| {
+            residual(x[0], x[1])
+                .iter()
+                .map(|r| r.abs())
+                .fold(0., f64::max)
+        },
+        &[],
     )?;
     out.finish()
 }

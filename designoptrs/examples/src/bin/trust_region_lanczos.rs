@@ -1,9 +1,7 @@
 //! Compare a Lanczos step with both minima of the same trust-region model.
 //!
 //! From `designoptrs`, run `cargo run -p designopt-examples --bin trust_region_lanczos`.
-//! A plain run saves `Console Output.txt` and `trust_region_lanczos.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files.
+//! Add `-- --no-show` to save the views without opening them. Use `-- --no-save` to skip recording.
 //!
 //! Both methods take one step from the origin with a unit trust radius.
 //! The quadratic objective is its own model. Its gradient there is g = (1, 0)
@@ -22,6 +20,10 @@
 //! 3(p₁ + 1/3)²/2 − 7/6. Both steps therefore reach the same minimum.
 //! The solver evaluates one. The open diamond shows the other by symmetry.
 //! See [`designopt_point::trust_region`] for the outer stationarity test.
+//!
+//! Now solve the elliptical bowl. Its gradient and the Hessian times that
+//! gradient span the plane at (-3, 1). The standard plots follow this full run.
+//! Try starting at (-3, 2). How many Lanczos vectors are needed then?
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -29,10 +31,11 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, RunOptions, gradient_views::show_path, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::PointBounds;
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::trust_region::{
     GltrStopReason, TrustRegionIteration, TrustRegionOptions, TrustRegionSubproblem, trust_region,
 };
@@ -79,7 +82,11 @@ fn trial(subproblem: TrustRegionSubproblem) -> Result<TrustRegionIteration> {
     })
 }
 
-/// Verify both recorded steps and compare their model values.
+fn bowl(x: ArrayView1<'_, f64>) -> f64 {
+    (x[0] - 1.0).powi(2) + 4.0 * (x[1] - 2.0).powi(2)
+}
+
+/// Compare the two diagnostic steps and solve a positive definite quadratic.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -140,6 +147,65 @@ fn main() -> Result<()> {
     out.write_svg(
         "trust_region_lanczos.svg",
         &steps_svg(&gltr, &dense, &mirror),
+    )?;
+    let bounds = PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?;
+    let result = trust_region(
+        &mut |x: ArrayView1<'_, f64>| Ok(bowl(x)),
+        array![-3.0, 1.0].view(),
+        &bounds,
+        &TrustRegionOptions {
+            subproblem: TrustRegionSubproblem::Gltr,
+            ..Default::default()
+        },
+        Some(&mut |x: ArrayView1<'_, f64>| Ok(array![2.0 * (x[0] - 1.0), 8.0 * (x[1] - 2.0)])),
+        None,
+        Some(&mut |_: ArrayView1<'_, f64>, v: ArrayView1<'_, f64>| {
+            Ok(array![2.0 * v[0], 8.0 * v[1]])
+        }),
+        None,
+    )?;
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("The bowl comparison needs one trial.".into()))?;
+    say!(
+        out,
+        "Lanczos vectors on the first bowl trial = {}",
+        first.gltr_iterations
+    );
+    let target = array![1.0, 2.0];
+    let error = &result.point - &target;
+    let distance = error.dot(&error).sqrt();
+    say!(
+        out,
+        "Final design {:.6}   cost {:.5e}   distance to {target} = {distance:.3e}",
+        result.point,
+        bowl(result.point.view())
+    );
+    if !result.success || !distance.is_finite() || distance > 1e-6 {
+        return Err(DesignOptError::Numerical(
+            "Lanczos missed the bowl minimum.".into(),
+        ));
+    }
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let directions: Vec<_> = result
+        .history
+        .iter()
+        .map(|step| step.search_direction.view())
+        .collect();
+    show_path(
+        &out,
+        "Lanczos trust region",
+        &result.trajectory(),
+        &bounds,
+        bowl,
+        &directions,
     )?;
     out.finish()
 }

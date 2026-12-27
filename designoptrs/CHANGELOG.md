@@ -4,6 +4,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added least-squares, equation and feasible direction lessons with independent checks.
+
+- Added full direct search and step control lessons with trial order and result views.
+
 - Added a four-lesson gradient course and five line-search lessons with full solver runs.
 
 - Fixed missing trials and clipped curves on logarithmic axes in line-search progress plots.

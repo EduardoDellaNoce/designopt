@@ -1,10 +1,5 @@
 //! See how a nearby inequality changes the first feasible direction.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin feasible_directions`.
-//! A plain run saves `Console Output.txt` and `feasible_directions.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! Both runs minimize `-x1 - x2/2` from the origin with `x2 <= 0.25`.
 //! Raising either coordinate lowers the objective. The slack is the distance
 //! from the start to the horizontal limit. The box bounds are far away.
@@ -19,9 +14,15 @@
 //! agree at d2 = -0.5. This maximizes b.
 //! The direction points into the feasible region, so the full step fits.
 //!
-//! Each solid segment ends at the accepted point α d. The dashed extension
-//! ends at d. Both runs stop after one iteration to compare the first steps.
+//! Each solid segment in `decision.svg` ends at the accepted point α d.
+//! Both runs continue to the corner (2.25, 0.25). At the horizontal limit,
+//! Zoutendijk uses a push-off factor of two. This requires d2 <= -2b, giving
+//! (1, -1). The next full step can then reach the corner exactly.
 //! See [`designopt_point::feasible_directions`] for the two direction programs.
+//!
+//! Compare the first three points with `--diagnostics`. Which direction first turns inward?
+//! Run `cargo run -p designopt-examples --bin feasible_directions` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -29,18 +30,20 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_constrained;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
+use designopt_point::PointBounds;
 use designopt_point::constrained::{
-    ConstrainedCallbacks, ConstrainedOptions, ConstraintJacobians, ConstraintResiduals,
-    NonlinearConstraints,
+    ConstrainedCallbacks, ConstrainedOptimizationResult, ConstraintJacobians, ConstraintResiduals,
+    ConstraintTolerances, NonlinearConstraints,
 };
+use designopt_point::differentiation::CoordinateControl;
 use designopt_point::feasible_directions::{
     FeasibleDirectionsDiagnostics, FeasibleDirectionsOptions, FeasibleDirectionsVariant,
     feasible_directions_with_callbacks,
 };
-use designopt_point::{OptimizationStatus, PointBounds};
 use ndarray::{Array1, Array2, ArrayView1, array};
 
 const LIMIT: f64 = 0.25;
@@ -52,11 +55,22 @@ struct Step {
     decrease: f64,
 }
 
-fn first_step(variant: FeasibleDirectionsVariant) -> Result<Step> {
-    let mut residual =
-        |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![x[1] - LIMIT], array![]);
-    let mut constraints =
-        NonlinearConstraints::with_optional_tolerances(&mut residual, None, None)?;
+fn inequalities(x: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+    ConstraintResiduals::new(array![x[1] - LIMIT], array![])
+}
+
+fn cost(x: ArrayView1<'_, f64>) -> f64 {
+    -x[0] - x[1] / 2.0
+}
+
+fn solve(
+    variant: FeasibleDirectionsVariant,
+    start: ArrayView1<'_, f64>,
+    bounds: &PointBounds,
+    tolerances: &ConstraintTolerances,
+) -> Result<ConstrainedOptimizationResult> {
+    let mut residuals = inequalities;
+    let mut constraints = NonlinearConstraints::new(&mut residuals, tolerances.clone())?;
     let mut gradient = |_: ArrayView1<'_, f64>| Ok(array![-1.0, -0.5]);
     let mut jacobian = |_: ArrayView1<'_, f64>| {
         Ok(ConstraintJacobians {
@@ -64,16 +78,14 @@ fn first_step(variant: FeasibleDirectionsVariant) -> Result<Step> {
             equality: Array2::zeros((0, 2)),
         })
     };
-    let result = feasible_directions_with_callbacks(
-        &mut |x: ArrayView1<'_, f64>| Ok(-x[0] - x[1] / 2.0),
-        array![0.0, 0.0].view(),
-        &PointBounds::new(array![-3.0, -3.0], array![3.0, 3.0])?,
+    feasible_directions_with_callbacks(
+        &mut |x: ArrayView1<'_, f64>| Ok(cost(x)),
+        start,
+        bounds,
         &mut constraints,
         &FeasibleDirectionsOptions {
-            common: ConstrainedOptions {
-                max_iterations: 1,
-                ..Default::default()
-            },
+            push_off_factors: (variant == FeasibleDirectionsVariant::Zoutendijk)
+                .then_some(CoordinateControl::Scalar(2.)),
             variant,
             ..Default::default()
         },
@@ -83,24 +95,22 @@ fn first_step(variant: FeasibleDirectionsVariant) -> Result<Step> {
             ..Default::default()
         },
         None,
-    )?;
+    )
+}
 
-    if result.status != OptimizationStatus::MaxIterations || result.feasible != Some(true) {
-        return Err(DesignOptError::Numerical(format!(
-            "Expected one feasible step from {variant:?}. {}",
-            result.message
-        )));
-    }
+fn first_step(result: &ConstrainedOptimizationResult) -> Result<Step> {
     let first = result
         .history
-        .into_iter()
-        .next()
-        .expect("one recorded step");
-    let search = first.feasible_directions.expect("retained direction");
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("No first step.".into()))?;
+    let search = first
+        .feasible_directions
+        .clone()
+        .expect("retained direction");
     let decrease = result.initial_objective_value.expect("evaluated start") - first.objective_value;
     Ok(Step {
         search,
-        point: first.point,
+        point: first.point.clone(),
         decrease,
     })
 }
@@ -109,7 +119,7 @@ fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Compare two ways to choose a direction near an inactive inequality.",
@@ -118,8 +128,57 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
-    let topkis = first_step(FeasibleDirectionsVariant::TopkisVeinott)?;
-    let zoutendijk = first_step(FeasibleDirectionsVariant::Zoutendijk)?;
+    let bounds = PointBounds::new(array![-3., -3.], array![2.25, 3.])?;
+    let start = array![0., 0.];
+    let tolerances = ConstraintTolerances::uniform(1, 0, 1e-6)?;
+    let topkis_run = solve(
+        FeasibleDirectionsVariant::TopkisVeinott,
+        start.view(),
+        &bounds,
+        &tolerances,
+    )?;
+    let zoutendijk_run = solve(
+        FeasibleDirectionsVariant::Zoutendijk,
+        start.view(),
+        &bounds,
+        &tolerances,
+    )?;
+    for (name, result) in [
+        ("Topkis-Veinott", &topkis_run),
+        ("Zoutendijk", &zoutendijk_run),
+    ] {
+        let distance = (result.point[0] - 2.25).hypot(result.point[1] - LIMIT);
+        let feasible = result
+            .history
+            .iter()
+            .all(|row| bounds.contains(row.point.view()) && row.point[1] <= LIMIT);
+        say!(
+            out,
+            "{name}   {} after {} iterations and {} objective evaluations. Distance to the corner {distance:.3e}. Entire path feasible {feasible}.",
+            result.status.as_str(),
+            result.n_iterations,
+            result.counts.objective
+        );
+        if out.diagnostics() {
+            for row in &result.history {
+                say!(
+                    out,
+                    "Iteration {}   point {:.6}   cost {:.6}",
+                    row.iteration,
+                    row.point,
+                    row.objective_value
+                );
+            }
+        }
+        if !result.success || !feasible || !distance.is_finite() || distance > 1e-7 {
+            return Err(DesignOptError::Numerical(format!(
+                "Expected {name} to reach the corner. {}",
+                result.message
+            )));
+        }
+    }
+    let topkis = first_step(&topkis_run)?;
+    let zoutendijk = first_step(&zoutendijk_run)?;
     let epsilon = zoutendijk
         .search
         .epsilon
@@ -142,10 +201,12 @@ fn main() -> Result<()> {
     );
     for (name, step, expected) in [
         ("Zoutendijk", &zoutendijk, array![1.0, 1.0]),
-        ("Topkis-Veinott", &topkis, array![1.0, -0.5]),
+        ("Topkis-Veinott", &topkis, array![1.0, (LIMIT - 1.) / 1.5]),
     ] {
         let direction = &step.search.direction;
         let alpha = step.search.step_size;
+        let slope = cost(direction.view());
+        say!(out, "{name} objective slope {slope}.");
         // At the origin, the accepted point must equal the scaled direction.
         if !(direction - &expected).iter().all(|d| d.abs() < 1e-12)
             || !(&step.point - direction * alpha)
@@ -170,10 +231,20 @@ fn main() -> Result<()> {
     }
     if out.folder().is_some() {
         out.write_svg(
-            "feasible_directions.svg",
+            "decision.svg",
             &directions_svg(&topkis, &zoutendijk, epsilon),
         )?;
     }
+    show_constrained(
+        &out,
+        "Topkis-Veinott",
+        &topkis_run,
+        start.view(),
+        &bounds,
+        cost,
+        inequalities,
+        &tolerances,
+    )?;
     out.finish()
 }
 

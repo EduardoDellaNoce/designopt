@@ -1,9 +1,7 @@
 //! See how Powell learns a search direction from two coordinate searches.
 //!
 //! From `designoptrs`, run `cargo run -p designopt-examples --bin powell_conjugate_directions`.
-//! A plain run saves `Console Output.txt` and `powell_conjugate_directions.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save` to check
-//! the calculation without writing files. Use `--help` for all options.
+//! Add `-- --no-show` to save the views without opening them. Use `-- --no-save` to skip recording.
 //!
 //! The objective is `f(x, y) = (x − y)² + (x − 4)² + (y − 4)²`.
 //! At fixed x, the vertical derivative vanishes at `y = (x + 4) / 2`.
@@ -13,7 +11,8 @@
 //!
 //! Powell repeats the displacement to probe the objective beyond the sweep.
 //! The probe helps decide whether to replace the direction of largest decrease.
-//! The subsequent line search reaches the minimum before the probe.
+//! Three equally spaced costs determine a parabola. Its minimum predicts
+//! where the subsequent line search will stop. This prediction is exact here.
 //! Compare the first two bases in the console output. See
 //! [`designopt_point::powell_conjugate_directions`] for the replacement test and its limits.
 
@@ -23,12 +22,13 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, RunOptions, gradient_views::show_path, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::powell_conjugate_directions::{
     PowellConjugateDirectionsIteration, powell_conjugate_directions,
 };
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::{ObjectiveEvaluation, PointBounds};
 use ndarray::{Array1, ArrayView1, array};
 
@@ -51,10 +51,11 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    let bounds = PointBounds::new(array![-2.0, -2.0], array![8.0, 8.0])?;
     let result = powell_conjugate_directions(
         &mut |point: ArrayView1<'_, f64>| Ok(objective(point)),
         array![0.0, 2.0].view(),
-        &PointBounds::new(array![-2.0, -2.0], array![8.0, 8.0])?,
+        &bounds,
         None,
         &Default::default(),
         None,
@@ -86,7 +87,10 @@ fn main() -> Result<()> {
     let displacement = &vertical.point - &first.starting_point;
     // The test uses an equally spaced third point. The solver retains its objective value.
     let probe = &vertical.point + &displacement;
-    let fraction = (diagonal.point[0] - vertical.point[0]) / displacement[0];
+    // The sweep ends at t = 0. Its start and the probe have t = -1 and +1.
+    let slope = (probe_value - first.starting_objective_value) / 2.0;
+    let curvature = first.starting_objective_value - 2.0 * vertical.objective + probe_value;
+    let fraction = -slope / curvature;
     let expected = &vertical.point + fraction * &displacement;
     let next = second.directions.row(1);
     if !(result.success
@@ -98,6 +102,7 @@ fn main() -> Result<()> {
         && fraction > 0.0
         && fraction < 1.0
         && (&diagonal.point - &expected).iter().all(|d| d.abs() < 1e-7)
+        && result.point.iter().all(|v| (v - 4.0).abs() < 1e-7)
         && first.point == diagonal.point
         && first.point.iter().all(|v| (v - 4.0).abs() < 1e-7))
     {
@@ -143,12 +148,34 @@ fn main() -> Result<()> {
         "Direction rows before the second cycle\n{:.2}",
         second.directions
     );
+    say!(
+        out,
+        "Final design {:.6}   cost {:.5e}   minimum 0 at (4, 4)",
+        result.point,
+        objective(result.point.view())
+    );
     if out.folder().is_some() {
         out.write_svg(
             "powell_conjugate_directions.svg",
             &cycle_svg(first, horizontal, vertical, &probe, probe_value),
         )?;
     }
+
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    show_path(
+        &out,
+        "Powell conjugate directions",
+        &result.trajectory(),
+        &bounds,
+        objective,
+        &[],
+    )?;
     out.finish()
 }
 

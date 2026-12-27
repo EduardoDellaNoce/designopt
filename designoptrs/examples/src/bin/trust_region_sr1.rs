@@ -1,9 +1,7 @@
 //! Learn curvature from a rejected trust-region trial with the symmetric rank-one (SR1) update.
 //!
 //! From `designoptrs`, run `cargo run -p designopt-examples --bin trust_region_sr1`.
-//! The run saves the console output and `trust_region_sr1.svg` below `RESULTS` and opens the figure index.
-//! Add `--no-show` to keep the viewer closed or `--no-save` to check the lesson without writing files.
-//! Use `--help` for the other run options.
+//! Add `-- --no-show` to save the views without opening them. Use `-- --no-save` to skip recording.
 //!
 //! The solver minimizes `f(x) = 2 x²` from x = −1. The initial model has the right value and slope.
 //! Its curvature is too small, so the trial overshoots the minimum. The objective rises.
@@ -16,6 +14,8 @@
 //! allowed step at the reduced radius. By symmetry this would leave the objective unchanged.
 //! The open circles show this comparison. The solver never tried that design.
 //! The updated model takes a shorter step to the minimum.
+//!
+//! Compare the two trials in the debugger. Why can the slope stay fixed as curvature changes?
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,10 +23,11 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, RunOptions, gradient_views::show_path, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::PointBounds;
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::trust_region::{
     TrustRegionHessian, TrustRegionIteration, TrustRegionOptions, trust_region,
 };
@@ -84,10 +85,11 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    let bounds = PointBounds::new(array![-5.0], array![5.0])?;
     let result = trust_region(
         &mut |point: ArrayView1<'_, f64>| Ok(objective(point[0])),
         array![-1.0].view(),
-        &PointBounds::new(array![-5.0], array![5.0])?,
+        &bounds,
         &TrustRegionOptions {
             hessian: TrustRegionHessian::Sr1,
             initial_radius: 8.0,
@@ -154,6 +156,31 @@ fn main() -> Result<()> {
         let figure = comparison_svg(first, second, &before, &after, old_x);
         out.write_svg("trust_region_sr1.svg", &figure)?;
     }
+    say!(
+        out,
+        "Final cost {:.5e}   minimum 0 at x = 0",
+        objective(result.point[0])
+    );
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let directions: Vec<_> = result
+        .history
+        .iter()
+        .map(|step| step.search_direction.view())
+        .collect();
+    show_path(
+        &out,
+        "SR1 trust region",
+        &result.trajectory(),
+        &bounds,
+        |x| objective(x[0]),
+        &directions,
+    )?;
     out.finish()
 }
 

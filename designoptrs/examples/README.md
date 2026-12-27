@@ -82,8 +82,29 @@ Open `progress.svg` to see the zigzag. Then check the first trial steps in `line
 | 02 | [Conjugate gradient](src/bin/conjugate_gradient.rs) | How does the previous direction change the second move? |
 | 02 | [Modified Newton](src/bin/modified_newton.rs) | When does a local quadratic need a shift? |
 | 02 | [Quasi-Newton](src/bin/quasi_newton.rs) | What does the first curvature update learn? |
+| 03 | [Pattern search](src/bin/pattern_search.rs) | Which neighbor wins the poll? |
+| 03 | [Nelder–Mead](src/bin/nelder_mead.rs) | When is expansion better than reflection? |
+| 03 | [Powell conjugate directions](src/bin/powell_conjugate_directions.rs) | What does the extension probe tell us? |
+| 03 | [Subplex](src/bin/subplex.rs) | How does coordinate movement select the next groups? |
+| 04 | [Limited-memory BFGS](src/bin/limited_memory_bfgs.rs) | What can we learn from one stored pair? |
+| 04 | [Truncated Newton](src/bin/truncated_newton.rs) | Why stop at negative curvature? |
+| 04 | [Steihaug trust region](src/bin/trust_region.rs) | When does the solver shrink the radius? |
+| 04 | [Dogleg](src/bin/trust_region_dogleg.rs) | Where does the path to the Newton step meet the boundary? |
+| 04 | [Symmetric rank-one update](src/bin/trust_region_sr1.rs) | What can a rejected trial teach the next model? |
+| 04 | [Lanczos](src/bin/trust_region_lanczos.rs) | Which directions can the reduced model miss? |
+| 05 | [Nonnegative least squares](src/bin/nonnegative_least_squares.rs) | Which coefficient should enter the fit first? |
+| 05 | [Bounded least squares](src/bin/bounded_least_squares.rs) | Why does limiting one coefficient change another? |
+| 05 | [Gauss–Newton](src/bin/gauss_newton.rs) | Why shorten a step from a linearized fit? |
+| 05 | [Levenberg–Marquardt](src/bin/levenberg_marquardt.rs) | How does damping reduce an overambitious step? |
+| 05 | [Dogbox](src/bin/dogbox.rs) | What can move after a variable reaches its bound? |
+| 05 | [Reflective trust region](src/bin/trust_region_reflective.rs) | When does reflection help the fit? |
+| 05 | [Powell hybrid](src/bin/powell_hybrid.rs) | Does a stationary residual imply a root? |
+| 05 | [Broyden](src/bin/broyden.rs) | Why do two updates predict different roots? |
+| 06 | [Spectral projected gradient](src/bin/spectral_projected_gradient.rs) | Why accept a temporary increase in cost? |
+| 06 | [Gradient projection](src/bin/gradient_projection.rs) | Which constraint limits the step? |
+| 06 | [Feasible directions](src/bin/feasible_directions.rs) | How can a constraint with slack influence the direction? |
 
-The four lessons start on the same bowl. The two Newton methods also solve the Rosenbrock problem.
+The first four lessons start on the same bowl. The two Newton methods also solve the Rosenbrock problem.
 Compare their full paths in `directions.svg` and the final costs in `dashboard.svg`.
 
 ### Line searches
@@ -129,8 +150,6 @@ After the tutorials, continue with the topic that you need.
 | --- | --- |
 | [starting_recipes](src/bin/starting_recipes.rs) | Solve a bounded constrained problem with SQP and check feasibility independently. |
 | [point_gradient_search](src/bin/point_gradient_search.rs) | Compare four gradient searches in the Rosenbrock valley. |
-| [trust_region_dogleg](src/bin/trust_region_dogleg.rs) | Follow the path from the Cauchy point toward the Newton point until it meets the trust boundary. |
-| [trust_region_sr1](src/bin/trust_region_sr1.rs) | See how a rejected step changes a symmetric rank-one model. |
 | [robust_fit](src/bin/robust_fit.rs) | Compare how a shifted observation affects least squares and a Huber fit. |
 | [quasi_newton_updates](src/bin/quasi_newton_updates.rs) | Compare the contours and steps predicted by two inverse Hessian updates. |
 | [conjugate_gradient_restarts](src/bin/conjugate_gradient_restarts.rs) | See why Powell’s test discards the previous direction. |
@@ -139,15 +158,8 @@ After the tutorials, continue with the topic that you need.
 | [cma_restarts](src/bin/cma_restarts.rs) | Compare how increasing and bi-population restarts spend the evaluation budget. |
 | [mixed_integer_operators](src/bin/mixed_integer_operators.rs) | Follow two children through Laplace crossover, power mutation and randomized truncation. |
 | [pareto_survival](src/bin/pareto_survival.rs) | Compare survival by crowding, reference directions and aspiration points. |
-| [truncated_newton](src/bin/truncated_newton.rs) | See why negative curvature stops the inner solve before the exact Newton step reaches a saddle. |
-| [spectral_projected_gradient](src/bin/spectral_projected_gradient.rs) | Compare one-value and two-value acceptance limits along the same projected step. |
-| [trust_region_lanczos](src/bin/trust_region_lanczos.rs) | See why the Lanczos subspace misses both minima on the trust-region boundary. |
-| [feasible_directions](src/bin/feasible_directions.rs) | Compare search directions with and without slack in the direction problem. |
-| [gradient_projection](src/bin/gradient_projection.rs) | Project a gradient along one constraint and stop at the next constraint. |
 | [quadratic_approximation](src/bin/quadratic_approximation.rs) | Compare quadratic and moving-asymptote models with the same initial slope. |
-| [powell_conjugate_directions](src/bin/powell_conjugate_directions.rs) | Distinguish the extension probe from the minimum along a new direction. |
 | [mesh_adaptive_search](src/bin/mesh_adaptive_search.rs) | Compare the poll frame with its finer mesh. |
-| [subplex](src/bin/subplex.rs) | See how coordinate movement determines the next subspaces. |
 | [cobyla](src/bin/cobyla.rs) | Follow the two stages that reduce violation and then lower cost inside the trust region. |
 | [uobyqa](src/bin/uobyqa.rs) | See how a sixth sample determines mixed curvature. |
 | [newuoa](src/bin/newuoa.rs) | Compare a fresh fit with the curvature retained after a sample changes. |
@@ -170,11 +182,6 @@ After the tutorials, continue with the topic that you need.
 | [implicit_filtering](src/bin/implicit_filtering.rs) | Check how a change of scale affects a stencil near a local minimum. |
 | [proximal_gradient](src/bin/proximal_gradient.rs) | Follow an accelerated step and its restart after the objective rises. |
 | [stochastic_gradient](src/bin/stochastic_gradient.rs) | Compare the mean batch loss during an epoch with the full loss at its end. |
-| [powell_hybrid](src/bin/powell_hybrid.rs) | Distinguish a root from a stationary residual that remains above tolerance. |
-| [broyden](src/bin/broyden.rs) | Compare predictions after updating the Jacobian or its inverse. |
-| [trust_region_reflective](src/bin/trust_region_reflective.rs) | Trace a step to a bound and follow its reflection into the box. |
-| [dogbox](src/bin/dogbox.rs) | Follow a rectangular dogleg from first contact to the evaluated endpoint. |
-| [linear_least_squares](src/bin/linear_least_squares.rs) | Compare clipping a coefficient with refitting the free coefficient. |
 | [point_constrained_search](src/bin/point_constrained_search.rs) | Compare SLP, SQP, penalty, augmented Lagrangian, and barrier searches. |
 | [point_population_search](src/bin/point_population_search.rs) | Compare a genetic algorithm, differential evolution, and particle swarm on the Himmelblau function. |
 | [conic_interior_point](src/bin/conic_interior_point.rs) | Use three cone constraints to verify the radius of the smallest enclosing circle. |
