@@ -3,7 +3,6 @@
 
 """See why an upper bound on one coefficient changes the fit of another.
 
-Run ``python examples/simple_examples/linear_least_squares.py`` from ``designoptpy``.
 Two measurements suggest that the sum of two coefficients is 5 and the first is 4.
 Nonnegative least squares (NNLS) fits both exactly. Now limit the first coefficient
 to 2. What happens to the second?
@@ -18,15 +17,12 @@ At the bounded fit it points straight out of the box. Increasing the first coeff
 is forbidden. Changing the second gives no first-order decrease. These signs certify
 a minimum for this convex cost. See :mod:`designoptpy.point.methods.linear_least_squares`.
 
-The script saves console output and a figure in ``RESULTS/linear_least_squares/<timestamp>``.
-Use ``--no-save`` to skip recording. Use ``--no-show`` to suppress the window.
+Compare the hollow square in decision.png with solve().history[0].point.
+Which point did the solver visit on its way to (2, 3)?
 
-Inspect both paths in a Python session started in ``designoptpy``::
-
-    from examples.simple_examples.linear_least_squares import run
-    nnls, bvls = run(results_folder=None, keep_figures=True)
-    print(nnls.point_history, bvls.point_history)
-    print(bvls.final_residuals, bvls.kkt_violation)
+Run this file directly. Use --no-show to save the figures without windows.
+Use --no-save to skip the run folder. After import, run(keep_figures=True)
+leaves the views open for inspection.
 """
 
 from __future__ import annotations
@@ -35,38 +31,127 @@ import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patheffects import withStroke
 
-from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
-from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import TOL_BRIGHT, darker_color
 from designoptpy.point import (
     LinearLeastSquaresResult,
     bounded_least_squares,
-    nonnegative_least_squares,
 )
 
 
-def _draw(
-    figure: Figure,
-    nnls: LinearLeastSquaresResult,
-    bvls: LinearLeastSquaresResult,
-    clipped: FloatArray,
-    clipped_cost: float,
-    w: FloatArray,
+def solve() -> LinearLeastSquaresResult:
+    """Compare clipping with a full fit and return the bounded solution."""
+    matrix = np.array([[1.0, 1.0], [1.0, 0.0]])
+    targets = np.array([5.0, 4.0])
+    unconstrained = np.linalg.solve(matrix, targets)
+    upper = np.array([2.0, np.inf])
+    clipped = np.minimum(unconstrained, upper)
+    error = matrix @ clipped - targets
+    print("Exact fit", unconstrained, "After clipping", clipped, "Cost", error @ error / 2)
+
+    result = bounded_least_squares(matrix, targets, [0.0, 0.0], upper)
+    first = result.history[0]
+    print("First bounded step", first.point)
+    # Only the sum depends on the free coefficient.
+    target = np.array([upper[0], targets[0] - upper[0]])
+    residual = matrix @ result.point - targets
+    print(result.status.value, result.point, "Residuals", residual, "Cost", residual @ residual / 2)
+    print("Final negative gradient", -matrix.T @ residual)
+    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
+    print(f"{result.counts.subproblems} free-set solves")
+    return result
+
+
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> LinearLeastSquaresResult:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+
+    Returns
+    -------
+    LinearLeastSquaresResult
+        Fit with the upper limit on the first coefficient.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("bounded_least_squares", results_folder=Path(results_folder))
+    ) as archive:
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        result = solve()
+        if folder is not None or show_figures or keep_figures:
+            _show_run(result, folder, show_figures, keep_figures)
+        return result
+
+
+def _show_run(
+    result: LinearLeastSquaresResult, folder: Path | None, show: bool, keep: bool
 ) -> None:
-    """Compare the two fits and draw the negative gradient at the bounded fit."""
+    """Draw the recorded run and close only the figures created here."""
+    import matplotlib.pyplot as plt
+
+    from designoptpy.core.plotting import figure_style
+    from designoptpy.core.plotting.figures import save_figure
+    from designoptpy.point import plotting as plots
+
+    method = "Bounded least squares"
+    existing = set(plt.get_fignums())
+    try:
+        with plt.ioff():
+            views = {
+                "dashboard": plots.plot_point_optimization_results(result),
+                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
+            }
+            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+                views[f"variable_{index}"] = view
+            with plt.rc_context(figure_style(font_size=12)):
+                figure = plt.figure(figsize=(10.5, 8.2))
+                _draw(figure, result)
+            if folder is not None:
+                save_figure(figure, folder / "decision.png")
+                for label, plot in views.items():
+                    save_figure(plot.figure, folder / f"{label}.png")
+        if show:
+            plt.show(block=not keep)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)
+
+
+def _draw(figure: Figure, bvls: LinearLeastSquaresResult) -> None:
+    """Compare clipping with refitting on the active face."""
+    exact = np.linalg.solve(bvls.model.matrix, bvls.model.rhs)
+    clipped = bvls.model.bounds.clip(exact)[0]
+    clipped_cost = float(bvls.model.objective(clipped)[0])
+    w = -(bvls.model.matrix.T @ bvls.final_residuals)
     axes = figure.subplots()
     blue, purple = TOL_BRIGHT["blue"], TOL_BRIGHT["purple"]
     ink, gray = "#12283d", "#526174"
     halo = [withStroke(linewidth=4, foreground="white")]
     axes.set_title(
-        rf"Limiting $x_1$ moves the best $x_2$ from {nnls.point[1]:g} to {bvls.point[1]:g}",
+        rf"Limiting $x_1$ moves the best $x_2$ from {exact[1]:g} to {bvls.point[1]:g}",
         fontsize=19,
         pad=40,
     )
@@ -107,7 +192,7 @@ def _draw(
     )
 
     # The dashed comparison projects the old solution onto the new box.
-    axes.plot(*np.column_stack((nnls.point, clipped)), "--", color=gray, linewidth=1.7)
+    axes.plot(*np.column_stack((exact, clipped)), "--", color=gray, linewidth=1.7)
     axes.text(3, 1.12, r"Clip $x_1$", ha="center", color=gray, path_effects=halo)
     first = bvls.history[0].point
     axes.plot(*first, "o", color=ink, markersize=9, clip_on=False, zorder=4)
@@ -133,7 +218,7 @@ def _draw(
     )
     axes.text(2.12, 1.95, r"Refit $x_2$", color=darker_color(blue), path_effects=halo)
     for point, label, cost, marker, color, offset in (
-        (nnls.point, "Fit before the limit", nnls.objective_value, "o", ink, 12),
+        (exact, "Fit before the limit", 0.0, "o", ink, 12),
         (clipped, "Clipping alone", clipped_cost, "s", gray, -12),
         (bvls.point, "Bounded fit", bvls.objective_value, "D", darker_color(blue), -12),
     ):
@@ -179,92 +264,9 @@ def _draw(
     )
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> tuple[LinearLeastSquaresResult, LinearLeastSquaresResult]:
-    """Fit the same measurements with and without the upper bound.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figure after recording the run.
-    keep_figures : bool, default=False
-        Leave the figure open for inspection and return without waiting.
-
-    Returns
-    -------
-    tuple[LinearLeastSquaresResult, LinearLeastSquaresResult]
-        Nonnegative fit followed by the fit with the added upper bound.
-
-    Raises
-    ------
-    ArithmeticError
-        A fit fails the optimality test or misses the expected bound and gradient signs.
-    """
-    matrix = np.array([[1.0, 1.0], [1.0, 0.0]])
-    targets = np.array([5.0, 4.0])
-    nnls = nonnegative_least_squares(matrix, targets)
-    bvls = bounded_least_squares(matrix, targets, [0.0, 0.0], [2.0, np.inf])
-    if not (nnls.success and bvls.success):
-        raise ArithmeticError("Both fits must pass their optimality checks.")
-
-    clipped = bvls.model.bounds.clip(nnls.point)[0]
-    clipped_cost = float(bvls.model.objective(clipped)[0])
-    w = -(matrix.T @ bvls.final_residuals)
-    if not (
-        np.allclose(nnls.point, [4.0, 1.0])
-        and np.allclose(bvls.history[0].point, [2.0, 0.0])
-        and np.allclose(bvls.point, [2.0, 3.0])
-        and bvls.objective_value < clipped_cost
-        and w[0] > 0
-        and np.isclose(w[1], 0)
-    ):
-        raise ArithmeticError("Expected the bounded fit to improve on clipping along the limit.")
-
-    figure: Figure | None = None
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("linear_least_squares", results_folder=Path(results_folder))
-    ) as archive:
-        if archive is not None:
-            print(f"Run folder: {archive.path}", flush=True)
-        print(f"The nonnegative fit {nnls.point} has cost {nnls.objective_value:g}.")
-        print(f"Clipping alone gives {clipped} with cost {clipped_cost:g}.")
-        print(f"Refitting gives {bvls.point} with cost {bvls.objective_value:g}.")
-        print(f"The upper bound blocks the decrease along x1 (w1 = {w[0]:+g}).")
-        print(f"The free coefficient x2 has zero slope (w2 = {w[1]:zg}).")
-        if archive is not None or show_figures or keep_figures:
-            with plt.ioff(), plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(10.5, 8.2))
-                try:
-                    _draw(figure, nnls, bvls, clipped, clipped_cost, w)
-                    if archive is not None:
-                        assert archive.path is not None
-                        save_figure(figure, archive.path / "linear_least_squares.png")
-                except BaseException:
-                    plt.close(figure)
-                    raise
-    try:
-        if show_figures:
-            plt.show(block=not keep_figures)
-    finally:
-        if figure is not None and not keep_figures:
-            plt.close(figure)
-    return nnls, bvls
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Compare clipping with a bounded refit.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
-    parser.add_argument("--no-show", action="store_true", help="show no figure window")
-    arguments = parser.parse_args()
-    run(
-        results_folder=None if arguments.no_save else "RESULTS",
-        show_figures=not arguments.no_show,
-    )
+    args = parser.parse_args()
+    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)

@@ -29,12 +29,6 @@ Read [steepest_descent.py](../optimization_algorithms/tier_01_first_steps/steepe
 | [quasi_newton_updates.py](quasi_newton_updates.py) | How two inverse Hessian estimates can reproduce the same step and predict different steps for another gradient change. |
 | [conjugate_gradient_restarts.py](conjugate_gradient_restarts.py) | How a Powell restart changes the second conjugate-gradient direction. |
 | [robust_fit.py](robust_fit.py) | How Huber loss limits the effect of one shifted observation on a fitted line. |
-| [spectral_projected_gradient.py](spectral_projected_gradient.py) | When a longer reference window permits a temporary increase in the objective. |
-| [trust_region_reflective.py](trust_region_reflective.py) | How reflecting a direction at a bound can reduce the cost of a fit. |
-| [dogbox.py](dogbox.py) | How a step turns at a bound and continues to the edge of a rectangular trust region. |
-| [linear_least_squares.py](linear_least_squares.py) | Why fitting the free coefficient improves on clipping an unconstrained fit. |
-| [feasible_directions.py](feasible_directions.py) | Why an inactive inequality changes the Topkis–Veinott direction and shortens the Zoutendijk step. |
-| [gradient_projection.py](gradient_projection.py) | How the first constraint sets the direction and the second limits the step. |
 | [quadratic_approximation.py](quadratic_approximation.py) | Why reciprocal and quadratic models with the same initial slope lead to different steps. |
 | [interior_point.py](interior_point.py) | How a smaller barrier weight moves the minimum toward the bound. |
 | [trust_region_sqp.py](trust_region_sqp.py) | How two perpendicular steps share one trust radius. |
@@ -51,8 +45,6 @@ Read [steepest_descent.py](../optimization_algorithms/tier_01_first_steps/steepe
 | [implicit_filtering.py](implicit_filtering.py) | How a narrower stencil finds an improving sample on a rippled objective. |
 | [proximal_gradient.py](proximal_gradient.py) | How a restart changes the next step after an overshoot. |
 | [stochastic_gradient.py](stochastic_gradient.py) | Why mean batch loss can rise as full loss falls. |
-| [powell_hybrid.py](powell_hybrid.py) | How Powell’s hybrid method distinguishes a root from a stationary residual. |
-| [broyden.py](broyden.py) | Why two updates that fit the same step predict different zeros. |
 | [point_constrained_search.py](point_constrained_search.py) | SLP, SQP, penalty, augmented-Lagrangian, and barrier searches toward a constrained minimum, with its multiplier. |
 | [point_population_search.py](point_population_search.py) | The genetic algorithm, differential evolution, and particle swarm on the four minima of the Himmelblau function. |
 | [dividing_rectangles.py](dividing_rectangles.py) | Why the dividing rectangles method splits some small rectangles and keeps exploring large ones. |
