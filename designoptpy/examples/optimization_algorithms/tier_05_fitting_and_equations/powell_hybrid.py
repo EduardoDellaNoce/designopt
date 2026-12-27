@@ -14,10 +14,11 @@ of F²/2 is F'F. Here F' vanishes while F stays positive. The status
 ``RESIDUAL_STATIONARY`` therefore has ``success=False``.
 
 Compare decision.png with the stationary run in progress.png.
-After root, stationary = solve(), inspect jacobian_refreshed on each
+After root, stationary = run(), inspect jacobian_refreshed on each
 trial in stationary.history. Which trials leave x unchanged?
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -49,18 +50,63 @@ def _jacobian(point: FloatArray) -> FloatArray:
     return np.array([2 * point])
 
 
-def solve() -> tuple[EquationResult, EquationResult]:
-    """Solve both equations and compare the secant slope with the exact derivative."""
-    start = np.array([0.5])
-    options = PowellHybridOptions(initial_radius=0.5)
-    root = powell_hybrid(
-        EquationProblem(lambda points: points**2 - 1, start, jacobian=_jacobian),
-        options=options,
-    )
-    stationary = powell_hybrid(
-        EquationProblem(lambda points: points**2 + 1, start, jacobian=_jacobian),
-        options=options,
-    )
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> tuple[EquationResult, EquationResult]:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
+
+    Returns
+    -------
+    tuple[EquationResult, EquationResult]
+        Root of x² - 1 and stationary non-root of x² + 1, in that order.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("powell_hybrid", results_folder=Path(results_folder))
+    ) as archive:
+        start = np.array([0.5])
+        options = PowellHybridOptions(initial_radius=0.5)
+        root = powell_hybrid(
+            EquationProblem(lambda points: points**2 - 1, start, jacobian=_jacobian),
+            options=options,
+        )
+        stationary = powell_hybrid(
+            EquationProblem(lambda points: points**2 + 1, start, jacobian=_jacobian),
+            options=options,
+        )
+        result = (root, stationary)
+        explain_steps(stationary, start, root)
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
+        return result
+
+
+def explain_steps(stationary: EquationResult, start: FloatArray, root: EquationResult) -> None:
+    """Trace the decisions and check the recorded result."""
     # Along the second equation the secant slope differs from the derivative at x = 0.
     x = stationary.history[0].point[0]
     slope = ((x**2 + 1) - (start[0] ** 2 + 1)) / (x - start[0])
@@ -73,85 +119,41 @@ def solve() -> tuple[EquationResult, EquationResult]:
         print(result.status.value, "Success", result.success, "x", x)
         print("Residual", residual, "Cost derivative", 2 * x * residual)
         print("Trials", result.n_iterations, "Residual evaluations", result.counts.objective)
-    return root, stationary
 
 
-def run(
+def plot_run(
+    results: tuple[EquationResult, EquationResult],
+    folder: Path | None,
+    show: bool,
+    keep: bool,
     *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> tuple[EquationResult, EquationResult]:
-    """Run the lesson and optionally draw the recorded steps.
-
-    Parameters
-    ----------
-    results_folder : str or Path or None
-        Parent of the run folder. None disables recording.
-    show_figures : bool
-        Open the figures. Close the windows to resume unless keep_figures is true.
-    keep_figures : bool
-        Leave the figures open for interactive work.
-
-    Returns
-    -------
-    tuple[EquationResult, EquationResult]
-        Root of x² - 1 and stationary non-root of x² + 1, in that order.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("powell_hybrid", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
-        return result
-
-
-def _show_run(
-    results: tuple[EquationResult, EquationResult], folder: Path | None, show: bool, keep: bool
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Powell hybrid, stationary residual"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            root, result = results
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(10.5, 6.3))
-                second = result.history[1]
-                assert isinstance(second, PowellHybridIteration) and second.jacobian is not None
-                _draw(figure, root, result, float(second.jacobian[0, 0]))
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        root, result = results
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 6.3))
+            second = result.history[1]
+            assert isinstance(second, PowellHybridIteration) and second.jacobian is not None
+            _draw(figure, root, result, float(second.jacobian[0, 0]))
+        record("decision", figure)
 
 
 def _draw(figure: Figure, root: EquationResult, stationary: EquationResult, slope: float) -> None:
@@ -246,5 +248,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

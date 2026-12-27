@@ -14,7 +14,7 @@ from optimization_algorithms.tier_02_gradient_methods import (
 
 def test_conjugate_direction_preserves_the_first_line_minimum() -> None:
     """The second move must retain conjugacy on the elliptical bowl."""
-    result = conjugate_gradient.solve()
+    result = conjugate_gradient.run(results_folder=None, show_figures=False)
     first, second = result.history[:2]
     d1 = first.point - np.array([-3.0, 1.0])
     d2 = second.point - first.point
@@ -26,7 +26,7 @@ def test_conjugate_direction_preserves_the_first_line_minimum() -> None:
 def test_curvature_lessons_follow_the_valley_to_its_minimum() -> None:
     """The full runs must solve the curved problem after the bowl demonstration."""
     for lesson in (modified_newton, quasi_newton):
-        result = lesson.solve()
+        result = lesson.run(results_folder=None, show_figures=False)
         assert result.success
         assert_allclose(result.point, [1.0, 1.0], atol=1e-5)
         assert abs(result.objective_value) < 1e-9

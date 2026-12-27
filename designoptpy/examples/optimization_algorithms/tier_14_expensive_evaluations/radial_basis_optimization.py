@@ -23,10 +23,11 @@ See :mod:`designoptpy.point.methods.radial_basis_optimization` for the method.
 
 The full search uses a continuous test problem, (2x - 1.25)² on [0, 1].
 The minimum is zero at x = 0.625. Only the selected trials add observations.
-Try candidate_count=4 again in solve(). Check the prediction weights in
+Try candidate_count=4 again in run(). Check the prediction weights in
 the history. Which trial first improves the initial best?
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip recording. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -44,7 +45,6 @@ from matplotlib.figure import Figure
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import GOOD_COLOR, ITEM_COLORS, darker_color
 from designoptpy.point import (
     OptimizationProblem,
@@ -54,7 +54,6 @@ from designoptpy.point import (
     SequentialModelResult,
     radial_basis_optimization,
 )
-from designoptpy.point import plotting as plots
 
 
 def _prediction(x: FloatArray) -> FloatArray:
@@ -268,27 +267,13 @@ def _decision(draw: bool) -> Figure | None:
     return figure
 
 
-def solve() -> SequentialModelResult:
-    """Return the observations and trial records of the continuous search."""
-    problem = OptimizationProblem.from_bounds(
-        lambda p: (2 * p[:, 0] - 1.25) ** 2, [[0.0], [0.5], [1.0]], [0], [1]
-    )
-    options = RadialBasisOptions(
-        initial_evaluations=3, candidate_count=64, max_evaluations=18, rng=18
-    )
-    result = radial_basis_optimization(problem, options=options)
-    x = result.point[0]
-    print("Full search", result.status.value, result.counts.objective, "objective evaluations")
-    print(f"Best observed x = {x:.6g}, cost {result.objective_value:.6g}")
-    print(f"Distance to 0.625 = {abs(x - 0.625):.4g}. Exact cost there = 0.")
-    return result
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> SequentialModelResult:
     """Run the lesson and compare the result with the known solution.
 
@@ -300,6 +285,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -316,45 +305,75 @@ def run(
         if results_folder is None
         else RunArchive("radial_basis_optimization", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(
+            lambda p: (2 * p[:, 0] - 1.25) ** 2, [[0.0], [0.5], [1.0]], [0], [1]
+        )
+        options = RadialBasisOptions(
+            initial_evaluations=3, candidate_count=64, max_evaluations=18, rng=18
+        )
+        result = radial_basis_optimization(problem, options=options)
+        explain_steps(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        existing = set(plt.get_fignums())
-        try:
-            draw = folder is not None or show_figures or keep_figures
-            decision = _decision(draw)
-            result = solve()
-            if draw:
-                with plt.ioff():
-                    views = {
-                        "summary": plots.plot_results(result).figure,
-                        "dashboard": plots.plot_point_optimization_results(result).figure,
-                        "progress": plots.plot_objective_value_progress_nd(result).figure,
-                    }
-                    for i, summary in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{i}"] = summary.figure
-                    assert decision is not None
-                    views["selection"] = decision
-                    if folder is not None:
-                        for label, view in views.items():
-                            save_figure(view, folder / f"{label}.png")
-            if show_figures:
-                plt.show(block=not keep_figures)
-            return result
-        except BaseException:
-            keep_figures = False
-            raise
-        finally:
-            if not keep_figures:
-                for number in set(plt.get_fignums()) - existing:
-                    plt.close(number)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        else:
+            _decision(False)
+        return result
+
+
+def explain_steps(result: SequentialModelResult) -> None:
+    """Trace the decisions and check the recorded result."""
+    x = result.point[0]
+    print("Full search", result.status.value, result.counts.objective, "objective evaluations")
+    print(f"Best observed x = {x:.6g}, cost {result.objective_value:.6g}")
+    print(f"Distance to 0.625 = {abs(x - 0.625):.4g}. Exact cost there = 0.")
+
+
+def plot_run(
+    result: SequentialModelResult,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        decision = _decision(True)
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record("progress", plots.plot_objective_value_progress_nd(result, animate=animate))
+        for i, summary in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{i}", summary)
+        assert decision is not None
+        record("selection", decision)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

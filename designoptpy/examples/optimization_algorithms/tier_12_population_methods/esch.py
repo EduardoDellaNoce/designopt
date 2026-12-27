@@ -26,6 +26,7 @@ y from 16 to 1. The child wins with cost 11. Parent B survives at 17
 and parent A leaves at 21. See :mod:`designoptpy.point.methods.esch`.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder.
 
 Check the next survivor indices. Does the child stay in the population?
@@ -56,7 +57,6 @@ from matplotlib.patches import Rectangle
 
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     EschIteration,
     EschOptions,
@@ -199,22 +199,13 @@ def _draw(
     )
 
 
-def solve() -> PopulationOptimizationResult:
-    """Return the complete ESCH search history and best observation."""
-    problem = OptimizationProblem.from_bounds(
-        sphere, [[1, -4, 2], [2, 2, 3]], [-5] * 3, [5] * 3, integer_variables=[0, 1, 2]
-    )
-    options = EschOptions(
-        population_size=2, offspring_count=1, mutation_count=1, max_iterations=40, rng=14
-    )
-    return esch(problem, options=options)
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> PopulationOptimizationResult:
     """Check the first child's inheritance, Cauchy replacement and survivor rank.
 
@@ -226,6 +217,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -242,111 +237,143 @@ def run(
         if results_folder is None
         else RunArchive("esch", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(
+            sphere, [[1, -4, 2], [2, 2, 3]], [-5] * 3, [5] * 3, integer_variables=[0, 1, 2]
+        )
+        options = EschOptions(
+            population_size=2, offspring_count=1, mutation_count=1, max_iterations=40, rng=14
+        )
+        result = esch(problem, options=options)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        step = result.history[0]
-        assert isinstance(step, EschIteration) and result.initial_rng_state is not None
-        # Both parents were supplied. Replay the parent, cut and mutation choices
-        # to recover the uniform probability that generated the replacement.
-        rng = np.random.default_rng()
-        rng.bit_generator.state = dict(result.initial_rng_state)
-        parents = rng.integers(2, size=(1, 2))
-        cut = rng.integers(1, 4)
-        row, column = int(rng.integers(1)), int(rng.integers(3))
-        draw = tan((2 * rng.random() - 1) * atan(5))
-        probability = (atan(1.5) - atan(0.5)) / (2 * atan(5))
-        if not (
-            np.array_equal(parents, [[0, 1]])
-            and np.array_equal(step.parent_indices, parents)
-            and np.array_equal(step.crossover_points, [cut])
-            and cut == 2
-            and np.array_equal(step.offspring, [[1, -4, 3]])
-            and np.array_equal(step.mutation_indices, [[row, column]])
-            and (row, column) == (0, 1)
-            and 0.5 < draw < 1.5
-            and np.array_equal(step.mutation_values, [round(draw)])
-            and np.array_equal(step.mutated, [[1, 1, 3]])
-        ):
-            raise ArithmeticError("The cut must follow y, and the Cauchy draw must round to 1.")
-        before = float(step.offspring[0] @ step.offspring[0])
-        designs = np.vstack((result.initial_population, step.mutated))
-        costs = np.sum(designs**2, axis=1)
-        survivors = np.argsort(costs)[:2]
-        if not (
-            before == 26
-            and np.array_equal(costs, [21, 17, 11])
-            and np.array_equal(result.initial_population_objectives, costs[:2])
-            and np.array_equal(step.offspring_objectives, costs[2:])
-            and np.array_equal(step.survivor_indices, survivors)
-            and np.array_equal(step.population, designs[survivors])
-            and np.array_equal(step.point, step.mutated[0])
-        ):
-            raise ArithmeticError("The child and parent B must survive in that order.")
-        print(f"Parent A costs {costs[0]:g}. Parent B costs {costs[1]:g}.")
-        print(f"The cut after y gives (1, -4, 3). Its cost would be {before:g}.")
-        print("Without mutation, both parents would survive.")
-        print(f"The Cauchy draw {draw:.3f} rounds to 1. The chance of 1 is {probability:.1%}.")
-        print(f"Replacing -4 with 1 gives (1, 1, 3) with cost {costs[2]:g}.")
-        print("The child and parent B survive.")
-        target = np.zeros(3)
-        cost = sphere(result.point[None, :])[0]
-        if not (
-            result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)
-        ):
-            raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
-        print(f"Best observed design {result.point}, cost {cost:.6g}.")
-        print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
-        print("Known minimum 0. The search gives no global certificate.")
-        print(
-            f"{result.status.value}, {result.n_iterations} iterations, "
-            f"{result.counts.objective} objective evaluations."
-        )
         if folder is not None or show_figures or keep_figures:
-            from designoptpy.point import plotting as plots
-
-            existing = set(plt.get_fignums())
-            try:
-                with plt.ioff():
-                    with plt.rc_context(figure_style(font_size=15)):
-                        figure = plt.figure(figsize=(14, 8), layout="none")
-                        _draw(figure, result, step, before, draw, probability)
-                        if folder is not None:
-                            save_figure(figure, folder / "esch.png")
-                    views = {
-                        "summary": plots.plot_results(result),
-                        "dashboard": plots.plot_point_optimization_results(result),
-                        "progress": plots.plot_objective_value_progress_nd(
-                            result, algorithm="ESCH", show_contour=False
-                        ),
-                        "population": plots.plot_population(result),
-                        "movement": plots.plot_population_progress(
-                            result, stage="none", show_contour=False
-                        ),
-                    }
-                    for index, view in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{index}"] = view
-                    if folder is not None:
-                        for label, plot in views.items():
-                            save_figure(plot.figure, folder / f"{label}.png")
-                if show_figures:
-                    plt.show(block=not keep_figures)
-            except BaseException:
-                keep_figures = False
-                raise
-            finally:
-                if not keep_figures:
-                    for number in set(plt.get_fignums()) - existing:
-                        plt.close(number)
+            plot_run(
+                result,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        else:
+            explain_steps(result, make_figure=False)
         return result
+
+
+def explain_steps(result: PopulationOptimizationResult, *, make_figure: bool) -> Figure | None:
+    """Trace the decisions and check the recorded result."""
+    step = result.history[0]
+    assert isinstance(step, EschIteration) and result.initial_rng_state is not None
+    # Both parents were supplied. Replay the parent, cut and mutation choices
+    # to recover the uniform probability that generated the replacement.
+    rng = np.random.default_rng()
+    rng.bit_generator.state = dict(result.initial_rng_state)
+    parents = rng.integers(2, size=(1, 2))
+    cut = rng.integers(1, 4)
+    row, column = int(rng.integers(1)), int(rng.integers(3))
+    draw = tan((2 * rng.random() - 1) * atan(5))
+    probability = (atan(1.5) - atan(0.5)) / (2 * atan(5))
+    if not (
+        np.array_equal(parents, [[0, 1]])
+        and np.array_equal(step.parent_indices, parents)
+        and np.array_equal(step.crossover_points, [cut])
+        and cut == 2
+        and np.array_equal(step.offspring, [[1, -4, 3]])
+        and np.array_equal(step.mutation_indices, [[row, column]])
+        and (row, column) == (0, 1)
+        and 0.5 < draw < 1.5
+        and np.array_equal(step.mutation_values, [round(draw)])
+        and np.array_equal(step.mutated, [[1, 1, 3]])
+    ):
+        raise ArithmeticError("The cut must follow y, and the Cauchy draw must round to 1.")
+    before = float(step.offspring[0] @ step.offspring[0])
+    designs = np.vstack((result.initial_population, step.mutated))
+    costs = np.sum(designs**2, axis=1)
+    survivors = np.argsort(costs)[:2]
+    if not (
+        before == 26
+        and np.array_equal(costs, [21, 17, 11])
+        and np.array_equal(result.initial_population_objectives, costs[:2])
+        and np.array_equal(step.offspring_objectives, costs[2:])
+        and np.array_equal(step.survivor_indices, survivors)
+        and np.array_equal(step.population, designs[survivors])
+        and np.array_equal(step.point, step.mutated[0])
+    ):
+        raise ArithmeticError("The child and parent B must survive in that order.")
+    print(f"Parent A costs {costs[0]:g}. Parent B costs {costs[1]:g}.")
+    print(f"The cut after y gives (1, -4, 3). Its cost would be {before:g}.")
+    print("Without mutation, both parents would survive.")
+    print(f"The Cauchy draw {draw:.3f} rounds to 1. The chance of 1 is {probability:.1%}.")
+    print(f"Replacing -4 with 1 gives (1, 1, 3) with cost {costs[2]:g}.")
+    print("The child and parent B survive.")
+    target = np.zeros(3)
+    cost = sphere(result.point[None, :])[0]
+    if not (result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)):
+        raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
+    print(f"Best observed design {result.point}, cost {cost:.6g}.")
+    print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
+    print("Known minimum 0. The search gives no global certificate.")
+    print(
+        f"{result.status.value}, {result.n_iterations} iterations, "
+        f"{result.counts.objective} objective evaluations."
+    )
+    if make_figure:
+        with plt.rc_context(figure_style(font_size=15)):
+            figure = plt.figure(figsize=(14, 8), layout="none")
+            _draw(figure, result, step, before, draw, probability)
+            return figure
+    return None
+
+
+def plot_run(
+    result: PopulationOptimizationResult,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        decision = explain_steps(result, make_figure=True)
+        assert decision is not None
+        record("esch", decision)
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result, algorithm="ESCH", show_contour=False, animate=animate
+            ),
+        )
+        record("population", plots.plot_population(result))
+        record(
+            "movement",
+            plots.plot_population_progress(
+                result, stage="none", show_contour=False, animate=animate
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

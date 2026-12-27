@@ -20,6 +20,7 @@ the choice. The solver needs no slope input. The iteration limit ends the run
 without a global certificate. See :mod:`designoptpy.point.methods.dividing_rectangles`.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder.
 
 Inspect the next update. Does a wide rectangle still qualify for division?
@@ -49,7 +50,6 @@ from matplotlib.patches import Rectangle
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     DividingRectanglesIteration,
     DividingRectanglesOptions,
@@ -259,18 +259,13 @@ def _draw(
         )
 
 
-def solve() -> DividingRectanglesResult:
-    """Return the complete Dividing rectangles search history and best observation."""
-    problem = OptimizationProblem.from_bounds(_distance, [0.5, 0.5], [0, 0], [1, 1])
-    options = DividingRectanglesOptions(max_iterations=18, retain_trials=True)
-    return dividing_rectangles(problem, options=options)
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> DividingRectanglesResult:
     """Check the third rectangle selection and follow the remaining updates.
 
@@ -282,6 +277,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -298,73 +297,101 @@ def run(
         if results_folder is None
         else RunArchive("dividing_rectangles", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(_distance, [0.5, 0.5], [0, 0], [1, 1])
+        options = DividingRectanglesOptions(max_iterations=18, retain_trials=True)
+        result = dividing_rectangles(problem, options=options)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        centers, sizes, values, selected = _selection(result, DividingRectanglesOptions().epsilon)
-        for k, i in enumerate(selected):
-            print(
-                f"Rectangle {k + 1} at {centers[i]} has f = {values[i]:.3f} "
-                f"and d = {sizes[i]:.3f}. It minimizes f - K d for K = {_SLOPES[k]:g}."
-            )
-        print(f"Best distance after three updates {result.history[2].objective_value:.4f}.")
-        target = np.array([0.54, 0.48])
-        cost = _distance(result.point[None, :])[0]
-        if not (
-            result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)
-        ):
-            raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
-        print(f"Best observed design {result.point}, cost {cost:.6g}.")
-        print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
-        print("Known minimum 0. The search gives no global certificate.")
-        print(
-            f"{result.status.value}, {result.n_iterations} iterations, "
-            f"{result.counts.objective} objective evaluations."
-        )
         if folder is not None or show_figures or keep_figures:
-            from designoptpy.point import plotting as plots
-
-            existing = set(plt.get_fignums())
-            try:
-                with plt.ioff():
-                    with plt.rc_context(figure_style(font_size=12)):
-                        figure = plt.figure(figsize=(10.5, 7), layout="none")
-                        _draw(figure, centers, sizes, values, selected)
-                        if folder is not None:
-                            save_figure(figure, folder / "dividing_rectangles.png")
-                    views = {
-                        "summary": plots.plot_results(result),
-                        "contour": plots.plot_point_optimization_contour_2d(
-                            result.problem.objective, result.problem.bounds
-                        ),
-                        "dashboard": plots.plot_point_optimization_results(result),
-                        "progress": plots.plot_objective_value_progress_nd(
-                            result, algorithm="Dividing rectangles"
-                        ),
-                    }
-                    for index, view in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{index}"] = view
-                    if folder is not None:
-                        for label, plot in views.items():
-                            save_figure(plot.figure, folder / f"{label}.png")
-                if show_figures:
-                    plt.show(block=not keep_figures)
-            except BaseException:
-                keep_figures = False
-                raise
-            finally:
-                if not keep_figures:
-                    for number in set(plt.get_fignums()) - existing:
-                        plt.close(number)
+            plot_run(
+                result,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        else:
+            explain_steps(result, False)
         return result
+
+
+def explain_steps(result: DividingRectanglesResult, draw: bool) -> Figure | None:
+    """Trace the decisions and check the recorded result."""
+    centers, sizes, values, selected = _selection(result, DividingRectanglesOptions().epsilon)
+    for k, i in enumerate(selected):
+        print(
+            f"Rectangle {k + 1} at {centers[i]} has f = {values[i]:.3f} "
+            f"and d = {sizes[i]:.3f}. It minimizes f - K d for K = {_SLOPES[k]:g}."
+        )
+    print(f"Best distance after three updates {result.history[2].objective_value:.4f}.")
+    target = np.array([0.54, 0.48])
+    cost = _distance(result.point[None, :])[0]
+    if not (result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)):
+        raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
+    print(f"Best observed design {result.point}, cost {cost:.6g}.")
+    print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
+    print("Known minimum 0. The search gives no global certificate.")
+    print(
+        f"{result.status.value}, {result.n_iterations} iterations, "
+        f"{result.counts.objective} objective evaluations."
+    )
+    if draw:
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 7), layout="none")
+            _draw(figure, centers, sizes, values, selected)
+            return figure
+    return None
+
+
+def plot_run(
+    result: DividingRectanglesResult,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        decision = explain_steps(result, True)
+        assert decision is not None
+        record("dividing_rectangles", decision)
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result, algorithm="Dividing rectangles", animate=animate
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

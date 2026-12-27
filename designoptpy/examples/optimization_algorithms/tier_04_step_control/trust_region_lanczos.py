@@ -30,9 +30,11 @@ Try starting the bowl at (-3, 2). How many Lanczos vectors are needed?
     from examples.optimization_algorithms.tier_04_step_control import trust_region_lanczos
     first, dense = trust_region_lanczos.compare_subspaces()
     print(first.subspace_converged, first.ball_optimal, dense.ball_optimal)
-    print(trust_region_lanczos.solve().history[0].gltr_iterations)
+    result = trust_region_lanczos.run(results_folder=None, show_figures=False)
+    print(result.history[0].gltr_iterations)
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -115,22 +117,13 @@ def compare_subspaces() -> tuple[TrustRegionIteration, TrustRegionIteration]:
     return first, second
 
 
-def solve() -> TrustRegionResult:
-    """Return the full Lanczos run on the elliptical bowl."""
-    bowl = OptimizationProblem.from_bounds(bowl_cost, [-3, 1], [-5, -5], [5, 5])
-    return trust_region(
-        bowl,
-        options=TrustRegionOptions(subproblem="gltr"),
-        gradient_function=lambda scalar, x: (x - [1, 2]) * [2, 8],
-        hessian_vector_function=lambda x, v: v * [2, 8],
-    )
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> TrustRegionResult:
     """Run the lesson and check the returned design against the known minimum.
 
@@ -142,6 +135,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -153,34 +150,56 @@ def run(
         if results_folder is None
         else RunArchive("trust_region_lanczos", results_folder=Path(results_folder))
     ) as archive:
+        bowl = OptimizationProblem.from_bounds(bowl_cost, [-3, 1], [-5, -5], [5, 5])
+        result = trust_region(
+            bowl,
+            options=TrustRegionOptions(subproblem="gltr"),
+            gradient_function=lambda scalar, x: (x - [1, 2]) * [2, 8],
+            hessian_vector_function=lambda x, v: v * [2, 8],
+        )
+        first, second, mirror = check_solution(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        first, second = compare_subspaces()
-        mirror = second.search_direction * [1, -1]
-        print(
-            f"Lanczos stops after {first.gltr_iterations} vector. Reason {first.gltr_stop_reason}."
-        )
-        print("Subspace minimum", first.search_direction, f"costs {first.trial_objective_value:g}.")
-        print("Subspace converged", first.subspace_converged, "Ball optimality", first.ball_optimal)
-        print("Dense step", second.search_direction, "Shift", second.lambda_)
-        print("Second ball minimum", mirror, f"Both cost {second.trial_objective_value:.6g}.")
-        print("Ball minimum from completing the square", -7 / 6)
-        result = solve()
-        trial = result.history[0]
-        assert isinstance(trial, TrustRegionIteration)
-        print(f"On the bowl the first trial uses {trial.gltr_iterations} Lanczos vectors.")
-        target = np.array([1.0, 2.0])
-        cost = bowl_cost(result.point[None, :])[0]
-        print(result.status.value, result.point, f"Cost {cost:.5g} (minimum 0)")
-        print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
-        print(f"{result.n_iterations} iterations, {result.counts.objective} objective evaluations")
         if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures, first, second, mirror)
+            plot_run(
+                result,
+                folder,
+                show_figures,
+                keep_figures,
+                first,
+                second,
+                mirror,
+                animate=animate,
+                save_gifs=save_gifs,
+            )
         return result
 
 
-def _show_run(
+def check_solution(
+    result: TrustRegionResult,
+) -> tuple[TrustRegionIteration, TrustRegionIteration, FloatArray]:
+    """Check the full run and return the data for the decision figure."""
+    first, second = compare_subspaces()
+    mirror = second.search_direction * [1, -1]
+    print(f"Lanczos stops after {first.gltr_iterations} vector. Reason {first.gltr_stop_reason}.")
+    print("Subspace minimum", first.search_direction, f"costs {first.trial_objective_value:g}.")
+    print("Subspace converged", first.subspace_converged, "Ball optimality", first.ball_optimal)
+    print("Dense step", second.search_direction, "Shift", second.lambda_)
+    print("Second ball minimum", mirror, f"Both cost {second.trial_objective_value:.6g}.")
+    print("Ball minimum from completing the square", -7 / 6)
+    trial = result.history[0]
+    assert isinstance(trial, TrustRegionIteration)
+    print(f"On the bowl the first trial uses {trial.gltr_iterations} Lanczos vectors.")
+    target = np.array([1.0, 2.0])
+    cost = bowl_cost(result.point[None, :])[0]
+    print(result.status.value, result.point, f"Cost {cost:.5g} (minimum 0)")
+    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
+    print(f"{result.n_iterations} iterations, {result.counts.objective} objective evaluations")
+    return first, second, mirror
+
+
+def plot_run(
     result: TrustRegionResult,
     folder: Path | None,
     show: bool,
@@ -188,52 +207,47 @@ def _show_run(
     first: TrustRegionIteration,
     second: TrustRegionIteration,
     mirror: FloatArray,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Lanczos trust region"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "contour": plots.plot_point_optimization_contour_2d(
-                    result.problem.objective, result.problem.bounds
-                ),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(
-                    result,
-                    algorithm=method,
-                    use_design_space_as_axis_limits=False,
-                    contour_use_design_space_limits=False,
-                ),
-                "gradient_norm": plots.plot_gradients(result, optimization_method=method),
-                "directions": plots.plot_point_gradient_progress(
-                    result, optimization_method=method
-                ),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(10, 7.5))
-                _draw(figure, first, second, mirror)
-            if folder is not None:
-                save_figure(figure, folder / "trust_region_lanczos.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result,
+                algorithm=method,
+                use_design_space_as_axis_limits=False,
+                contour_use_design_space_limits=False,
+                animate=animate,
+            ),
+        )
+        record("gradient_norm", plots.plot_gradients(result, optimization_method=method))
+        record(
+            "directions",
+            plots.plot_point_gradient_progress(result, optimization_method=method, animate=animate),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10, 7.5))
+            _draw(figure, first, second, mirror)
+        record("trust_region_lanczos", figure)
 
 
 def _draw(
@@ -363,5 +377,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

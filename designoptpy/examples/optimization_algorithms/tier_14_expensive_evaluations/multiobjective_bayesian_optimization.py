@@ -44,7 +44,6 @@ from matplotlib.patches import Rectangle
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     MultiobjectiveBayesianIteration,
     MultiobjectiveBayesianOptions,
@@ -54,7 +53,6 @@ from designoptpy.point import (
     multiobjective_bayesian_optimization,
     pareto_hypervolume,
 )
-from designoptpy.point import plotting as plots
 
 
 def _costs(designs: FloatArray) -> FloatArray:
@@ -290,27 +288,6 @@ def _decision(draw: bool) -> Figure | None:
     return figure
 
 
-def solve() -> MultiobjectiveBayesianResult:
-    """Return the observed tradeoffs after searching the integer catalog."""
-    problem = OptimizationProblem.from_bounds(
-        _costs, [[0], [3], [9]], [0], [9], integer_variables=[0]
-    )
-    options = MultiobjectiveBayesianOptions(
-        acquisition="ehvi",
-        hypervolume_reference_point=np.array([11.0, 11.0]),
-        initial_evaluations=3,
-        trial_batch_size=64,
-        max_iterations=7,
-        rng=4,
-    )
-    result = multiobjective_bayesian_optimization(problem, options=options)
-    exact_area = sum(1 + x**2 / 9 for x in range(10))
-    print("Full search", result.status.value, result.counts.objective, "objective rows")
-    print(result.model_fits, "model fits and", result.acquisition_rows, "scored candidates")
-    print("Observed area", result.final_hypervolume, "Complete area", exact_area)
-    return result
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
@@ -343,34 +320,52 @@ def run(
         if results_folder is None
         else RunArchive("multiobjective_bayesian_optimization", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(
+            _costs, [[0], [3], [9]], [0], [9], integer_variables=[0]
+        )
+        options = MultiobjectiveBayesianOptions(
+            acquisition="ehvi",
+            hypervolume_reference_point=np.array([11.0, 11.0]),
+            initial_evaluations=3,
+            trial_batch_size=64,
+            max_iterations=7,
+            rng=4,
+        )
+        result = multiobjective_bayesian_optimization(problem, options=options)
+        explain_steps(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        existing = set(plt.get_fignums())
-        try:
-            draw = folder is not None or show_figures or keep_figures
-            decision = _decision(draw)
-            result = solve()
-            if draw:
-                with plt.ioff():
-                    views = {
-                        "front": plots.plot_point_multiobjective_optimization_results(result).figure
-                    }
-                    assert decision is not None
-                    views["selection"] = decision
-                    if folder is not None:
-                        for label, view in views.items():
-                            save_figure(view, folder / f"{label}.png")
-            if show_figures:
-                plt.show(block=not keep_figures)
-            return result
-        except BaseException:
-            keep_figures = False
-            raise
-        finally:
-            if not keep_figures:
-                for number in set(plt.get_fignums()) - existing:
-                    plt.close(number)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(result, folder, show_figures=show_figures, keep_figures=keep_figures)
+        else:
+            _decision(False)
+        return result
+
+
+def explain_steps(result: MultiobjectiveBayesianResult) -> None:
+    """Trace the decisions and check the recorded result."""
+    exact_area = sum(1 + x**2 / 9 for x in range(10))
+    print("Full search", result.status.value, result.counts.objective, "objective rows")
+    print(result.model_fits, "model fits and", result.acquisition_rows, "scored candidates")
+    print("Observed area", result.final_hypervolume, "Complete area", exact_area)
+
+
+def plot_run(
+    result: MultiobjectiveBayesianResult,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(folder, show=show_figures, keep=keep_figures) as record:
+        decision = _decision(True)
+        record("front", plots.plot_point_multiobjective_optimization_results(result))
+        assert decision is not None
+        record("selection", decision)
 
 
 if __name__ == "__main__":

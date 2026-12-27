@@ -22,6 +22,7 @@ Does the minimax design move? The path views use the goal attainment
 run. The two coordinates are x and the auxiliary upper bound.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip recording. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -40,7 +41,6 @@ from matplotlib.patheffects import withStroke
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     ConstrainedOptimizationResult,
     OptimizationProblem,
@@ -49,7 +49,6 @@ from designoptpy.point import (
     minimax_problem,
     sequential_quadratic_programming,
 )
-from designoptpy.point import plotting as plots
 
 _GOALS = (0.60, 0.90)
 
@@ -190,15 +189,71 @@ def _draw(
     )
 
 
-def solve() -> tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResult]:
-    """Minimax and goal attainment runs with their auxiliary bounds."""
-    problem = OptimizationProblem.from_bounds(_objectives, [0.2], [0], [1])
-    # The larger deviation cannot be smaller than their average.
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResult]:
+    """Run the lesson and compare the result with the known solution.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
+
+    Returns
+    -------
+    tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResult]
+        Minimax and goal attainment runs with their auxiliary bounds.
+
+    Raises
+    ------
+    ArithmeticError
+        A recorded decision disagrees with the worked example.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("goal_attainment", results_folder=Path(results_folder))
+    ) as archive:
+        problem = OptimizationProblem.from_bounds(_objectives, [0.2], [0], [1])
+        minimax = sequential_quadratic_programming(minimax_problem(problem))
+        goals = sequential_quadratic_programming(goal_attainment_problem(problem, _GOALS, [1, 1]))
+        result = (minimax, goals)
+        explain_steps(minimax, goals)
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        return result
+
+
+def explain_steps(
+    minimax: ConstrainedOptimizationResult, goals: ConstrainedOptimizationResult
+) -> None:
+    """Trace the decisions and check the recorded result."""
     bound = (1 - sum(_GOALS)) / 2
     tie = _GOALS[0] + bound
     print("Predicted tie at x =", tie, "Lower bound on the larger deviation", bound)
-    minimax = sequential_quadratic_programming(minimax_problem(problem))
-    goals = sequential_quadratic_programming(goal_attainment_problem(problem, _GOALS, [1, 1]))
     for result, targets in ((minimax, (0.0, 0.0)), (goals, _GOALS)):
         deviations = _objectives(result.point[None, :1])[0] - targets
         if not (
@@ -217,101 +272,81 @@ def solve() -> tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResul
     print(f"Goal attainment gives x = {goals.point[0]:.2f} and gamma = {goals.point[1]:.2f}.")
     print(f"Both objectives lie {-goals.objective_value:.2f} below their goals.")
     print(goals.status.value, goals.counts.objective, "scalar evaluations")
-    return minimax, goals
 
 
-def run(
+def plot_run(
+    result: tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResult],
+    folder: Path | None,
     *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResult]:
-    """Run the lesson and compare the result with the known solution.
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
 
-    Parameters
-    ----------
-    results_folder : str or Path or None
-        Parent of the run folder. None disables recording.
-    show_figures : bool
-        Open the figures. Close the windows to resume unless keep_figures is true.
-    keep_figures : bool
-        Leave the figures open for interactive work.
-
-    Returns
-    -------
-    tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResult]
-        Minimax and goal attainment runs with their auxiliary bounds.
-
-    Raises
-    ------
-    ArithmeticError
-        A recorded decision disagrees with the worked example.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("goal_attainment", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        existing = set(plt.get_fignums())
-        try:
-            draw = folder is not None or show_figures or keep_figures
-            result = solve()
-            if draw:
-                with plt.ioff():
-                    minimax, goals = result
-                    views = {
-                        "summary": plots.plot_results(goals, show_contour=False).figure,
-                        "dashboard": plots.plot_point_optimization_results(
-                            goals,
-                            use_design_space_as_axis_limits=False,
-                            contour_use_design_space_limits=False,
-                        ).figure,
-                        "progress": plots.plot_objective_value_progress_nd(
-                            goals,
-                            use_design_space_as_axis_limits=False,
-                            contour_use_design_space_limits=False,
-                        ).figure,
-                        "constraints": plots.plot_constraint_optimization_progress(
-                            goals,
-                            use_design_space_as_axis_limits=False,
-                            contour_use_design_space_limits=False,
-                        ).figure,
-                        "objectives": plots.plot_point_scalarized_objective_results(
-                            goals, base_objectives=_objectives(goals.point_history[:, :1])
-                        ).figure,
-                    }
-                    for i, summary in enumerate(
-                        plots.plot_point_design_variable_summaries(
-                            goals, use_design_space_as_axis_limits=False
-                        ),
-                        1,
-                    ):
-                        views[f"variable_{i}"] = summary.figure
-                    with plt.rc_context(figure_style(font_size=12)):
-                        figure = plt.figure(figsize=(10.5, 7), layout="none")
-                        _draw(figure, minimax, goals)
-                    views["selection"] = figure
-                    if folder is not None:
-                        for label, view in views.items():
-                            save_figure(view, folder / f"{label}.png")
-            if show_figures:
-                plt.show(block=not keep_figures)
-            return result
-        except BaseException:
-            keep_figures = False
-            raise
-        finally:
-            if not keep_figures:
-                for number in set(plt.get_fignums()) - existing:
-                    plt.close(number)
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        minimax, goals = result
+        record("summary", plots.plot_results(goals, show_contour=False))
+        record(
+            "dashboard",
+            plots.plot_point_optimization_results(
+                goals,
+                use_design_space_as_axis_limits=False,
+                contour_use_design_space_limits=False,
+            ),
+        )
+        record("matrix", plots.plot_design_matrix(goals, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                goals,
+                use_design_space_as_axis_limits=False,
+                contour_use_design_space_limits=False,
+                animate=animate,
+            ),
+        )
+        record(
+            "constraints",
+            plots.plot_constraint_optimization_progress(
+                goals,
+                use_design_space_as_axis_limits=False,
+                contour_use_design_space_limits=False,
+                animate=None if animate else False,
+            ),
+        )
+        record(
+            "objectives",
+            plots.plot_point_scalarized_objective_results(
+                goals, base_objectives=_objectives(goals.point_history[:, :1])
+            ),
+        )
+        for i, summary in enumerate(
+            plots.plot_point_design_variable_summaries(
+                goals, use_design_space_as_axis_limits=False
+            ),
+            1,
+        ):
+            record(f"variable_{i}", summary)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 7), layout="none")
+            _draw(figure, minimax, goals)
+        record("selection", figure)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

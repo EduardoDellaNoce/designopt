@@ -39,6 +39,7 @@ illustrate budget allocation. They cannot establish which strategy usually finds
 See :mod:`designoptpy.point.methods.covariance_matrix_adaptation` for the restart rules.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder.
 
 Compare the initial step sizes. Which restart uses the smallest scale?
@@ -67,7 +68,6 @@ from matplotlib.patches import Patch
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import TOL_BRIGHT
 from designoptpy.point import (
     CovarianceMatrixAdaptationIteration,
@@ -348,66 +348,31 @@ def _wells(points: FloatArray) -> FloatArray:
     return np.sum((points**2 - 1) ** 2, axis=1)
 
 
-def solve(*, budget: int = 4500) -> dict[str, CovarianceMatrixAdaptationResult]:
-    """Run both restart policies with the same positive evaluation budget."""
-    problem = OptimizationProblem.from_bounds(
-        objective=_wells,
-        initial_design=[0.3, 0.3],
-        lower=[-2.0, -2.0],
-        upper=[2.0, 2.0],
-    )
-    results: dict[str, CovarianceMatrixAdaptationResult] = {}
-    policy: Literal["ipop", "bipop"]
-    for policy in ("ipop", "bipop"):
-        options = CovarianceMatrixAdaptationOptions(
-            restarts=policy,
-            max_evaluations=budget,
-            max_iterations=1200,
-            rng=1,
-        )
-        name = policy.upper()
-        print(f"\n{name} has a budget of {budget:,} objective evaluations.", flush=True)
-        result = covariance_matrix_adaptation(problem, options=options)
-        cost = _wells(result.point[None, :])[0]
-        if not (
-            result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)
-        ):
-            raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
-        results[name] = result
-        print(
-            "Run  Regime   Population  Initial sigma  Generations  "
-            "Evaluations  Best value  Local stop"
-        )
-        for index, local in enumerate(result.restart_summaries):
-            print(
-                f"{index:3}  {local.regime:7}  {local.population_size:10}  "
-                f"{local.initial_step_size:13.5g}  {local.n_iterations:11}  "
-                f"{local.evaluations:11}  {local.best_value:10.3g}  {local.status.value}"
-            )
-        print(
-            f"{name} used {result.counts.objective:,} evaluations. "
-            f"Overall stop = {result.status.value}. Best value = {result.objective_value:.3g}."
-        )
-
-    return results
-
-
 def run(
     *,
+    budget: int = 4500,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> dict[str, CovarianceMatrixAdaptationResult]:
     """Compare sampling ellipses and check how the search spends its restart budget.
 
     Parameters
     ----------
+    budget : int
+        Positive evaluation budget.
     results_folder : str or Path or None
         Parent of the run folder. None disables recording.
     show_figures : bool
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -424,77 +389,145 @@ def run(
         if results_folder is None
         else RunArchive("covariance_matrix_adaptation", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(
+            objective=_wells,
+            initial_design=[0.3, 0.3],
+            lower=[-2.0, -2.0],
+            upper=[2.0, 2.0],
+        )
+        results: dict[str, CovarianceMatrixAdaptationResult] = {}
+        policy: Literal["ipop", "bipop"]
+        for policy in ("ipop", "bipop"):
+            options = CovarianceMatrixAdaptationOptions(
+                restarts=policy,
+                max_evaluations=budget,
+                max_iterations=1200,
+                rng=1,
+            )
+            name = policy.upper()
+            print(f"\n{name} has a budget of {budget:,} objective evaluations.", flush=True)
+            result = covariance_matrix_adaptation(problem, options=options)
+            cost = _wells(result.point[None, :])[0]
+            if not (
+                result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)
+            ):
+                raise ArithmeticError(
+                    "The returned design must be feasible and reproduce its cost."
+                )
+            results[name] = result
+            print(
+                "Run  Regime   Population  Initial sigma  Generations  "
+                "Evaluations  Best value  Local stop"
+            )
+            for index, local in enumerate(result.restart_summaries):
+                print(
+                    f"{index:3}  {local.regime:7}  {local.population_size:10}  "
+                    f"{local.initial_step_size:13.5g}  {local.n_iterations:11}  "
+                    f"{local.evaluations:11}  {local.best_value:10.3g}  {local.status.value}"
+                )
+            print(
+                f"{name} used {result.counts.objective:,} evaluations. "
+                f"Overall stop = {result.status.value}. Best value = {result.objective_value:.3g}."
+            )
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        distributions = _compare_distributions()
-        budget = 4500
-        results = solve(budget=budget)
-        result = results["BIPOP"]
-        large, small = result.restart_summaries[1:3]
-        print(f"Large restart used {large.evaluations} evaluations.")
-        print(f"Small restart cap {large.evaluations // 2}. Used {small.evaluations}.")
-        target_points = np.array([[-1, -1], [-1, 1], [1, -1], [1, 1]])
-        cost = _wells(result.point[None, :])[0]
-        distances = np.linalg.norm(target_points - result.point, axis=1)
-        nearest = target_points[np.argmin(distances)]
-        print(f"Best observed design {result.point}, cost {cost:.6g}.")
-        print(f"Nearest known minimum {nearest}, distance {np.min(distances):.4g}.")
-        print("Known minimum 0. The search gives no global certificate.")
-        print(
-            f"{result.status.value}, {result.n_iterations} iterations, "
-            f"{result.counts.objective} objective evaluations."
-        )
         if folder is not None or show_figures or keep_figures:
-            from designoptpy.point import plotting as plots
-
-            existing = set(plt.get_fignums())
-            try:
-                with plt.ioff():
-                    with plt.rc_context(figure_style(font_size=12)):
-                        ellipses = plt.figure(figsize=(11, 5.15))
-                        _draw_covariance(
-                            ellipses, distributions, distributions["full"].problem.bounds.width
-                        )
-                        restarts = plt.figure(figsize=(11, 5.4))
-                        _draw_restarts(restarts, results, budget)
-                        if folder is not None:
-                            save_figure(ellipses, folder / "cma_covariance.png")
-                            save_figure(restarts, folder / "cma_restarts.png")
-                    views = {
-                        "summary": plots.plot_results(result),
-                        "contour": plots.plot_point_optimization_contour_2d(
-                            result.problem.objective, result.problem.bounds
-                        ),
-                        "dashboard": plots.plot_point_optimization_results(result),
-                        "progress": plots.plot_objective_value_progress_nd(
-                            result, algorithm="CMA-ES"
-                        ),
-                        "population": plots.plot_population(result),
-                        "movement": plots.plot_population_progress(result, stage="none"),
-                    }
-                    for index, view in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{index}"] = view
-                    if folder is not None:
-                        for label, plot in views.items():
-                            save_figure(plot.figure, folder / f"{label}.png")
-                if show_figures:
-                    plt.show(block=not keep_figures)
-            except BaseException:
-                keep_figures = False
-                raise
-            finally:
-                if not keep_figures:
-                    for number in set(plt.get_fignums()) - existing:
-                        plt.close(number)
+            plot_run(
+                results,
+                budget,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        else:
+            explain_steps(results, False, budget)
         return results
+
+
+def explain_steps(
+    results: dict[str, CovarianceMatrixAdaptationResult], draw: bool, budget: int
+) -> tuple[Figure, Figure] | None:
+    """Trace the decisions and check the recorded result."""
+    distributions = _compare_distributions()
+
+    result = results["BIPOP"]
+    large, small = result.restart_summaries[1:3]
+    print(f"Large restart used {large.evaluations} evaluations.")
+    print(f"Small restart cap {large.evaluations // 2}. Used {small.evaluations}.")
+    target_points = np.array([[-1, -1], [-1, 1], [1, -1], [1, 1]])
+    cost = _wells(result.point[None, :])[0]
+    distances = np.linalg.norm(target_points - result.point, axis=1)
+    nearest = target_points[np.argmin(distances)]
+    print(f"Best observed design {result.point}, cost {cost:.6g}.")
+    print(f"Nearest known minimum {nearest}, distance {np.min(distances):.4g}.")
+    print("Known minimum 0. The search gives no global certificate.")
+    print(
+        f"{result.status.value}, {result.n_iterations} iterations, "
+        f"{result.counts.objective} objective evaluations."
+    )
+    if draw:
+        with plt.rc_context(figure_style(font_size=12)):
+            ellipses = plt.figure(figsize=(11, 5.15))
+            _draw_covariance(ellipses, distributions, distributions["full"].problem.bounds.width)
+            restarts = plt.figure(figsize=(11, 5.4))
+            _draw_restarts(restarts, results, budget)
+            return ellipses, restarts
+    return None
+
+
+def plot_run(
+    results: dict[str, CovarianceMatrixAdaptationResult],
+    budget: int,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        decision = explain_steps(results, True, budget)
+        assert decision is not None
+        record("cma_covariance", decision[0])
+        record("cma_restarts", decision[1])
+        result = results["BIPOP"]
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm="CMA-ES", animate=animate),
+        )
+        record("population", plots.plot_population(result))
+        record("movement", plots.plot_population_progress(result, stage="none", animate=animate))
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

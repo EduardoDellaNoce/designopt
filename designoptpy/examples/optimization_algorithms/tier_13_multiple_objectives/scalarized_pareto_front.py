@@ -28,7 +28,7 @@ The curve comes from the benchmark formula. The markers come from local
 solves. The driver checks dominance among observed feasible points.
 See :mod:`designoptpy.point.methods.scalarized_pareto_front`.
 
-Try partitions=4 in solve(). Which additional points reach each archive?
+Try partitions=4 in run(). Which additional points reach each archive?
 The path views follow each middle solve. Epsilon constraints minimize f1.
 The other two solves minimize the auxiliary bound t. Compare these scalar
 histories with the raw f1 and f2 histories in the objectives views.
@@ -36,6 +36,7 @@ The standalone contour shows f1 alone. The dashboard adds the constraint.
 Plotting evaluates the test functions again, outside the solver counts.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip recording. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -55,7 +56,6 @@ from matplotlib.patches import Rectangle
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     OptimizationProblem,
     OptimizationStatus,
@@ -63,7 +63,6 @@ from designoptpy.point import (
     ScalarizedParetoFrontResult,
     scalarized_pareto_front,
 )
-from designoptpy.point import plotting as plots
 from designoptpy.point.benchmarks import pareto_reference_front, zdt
 
 
@@ -241,24 +240,13 @@ def _draw(
         )
 
 
-def solve() -> tuple[
-    ScalarizedParetoFrontResult, ScalarizedParetoFrontResult, ScalarizedParetoFrontResult
-]:
-    """Epsilon, Chebyshev and achievement searches, each with its local runs."""
-    problem = OptimizationProblem.from_bounds(zdt, [0.5, 0], [0, 0], [1, 1])
-    options = ScalarizedParetoFrontOptions(partitions=2, augmentation=0)
-    epsilon = scalarized_pareto_front(problem, method="epsilon-constraint", options=options)
-    chebyshev = scalarized_pareto_front(problem, method="chebyshev", options=options)
-    aspiration = replace(options, reference=np.array([0.25, 0.0]))
-    achievement = scalarized_pareto_front(problem, method="achievement", options=aspiration)
-    return epsilon, chebyshev, achievement
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> tuple[ScalarizedParetoFrontResult, ScalarizedParetoFrontResult, ScalarizedParetoFrontResult]:
     """Run the lesson and compare the result with the known solution.
 
@@ -270,6 +258,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -286,106 +278,154 @@ def run(
         if results_folder is None
         else RunArchive("scalarized_pareto_front", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(zdt, [0.5, 0], [0, 0], [1, 1])
+        options = ScalarizedParetoFrontOptions(partitions=2, augmentation=0)
+        epsilon = scalarized_pareto_front(problem, method="epsilon-constraint", options=options)
+        chebyshev = scalarized_pareto_front(problem, method="chebyshev", options=options)
+        aspiration = replace(options, reference=np.array([0.25, 0.0]))
+        achievement = scalarized_pareto_front(problem, method="achievement", options=aspiration)
+        result = (epsilon, chebyshev, achievement)
+        selection = explain_steps(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        existing = set(plt.get_fignums())
-        try:
-            draw = folder is not None or show_figures or keep_figures
-            result = solve()
-            epsilon, chebyshev, achievement = result
-            shifted, deviation = _selection(achievement, "achievement")
-            limited, cap = _selection(epsilon, "epsilon-constraint")
-            balanced, side = _selection(chebyshev, "chebyshev")
-            print(
-                "Predicted f1 with cap 0.5", (1 - 0.5) ** 2, "and at the tie", (3 - np.sqrt(5)) / 2
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result,
+                selection,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
             )
-            print(f"The two payoff endpoints are\n{epsilon.payoff_table.round(6)}")
-            print(f"Limiting f2 to {cap:.2f} gives {limited.round(6)}.")
-            print(f"Equal weights give {balanced.round(6)} with square side {side:.6f}.")
-            print("Aspiration point (0.25, 0) gives", shifted, "Equal deviations", deviation)
-            for run_result in result:
-                print(run_result.status.value, run_result.counts.objective, "objective evaluations")
-            if draw:
-                # The three complete sets of views can exceed Matplotlib's window warning.
-                with plt.ioff(), plt.rc_context({"figure.max_open_warning": 0}):
-                    for method, search in (
-                        ("epsilon-constraint", epsilon),
-                        ("chebyshev", chebyshev),
-                        ("achievement", achievement),
-                    ):
-                        middle = next(
-                            row.result
-                            for row in search.subproblems
-                            if row.method == method and np.allclose(row.parameters, 0.5)
-                        )
-                        # Only the epsilon problem has two variables and finite bounds.
-                        bounded = method == "epsilon-constraint"
-                        names = ("$x_1$", "$x_2$") if bounded else ("$x_1$", "$x_2$", "$t$")
-                        views = {
-                            "front": plots.plot_point_multiobjective_optimization_results(
-                                search
-                            ).figure,
-                            "summary": plots.plot_results(
-                                middle, variable_names=names, show_contour=False
-                            ).figure,
-                            "dashboard": plots.plot_point_optimization_results(
-                                middle,
-                                design_variable_names=names,
-                                use_design_space_as_axis_limits=bounded,
-                                contour_use_design_space_limits=bounded,
-                            ).figure,
-                            "progress": plots.plot_objective_value_progress_nd(
-                                middle,
-                                algorithm=method,
-                                variable_names=names,
-                                # At the middle solves x2 stays zero up to rounding.
-                                selected_pairs=None if bounded else ((0, 2),),
-                                use_design_space_as_axis_limits=bounded,
-                                contour_use_design_space_limits=bounded,
-                            ).figure,
-                            "objectives": plots.plot_point_scalarized_objective_results(
-                                middle, base_objectives=zdt(middle.point_history[:, :2])
-                            ).figure,
-                        }
-                        if bounded:
-                            views["contour"] = plots.plot_point_optimization_contour_2d(
-                                middle.problem.objective, middle.problem.bounds
-                            ).figure
-                        for i, summary in enumerate(
-                            plots.plot_point_design_variable_summaries(
-                                middle,
-                                design_variable_names=names,
-                                use_design_space_as_axis_limits=bounded,
-                            ),
-                            1,
-                        ):
-                            views[f"variable_{i}"] = summary.figure
-                        if folder is not None:
-                            for label, view in views.items():
-                                save_figure(view, folder / f"{method}_{label}.png")
-                                if not show_figures and not keep_figures:
-                                    plt.close(view)
-                    with plt.rc_context(figure_style(font_size=12)):
-                        figure = plt.figure(figsize=(10.5, 7), layout="none")
-                        _draw(figure, epsilon.payoff_table, limited, cap, balanced, side)
-                    if folder is not None:
-                        save_figure(figure, folder / "selection.png")
-            if show_figures:
-                plt.show(block=not keep_figures)
-            return result
-        except BaseException:
-            keep_figures = False
-            raise
-        finally:
-            if not keep_figures:
-                for number in set(plt.get_fignums()) - existing:
-                    plt.close(number)
+        return result
+
+
+def explain_steps(
+    result: tuple[
+        ScalarizedParetoFrontResult, ScalarizedParetoFrontResult, ScalarizedParetoFrontResult
+    ],
+) -> tuple[FloatArray, float, FloatArray, float]:
+    """Compare the middle selections and return the two constructions for the figure."""
+    epsilon, chebyshev, achievement = result
+    shifted, deviation = _selection(achievement, "achievement")
+    limited, cap = _selection(epsilon, "epsilon-constraint")
+    balanced, side = _selection(chebyshev, "chebyshev")
+    print("Predicted f1 with cap 0.5", (1 - 0.5) ** 2, "and at the tie", (3 - np.sqrt(5)) / 2)
+    print(f"The two payoff endpoints are\n{epsilon.payoff_table.round(6)}")
+    print(f"Limiting f2 to {cap:.2f} gives {limited.round(6)}.")
+    print(f"Equal weights give {balanced.round(6)} with square side {side:.6f}.")
+    print("Aspiration point (0.25, 0) gives", shifted, "Equal deviations", deviation)
+    for run_result in result:
+        print(run_result.status.value, run_result.counts.objective, "objective evaluations")
+    return limited, cap, balanced, side
+
+
+def plot_run(
+    result: tuple[
+        ScalarizedParetoFrontResult, ScalarizedParetoFrontResult, ScalarizedParetoFrontResult
+    ],
+    selection: tuple[FloatArray, float, FloatArray, float],
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        epsilon, chebyshev, achievement = result
+        limited, cap, balanced, side = selection
+        for method, search in (
+            ("epsilon-constraint", epsilon),
+            ("chebyshev", chebyshev),
+            ("achievement", achievement),
+        ):
+            middle = next(
+                row.result
+                for row in search.subproblems
+                if row.method == method and np.allclose(row.parameters, 0.5)
+            )
+            # Only the epsilon problem has two variables and finite bounds.
+            bounded = method == "epsilon-constraint"
+            names = ("$x_1$", "$x_2$") if bounded else ("$x_1$", "$x_2$", "$t$")
+            record(f"{method}_front", plots.plot_point_multiobjective_optimization_results(search))
+            record(
+                f"{method}_summary",
+                plots.plot_results(middle, variable_names=names, show_contour=False),
+            )
+            record(
+                f"{method}_dashboard",
+                plots.plot_point_optimization_results(
+                    middle,
+                    design_variable_names=names,
+                    use_design_space_as_axis_limits=bounded,
+                    contour_use_design_space_limits=bounded,
+                ),
+            )
+            record(
+                f"{method}_matrix",
+                plots.plot_design_matrix(middle, variable_names=names, animate=animate),
+            )
+            record(
+                f"{method}_progress",
+                plots.plot_objective_value_progress_nd(
+                    middle,
+                    algorithm=method,
+                    variable_names=names,
+                    # At the middle solves x2 stays zero up to rounding.
+                    selected_pairs=None if bounded else ((0, 2),),
+                    show_contour=bounded,
+                    use_design_space_as_axis_limits=bounded,
+                    contour_use_design_space_limits=bounded,
+                    animate=animate,
+                ),
+            )
+            record(
+                f"{method}_objectives",
+                plots.plot_point_scalarized_objective_results(
+                    middle, base_objectives=zdt(middle.point_history[:, :2])
+                ),
+            )
+            if bounded:
+                record(
+                    f"{method}_contour",
+                    plots.plot_point_optimization_contour_2d(
+                        middle.problem.objective, middle.problem.bounds
+                    ),
+                )
+            for i, summary in enumerate(
+                plots.plot_point_design_variable_summaries(
+                    middle,
+                    design_variable_names=names,
+                    use_design_space_as_axis_limits=bounded,
+                ),
+                1,
+            ):
+                record(f"{method}_variable_{i}", summary)
+
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 7), layout="none")
+            _draw(figure, epsilon.payoff_table, limited, cap, balanced, side)
+        record("selection", figure)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

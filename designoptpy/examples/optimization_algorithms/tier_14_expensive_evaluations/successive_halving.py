@@ -26,6 +26,7 @@ same problem and seed. Which design wins without fresh starts?
 The history views leave gaps until full-resource values are available.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip recording. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -42,7 +43,6 @@ from matplotlib.figure import Figure
 
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     Bounds,
     MultiFidelityProblem,
@@ -51,7 +51,6 @@ from designoptpy.point import (
     SuccessiveHalvingResult,
     successive_halving,
 )
-from designoptpy.point import plotting as plots
 
 
 def _draw(figure: Figure, result: SuccessiveHalvingResult) -> None:
@@ -186,16 +185,70 @@ def _draw(figure: Figure, result: SuccessiveHalvingResult) -> None:
     )
 
 
-def solve() -> SuccessiveHalvingResult:
-    """Evaluated designs, rung values, resource charges and best full-resource observation."""
-    problem = MultiFidelityProblem(
-        lambda x, r: (x[:, 0] - r / 4) ** 2,
-        Bounds(np.array([0.0]), np.array([1.0])),
-        min_resource=1,
-        max_resource=4,
-    )
-    options = SuccessiveHalvingOptions(reduction_factor=2, rng=225)
-    result = successive_halving(problem, options=options)
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> SuccessiveHalvingResult:
+    """Run the lesson and compare the result with the known solution.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
+
+    Returns
+    -------
+    SuccessiveHalvingResult
+        Evaluated designs, rung values, resource charges and best full-resource observation.
+
+    Raises
+    ------
+    ArithmeticError
+        A recorded decision disagrees with the worked example.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("successive_halving", results_folder=Path(results_folder))
+    ) as archive:
+        problem = MultiFidelityProblem(
+            lambda x, r: (x[:, 0] - r / 4) ** 2,
+            Bounds(np.array([0.0]), np.array([1.0])),
+            min_resource=1,
+            max_resource=4,
+        )
+        options = SuccessiveHalvingOptions(reduction_factor=2, rng=225)
+        result = successive_halving(problem, options=options)
+        explain_steps(result)
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        return result
+
+
+def explain_steps(result: SuccessiveHalvingResult) -> None:
+    """Trace the decisions and check the recorded result."""
     if result.status is not OptimizationStatus.EVALUATIONS_COMPLETED or len(result.rungs) != 6:
         raise ArithmeticError("The illustration requires all six rungs of Hyperband.")
     first, second, *_, final = result.rungs
@@ -209,7 +262,12 @@ def solve() -> SuccessiveHalvingResult:
         and second.values[0] > second.values[1]
         and first.designs[:, 0].max() > result.point[0]
         and first.designs[:, 0].max() not in second.designs[:, 0]
-        and sum(len(r.designs) for r in result.rungs if r.resource == problem.max_resource) == 5
+        and sum(
+            len(r.designs)
+            for r in result.rungs
+            if r.resource == result.multi_fidelity_problem.max_resource
+        )
+        == 5
         and final.objective_value == result.objective_value
         and result.counts.resource == 34
     ):
@@ -229,81 +287,45 @@ def solve() -> SuccessiveHalvingResult:
     print("The discarded design lies closer to 1 and would win at full resource.")
     print(f"{result.counts.objective} evaluations cost {result.counts.resource:g} units.")
     print(result.status.value, "Best full test", result.objective_value, "Minimum 0 at x = 1")
-    return result
 
 
-def run(
+def plot_run(
+    result: SuccessiveHalvingResult,
+    folder: Path | None,
     *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> SuccessiveHalvingResult:
-    """Run the lesson and compare the result with the known solution.
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
 
-    Parameters
-    ----------
-    results_folder : str or Path or None
-        Parent of the run folder. None disables recording.
-    show_figures : bool
-        Open the figures. Close the windows to resume unless keep_figures is true.
-    keep_figures : bool
-        Leave the figures open for interactive work.
-
-    Returns
-    -------
-    SuccessiveHalvingResult
-        Evaluated designs, rung values, resource charges and best full-resource observation.
-
-    Raises
-    ------
-    ArithmeticError
-        A recorded decision disagrees with the worked example.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("successive_halving", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        existing = set(plt.get_fignums())
-        try:
-            draw = folder is not None or show_figures or keep_figures
-            result = solve()
-            if draw:
-                with plt.ioff():
-                    views = {
-                        "summary": plots.plot_results(result).figure,
-                        "dashboard": plots.plot_point_optimization_results(result).figure,
-                        "progress": plots.plot_objective_value_progress_nd(result).figure,
-                    }
-                    for i, summary in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{i}"] = summary.figure
-                    with plt.rc_context(figure_style(font_size=14)):
-                        figure = plt.figure(figsize=(12.6, 9.3), layout="none")
-                        _draw(figure, result)
-                    views["selection"] = figure
-                    if folder is not None:
-                        for label, view in views.items():
-                            save_figure(view, folder / f"{label}.png")
-            if show_figures:
-                plt.show(block=not keep_figures)
-            return result
-        except BaseException:
-            keep_figures = False
-            raise
-        finally:
-            if not keep_figures:
-                for number in set(plt.get_fignums()) - existing:
-                    plt.close(number)
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record("progress", plots.plot_objective_value_progress_nd(result, animate=animate))
+        for i, summary in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{i}", summary)
+        with plt.rc_context(figure_style(font_size=14)):
+            figure = plt.figure(figsize=(12.6, 9.3), layout="none")
+            _draw(figure, result)
+        record("selection", figure)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

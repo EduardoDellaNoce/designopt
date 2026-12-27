@@ -29,10 +29,11 @@ the convexity assumption. Does the solver still have a lower bound?::
     from examples.optimization_algorithms.tier_15_integer_and_conic import (
         nonlinear_branch_and_bound as lesson,
     )
-    trial = lesson.solve(assume_convex=False)
+    trial = lesson.run(results_folder=None,show_figures=False, assume_convex=False)
     print(trial.status, trial.point, trial.lower_bound, trial.absolute_gap)
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -119,20 +120,77 @@ def _check(result: NonlinearBranchAndBoundResult) -> list[NonlinearBranchAndBoun
     return steps
 
 
-def solve(*, assume_convex: bool = True) -> NonlinearBranchAndBoundResult:
-    """Return the integer search with its continuous relaxations.
+def run(
+    *,
+    assume_convex: bool = True,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> NonlinearBranchAndBoundResult:
+    """Solve both branches and check the gap against the two known minima.
 
-    Set assume_convex to False to withhold the convexity assumption.
+    Parameters
+    ----------
+    assume_convex : bool
+        Use convexity to certify relaxation bounds.
+    results_folder : str, Path or None, default="RESULTS"
+        Parent of the run folder. None writes no files.
+    show_figures : bool, default=True
+        Show the figures after recording the run.
+    keep_figures : bool, default=False
+        Leave the figures open for inspection and return without waiting.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
+
+    Returns
+    -------
+    NonlinearBranchAndBoundResult
+        The incumbent, each relaxation and the checked bounds.
+
+    Raises
+    ------
+    ArithmeticError
+        A recorded design or bound disagrees with the independent check.
     """
-    problem = OptimizationProblem.from_bounds(_cost, [1, 0], [1, 0], [2, 3], integer_variables=[0])
-    result = nonlinear_branch_and_bound(
-        problem,
-        options=NonlinearBranchAndBoundOptions(
-            assume_convex=assume_convex, absolute_gap=1e-7, relative_gap=0
-        ),
-        gradient_function=lambda scalar, point: _gradient(point),
-    )
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("nonlinear_branch_and_bound", results_folder=Path(results_folder))
+    ) as archive:
+        problem = OptimizationProblem.from_bounds(
+            _cost, [1, 0], [1, 0], [2, 3], integer_variables=[0]
+        )
+        result = nonlinear_branch_and_bound(
+            problem,
+            options=NonlinearBranchAndBoundOptions(
+                assume_convex=assume_convex, absolute_gap=1e-7, relative_gap=0
+            ),
+            gradient_function=lambda scalar, point: _gradient(point),
+        )
+        explain_steps(result)
+        steps = check_solution(result) if assume_convex else ([])
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result,
+                steps,
+                folder,
+                show_figures,
+                keep_figures,
+                animate=animate,
+                save_gifs=save_gifs,
+            )
+        return result
 
+
+def explain_steps(result: NonlinearBranchAndBoundResult) -> None:
+    """Trace the decisions and check the recorded result."""
     # At fixed x, y = x removes the second square. This bounds every design in that child.
     for x in (1, 2):
         print(f"At x = {x}, the least possible cost is {(x - 1.4) ** 2:.2f} at y = {x}.")
@@ -159,104 +217,64 @@ def solve(*, assume_convex: bool = True) -> NonlinearBranchAndBoundResult:
         "Objective evaluations",
         result.counts.objective,
     )
-    return result
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> NonlinearBranchAndBoundResult:
-    """Solve both branches and check the gap against the two known minima.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figures after recording the run.
-    keep_figures : bool, default=False
-        Leave the figures open for inspection and return without waiting.
-
-    Returns
-    -------
-    NonlinearBranchAndBoundResult
-        The incumbent, each relaxation and the checked bounds.
-
-    Raises
-    ------
-    ArithmeticError
-        A recorded design or bound disagrees with the independent check.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("nonlinear_branch_and_bound", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        steps = _check(result)
-        second = steps[2]
-        assert second.node_bound is not None
-        print(
-            f"The x = 2 bound {second.node_bound:.3f} exceeds the incumbent cost "
-            f"{steps[1].objective_value:.3f}. We can prune this branch."
-        )
-        if folder is not None or show_figures or keep_figures:
-            _show_run(result, steps, folder, show_figures, keep_figures)
-        return result
+def check_solution(result: NonlinearBranchAndBoundResult) -> list[NonlinearBranchAndBoundIteration]:
+    """Check the full run and return the data for the decision figure."""
+    steps = _check(result)
+    second = steps[2]
+    assert second.node_bound is not None
+    print(
+        f"The x = 2 bound {second.node_bound:.3f} exceeds the incumbent cost "
+        f"{steps[1].objective_value:.3f}. We can prune this branch."
+    )
+    return steps
 
 
-def _show_run(
+def plot_run(
     result: NonlinearBranchAndBoundResult,
     steps: list[NonlinearBranchAndBoundIteration],
     folder: Path | None,
     show: bool,
     keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Nonlinear branch-and-bound"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "contour": plots.plot_point_optimization_contour_2d(
-                    result.problem.objective, result.problem.bounds
-                ),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-                "constraints": plots.plot_constraint_optimization_progress(
-                    result, optimization_method=method
-                ),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        record(
+            "constraints",
+            plots.plot_constraint_optimization_progress(
+                result, optimization_method=method, animate=None if animate else False
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        if steps:
             with plt.rc_context(figure_style(font_size=14)):
                 figure = plt.figure(figsize=(13.2, 7.3), layout="none")
                 _draw(figure, result, steps)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+            record("decision", figure)
 
 
 def _draw(
@@ -386,5 +404,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

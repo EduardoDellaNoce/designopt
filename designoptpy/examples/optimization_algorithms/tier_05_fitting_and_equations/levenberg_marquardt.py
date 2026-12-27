@@ -13,9 +13,10 @@ original linearized fit with the decrease in the true cost. Poor agreement
 increases the damping. A rejected trial leaves the current design in place.
 In gradient_norm.png a zero step size marks such a rejection.
 
-Try solve(damping=2.0). Compare the first trial and the total work.
+Try run(damping=2.0). Compare the first trial and the total work.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -50,24 +51,60 @@ def jacobian(point: FloatArray) -> FloatArray:
     return np.array([[2 * point[0], 0.0], [2 * point[0], 0.0], [0.0, 1.0]])
 
 
-def solve(damping: float = 0.1) -> LevenbergMarquardtResult:
-    """Fit the measurements and compare the first predicted and actual decreases.
+def run(
+    *,
+    damping: float = 0.1,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> LevenbergMarquardtResult:
+    """Run the lesson and optionally draw the recorded steps.
 
     Parameters
     ----------
     damping : float
         Initial damping in [1e-15, 1e15].
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
     LevenbergMarquardtResult
-        Fit with the damping at each trial.
+        Full fit with damping and acceptance decisions.
     """
-    start = np.array([0.25, 0.0])
-    problem = LeastSquaresProblem(residuals, start, jacobian=jacobian)
-    result = levenberg_marquardt(
-        problem, options=LevenbergMarquardtOptions(initial_damping=damping)
-    )
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("levenberg_marquardt", results_folder=Path(results_folder))
+    ) as archive:
+        start = np.array([0.25, 0.0])
+        problem = LeastSquaresProblem(residuals, start, jacobian=jacobian)
+        result = levenberg_marquardt(
+            problem, options=LevenbergMarquardtOptions(initial_damping=damping)
+        )
+        explain_steps(result, start)
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
+        return result
+
+
+def explain_steps(result: LevenbergMarquardtResult, start: FloatArray) -> None:
+    """Trace the decisions and check the recorded result."""
     first = result.history[0]
     assert isinstance(first, LevenbergMarquardtIteration)
     step = first.trial_point - start
@@ -84,89 +121,52 @@ def solve(damping: float = 0.1) -> LevenbergMarquardtResult:
     print("Cost", error @ error / 2, "Minimum 1. Gradient", jacobian(result.point).T @ error)
     print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
     print(f"{result.n_iterations} iterations, {result.counts.objective} residual evaluations")
-    return result
 
 
-def run(
+def plot_run(
+    result: LevenbergMarquardtResult,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
     *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> LevenbergMarquardtResult:
-    """Run the lesson and optionally draw the recorded steps.
-
-    Parameters
-    ----------
-    results_folder : str or Path or None
-        Parent of the run folder. None disables recording.
-    show_figures : bool
-        Open the figures. Close the windows to resume unless keep_figures is true.
-    keep_figures : bool
-        Leave the figures open for interactive work.
-
-    Returns
-    -------
-    LevenbergMarquardtResult
-        Full fit with damping and acceptance decisions.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("levenberg_marquardt", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
-        return result
-
-
-def _show_run(
-    result: LevenbergMarquardtResult, folder: Path | None, show: bool, keep: bool
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
-    import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Levenberg-Marquardt"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-                "gradient_norm": plots.plot_gradients(result, optimization_method=method),
-                "directions": plots.plot_point_gradient_progress(
-                    result, optimization_method=method
-                ),
-            }
-            # Keep the y-axis offset clear of the legend at the scale of the final step.
-            local = views["directions"].figure.axes[0]
-            local.ticklabel_format(axis="y", style="plain", useOffset=False)
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            if folder is not None:
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        record("gradient_norm", plots.plot_gradients(result, optimization_method=method))
+        directions = plots.plot_point_gradient_progress(
+            result, optimization_method=method, animate=animate
+        )
+        # Keep the y-axis offset clear of the legend at the scale of the final step.
+        local = directions.figure.axes[0]
+        local.ticklabel_format(axis="y", style="plain", useOffset=False)
+        record("directions", directions)
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

@@ -12,10 +12,11 @@ turn toward the Gauss-Newton point (2, 0). That leg moves back inside the
 feasible box until the trust radius limits x_1. Only the endpoint needs a
 residual evaluation. The bend comes from the model in the first record.
 
-Compare decision.png with solve().history[0].trial_point.
+Compare decision.png with run().history[0].trial_point.
 Which coordinate stops the first leg? Which stops the second?
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -49,31 +50,6 @@ def _coordinates(point: FloatArray) -> str:
     return f"({point[0]:z.2f}, {point[1]:z.2f})"
 
 
-def solve() -> LeastSquaresResult:
-    """Predict the first endpoint and return the full fit."""
-    matrix = np.array([[1.0, 0.0], [2.0, 4.0]])
-    bounds = Bounds(np.array([-0.7, -0.85]), np.array([2.4, 0.64]))
-    problem = LeastSquaresProblem(
-        lambda points: points @ matrix.T - np.array([2.0, 4.0]),
-        np.zeros(2),
-        jacobian=lambda point: matrix,
-        bounds=bounds,
-    )
-    result = dogbox(problem, options=DogboxOptions(initial_radius=1.4))
-    trial = result.history[0]
-    assert isinstance(trial, DogboxIteration)
-    bend, target = _turn(trial, bounds)
-    fraction = (trial.trust_radius - bend[0]) / (target[0] - bend[0])
-    prediction = bend + fraction * (target - bend)
-    print("Bend at the upper bound", bend, "Gauss-Newton point", target)
-    print("Predicted endpoint", prediction, "Recorded trial", trial.trial_point)
-    error = matrix @ result.point - [2.0, 4.0]
-    print(result.status.value, result.point, "Residuals", error, "Minimum cost 0")
-    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
-    print(f"{result.n_iterations} trials, {result.counts.objective} residual evaluations")
-    return result
-
-
 def _turn(trial: DogboxIteration, bounds: Bounds) -> tuple[FloatArray, FloatArray]:
     """Find the bend and the free model minimum for the first step from zero."""
     direction = -trial.gradient
@@ -90,6 +66,8 @@ def run(
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> LeastSquaresResult:
     """Run the lesson and optionally draw the recorded steps.
 
@@ -101,6 +79,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -112,61 +94,86 @@ def run(
         if results_folder is None
         else RunArchive("dogbox", results_folder=Path(results_folder))
     ) as archive:
+        matrix = np.array([[1.0, 0.0], [2.0, 4.0]])
+        bounds = Bounds(np.array([-0.7, -0.85]), np.array([2.4, 0.64]))
+        problem = LeastSquaresProblem(
+            lambda points: points @ matrix.T - np.array([2.0, 4.0]),
+            np.zeros(2),
+            jacobian=lambda point: matrix,
+            bounds=bounds,
+        )
+        result = dogbox(problem, options=DogboxOptions(initial_radius=1.4))
+        explain_steps(result, bounds, matrix)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
         if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
         return result
 
 
-def _show_run(result: LeastSquaresResult, folder: Path | None, show: bool, keep: bool) -> None:
+def explain_steps(result: LeastSquaresResult, bounds: Bounds, matrix: FloatArray) -> None:
+    """Trace the decisions and check the recorded result."""
+    trial = result.history[0]
+    assert isinstance(trial, DogboxIteration)
+    bend, target = _turn(trial, bounds)
+    fraction = (trial.trust_radius - bend[0]) / (target[0] - bend[0])
+    prediction = bend + fraction * (target - bend)
+    print("Bend at the upper bound", bend, "Gauss-Newton point", target)
+    print("Predicted endpoint", prediction, "Recorded trial", trial.trial_point)
+    error = matrix @ result.point - [2.0, 4.0]
+    print(result.status.value, result.point, "Residuals", error, "Minimum cost 0")
+    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
+    print(f"{result.n_iterations} trials, {result.counts.objective} residual evaluations")
+
+
+def plot_run(
+    result: LeastSquaresResult,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
+) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Dogbox"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "contour": plots.plot_point_optimization_contour_2d(
-                    result.problem.objective, result.problem.bounds
-                ),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-                "gradient_norm": plots.plot_gradients(result, optimization_method=method),
-                "directions": plots.plot_point_gradient_progress(
-                    result, optimization_method=method
-                ),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(10, 8))
-                trial = result.history[0]
-                assert isinstance(trial, DogboxIteration)
-                bounds = result.problem.bounds
-                bend, target = _turn(trial, bounds)
-                _draw(figure, trial, bounds, bend, target)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        record("gradient_norm", plots.plot_gradients(result, optimization_method=method))
+        record(
+            "directions",
+            plots.plot_point_gradient_progress(result, optimization_method=method, animate=animate),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10, 8))
+            trial = result.history[0]
+            assert isinstance(trial, DogboxIteration)
+            bounds = result.problem.bounds
+            bend, target = _turn(trial, bounds)
+            _draw(figure, trial, bounds, bend, target)
+        record("decision", figure)
 
 
 def _draw(
@@ -290,5 +297,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

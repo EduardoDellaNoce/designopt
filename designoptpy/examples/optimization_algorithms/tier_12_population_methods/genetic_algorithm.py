@@ -33,12 +33,10 @@ from contextlib import nullcontext
 from dataclasses import replace
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     GeneticAlgorithmOptions,
     OptimizationProblem,
@@ -181,55 +179,36 @@ def plot_run(
 ) -> None:
     """Show the recorded generations and save the requested figures."""
 
-    def record(name: str, plot: plots.PlotResult | plots.AnimationController) -> None:
-        """Save the displayed frame and, when requested, the complete replay."""
-        if folder is not None:
-            save_figure(plot.figure, folder / f"{name}.png")
-            if save_gifs and isinstance(plot, plots.AnimationController):
-                plot.save(folder / f"{name}.gif", dpi=100)
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(himmelblau, result.problem.bounds),
+        )
+        for index, plot in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", plot)
 
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            record("summary", plots.plot_results(result))
-            record("dashboard", plots.plot_point_optimization_results(result))
-            record(
-                "contour",
-                plots.plot_point_optimization_contour_2d(himmelblau, result.problem.bounds),
-            )
-            for index, plot in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                record(f"variable_{index}", plot)
+        record("population", plots.plot_population(result))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result, algorithm="Genetic algorithm", animate=animate
+            ),
+        )
+        record("movement", plots.plot_population_progress(result, stage="none", animate=animate))
 
-            record("population", plots.plot_population(result))
-            record(
-                "progress",
-                plots.plot_objective_value_progress_nd(
-                    result, algorithm="Genetic algorithm", animate=animate
-                ),
-            )
-            record(
-                "movement", plots.plot_population_progress(result, stage="none", animate=animate)
-            )
-
-            # Start on the generation whose parent draw we checked.
-            stages = plots.plot_population_progress(
-                result if animate else replace(result, history=result.history[:1]),
-                stage="genetic_algorithm",
-                animate=animate,
-                animation_options=plots.AnimationOptions(
-                    slider=plots.SliderOptions(initial_frame=0)
-                ),
-            )
-            record("stages", stages)
-        if show_figures:
-            plt.show(block=not keep_figures)
-    except BaseException:
-        keep_figures = False
-        raise
-    finally:
-        if not keep_figures:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+        # Start on the generation whose parent draw we checked.
+        stages = plots.plot_population_progress(
+            result if animate else replace(result, history=result.history[:1]),
+            stage="genetic_algorithm",
+            animate=animate,
+            animation_options=plots.AnimationOptions(slider=plots.SliderOptions(initial_frame=0)),
+        )
+        record("stages", stages)
 
 
 if __name__ == "__main__":

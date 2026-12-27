@@ -66,7 +66,6 @@ from designoptpy.point.methods.bayesian_optimization import BayesianIteration
 
 if TYPE_CHECKING:
     from matplotlib.axes import Axes
-    from matplotlib.figure import Figure
 
 INITIAL_DESIGNS: Final[FloatArray] = np.array([[0.45], [0.55]], dtype=np.float64)
 """The two supplied initial designs; both lie in the forbidden interval."""
@@ -113,65 +112,14 @@ def constraint(points: FloatArray) -> FloatArray:
     return np.asarray(0.04 - (points[:, :1] - 0.5) ** 2, dtype=np.float64)
 
 
-def solve(*, trial_batch_size: int = 100) -> BayesianOptimizationResult:
-    """Check the first feasibility scores and return the modeled search.
-
-    Parameters
-    ----------
-    trial_batch_size : int
-        Positive number of acquisition starts at each iteration.
-
-    Returns
-    -------
-    BayesianOptimizationResult
-        All measured costs, residuals and acquisition records.
-
-    Raises
-    ------
-    ValueError
-        The number of starts is below one.
-    ArithmeticError
-        The first acquisition disagrees with the normal feasibility probabilities.
-    """
-    options = BayesianOptions(
-        modeled_feasibility=True,
-        constraint_tolerance=0.0,
-        initial_evaluations=INITIAL_DESIGNS.shape[0],
-        trial_batch_size=trial_batch_size,
-        max_iterations=MAX_ITERATIONS,
-        rng=SEED,
-    )
-    problem = OptimizationProblem.from_bounds(
-        objective,
-        INITIAL_DESIGNS,
-        [0.0],
-        [1.0],
-        constraints=NonlinearConstraints(inequality=constraint),
-    )
-    result = bayesian_optimization(problem, options=options)
-    first = result.history[0]
-    assert isinstance(first, BayesianIteration) and first.previous_feasibility_model is not None
-    model = first.previous_feasibility_model.inequality_models[0]
-    prediction = model.predict(first.candidate_points, uncertainty_kind="latent")
-    sigma = prediction.standard_deviation
-    chance = (prediction.mean <= 0).astype(float)
-    positive = sigma > 0
-    chance[positive] = ndtr(-prediction.mean[positive] / sigma[positive])
-    print("Largest predicted probability of feasibility", chance.max())
-    print("First measured trial", first.evaluated_points[0], "cost", first.evaluated_objectives[0])
-    if not np.allclose(chance, first.predicted_improvement) or not np.allclose(
-        first.candidate_points[np.argmax(chance)], first.evaluated_points[0]
-    ):
-        raise ArithmeticError("The first trial must maximize predicted feasibility.")
-    return result
-
-
 def run(
     *,
     trial_batch_size: int = 100,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> BayesianOptimizationResult:
     """Run the modeled-feasibility search, print its evidence, and save, show, or keep the figure.
 
@@ -185,12 +133,16 @@ def run(
         A relative path starts at the current folder. The run folder receives
         the console output, plots and ``Results.json``. None writes no file.
     show_figures : bool, default=True
-        Show the figure after the run folder closes. Without ``keep_figures``, the call waits
+        Show the figures after the run. Without ``keep_figures``, the call waits
         until the user closes the window, and then it closes the figure.
     keep_figures : bool, default=False
         Keep the figure open as a pyplot figure after the call. With ``show_figures``, the
         window opens without waiting. With ``results_folder=None`` and both options false, the
         call draws no figure.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -210,7 +162,6 @@ def run(
         if not isinstance(switch, bool):
             raise TypeError(f"{name} must be a Boolean; received {type(switch).__name__}")
     started = time.perf_counter()
-    figures: list[Figure] = []
     with (
         nullcontext()
         if results_folder is None
@@ -223,130 +174,170 @@ def run(
             f"per iteration, up to {MAX_ITERATIONS} iterations...",
             flush=True,
         )
-        result = solve(trial_batch_size=trial_batch_size)
-        residuals = result.evaluated_constraints.inequality[:, 0]
-        feasible = result.evaluated_constraints.feasible(0.0)
-        print(f"Status: {result.status.value}", flush=True)
-        print(
-            f"Evaluations: {result.counts.objective} objective rows, "
-            f"{result.counts.constraints} constraint rows",
-            flush=True,
+        options = BayesianOptions(
+            modeled_feasibility=True,
+            constraint_tolerance=0.0,
+            initial_evaluations=INITIAL_DESIGNS.shape[0],
+            trial_batch_size=trial_batch_size,
+            max_iterations=MAX_ITERATIONS,
+            rng=SEED,
         )
-        print(
-            f"Model fits {result.model_fits}. Acquisition rows {result.acquisition_rows}. "
-            f"iterations: {result.n_iterations}",
-            flush=True,
+        problem = OptimizationProblem.from_bounds(
+            objective,
+            INITIAL_DESIGNS,
+            [0.0],
+            [1.0],
+            constraints=NonlinearConstraints(inequality=constraint),
         )
-        print("Analytic feasible optimum: objective 0.04 at x=0.3 or x=0.7", flush=True)
-        best_feasible: dict[str, RunResultsValue] | None = None
-        if np.any(feasible):
-            rows = np.flatnonzero(feasible)
-            best = int(rows[np.argmin(result.evaluated_objectives[rows])])
-            best_feasible = {
-                "x": float(result.evaluated_points[best, 0]),
-                "objective": float(result.evaluated_objectives[best]),
-                "residual": float(residuals[best]),
-            }
-            print(
-                f"Best feasible observation: x={best_feasible['x']:.6g}, "
-                f"objective {best_feasible['objective']:.6g}, "
-                f"residual {best_feasible['residual']:.3g}",
-                flush=True,
-            )
-        else:
-            print("No feasible observation was obtained", flush=True)
-        records = [item for item in result.history if isinstance(item, BayesianIteration)]
-        for record in records:
-            largest = (
-                ""
-                if record.predicted_feasibility is None
-                else f", largest PF {float(np.max(record.predicted_feasibility)):.3g}"
-            )
-            outputs = record.acquisition_optimizer_outputs
-            converged = sum(output.converged is True for output in outputs)
-            print(
-                f"  Iteration {record.iteration}: {record.acquisition_kind}{largest}, "
-                f"{converged} of {len(outputs)} acquisition searches converged",
-                flush=True,
-            )
-        print(
-            "Acquisition maxima are proposals. Only evaluated feasible rows can become the "
-            "incumbent.",
-            flush=True,
-        )
-        # The figure is drawn only when it is saved, shown, or kept.
+        result = bayesian_optimization(problem, options=options)
+        explain_steps(result)
+        folder = archive.path if archive else None
+        feasible = summarize_run(result, folder, trial_batch_size, started)
         if archive is not None or show_figures or keep_figures:
-            # Matplotlib loads only when a figure is drawn.
-            import matplotlib.pyplot as plt
-
-            from designoptpy.core.plotting.figures import save_figure
-            from designoptpy.core.plotting.style import figure_size, figure_style
-            from designoptpy.point import plotting as plots
-
-            with plt.ioff(), plt.rc_context(figure_style()):
-                existing = set(plt.get_fignums())
-                try:
-                    figure = plt.figure(figsize=figure_size("golden_landscape"))
-                    _draw_observations(figure.subplots(), result, feasible)
-                    views = {
-                        "bayesian_observations": figure,
-                        "summary": plots.plot_results(result).figure,
-                        "dashboard": plots.plot_point_optimization_results(result).figure,
-                        "progress": plots.plot_objective_value_progress_nd(result).figure,
-                        "surrogate": plots.plot_bayesian(result).figure,
-                        "history": plots.plot_bayesian_history(result).figure,
-                    }
-                    for i, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                        views[f"variable_{i}"] = view.figure
-                    frames = plots.plot_bayesian_progress_1d(
-                        result, objective_curve="omit", frame_stride=10
-                    )
-                    for i, frame in enumerate(frames):
-                        views[f"acquisition_{i}"] = frame.figure
-                    figures.extend(views.values())
-                    if archive is not None:
-                        assert archive.path is not None
-                        for name, view_figure in views.items():
-                            save_figure(view_figure, archive.path / f"{name}.png")
-                except BaseException:
-                    for number in set(plt.get_fignums()) - existing:
-                        plt.close(number)
-                    raise
-        if archive is not None and archive.path is not None:
-            write_run_results(
-                archive.path,
-                run_name="bayesian_feasibility_search",
-                elapsed_seconds=time.perf_counter() - started,
-                settings={
-                    "trial_batch_size": trial_batch_size,
-                    "initial_evaluations": INITIAL_DESIGNS.shape[0],
-                    "max_iterations": MAX_ITERATIONS,
-                    "constraint_tolerance": 0.0,
-                    "seed": SEED,
-                },
-                results={
-                    "status": result.status.value,
-                    "n_iterations": result.n_iterations,
-                    "model_fits": result.model_fits,
-                    "acquisition_rows": result.acquisition_rows,
-                    "best_feasible": best_feasible,
-                    "observations": {
-                        "x": result.evaluated_points[:, 0],
-                        "objective": result.evaluated_objectives,
-                        "residual": residuals,
-                        "feasible": feasible,
-                    },
-                    "acquisition_kinds": [record.acquisition_kind for record in records],
-                },
+            plot_run(
+                result,
+                feasible,
+                folder,
+                show_figures,
+                keep_figures,
+                animate,
+                save_gifs,
             )
-    if figures:
-        if show_figures:
-            # A blocking show returns when the user closes the window.
-            plt.show(block=not keep_figures)
-        if not keep_figures:
-            for created in figures:
-                plt.close(created)
     return result
+
+
+def summarize_run(
+    result: BayesianOptimizationResult, folder: Path | None, trial_batch_size: int, started: float
+) -> BoolArray:
+    """Report the best feasible observation and identify feasible rows for the plot."""
+    residuals = result.evaluated_constraints.inequality[:, 0]
+    feasible = result.evaluated_constraints.feasible(0.0)
+    print(f"Status: {result.status.value}", flush=True)
+    print(
+        f"Evaluations: {result.counts.objective} objective rows, "
+        f"{result.counts.constraints} constraint rows",
+        flush=True,
+    )
+    print(
+        f"Model fits {result.model_fits}. Acquisition rows {result.acquisition_rows}. "
+        f"iterations: {result.n_iterations}",
+        flush=True,
+    )
+    print("Analytic feasible optimum: objective 0.04 at x=0.3 or x=0.7", flush=True)
+    best_feasible: dict[str, RunResultsValue] | None = None
+    if np.any(feasible):
+        rows = np.flatnonzero(feasible)
+        best = int(rows[np.argmin(result.evaluated_objectives[rows])])
+        best_feasible = {
+            "x": float(result.evaluated_points[best, 0]),
+            "objective": float(result.evaluated_objectives[best]),
+            "residual": float(residuals[best]),
+        }
+        print(
+            f"Best feasible observation: x={best_feasible['x']:.6g}, "
+            f"objective {best_feasible['objective']:.6g}, "
+            f"residual {best_feasible['residual']:.3g}",
+            flush=True,
+        )
+    else:
+        print("No feasible observation was obtained", flush=True)
+    records = [item for item in result.history if isinstance(item, BayesianIteration)]
+    for record in records:
+        largest = (
+            ""
+            if record.predicted_feasibility is None
+            else f", largest PF {float(np.max(record.predicted_feasibility)):.3g}"
+        )
+        outputs = record.acquisition_optimizer_outputs
+        converged = sum(output.converged is True for output in outputs)
+        print(
+            f"  Iteration {record.iteration}: {record.acquisition_kind}{largest}, "
+            f"{converged} of {len(outputs)} acquisition searches converged",
+            flush=True,
+        )
+    print(
+        "Acquisition maxima are proposals. Only evaluated feasible rows can become the incumbent.",
+        flush=True,
+    )
+    if folder is not None:
+        write_run_results(
+            folder,
+            run_name="bayesian_feasibility_search",
+            elapsed_seconds=time.perf_counter() - started,
+            settings={
+                "trial_batch_size": trial_batch_size,
+                "initial_evaluations": INITIAL_DESIGNS.shape[0],
+                "max_iterations": MAX_ITERATIONS,
+                "constraint_tolerance": 0.0,
+                "seed": SEED,
+            },
+            results={
+                "status": result.status.value,
+                "n_iterations": result.n_iterations,
+                "model_fits": result.model_fits,
+                "acquisition_rows": result.acquisition_rows,
+                "best_feasible": best_feasible,
+                "observations": {
+                    "x": result.evaluated_points[:, 0],
+                    "objective": result.evaluated_objectives,
+                    "residual": residuals,
+                    "feasible": feasible,
+                },
+                "acquisition_kinds": [record.acquisition_kind for record in records],
+            },
+        )
+    return feasible
+
+
+def plot_run(
+    result: BayesianOptimizationResult,
+    feasible: BoolArray,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
+    animate: bool,
+    save_gifs: bool,
+) -> None:
+    """Compare measured values with the acquisition history."""
+    import matplotlib.pyplot as plt
+
+    from designoptpy.core.plotting.style import figure_size, figure_style
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        with plt.rc_context(figure_style()):
+            figure = plt.figure(figsize=figure_size("golden_landscape"))
+            _draw_observations(figure.subplots(), result, feasible)
+            record("bayesian_observations", figure)
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record("progress", plots.plot_objective_value_progress_nd(result, animate=animate))
+        record("surrogate", plots.plot_bayesian(result))
+        record("history", plots.plot_bayesian_history(result))
+        for i, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{i}", view)
+        frames = plots.plot_bayesian_progress_1d(result, objective_curve="omit", frame_stride=10)
+        for i, frame in enumerate(frames):
+            record(f"acquisition_{i}", frame)
+
+
+def explain_steps(result: BayesianOptimizationResult) -> None:
+    """Trace the decisions and check the recorded result."""
+    first = result.history[0]
+    assert isinstance(first, BayesianIteration) and first.previous_feasibility_model is not None
+    model = first.previous_feasibility_model.inequality_models[0]
+    prediction = model.predict(first.candidate_points, uncertainty_kind="latent")
+    sigma = prediction.standard_deviation
+    chance = (prediction.mean <= 0).astype(float)
+    positive = sigma > 0
+    chance[positive] = ndtr(-prediction.mean[positive] / sigma[positive])
+    print("Largest predicted probability of feasibility", chance.max())
+    print("First measured trial", first.evaluated_points[0], "cost", first.evaluated_objectives[0])
+    if not np.allclose(chance, first.predicted_improvement) or not np.allclose(
+        first.candidate_points[np.argmax(chance)], first.evaluated_points[0]
+    ):
+        raise ArithmeticError("The first trial must maximize predicted feasibility.")
 
 
 def _draw_observations(axes: Axes, result: BayesianOptimizationResult, feasible: BoolArray) -> None:
@@ -425,6 +416,8 @@ if __name__ == "__main__":
     )
     parser.add_argument("--no-save", action="store_true", help="write no file")
     parser.add_argument("--no-show", action="store_true", help="show no figure window")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     arguments = parser.parse_args()
     if arguments.trial_batch_size < 1:
         parser.error("--trial-batch-size must be a positive integer")
@@ -432,4 +425,6 @@ if __name__ == "__main__":
         trial_batch_size=arguments.trial_batch_size,
         results_folder=None if arguments.no_save else "RESULTS",
         show_figures=not arguments.no_show,
+        animate=not arguments.static,
+        save_gifs=not arguments.no_gif,
     )

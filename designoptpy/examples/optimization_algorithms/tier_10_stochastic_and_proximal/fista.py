@@ -21,10 +21,11 @@ the next model farther past the minimum. The paths cross again, so the
 restart does not give a smaller error at every step. See
 :mod:`designoptpy.point.methods.proximal_gradient` for the stopping test.
 
-Call ordinary, restarted = solve(). Compare the model points at index 13.
+Call ordinary, restarted = run(). Compare the model points at index 13.
 At index 24, which accepted point lies closer to the minimum?
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -49,34 +50,78 @@ from designoptpy.point import (
 )
 
 
-def solve() -> tuple[ProximalGradientResult, ProximalGradientResult]:
-    """Compare FISTA with and without a restart after an objective rise.
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> tuple[ProximalGradientResult, ProximalGradientResult]:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
     tuple[ProximalGradientResult, ProximalGradientResult]
-        The uninterrupted run followed by the run with function restarts.
+        Runs without and with function restart. The decision figure compares both.
     """
-    problem = CompositeProblem(
-        smooth=lambda x: 0.5 * (x[:, 0] - 2.0) ** 2,
-        smooth_gradient=lambda x: x - 2.0,
-        prox=prox_l1,
-        nonsmooth_value=lambda x: np.abs(x[:, 0]),
-        initial_design=np.zeros(1),
-    )
-    ordinary = proximal_gradient(
-        problem,
-        options=ProximalGradientOptions(
-            acceleration="fista", initial_lipschitz=12.0, restart="none"
-        ),
-    )
-    restarted = proximal_gradient(
-        problem,
-        options=ProximalGradientOptions(
-            acceleration="fista", initial_lipschitz=12.0, restart="function"
-        ),
-    )
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("fista", results_folder=Path(results_folder))
+    ) as archive:
+        problem = CompositeProblem(
+            smooth=lambda x: 0.5 * (x[:, 0] - 2.0) ** 2,
+            smooth_gradient=lambda x: x - 2.0,
+            prox=prox_l1,
+            nonsmooth_value=lambda x: np.abs(x[:, 0]),
+            initial_design=np.zeros(1),
+        )
+        ordinary = proximal_gradient(
+            problem,
+            options=ProximalGradientOptions(
+                acceleration="fista", initial_lipschitz=12.0, restart="none"
+            ),
+        )
+        restarted = proximal_gradient(
+            problem,
+            options=ProximalGradientOptions(
+                acceleration="fista", initial_lipschitz=12.0, restart="function"
+            ),
+        )
 
+        explain_steps(restarted, ordinary)
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                ordinary,
+                restarted,
+                folder,
+                show_figures,
+                keep_figures,
+                animate=animate,
+                save_gifs=save_gifs,
+            )
+        return ordinary, restarted
+
+
+def explain_steps(restarted: ProximalGradientResult, ordinary: ProximalGradientResult) -> None:
+    """Trace the decisions and check the recorded result."""
     before, overshoot, after = restarted.history[11:14]
     # At a restart the next model drops the extrapolation term.
     x = overshoot.point[0]
@@ -92,86 +137,39 @@ def solve() -> tuple[ProximalGradientResult, ProximalGradientResult]:
         )
         print(result.status.value, result.point, "Distance to 1", abs(result.point[0] - 1))
         print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
-    return ordinary, restarted
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> ProximalGradientResult:
-    """Run the lesson and optionally draw the recorded steps.
-
-    Parameters
-    ----------
-    results_folder : str or Path or None
-        Parent of the run folder. None disables recording.
-    show_figures : bool
-        Open the figures. Close the windows to resume unless keep_figures is true.
-    keep_figures : bool
-        Leave the figures open for interactive work.
-
-    Returns
-    -------
-    ProximalGradientResult
-        Run with function restart. The decision figure compares both runs.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("fista", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        ordinary, result = solve()
-        if folder is not None or show_figures or keep_figures:
-            _show_run(ordinary, result, folder, show_figures, keep_figures)
-        return result
-
-
-def _show_run(
+def plot_run(
     ordinary: ProximalGradientResult,
     result: ProximalGradientResult,
     folder: Path | None,
     show: bool,
     keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "FISTA with restart"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-            }
-            for number, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{number}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(10.3, 5.9))
-                _draw(figure, ordinary, result)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        for number, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{number}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.3, 5.9))
+            _draw(figure, ordinary, result)
+        record("decision", figure)
 
 
 def _draw(
@@ -256,5 +254,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

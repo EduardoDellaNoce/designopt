@@ -14,9 +14,10 @@ quickly x² grows. Look for the full trial and the shorter accepted step
 in line_search.png. Armijo backtracking requires sufficient cost decrease.
 Use trial_order.png to trace the successive reductions in step length.
 
-Try solve(start_x=1.5). Does the first full step now pass the test?
+Try run(start_x=1.5). Does the first full step now pass the test?
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -50,55 +51,31 @@ def jacobian(point: FloatArray) -> FloatArray:
     return np.array([[2 * point[0], 0.0], [2 * point[0], 0.0], [0.0, 1.0]])
 
 
-def solve(start_x: float = 0.25) -> LeastSquaresResult:
-    """Fit the three observations from (start_x, 0) and inspect the first trial.
-
-    Parameters
-    ----------
-    start_x : float
-        Initial x in [0.25, 1.5].
-
-    Returns
-    -------
-    LeastSquaresResult
-        Full fit with accepted steps and trial evaluations.
-    """
-    start = np.array([start_x, 0.0])
-    problem = LeastSquaresProblem(residuals, start, jacobian=jacobian)
-    # The linear prediction for x² must reach the mean of 3 and 5.
-    step = np.array([(4 - start_x**2) / (2 * start_x), 1.0])
-    initial, trial = residuals(np.vstack((start, start + step)))
-    print("Linear fit predicts a step of", step)
-    print("Initial cost", initial @ initial / 2, "Full trial cost", trial @ trial / 2)
-    result = gauss_newton(problem)
-    first = result.history[0]
-    assert isinstance(first, GaussNewtonIteration)
-    print("Recorded direction", first.search_direction, "Accepted fraction", first.step_size)
-    error = residuals(result.point[None, :])[0]
-    target = np.array([2.0, 1.0])
-    print(result.status.value, result.point, "Residuals", error)
-    print("Cost", error @ error / 2, "Minimum 1. Gradient", jacobian(result.point).T @ error)
-    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
-    print(f"{result.n_iterations} iterations, {result.counts.objective} residual evaluations")
-    return result
-
-
 def run(
     *,
+    start_x: float = 0.25,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> LeastSquaresResult:
     """Run the lesson and optionally draw the recorded steps.
 
     Parameters
     ----------
+    start_x : float
+        Initial x in [0.25, 1.5].
     results_folder : str or Path or None
         Parent of the run folder. None disables recording.
     show_figures : bool
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -110,59 +87,83 @@ def run(
         if results_folder is None
         else RunArchive("gauss_newton", results_folder=Path(results_folder))
     ) as archive:
+        start = np.array([start_x, 0.0])
+        problem = LeastSquaresProblem(residuals, start, jacobian=jacobian)
+        result = gauss_newton(problem)
+        explain_steps(start_x, start, result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
         if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
         return result
 
 
-def _show_run(result: LeastSquaresResult, folder: Path | None, show: bool, keep: bool) -> None:
-    """Draw the recorded run and close only the figures created here."""
-    import matplotlib.pyplot as plt
+def explain_steps(start_x: float, start: FloatArray, result: LeastSquaresResult) -> None:
+    """Trace the decisions and check the recorded result."""
+    step = np.array([(4 - start_x**2) / (2 * start_x), 1.0])
+    initial, trial = residuals(np.vstack((start, start + step)))
+    print("Linear fit predicts a step of", step)
+    print("Initial cost", initial @ initial / 2, "Full trial cost", trial @ trial / 2)
+    first = result.history[0]
+    assert isinstance(first, GaussNewtonIteration)
+    print("Recorded direction", first.search_direction, "Accepted fraction", first.step_size)
+    error = residuals(result.point[None, :])[0]
+    target = np.array([2.0, 1.0])
+    print(result.status.value, result.point, "Residuals", error)
+    print("Cost", error @ error / 2, "Minimum 1. Gradient", jacobian(result.point).T @ error)
+    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
+    print(f"{result.n_iterations} iterations, {result.counts.objective} residual evaluations")
 
-    from designoptpy.core.plotting.figures import save_figure
+
+def plot_run(
+    result: LeastSquaresResult,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
+) -> None:
+    """Draw the recorded run and close only the figures created here."""
+
     from designoptpy.point import plotting as plots
 
     method = "Gauss-Newton"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-                "gradient_norm": plots.plot_gradients(result, optimization_method=method),
-                "directions": plots.plot_point_gradient_progress(
-                    result, optimization_method=method
-                ),
-                "line_search": plots.plot_point_line_search_progress(result, 0),
-                "trial_order": plots.plot_line_search(result, 0, optimization_method=method),
-            }
-            # Keep the y-axis offset clear of the legend at the scale of the final step.
-            local = views["directions"].figure.axes[0]
-            local.ticklabel_format(axis="y", style="plain", useOffset=False)
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            if folder is not None:
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        record("gradient_norm", plots.plot_gradients(result, optimization_method=method))
+        directions = plots.plot_point_gradient_progress(
+            result, optimization_method=method, animate=animate
+        )
+        record("line_search", plots.plot_point_line_search_progress(result, 0, animate=animate))
+        record("trial_order", plots.plot_line_search(result, 0, optimization_method=method))
+        # Keep the y-axis offset clear of the legend at the scale of the final step.
+        local = directions.figure.axes[0]
+        local.ticklabel_format(axis="y", style="plain", useOffset=False)
+        record("directions", directions)
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

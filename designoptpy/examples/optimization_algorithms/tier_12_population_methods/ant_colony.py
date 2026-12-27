@@ -23,6 +23,7 @@ enters the archive. Another draw can reverse the outcome. Neither run tests
 for convergence.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder.
 
 Compare the final archives. Did the first successful trial predict the better final cost?
@@ -54,7 +55,6 @@ from matplotlib.patheffects import withStroke
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     AntColonyIteration,
     AntColonyOptions,
@@ -213,31 +213,13 @@ def _draw(
     )
 
 
-def solve() -> tuple[PopulationOptimizationResult, PopulationOptimizationResult]:
-    """Return the fixed-axis and rotated archives for the same seed."""
-    initial = np.array(
-        [
-            [-1.8, -0.88],
-            [-1.1, -0.38],
-            [-0.65, -0.48],
-            [0.05, 0.17],
-            [0.48, 0.2],
-            [1.18, 0.44],
-            [1.8, 1.1],
-        ]
-    )
-    problem = OptimizationProblem.from_bounds(_cost, initial, [-3, -3], [3, 3])
-    options = AntColonyOptions(archive_size=len(initial), ants=1, q=0.32, max_iterations=70, rng=18)
-    fixed = ant_colony(problem, options=replace(options, rotate=False))
-    rotated = ant_colony(problem, options=options)
-    return fixed, rotated
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> tuple[PopulationOptimizationResult, PopulationOptimizationResult]:
     """Compare one ant with fixed and rotated sampling directions.
 
@@ -249,6 +231,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -265,110 +251,154 @@ def run(
         if results_folder is None
         else RunArchive("ant_colony", results_folder=Path(results_folder))
     ) as archive:
+        initial = np.array(
+            [
+                [-1.8, -0.88],
+                [-1.1, -0.38],
+                [-0.65, -0.48],
+                [0.05, 0.17],
+                [0.48, 0.2],
+                [1.18, 0.44],
+                [1.8, 1.1],
+            ]
+        )
+        problem = OptimizationProblem.from_bounds(_cost, initial, [-3, -3], [3, 3])
+        options = AntColonyOptions(
+            archive_size=len(initial), ants=1, q=0.32, max_iterations=70, rng=18
+        )
+        fixed = ant_colony(problem, options=replace(options, rotate=False))
+        rotated = ant_colony(problem, options=options)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        fixed, rotated = solve()
-        first, second = fixed.history[0], rotated.history[0]
-        assert isinstance(first, AntColonyIteration) and isinstance(second, AntColonyIteration)
-        costs = fixed.initial_population_objectives
-        # The supplied archive leaves the first random draw for selecting a rank.
-        weights = np.exp(-0.5 * (np.arange(len(costs)) / (0.32 * len(costs))) ** 2)
-        edges = np.cumsum(weights / weights.sum())
-        draw = np.random.default_rng(18).random()
-        rank = int(np.searchsorted(edges, draw)) + 1
-        print(f"Draw {draw:.4f} selects rank {rank} between {edges[0]:.4f} and {edges[1]:.4f}.")
-        if not (
-            rank == 2
-            and first.starting_population is not None
-            and second.starting_population is not None
-            and np.array_equal(first.starting_population, second.starting_population)
-            and first.center_indices[0] == second.center_indices[0] == 1
-            and np.array_equal(first.rank_probabilities, second.rank_probabilities)
-            and second.trial_objectives[0] < costs[-1] < first.trial_objectives[0]
-            and np.array_equal(first.population, first.starting_population)
-            and np.any(np.all(second.population == second.trials[0], axis=1))
-        ):
-            raise ArithmeticError(
-                "Expected both ants to choose rank 2 and only the rotated trial to enter."
-            )
-        width = fixed.problem.bounds.width
-        ellipses = (
-            _ellipse(first, width, AntColonyOptions().xi),
-            _ellipse(second, width, AntColonyOptions().xi),
-        )
-        print(f"Both ants choose rank 2 with probability {first.rank_probabilities[1]:.1%}.")
-        print(f"The highest cost in the initial archive is {costs[-1]:.2f}.")
-        print(f"The fixed-axis trial costs {first.trial_objectives[0]:.2f} and is discarded.")
-        print(f"The rotated trial costs {second.trial_objectives[0]:.2f} and enters the archive.")
-        for search in (fixed, rotated):
-            observed = _cost(search.point[None, :])[0]
-            if not (
-                search.feasible
-                and np.isclose(observed, search.objective_value, rtol=1e-12, atol=1e-14)
-            ):
-                raise ArithmeticError(
-                    "The returned design must be feasible and reproduce its cost."
-                )
-        result = rotated
-        print(
-            f"Final costs with fixed axes {fixed.objective_value:.4g} "
-            f"and rotated axes {rotated.objective_value:.4g}."
-        )
-        target = np.zeros(2)
-        cost = _cost(result.point[None, :])[0]
-        print(f"Best observed design {result.point}, cost {cost:.6g}.")
-        print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
-        print("Known minimum 0. The search gives no global certificate.")
-        print(
-            f"{result.status.value}, {result.n_iterations} iterations, "
-            f"{result.counts.objective} objective evaluations."
-        )
         if folder is not None or show_figures or keep_figures:
-            from designoptpy.point import plotting as plots
-
-            existing = set(plt.get_fignums())
-            try:
-                with plt.ioff():
-                    with plt.rc_context(figure_style(font_size=12)):
-                        figure = plt.figure(figsize=(10.5, 7), layout="none")
-                        _draw(figure, first, second, ellipses, costs)
-                        if folder is not None:
-                            save_figure(figure, folder / "ant_colony.png")
-                    views = {
-                        "summary": plots.plot_results(result),
-                        "contour": plots.plot_point_optimization_contour_2d(
-                            result.problem.objective, result.problem.bounds
-                        ),
-                        "dashboard": plots.plot_point_optimization_results(result),
-                        "progress": plots.plot_objective_value_progress_nd(
-                            result, algorithm="Ant colony"
-                        ),
-                        "population": plots.plot_population(result),
-                        "movement": plots.plot_population_progress(result, stage="none"),
-                    }
-                    for index, view in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{index}"] = view
-                    if folder is not None:
-                        for label, plot in views.items():
-                            save_figure(plot.figure, folder / f"{label}.png")
-                if show_figures:
-                    plt.show(block=not keep_figures)
-            except BaseException:
-                keep_figures = False
-                raise
-            finally:
-                if not keep_figures:
-                    for number in set(plt.get_fignums()) - existing:
-                        plt.close(number)
+            plot_run(
+                fixed,
+                rotated,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        else:
+            explain_steps(fixed, rotated, make_figure=False)
         return fixed, rotated
+
+
+def explain_steps(
+    fixed: PopulationOptimizationResult, rotated: PopulationOptimizationResult, *, make_figure: bool
+) -> Figure | None:
+    """Trace the decisions and check the recorded result."""
+    first, second = fixed.history[0], rotated.history[0]
+    assert isinstance(first, AntColonyIteration) and isinstance(second, AntColonyIteration)
+    costs = fixed.initial_population_objectives
+    # The supplied archive leaves the first random draw for selecting a rank.
+    weights = np.exp(-0.5 * (np.arange(len(costs)) / (0.32 * len(costs))) ** 2)
+    edges = np.cumsum(weights / weights.sum())
+    draw = np.random.default_rng(18).random()
+    rank = int(np.searchsorted(edges, draw)) + 1
+    print(f"Draw {draw:.4f} selects rank {rank} between {edges[0]:.4f} and {edges[1]:.4f}.")
+    if not (
+        rank == 2
+        and first.starting_population is not None
+        and second.starting_population is not None
+        and np.array_equal(first.starting_population, second.starting_population)
+        and first.center_indices[0] == second.center_indices[0] == 1
+        and np.array_equal(first.rank_probabilities, second.rank_probabilities)
+        and second.trial_objectives[0] < costs[-1] < first.trial_objectives[0]
+        and np.array_equal(first.population, first.starting_population)
+        and np.any(np.all(second.population == second.trials[0], axis=1))
+    ):
+        raise ArithmeticError(
+            "Expected both ants to choose rank 2 and only the rotated trial to enter."
+        )
+    width = fixed.problem.bounds.width
+    ellipses = (
+        _ellipse(first, width, AntColonyOptions().xi),
+        _ellipse(second, width, AntColonyOptions().xi),
+    )
+    print(f"Both ants choose rank 2 with probability {first.rank_probabilities[1]:.1%}.")
+    print(f"The highest cost in the initial archive is {costs[-1]:.2f}.")
+    print(f"The fixed-axis trial costs {first.trial_objectives[0]:.2f} and is discarded.")
+    print(f"The rotated trial costs {second.trial_objectives[0]:.2f} and enters the archive.")
+    for search in (fixed, rotated):
+        observed = _cost(search.point[None, :])[0]
+        if not (
+            search.feasible and np.isclose(observed, search.objective_value, rtol=1e-12, atol=1e-14)
+        ):
+            raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
+    result = rotated
+    print(
+        f"Final costs with fixed axes {fixed.objective_value:.4g} "
+        f"and rotated axes {rotated.objective_value:.4g}."
+    )
+    target = np.zeros(2)
+    cost = _cost(result.point[None, :])[0]
+    print(f"Best observed design {result.point}, cost {cost:.6g}.")
+    print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
+    print("Known minimum 0. The search gives no global certificate.")
+    print(
+        f"{result.status.value}, {result.n_iterations} iterations, "
+        f"{result.counts.objective} objective evaluations."
+    )
+    if make_figure:
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 7), layout="none")
+            _draw(figure, first, second, ellipses, costs)
+            return figure
+    return None
+
+
+def plot_run(
+    fixed: PopulationOptimizationResult,
+    rotated: PopulationOptimizationResult,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        decision = explain_steps(fixed, rotated, make_figure=True)
+        assert decision is not None
+        record("ant_colony", decision)
+        result = rotated
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm="Ant colony", animate=animate),
+        )
+        record("population", plots.plot_population(result))
+        record("movement", plots.plot_population_progress(result, stage="none", animate=animate))
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

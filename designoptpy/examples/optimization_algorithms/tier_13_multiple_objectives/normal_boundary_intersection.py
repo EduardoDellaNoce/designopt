@@ -20,7 +20,7 @@ Each endpoint improves both objectives. The driver keeps the local result
 and excludes the intersection from its archive.
 See :mod:`designoptpy.point.methods.normal_boundary_intersection`.
 
-Try partitions=4 in solve(). Which intersections survive the dominance check?
+Try partitions=4 in run(). Which intersections survive the dominance check?
 The front view shows the archive. The scalarized view follows the raw
 objectives during the midpoint solve, including the rejected intersection.
 The scalar history shows -t because the local solver minimizes. The path
@@ -28,6 +28,7 @@ views use the observed range of the free coordinate t. The midpoint path
 has constant x, so its projections omit the contour background.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip recording. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -45,7 +46,6 @@ from matplotlib.figure import Figure
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     OptimizationProblem,
     OptimizationStatus,
@@ -53,7 +53,6 @@ from designoptpy.point import (
     ScalarizedParetoFrontResult,
     scalarized_pareto_front,
 )
-from designoptpy.point import plotting as plots
 
 
 def _objectives(x: FloatArray) -> FloatArray:
@@ -211,19 +210,13 @@ def _draw(
     figure.text(left, 0.073, "Both objectives are lower at A and B.", color=orange, fontsize=13)
 
 
-def solve() -> ScalarizedParetoFrontResult:
-    """Archive and local results for two payoff runs and three intersections."""
-    problem = OptimizationProblem.from_bounds(_objectives, [0.5], [0], [1])
-    options = ScalarizedParetoFrontOptions(method="normal-boundary-intersection", partitions=2)
-    print("At the midpoint, the equal costs are", _objectives(np.array([[0.5]]))[0])
-    return scalarized_pareto_front(problem, options=options)
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> ScalarizedParetoFrontResult:
     """Run the lesson and compare the result with the known solution.
 
@@ -235,6 +228,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -251,89 +248,121 @@ def run(
         if results_folder is None
         else RunArchive("normal_boundary_intersection", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(_objectives, [0.5], [0], [1])
+        options = ScalarizedParetoFrontOptions(method="normal-boundary-intersection", partitions=2)
+        result = scalarized_pareto_front(problem, options=options)
+        intersection = explain_steps(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        existing = set(plt.get_fignums())
-        try:
-            draw = folder is not None or show_figures or keep_figures
-            result = solve()
-            front = result
-            midpoint, hit, t = _midpoint_solve(front)
-            print(f"The line through {midpoint} meets the curve at {hit} for t = {t:.2f}.")
-            print("Both archived endpoints dominate this intersection.")
-            print(front.pareto_objectives)
-            print(front.status.value, front.counts.objective, "objective evaluations")
-            if draw:
-                with plt.ioff():
-                    middle = next(
-                        row.result
-                        for row in front.subproblems
-                        if row.method == "normal-boundary-intersection"
-                        and np.allclose(row.parameters, 0.5)
-                    )
-                    names = ("$x$", "$t$")
-                    views = {
-                        "front": plots.plot_point_multiobjective_optimization_results(
-                            result
-                        ).figure,
-                        "summary": plots.plot_results(
-                            middle, variable_names=names, show_contour=False
-                        ).figure,
-                        "dashboard": plots.plot_point_optimization_results(
-                            middle,
-                            design_variable_names=names,
-                            show_contour=False,
-                            show_surface=False,
-                            show_constraints=False,
-                            pairwise_projections=True,
-                            use_design_space_as_axis_limits=False,
-                            contour_use_design_space_limits=False,
-                        ).figure,
-                        "progress": plots.plot_objective_value_progress_nd(
-                            middle,
-                            algorithm="Normal boundary intersection",
-                            variable_names=names,
-                            show_contour=False,
-                            include_arrow=False,
-                            use_design_space_as_axis_limits=False,
-                            contour_use_design_space_limits=False,
-                        ).figure,
-                        "objectives": plots.plot_point_scalarized_objective_results(
-                            middle, base_objectives=_objectives(middle.point_history[:, :1])
-                        ).figure,
-                    }
-                    for i, summary in enumerate(
-                        plots.plot_point_design_variable_summaries(
-                            middle,
-                            design_variable_names=names,
-                            use_design_space_as_axis_limits=False,
-                        ),
-                        1,
-                    ):
-                        views[f"variable_{i}"] = summary.figure
-                    with plt.rc_context(figure_style(font_size=12)):
-                        figure = plt.figure(figsize=(10.5, 7), layout="none")
-                        _draw(figure, front.payoff_table, midpoint, hit, t)
-                    views["selection"] = figure
-                    if folder is not None:
-                        for label, view in views.items():
-                            save_figure(view, folder / f"{label}.png")
-            if show_figures:
-                plt.show(block=not keep_figures)
-            return result
-        except BaseException:
-            keep_figures = False
-            raise
-        finally:
-            if not keep_figures:
-                for number in set(plt.get_fignums()) - existing:
-                    plt.close(number)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result,
+                intersection,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        return result
+
+
+def explain_steps(front: ScalarizedParetoFrontResult) -> tuple[FloatArray, FloatArray, float]:
+    """Trace the decisions and check the recorded result."""
+    print("At the midpoint, the equal costs are", _objectives(np.array([[0.5]]))[0])
+    midpoint, hit, t = _midpoint_solve(front)
+    print(f"The line through {midpoint} meets the curve at {hit} for t = {t:.2f}.")
+    print("Both archived endpoints dominate this intersection.")
+    print(front.pareto_objectives)
+    print(front.status.value, front.counts.objective, "objective evaluations")
+    return midpoint, hit, t
+
+
+def plot_run(
+    result: ScalarizedParetoFrontResult,
+    intersection: tuple[FloatArray, FloatArray, float],
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        front = result
+        midpoint, hit, t = intersection
+        middle = next(
+            row.result
+            for row in front.subproblems
+            if row.method == "normal-boundary-intersection" and np.allclose(row.parameters, 0.5)
+        )
+        names = ("$x$", "$t$")
+        record("front", plots.plot_point_multiobjective_optimization_results(result))
+        record("summary", plots.plot_results(middle, variable_names=names, show_contour=False))
+        record(
+            "dashboard",
+            plots.plot_point_optimization_results(
+                middle,
+                design_variable_names=names,
+                show_contour=False,
+                show_surface=False,
+                show_constraints=False,
+                pairwise_projections=True,
+                use_design_space_as_axis_limits=False,
+                contour_use_design_space_limits=False,
+            ),
+        )
+        record("matrix", plots.plot_design_matrix(middle, variable_names=names, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                middle,
+                algorithm="Normal boundary intersection",
+                variable_names=names,
+                show_contour=False,
+                include_arrow=False,
+                use_design_space_as_axis_limits=False,
+                contour_use_design_space_limits=False,
+                animate=animate,
+            ),
+        )
+        record(
+            "objectives",
+            plots.plot_point_scalarized_objective_results(
+                middle, base_objectives=_objectives(middle.point_history[:, :1])
+            ),
+        )
+        for i, summary in enumerate(
+            plots.plot_point_design_variable_summaries(
+                middle,
+                design_variable_names=names,
+                use_design_space_as_axis_limits=False,
+            ),
+            1,
+        ):
+            record(f"variable_{i}", summary)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 7), layout="none")
+            _draw(figure, front.payoff_table, midpoint, hit, t)
+        record("selection", figure)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

@@ -63,7 +63,7 @@ def test_surrogates_return_the_best_measurement() -> None:
         assert_allclose(result.observed_values, measured)
         assert_allclose(result.objective_value, measured.min())
         assert result.objective_value < measured[:3].min()
-    for search in bayesian_optimization.solve():
+    for search in bayesian_optimization.run(results_folder=None, show_figures=False):
         assert search.acquisition_rows > search.counts.objective
         assert_allclose(search.objective_value, (2 * search.point[0] - 1.25) ** 2)
         assert search.objective_value < 0.01
@@ -81,7 +81,7 @@ def test_archive_uses_only_measured_pairs() -> None:
 
 def test_halving_compares_full_resource_measurements() -> None:
     """A cheap evaluation must not win the full-resource comparison."""
-    result = successive_halving.solve()
+    result = successive_halving.run(results_folder=None, show_figures=False)
     full = np.concatenate([rung.values for rung in result.rungs if rung.resource == 4])
     assert_allclose(result.objective_value, full.min())
     assert_allclose(result.objective_value, (result.point[0] - 1) ** 2)

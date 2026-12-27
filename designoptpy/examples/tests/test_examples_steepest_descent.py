@@ -19,7 +19,7 @@ def test_steepest_descent_crosses_the_valley_and_saves_the_run(
 ) -> None:
     """The first step crosses the valley and the saved views cover the complete run."""
     open_figures = plt.get_fignums()
-    result = steepest_descent.run(results_folder=tmp_path, show_figures=False)
+    result = steepest_descent.run(results_folder=tmp_path, show_figures=False, animate=False)
     assert result.success
     # The 1e-5 tolerance allows the iterative termination error.
     assert_allclose(result.point, [1.0, 2.0], atol=1e-5)
@@ -27,6 +27,7 @@ def test_steepest_descent_crosses_the_valley_and_saves_the_run(
     assert result.history[1].point[1] < 2.0
     for name in (
         "dashboard.png",
+        "matrix.png",
         "line_search.png",
         "progress.png",
         "directions.png",

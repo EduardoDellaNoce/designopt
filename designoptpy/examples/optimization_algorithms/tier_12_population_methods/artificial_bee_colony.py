@@ -15,6 +15,7 @@ to draw a new design uniformly in the box. The first cycle keeps the best observ
 even after its source moves. See :mod:`designoptpy.point.methods.artificial_bee_colony`.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder.
 
 Compare successive populations. How often does a scout remove the best source?
@@ -45,7 +46,6 @@ from matplotlib.patheffects import withStroke
 from designoptpy.core.arrays import FloatArray, IntArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import TOL_BRIGHT
 from designoptpy.point import (
     ArtificialBeeColonyIteration,
@@ -180,19 +180,13 @@ def _draw(
     )
 
 
-def solve() -> PopulationOptimizationResult:
-    """Return the complete Artificial bee colony search history and best observation."""
-    starts = np.array([[0.25, -0.25], [-0.9, 0.95], [1.65, 0.9], [-1.75, -1.7], [1.7, -2.4]])
-    problem = OptimizationProblem.from_bounds(sphere, starts, [-3, -3], [3, 3])
-    options = ArtificialBeeColonyOptions(population_size=5, limit=4, max_iterations=24, rng=197)
-    return artificial_bee_colony(problem, options=options)
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> PopulationOptimizationResult:
     """Trace the first scout replacement and follow the best observed design.
 
@@ -204,6 +198,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -220,92 +218,121 @@ def run(
         if results_folder is None
         else RunArchive("artificial_bee_colony", results_folder=Path(results_folder))
     ) as archive:
+        starts = np.array([[0.25, -0.25], [-0.9, 0.95], [1.65, 0.9], [-1.75, -1.7], [1.7, -2.4]])
+        problem = OptimizationProblem.from_bounds(sphere, starts, [-3, -3], [3, 3])
+        options = ArtificialBeeColonyOptions(population_size=5, limit=4, max_iterations=24, rng=197)
+        result = artificial_bee_colony(problem, options=options)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        starts = result.initial_population
-        cycle = result.history[0]
-        assert isinstance(cycle, ArtificialBeeColonyIteration)
-        # Reconstruct the sources that the onlookers saw, before the scout replacement.
-        sources = np.where(cycle.employed_accepted[:, None], cycle.employed_trials, starts)
-        weights = 1 / (1 + sphere(sources))
-        visits = np.bincount(cycle.onlooker_sources, minlength=len(sources))
-        at_a = cycle.onlooker_sources == 0
-        rejected = np.vstack((cycle.employed_trials[0], cycle.onlooker_trials[at_a]))
-        if not (
-            np.allclose(weights / weights.sum(), cycle.onlooker_probabilities)
-            and visits[0] == 3
-            and not cycle.employed_accepted[0]
-            and not np.any(cycle.onlooker_accepted[at_a])
-            and np.all(sphere(rejected) > cycle.objective_value)
-            and cycle.scout_source == 0
-            and cycle.failures[0] == 0
-            and np.array_equal(cycle.point, sources[0])
-            and cycle.objective_value < np.min(cycle.population_objectives)
-        ):
-            raise ArithmeticError("Expected the scout to replace A after four failed visits.")
-        print(f"A has probability {cycle.onlooker_probabilities[0]:.1%} and {visits[0]} visits.")
-        print(f"The scout replaces A at {sources[0]} with {cycle.population[0]}.")
-        print(f"The first cycle keeps {cycle.point} with objective {cycle.objective_value:g}.")
-        target = np.zeros(2)
-        cost = sphere(result.point[None, :])[0]
-        if not (
-            result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)
-        ):
-            raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
-        print(f"Best observed design {result.point}, cost {cost:.6g}.")
-        print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
-        print("Known minimum 0. The search gives no global certificate.")
-        print(
-            f"{result.status.value}, {result.n_iterations} iterations, "
-            f"{result.counts.objective} objective evaluations."
-        )
         if folder is not None or show_figures or keep_figures:
-            from designoptpy.point import plotting as plots
-
-            existing = set(plt.get_fignums())
-            try:
-                with plt.ioff():
-                    with plt.rc_context(figure_style(font_size=12)):
-                        figure = plt.figure(figsize=(10.5, 7), layout="none")
-                        _draw(figure, cycle, sources, visits, rejected)
-                        if folder is not None:
-                            save_figure(figure, folder / "artificial_bee_colony.png")
-                    views = {
-                        "summary": plots.plot_results(result),
-                        "contour": plots.plot_point_optimization_contour_2d(
-                            result.problem.objective, result.problem.bounds
-                        ),
-                        "dashboard": plots.plot_point_optimization_results(result),
-                        "progress": plots.plot_objective_value_progress_nd(
-                            result, algorithm="Artificial bee colony"
-                        ),
-                        "population": plots.plot_population(result),
-                        "movement": plots.plot_population_progress(result, stage="none"),
-                    }
-                    for index, view in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{index}"] = view
-                    if folder is not None:
-                        for label, plot in views.items():
-                            save_figure(plot.figure, folder / f"{label}.png")
-                if show_figures:
-                    plt.show(block=not keep_figures)
-            except BaseException:
-                keep_figures = False
-                raise
-            finally:
-                if not keep_figures:
-                    for number in set(plt.get_fignums()) - existing:
-                        plt.close(number)
+            plot_run(
+                result,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        else:
+            explain_steps(result, False)
         return result
+
+
+def explain_steps(result: PopulationOptimizationResult, draw: bool) -> Figure | None:
+    """Trace the decisions and check the recorded result."""
+    starts = result.initial_population
+    cycle = result.history[0]
+    assert isinstance(cycle, ArtificialBeeColonyIteration)
+    # Reconstruct the sources that the onlookers saw, before the scout replacement.
+    sources = np.where(cycle.employed_accepted[:, None], cycle.employed_trials, starts)
+    weights = 1 / (1 + sphere(sources))
+    visits = np.bincount(cycle.onlooker_sources, minlength=len(sources))
+    at_a = cycle.onlooker_sources == 0
+    rejected = np.vstack((cycle.employed_trials[0], cycle.onlooker_trials[at_a]))
+    if not (
+        np.allclose(weights / weights.sum(), cycle.onlooker_probabilities)
+        and visits[0] == 3
+        and not cycle.employed_accepted[0]
+        and not np.any(cycle.onlooker_accepted[at_a])
+        and np.all(sphere(rejected) > cycle.objective_value)
+        and cycle.scout_source == 0
+        and cycle.failures[0] == 0
+        and np.array_equal(cycle.point, sources[0])
+        and cycle.objective_value < np.min(cycle.population_objectives)
+    ):
+        raise ArithmeticError("Expected the scout to replace A after four failed visits.")
+    print(f"A has probability {cycle.onlooker_probabilities[0]:.1%} and {visits[0]} visits.")
+    print(f"The scout replaces A at {sources[0]} with {cycle.population[0]}.")
+    print(f"The first cycle keeps {cycle.point} with objective {cycle.objective_value:g}.")
+    target = np.zeros(2)
+    cost = sphere(result.point[None, :])[0]
+    if not (result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)):
+        raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
+    print(f"Best observed design {result.point}, cost {cost:.6g}.")
+    print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
+    print("Known minimum 0. The search gives no global certificate.")
+    print(
+        f"{result.status.value}, {result.n_iterations} iterations, "
+        f"{result.counts.objective} objective evaluations."
+    )
+    if draw:
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 7), layout="none")
+            _draw(figure, cycle, sources, visits, rejected)
+            return figure
+    return None
+
+
+def plot_run(
+    result: PopulationOptimizationResult,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        decision = explain_steps(result, True)
+        assert decision is not None
+        record("artificial_bee_colony", decision)
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result, algorithm="Artificial bee colony", animate=animate
+            ),
+        )
+        record("population", plots.plot_population(result))
+        record("movement", plots.plot_population_progress(result, stage="none", animate=animate))
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

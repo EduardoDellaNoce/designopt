@@ -17,11 +17,12 @@ where both residuals vanish. Each straight line shows a model's prediction for F
 from the shared point to its next trial. Both solvers accept their full steps.
 The labels "good" and "bad" are the conventional names of the two formulas.
 
-After direct, inverse = solve(), compare the two models stored at
+After direct, inverse = run(), compare the two models stored at
 history[1].model. Find their predictions in decision.png.
 Follow the direct update in progress.png.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -59,11 +60,58 @@ def _jacobian(point: FloatArray) -> FloatArray:
     return np.array([[1 + 2 * u, 0.0], [-2 * u, 1.0]])
 
 
-def solve() -> tuple[EquationResult, EquationResult]:
-    """Predict both second steps from the shared first observation and solve to a root."""
-    problem = EquationProblem(_residual, np.zeros(2), jacobian=_jacobian)
-    direct = broyden(problem, options=BroydenOptions(update="good"))
-    inverse = broyden(problem, options=BroydenOptions(update="bad"))
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> tuple[EquationResult, EquationResult]:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
+
+    Returns
+    -------
+    tuple[EquationResult, EquationResult]
+        Solutions from the direct and inverse updates, in that order.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("broyden", results_folder=Path(results_folder))
+    ) as archive:
+        problem = EquationProblem(_residual, np.zeros(2), jacobian=_jacobian)
+        direct = broyden(problem, options=BroydenOptions(update="good"))
+        inverse = broyden(problem, options=BroydenOptions(update="bad"))
+        result = (direct, inverse)
+        explain_steps(direct, problem, inverse)
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
+        return result
+
+
+def explain_steps(
+    direct: EquationResult, problem: EquationProblem, inverse: EquationResult
+) -> None:
+    """Trace the decisions and check the recorded result."""
     first = direct.history[0]
     step = first.point - problem.initial_design
     initial, current = _residual(np.vstack((problem.initial_design, first.point)))
@@ -82,87 +130,43 @@ def solve() -> tuple[EquationResult, EquationResult]:
         print(result.status.value, result.point, "Residuals", _residual(result.point[None, :])[0])
         print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
         print(f"{result.n_iterations} steps, {result.counts.objective} residual evaluations")
-    return direct, inverse
 
 
-def run(
+def plot_run(
+    results: tuple[EquationResult, EquationResult],
+    folder: Path | None,
+    show: bool,
+    keep: bool,
     *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> tuple[EquationResult, EquationResult]:
-    """Run the lesson and optionally draw the recorded steps.
-
-    Parameters
-    ----------
-    results_folder : str or Path or None
-        Parent of the run folder. None disables recording.
-    show_figures : bool
-        Open the figures. Close the windows to resume unless keep_figures is true.
-    keep_figures : bool
-        Leave the figures open for interactive work.
-
-    Returns
-    -------
-    tuple[EquationResult, EquationResult]
-        Solutions from the direct and inverse updates, in that order.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("broyden", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
-        return result
-
-
-def _show_run(
-    results: tuple[EquationResult, EquationResult], folder: Path | None, show: bool, keep: bool
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Broyden, direct update"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            result, inverse = results
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(9.5, 6.4))
-                first, second = result.history[:2]
-                alternative = inverse.history[1]
-                assert isinstance(first, BroydenIteration) and isinstance(second, BroydenIteration)
-                assert isinstance(alternative, BroydenIteration)
-                _draw(figure, first, second, alternative)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        result, inverse = results
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(9.5, 6.4))
+            first, second = result.history[:2]
+            alternative = inverse.history[1]
+            assert isinstance(first, BroydenIteration) and isinstance(second, BroydenIteration)
+            assert isinstance(alternative, BroydenIteration)
+            _draw(figure, first, second, alternative)
+        record("decision", figure)
 
 
 def _draw(
@@ -245,5 +249,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

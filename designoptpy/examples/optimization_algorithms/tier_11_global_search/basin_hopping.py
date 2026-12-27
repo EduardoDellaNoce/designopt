@@ -17,6 +17,7 @@ best endpoint seen before its hop limit. It gives no global certificate.
 See :mod:`designoptpy.point.methods.basin_hopping` for the algorithm.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder.
 
 Follow the remaining hops. When does the current point return to the left well?
@@ -48,7 +49,6 @@ from matplotlib.patheffects import withStroke
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import GOOD_COLOR, darker_color
 from designoptpy.point import (
     BasinHoppingOptions,
@@ -195,18 +195,13 @@ def _draw(figure: Figure, result: BasinHoppingResult, draw: float) -> None:
     )
 
 
-def solve() -> BasinHoppingResult:
-    """Return the complete Basin hopping search history and best observation."""
-    problem = OptimizationProblem.from_bounds(_objective, [-4.0], [-5.5], [5.5])
-    options = BasinHoppingOptions(max_iterations=12, step_size=8.0, temperature=1.0, rng=17)
-    return basin_hopping(problem, options=options)
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> BasinHoppingResult:
     """Follow an uphill hop and compare the current and best minima.
 
@@ -218,6 +213,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -234,97 +233,120 @@ def run(
         if results_folder is None
         else RunArchive("basin_hopping", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(_objective, [-4.0], [-5.5], [5.5])
+        options = BasinHoppingOptions(max_iterations=12, step_size=8.0, temperature=1.0, rng=17)
+        result = basin_hopping(problem, options=options)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        first, second = result.local_runs[:2]
-        hop = result.history[0]
-        if not (
-            first.result.converged
-            and second.result.converged
-            and len(second.result.history) >= 3
-            and second.result.point_history[2, 0] < hop.point[0] < second.result.point_history[3, 0]
-            and np.allclose([first.result.point[0], second.result.point[0]], [-4, 4])
-            and np.allclose([result.initial_objective_value, hop.trial_objective_value], [0, 1])
-            and np.allclose(hop.point, second.result.point)
-            and result.best_run is first
-            and np.allclose(result.point, first.result.point)
-        ):
-            raise ArithmeticError(
-                "The hop must end on the right and keep the left minimum as best."
-            )
-
-        # Replay the perturbation first to check the position of the acceptance draw.
-        replay = np.random.default_rng(17)
-        trial = result.initial_point + 8.0 * replay.uniform(-1.0, 1.0, 1)
-        draw = replay.random()
-        increase = hop.trial_objective_value - result.initial_objective_value
-        if not (
-            np.allclose(trial, second.start)
-            and 0 < second.start[0] < hop.point[0]
-            and math.isclose(hop.acceptance_probability, math.exp(-increase / 1.0))
-            and draw < hop.acceptance_probability
-            and hop.accepted
-        ):
-            raise ArithmeticError("The replayed trial and draw must explain the accepted hop.")
-        print(f"Trial at x = {trial[0]:.2f}, cost {second.result.initial_objective_value:.2f}.")
-        print(f"Local minimum at x = {hop.point[0]:.2f}, cost {hop.objective_value:.2f}.")
-        print(f"Draw {draw:.3f} < acceptance probability {hop.acceptance_probability:.3f}.")
-        print(f"Best remains at x = {result.point[0]:.2f}, cost {result.objective_value:.2f}.")
-        target = np.array([-4.0])
-        cost = _objective(result.point[None, :])[0]
-        if not (
-            result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)
-        ):
-            raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
-        print(f"Best observed design {result.point}, cost {cost:.6g}.")
-        print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
-        print("Known minimum 0. The search gives no global certificate.")
-        print(
-            f"{result.status.value}, {result.n_iterations} iterations, "
-            f"{result.counts.objective} objective evaluations."
-        )
         if folder is not None or show_figures or keep_figures:
-            from designoptpy.point import plotting as plots
-
-            existing = set(plt.get_fignums())
-            try:
-                with plt.ioff():
-                    with plt.rc_context(figure_style(font_size=12)):
-                        figure = plt.figure(figsize=(10.5, 7.0))
-                        _draw(figure, result, draw)
-                        if folder is not None:
-                            save_figure(figure, folder / "basin_hopping.png")
-                    views = {
-                        "summary": plots.plot_results(result),
-                        "dashboard": plots.plot_point_optimization_results(result),
-                        "progress": plots.plot_objective_value_progress_nd(
-                            result, algorithm="Basin hopping"
-                        ),
-                    }
-                    for index, view in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{index}"] = view
-                    if folder is not None:
-                        for label, plot in views.items():
-                            save_figure(plot.figure, folder / f"{label}.png")
-                if show_figures:
-                    plt.show(block=not keep_figures)
-            except BaseException:
-                keep_figures = False
-                raise
-            finally:
-                if not keep_figures:
-                    for number in set(plt.get_fignums()) - existing:
-                        plt.close(number)
+            plot_run(
+                result,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        else:
+            explain_steps(result, make_figure=False)
         return result
+
+
+def explain_steps(result: BasinHoppingResult, *, make_figure: bool) -> Figure | None:
+    """Trace the decisions and check the recorded result."""
+    first, second = result.local_runs[:2]
+    hop = result.history[0]
+    if not (
+        first.result.converged
+        and second.result.converged
+        and len(second.result.history) >= 3
+        and second.result.point_history[2, 0] < hop.point[0] < second.result.point_history[3, 0]
+        and np.allclose([first.result.point[0], second.result.point[0]], [-4, 4])
+        and np.allclose([result.initial_objective_value, hop.trial_objective_value], [0, 1])
+        and np.allclose(hop.point, second.result.point)
+        and result.best_run is first
+        and np.allclose(result.point, first.result.point)
+    ):
+        raise ArithmeticError("The hop must end on the right and keep the left minimum as best.")
+
+    # Replay the perturbation first to check the position of the acceptance draw.
+    replay = np.random.default_rng(17)
+    trial = result.initial_point + 8.0 * replay.uniform(-1.0, 1.0, 1)
+    draw = replay.random()
+    increase = hop.trial_objective_value - result.initial_objective_value
+    if not (
+        np.allclose(trial, second.start)
+        and 0 < second.start[0] < hop.point[0]
+        and math.isclose(hop.acceptance_probability, math.exp(-increase / 1.0))
+        and draw < hop.acceptance_probability
+        and hop.accepted
+    ):
+        raise ArithmeticError("The replayed trial and draw must explain the accepted hop.")
+    print(f"Trial at x = {trial[0]:.2f}, cost {second.result.initial_objective_value:.2f}.")
+    print(f"Local minimum at x = {hop.point[0]:.2f}, cost {hop.objective_value:.2f}.")
+    print(f"Draw {draw:.3f} < acceptance probability {hop.acceptance_probability:.3f}.")
+    print(f"Best remains at x = {result.point[0]:.2f}, cost {result.objective_value:.2f}.")
+    target = np.array([-4.0])
+    cost = _objective(result.point[None, :])[0]
+    if not (result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)):
+        raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
+    print(f"Best observed design {result.point}, cost {cost:.6g}.")
+    print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
+    print("Known minimum 0. The search gives no global certificate.")
+    print(
+        f"{result.status.value}, {result.n_iterations} iterations, "
+        f"{result.counts.objective} objective evaluations."
+    )
+    if make_figure:
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 7.0))
+            _draw(figure, result, draw)
+            return figure
+    return None
+
+
+def plot_run(
+    result: BasinHoppingResult,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        decision = explain_steps(result, make_figure=True)
+        assert decision is not None
+        record("basin_hopping", decision)
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result, algorithm="Basin hopping", animate=animate
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

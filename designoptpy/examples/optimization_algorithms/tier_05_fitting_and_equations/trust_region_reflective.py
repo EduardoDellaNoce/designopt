@@ -16,10 +16,11 @@ first contact and minimizes the model along that reflected ray. Here this
 wins over both shortening the proposal and following the negative gradient.
 Only the chosen endpoint goes to the residual callback as a trial.
 
-Compare decision.png with the first two trials in solve().history.
+Compare decision.png with the first two trials in run().history.
 Check step_kind and trial_objective. Does the reflection repeat?
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -47,32 +48,6 @@ from designoptpy.point import (
 )
 
 
-def solve() -> LeastSquaresResult:
-    """Check the reflected trial against the cost at first contact."""
-    matrix = np.array([[1.0, 1.0], [0.0, 1.0]])
-    bounds = Bounds(np.array([-0.1, -np.inf]), np.full(2, np.inf))
-    problem = LeastSquaresProblem(
-        lambda x: x @ matrix.T - np.array([1.0, 2.0]),
-        np.zeros(2),
-        jacobian=lambda x: matrix,
-        bounds=bounds,
-    )
-    fit = trust_region_reflective(problem, options=TrustRegionReflectiveOptions(initial_radius=3.0))
-    trial = fit.history[0]
-    assert isinstance(trial, TrustRegionReflectiveIteration)
-    proposal, face = _contact(trial, bounds)
-    print("Free solution", proposal, "First contact", face)
-    print("Cost at contact", problem.objective(face[None, :])[0])
-    print("Selected", trial.step_kind, trial.trial_point, "Cost", trial.trial_objective)
-    # At x = -0.1 the best y is the mean of the targets 1.1 and 2.
-    target = np.array([-0.1, 1.55])
-    error = matrix @ fit.point - [1.0, 2.0]
-    print(fit.status.value, fit.point, "Residuals", error, "Gradient", matrix.T @ error)
-    print(f"Distance to {target} = {np.linalg.norm(fit.point - target):.3g}")
-    print(f"{fit.n_iterations} trials, {fit.counts.objective} residual evaluations")
-    return fit
-
-
 def _contact(
     trial: TrustRegionReflectiveIteration, bounds: Bounds
 ) -> tuple[FloatArray, FloatArray]:
@@ -87,6 +62,8 @@ def run(
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> LeastSquaresResult:
     """Run the lesson and optionally draw the recorded steps.
 
@@ -98,6 +75,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -109,60 +90,88 @@ def run(
         if results_folder is None
         else RunArchive("trust_region_reflective", results_folder=Path(results_folder))
     ) as archive:
+        matrix = np.array([[1.0, 1.0], [0.0, 1.0]])
+        bounds = Bounds(np.array([-0.1, -np.inf]), np.full(2, np.inf))
+        problem = LeastSquaresProblem(
+            lambda x: x @ matrix.T - np.array([1.0, 2.0]),
+            np.zeros(2),
+            jacobian=lambda x: matrix,
+            bounds=bounds,
+        )
+        fit = trust_region_reflective(
+            problem, options=TrustRegionReflectiveOptions(initial_radius=3.0)
+        )
+        result = fit
+        explain_steps(fit, bounds, problem, matrix)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
         if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
         return result
 
 
-def _show_run(result: LeastSquaresResult, folder: Path | None, show: bool, keep: bool) -> None:
+def explain_steps(
+    fit: LeastSquaresResult, bounds: Bounds, problem: LeastSquaresProblem, matrix: FloatArray
+) -> None:
+    """Trace the decisions and check the recorded result."""
+    trial = fit.history[0]
+    assert isinstance(trial, TrustRegionReflectiveIteration)
+    proposal, face = _contact(trial, bounds)
+    print("Free solution", proposal, "First contact", face)
+    print("Cost at contact", problem.objective(face[None, :])[0])
+    print("Selected", trial.step_kind, trial.trial_point, "Cost", trial.trial_objective)
+    # At x = -0.1 the best y is the mean of the targets 1.1 and 2.
+    target = np.array([-0.1, 1.55])
+    error = matrix @ fit.point - [1.0, 2.0]
+    print(fit.status.value, fit.point, "Residuals", error, "Gradient", matrix.T @ error)
+    print(f"Distance to {target} = {np.linalg.norm(fit.point - target):.3g}")
+    print(f"{fit.n_iterations} trials, {fit.counts.objective} residual evaluations")
+
+
+def plot_run(
+    result: LeastSquaresResult,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
+) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Trust region reflective"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-                "gradient_norm": plots.plot_gradients(result, optimization_method=method),
-                "directions": plots.plot_point_gradient_progress(
-                    result, optimization_method=method
-                ),
-            }
-            # Keep the y-axis offset clear of the legend at the scale of the final step.
-            local = views["directions"].figure.axes[0]
-            local.ticklabel_format(axis="y", style="plain", useOffset=False)
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(9.5, 7.6))
-                trial = result.history[0]
-                assert isinstance(trial, TrustRegionReflectiveIteration)
-                proposal, face = _contact(trial, result.problem.bounds)
-                _draw(figure, trial, proposal, face)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        record("gradient_norm", plots.plot_gradients(result, optimization_method=method))
+        directions = plots.plot_point_gradient_progress(
+            result, optimization_method=method, animate=animate
+        )
+        # Keep the y-axis offset clear of the legend at the scale of the final step.
+        local = directions.figure.axes[0]
+        local.ticklabel_format(axis="y", style="plain", useOffset=False)
+        record("directions", directions)
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(9.5, 7.6))
+            trial = result.history[0]
+            assert isinstance(trial, TrustRegionReflectiveIteration)
+            proposal, face = _contact(trial, result.problem.bounds)
+            _draw(figure, trial, proposal, face)
+        record("decision", figure)
 
 
 def _draw(
@@ -268,5 +277,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

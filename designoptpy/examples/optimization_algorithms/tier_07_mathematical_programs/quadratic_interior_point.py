@@ -20,10 +20,11 @@ the predictor reduces it to zero. The mean product therefore falls from
 solves 1 - 3x/2 + 2/9 = sigma. The solver takes 99.6% of this step to keep a
 margin from kappa = 0. See :mod:`designoptpy.point.methods.quadratic_interior_point`.
 
-Read decision.png from left to right. In solve().history[0], compare
+Read decision.png from left to right. In run().history[0], compare
 centering with the value obtained by omitting the product term.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -49,12 +50,57 @@ from designoptpy.point import (
 )
 
 
-def solve() -> QuadraticProgrammingResult:
-    """Reconstruct the first correction and check the final bound."""
-    program = QuadraticProgram(
-        np.eye(1), np.array([-4.0]), 4.0, Bounds(np.array([-np.inf]), np.ones(1))
-    )
-    result = solve_quadratic_program(program, [0], method="interior-point")
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> QuadraticProgrammingResult:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
+
+    Returns
+    -------
+    QuadraticProgrammingResult
+        Complete predictor-corrector run with the optimality certificate.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("quadratic_interior_point", results_folder=Path(results_folder))
+    ) as archive:
+        program = QuadraticProgram(
+            np.eye(1), np.array([-4.0]), 4.0, Bounds(np.array([-np.inf]), np.ones(1))
+        )
+        result = solve_quadratic_program(program, [0], method="interior-point")
+        explain_steps(result)
+        check_solution(result)
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
+        return result
+
+
+def explain_steps(result: QuadraticProgrammingResult) -> None:
+    """Trace the decisions and check the recorded result."""
     first = result.history[0]
     assert isinstance(first, QuadraticInteriorPointIteration)
     predictor = 1 / 1.5
@@ -75,86 +121,46 @@ def solve() -> QuadraticProgrammingResult:
     print("Bound residual", x - 1, "Cost above 1", (x - 2) ** 2 - 1)
     if result.optimality_certificate is not None:
         print("Certified", result.optimality_certificate.certified)
-    return result
 
 
-def run(
+def check_solution(result: QuadraticProgrammingResult) -> None:
+    """Compare the full run with the reference solution."""
+    print(result.status.value, result.point, "Cost", result.objective_value)
+    print("Iterations", result.n_iterations)
+
+
+def plot_run(
+    result: QuadraticProgrammingResult,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
     *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> QuadraticProgrammingResult:
-    """Run the lesson and optionally draw the recorded steps.
-
-    Parameters
-    ----------
-    results_folder : str or Path or None
-        Parent of the run folder. None disables recording.
-    show_figures : bool
-        Open the figures. Close the windows to resume unless keep_figures is true.
-    keep_figures : bool
-        Leave the figures open for interactive work.
-
-    Returns
-    -------
-    QuadraticProgrammingResult
-        Complete predictor-corrector run with the optimality certificate.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("quadratic_interior_point", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        print(result.status.value, result.point, "Cost", result.objective_value)
-        print("Iterations", result.n_iterations)
-        if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
-        return result
-
-
-def _show_run(
-    result: QuadraticProgrammingResult, folder: Path | None, show: bool, keep: bool
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Quadratic interior point"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=14)):
-                figure = plt.figure(figsize=(12, 7.5), layout="none")
-                first = result.history[0]
-                assert isinstance(first, QuadraticInteriorPointIteration)
-                _draw(figure, 1 / 1.5, first)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=14)):
+            figure = plt.figure(figsize=(12, 7.5), layout="none")
+            first = result.history[0]
+            assert isinstance(first, QuadraticInteriorPointIteration)
+            _draw(figure, 1 / 1.5, first)
+        record("decision", figure)
 
 
 def _draw(figure: Figure, predictor: float, first: QuadraticInteriorPointIteration) -> None:
@@ -305,5 +311,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

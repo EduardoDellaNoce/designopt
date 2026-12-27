@@ -20,11 +20,13 @@ for the replacement rule and the limits of this quadratic argument.
 Which direction survives to the second sweep?
 
     from examples.optimization_algorithms.tier_03_direct_search import powell_conjugate_directions
-    first, second = powell_conjugate_directions.solve().history[:2]
+    result = powell_conjugate_directions.run(results_folder=None, show_figures=False)
+    first, second = result.history[:2]
     print(first.directions, second.directions)
     print(first.extrapolated_objective, first.line_searches[-1].accepted_trial)
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -58,17 +60,13 @@ def _objective(points: FloatArray) -> FloatArray:
     return (x - y) ** 2 + (x - 4) ** 2 + (y - 4) ** 2
 
 
-def solve() -> ConstrainedOptimizationResult:
-    """Return Powell's complete search in the tilted valley."""
-    problem = OptimizationProblem.from_bounds(_objective, [0, 2], [-2, -2], [8, 8])
-    return powell_conjugate_directions(problem)
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> ConstrainedOptimizationResult:
     """Run the lesson and check the returned design against the known minimum.
 
@@ -80,6 +78,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -91,50 +93,64 @@ def run(
         if results_folder is None
         else RunArchive("powell_conjugate_directions", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(_objective, [0, 2], [-2, -2], [8, 8])
+        result = powell_conjugate_directions(problem)
+        first, horizontal, vertical, probe = check_solution(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        first = result.history[0]
-        assert isinstance(first, PowellConjugateDirectionsIteration)
-        horizontal, vertical, diagonal = (
-            search.accepted_evaluation for search in first.line_searches
-        )
-        assert horizontal is not None and vertical is not None and diagonal is not None
-        displacement = vertical.point - first.starting_point
-        probe = vertical.point + displacement
-        decreases = [
-            first.starting_objective_value - horizontal.objective,
-            horizontal.objective - vertical.objective,
-        ]
-        print(f"Cost decreases along x and y are {decreases[0]:g} and {decreases[1]:g}.")
-        print(
-            "Index of largest decrease", np.argmax(decreases), "Replaced", first.replaced_direction
-        )
-        print("Displacement", displacement, "Extension probe", probe)
-        # Measure t from the sweep endpoint. The start and probe have t = -1 and +1.
-        start, end, beyond = _objective(np.vstack((first.starting_point, vertical.point, probe)))
-        slope = (beyond - start) / 2
-        curvature = start - 2 * end + beyond
-        fraction = -slope / curvature
-        print(f"Probe cost {beyond:g}. Slope at sweep end {slope:g}. Curvature {curvature:g}.")
-        print(f"The minimum lies {fraction:.1%} of the displacement beyond the sweep.")
-        print(
-            "Predicted design", vertical.point + fraction * displacement, "Recorded", diagonal.point
-        )
-        target = np.array([4.0, 4.0])
-        cost = _objective(result.point[None, :])[0]
-        print(result.status.value, result.point, f"Cost {cost:.5g} (minimum 0)")
-        print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
-        print(f"{result.n_iterations} iterations, {result.counts.objective} objective evaluations")
         if folder is not None or show_figures or keep_figures:
-            _show_run(
-                result, folder, show_figures, keep_figures, first, horizontal, vertical, probe
+            plot_run(
+                result,
+                folder,
+                show_figures,
+                keep_figures,
+                first,
+                horizontal,
+                vertical,
+                probe,
+                animate=animate,
+                save_gifs=save_gifs,
             )
         return result
 
 
-def _show_run(
+def check_solution(
+    result: ConstrainedOptimizationResult,
+) -> tuple[
+    PowellConjugateDirectionsIteration, ObjectiveEvaluation, ObjectiveEvaluation, FloatArray
+]:
+    """Check the full run and return the data for the decision figure."""
+    first = result.history[0]
+    assert isinstance(first, PowellConjugateDirectionsIteration)
+    horizontal, vertical, diagonal = (search.accepted_evaluation for search in first.line_searches)
+    assert horizontal is not None and vertical is not None and diagonal is not None
+    displacement = vertical.point - first.starting_point
+    probe = vertical.point + displacement
+    decreases = [
+        first.starting_objective_value - horizontal.objective,
+        horizontal.objective - vertical.objective,
+    ]
+    print(f"Cost decreases along x and y are {decreases[0]:g} and {decreases[1]:g}.")
+    print("Index of largest decrease", np.argmax(decreases), "Replaced", first.replaced_direction)
+    print("Displacement", displacement, "Extension probe", probe)
+    # Measure t from the sweep endpoint. The start and probe have t = -1 and +1.
+    start, end, beyond = _objective(np.vstack((first.starting_point, vertical.point, probe)))
+    slope = (beyond - start) / 2
+    curvature = start - 2 * end + beyond
+    fraction = -slope / curvature
+    print(f"Probe cost {beyond:g}. Slope at sweep end {slope:g}. Curvature {curvature:g}.")
+    print(f"The minimum lies {fraction:.1%} of the displacement beyond the sweep.")
+    print("Predicted design", vertical.point + fraction * displacement, "Recorded", diagonal.point)
+    target = np.array([4.0, 4.0])
+    cost = _objective(result.point[None, :])[0]
+    print(result.status.value, result.point, f"Cost {cost:.5g} (minimum 0)")
+    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
+    print(f"{result.n_iterations} iterations, {result.counts.objective} objective evaluations")
+    return first, horizontal, vertical, probe
+
+
+def plot_run(
     result: ConstrainedOptimizationResult,
     folder: Path | None,
     show: bool,
@@ -143,48 +159,42 @@ def _show_run(
     horizontal: ObjectiveEvaluation,
     vertical: ObjectiveEvaluation,
     probe: FloatArray,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Powell conjugate directions"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "contour": plots.plot_point_optimization_contour_2d(
-                    result.problem.objective, result.problem.bounds
-                ),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(
-                    result,
-                    algorithm=method,
-                    use_design_space_as_axis_limits=False,
-                    contour_use_design_space_limits=False,
-                ),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(10.5, 7.6))
-                _draw(figure, first, horizontal, vertical, probe)
-            if folder is not None:
-                save_figure(figure, folder / "powell_conjugate_directions.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result,
+                algorithm=method,
+                use_design_space_as_axis_limits=False,
+                contour_use_design_space_limits=False,
+                animate=animate,
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 7.6))
+            _draw(figure, first, horizontal, vertical, probe)
+        record("powell_conjugate_directions", figure)
 
 
 def _draw(
@@ -296,5 +306,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

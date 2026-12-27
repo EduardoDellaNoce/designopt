@@ -21,6 +21,7 @@ No policy certifies global optimality.
 See :mod:`designoptpy.point.methods.multistart` for the selection rules.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder.
 
 Which previously skipped samples start a local search in later batches?
@@ -53,7 +54,6 @@ from matplotlib.patheffects import withStroke
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     MultistartIteration,
     MultistartOptions,
@@ -265,20 +265,6 @@ def _problem() -> OptimizationProblem:
     return OptimizationProblem.from_bounds(branin, samples, [-5, 0], [10, 15])
 
 
-def solve(*, batches: int = 4) -> MultistartResult:
-    """Run multi-level single linkage for a positive number of batches."""
-    problem = _problem()
-    options = MultistartOptions(
-        batch_size=len(problem.initial_design),
-        max_iterations=batches,
-        candidate_tolerance=1e-4,
-        rng=3,
-        start_selection="mlsl",
-        sigma=0.8,
-    )
-    return multistart(problem, options=options)
-
-
 def _compare_starts() -> Comparison:
     """Compare all three policies on the same initial batch."""
     problem = _problem()
@@ -297,20 +283,29 @@ def _compare_starts() -> Comparison:
 
 def run(
     *,
+    batches: int = 4,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> MultistartResult:
     """Compare first-batch screening rules and continue the linkage search on Branin.
 
     Parameters
     ----------
+    batches : int
+        Number of batches of starting designs.
     results_folder : str or Path or None
         Parent of the run folder. None disables recording.
     show_figures : bool
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -327,81 +322,114 @@ def run(
         if results_folder is None
         else RunArchive("multistart", results_folder=Path(results_folder))
     ) as archive:
+        problem = _problem()
+        options = MultistartOptions(
+            batch_size=len(problem.initial_design),
+            max_iterations=batches,
+            candidate_tolerance=1e-4,
+            rng=3,
+            start_selection="mlsl",
+            sigma=0.8,
+        )
+        result = multistart(problem, options=options)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        results = _compare_starts()
-
-        for name, result in zip(_POLICIES, results, strict=True):
-            runs = len(result.local_runs)
-            unit = "run" if runs == 1 else "runs"
-            print(
-                f"{name} used {runs} local {unit} and "
-                f"{result.counts.objective} objective rows. "
-                f"Distinct endpoints: {len(result.candidates)}."
-            )
-        result = solve()
-        for batch in result.history:
-            assert isinstance(batch, MultistartIteration)
-            print(f"Linkage batch {batch.iteration} starts {len(batch.starts)} local searches.")
-        target_points = np.array([[-np.pi, 12.275], [np.pi, 2.275], [3 * np.pi, 2.475]])
-        cost = branin(result.point[None, :])[0]
-        if not (
-            result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)
-        ):
-            raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
-        distances = np.linalg.norm(target_points - result.point, axis=1)
-        nearest = target_points[np.argmin(distances)]
-        print(f"Best observed design {result.point}, cost {cost:.6g}.")
-        print(f"Nearest known minimum {nearest}, distance {np.min(distances):.4g}.")
-        print(f"Known minimum {10 / (8 * np.pi):.6g}. The search gives no global certificate.")
-        print(
-            f"{result.status.value}, {result.n_iterations} iterations, "
-            f"{result.counts.objective} objective evaluations."
-        )
         if folder is not None or show_figures or keep_figures:
-            from designoptpy.point import plotting as plots
-
-            existing = set(plt.get_fignums())
-            try:
-                with plt.ioff():
-                    with plt.rc_context(figure_style(font_size=12)):
-                        figure = plt.figure(figsize=(10.5, 6.7), layout="none")
-                        _draw(figure, results)
-                        if folder is not None:
-                            save_figure(figure, folder / "multistart.png")
-                    views = {
-                        "summary": plots.plot_results(result),
-                        "contour": plots.plot_point_optimization_contour_2d(
-                            result.problem.objective, result.problem.bounds
-                        ),
-                        "dashboard": plots.plot_point_optimization_results(result),
-                        "progress": plots.plot_objective_value_progress_nd(
-                            result, algorithm="Multistart"
-                        ),
-                    }
-                    for index, view in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{index}"] = view
-                    if folder is not None:
-                        for label, plot in views.items():
-                            save_figure(plot.figure, folder / f"{label}.png")
-                if show_figures:
-                    plt.show(block=not keep_figures)
-            except BaseException:
-                keep_figures = False
-                raise
-            finally:
-                if not keep_figures:
-                    for number in set(plt.get_fignums()) - existing:
-                        plt.close(number)
+            plot_run(
+                result,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        else:
+            explain_steps(result, False)
         return result
+
+
+def explain_steps(result: MultistartResult, draw: bool) -> Figure | None:
+    """Trace the decisions and check the recorded result."""
+    results = _compare_starts()
+
+    for name, comparison in zip(_POLICIES, results, strict=True):
+        runs = len(comparison.local_runs)
+        unit = "run" if runs == 1 else "runs"
+        print(
+            f"{name} used {runs} local {unit} and "
+            f"{comparison.counts.objective} objective rows. "
+            f"Distinct endpoints: {len(comparison.candidates)}."
+        )
+    for batch in result.history:
+        assert isinstance(batch, MultistartIteration)
+        print(f"Linkage batch {batch.iteration} starts {len(batch.starts)} local searches.")
+    target_points = np.array([[-np.pi, 12.275], [np.pi, 2.275], [3 * np.pi, 2.475]])
+    cost = branin(result.point[None, :])[0]
+    if not (result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)):
+        raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
+    distances = np.linalg.norm(target_points - result.point, axis=1)
+    nearest = target_points[np.argmin(distances)]
+    print(f"Best observed design {result.point}, cost {cost:.6g}.")
+    print(f"Nearest known minimum {nearest}, distance {np.min(distances):.4g}.")
+    print(f"Known minimum {10 / (8 * np.pi):.6g}. The search gives no global certificate.")
+    print(
+        f"{result.status.value}, {result.n_iterations} iterations, "
+        f"{result.counts.objective} objective evaluations."
+    )
+    if draw:
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 6.7), layout="none")
+            _draw(figure, results)
+            return figure
+    return None
+
+
+def plot_run(
+    result: MultistartResult,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        decision = explain_steps(result, True)
+        assert decision is not None
+        record("multistart", decision)
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm="Multistart", animate=animate),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

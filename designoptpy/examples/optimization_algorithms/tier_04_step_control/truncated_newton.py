@@ -18,11 +18,12 @@ See :mod:`designoptpy.point.methods.truncated_newton` for the stopping rules.
 Inspect the next outer step. What if the first CG direction already
 has negative curvature?
 
-    from examples.optimization_algorithms.tier_04_step_control.truncated_newton import solve
-    second = solve().history[1]
+    from examples.optimization_algorithms.tier_04_step_control.truncated_newton import run
+    second = run().history[1]
     print(second.inner_exit, second.descent_fallback, second.point)
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -54,21 +55,13 @@ def _objective(points: FloatArray) -> FloatArray:
     return points[:, 0] ** 2 - points[:, 1] ** 2
 
 
-def solve() -> GradientOptimizationResult:
-    """Return all steps of a truncated Newton search on the bounded saddle."""
-    problem = OptimizationProblem.from_bounds(_objective, [1, 0.5], [-2, -2], [2, 2])
-    return truncated_newton(
-        problem,
-        gradient_function=lambda scalar, x: x * [2, -2],
-        hessian_vector_function=lambda x, v: v * [2, -2],
-    )
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> GradientOptimizationResult:
     """Run the lesson and check the returned design against the known minimum.
 
@@ -80,6 +73,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -91,90 +88,107 @@ def run(
         if results_folder is None
         else RunArchive("truncated_newton", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(_objective, [1, 0.5], [-2, -2], [2, 2])
+        result = truncated_newton(
+            problem,
+            gradient_function=lambda scalar, x: x * [2, -2],
+            hessian_vector_function=lambda x, v: v * [2, -2],
+        )
+        first, second = check_solution(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        first = result.history[0]
-        assert isinstance(first, TruncatedNewtonIteration)
-        # Reconstruct two CG directions for H p = -g, starting with p = 0.
-        diagonal = np.array([2.0, -2.0])
-        downhill = -first.gradient
-        image = diagonal * downhill
-        alpha = (downhill @ downhill) / (downhill @ image)
-        residual = downhill - alpha * image
-        beta = (residual @ residual) / (downhill @ downhill)
-        second = residual + beta * downhill
-        curvature = second @ (diagonal * second)
-        print("First inner step", alpha * downhill, "Recorded direction", first.search_direction)
-        print("Second inner direction", second, f"has curvature {curvature:.3f}.")
-        print("Inner stop", first.inner_exit, "Line search step", first.step_size)
-        print(f"Cost changes from {result.initial_objective_value:g} to {first.objective_value:g}.")
-        target = np.array([0.0, 2.0])
-        cost = _objective(result.point[None, :])[0]
-        print(result.status.value, result.point, f"Cost {cost:.5g} (minimum -4)")
-        print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
-        print(f"{result.n_iterations} iterations, {result.counts.objective} objective evaluations")
         if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures, first, second)
+            plot_run(
+                result,
+                folder,
+                show_figures,
+                keep_figures,
+                first,
+                second,
+                animate=animate,
+                save_gifs=save_gifs,
+            )
         return result
 
 
-def _show_run(
+def check_solution(
+    result: GradientOptimizationResult,
+) -> tuple[TruncatedNewtonIteration, FloatArray]:
+    """Check the full run and return the data for the decision figure."""
+    first = result.history[0]
+    assert isinstance(first, TruncatedNewtonIteration)
+    # Reconstruct two CG directions for H p = -g, starting with p = 0.
+    diagonal = np.array([2.0, -2.0])
+    downhill = -first.gradient
+    image = diagonal * downhill
+    alpha = (downhill @ downhill) / (downhill @ image)
+    residual = downhill - alpha * image
+    beta = (residual @ residual) / (downhill @ downhill)
+    second = residual + beta * downhill
+    curvature = second @ (diagonal * second)
+    print("First inner step", alpha * downhill, "Recorded direction", first.search_direction)
+    print("Second inner direction", second, f"has curvature {curvature:.3f}.")
+    print("Inner stop", first.inner_exit, "Line search step", first.step_size)
+    print(f"Cost changes from {result.initial_objective_value:g} to {first.objective_value:g}.")
+    target = np.array([0.0, 2.0])
+    cost = _objective(result.point[None, :])[0]
+    print(result.status.value, result.point, f"Cost {cost:.5g} (minimum -4)")
+    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
+    print(f"{result.n_iterations} iterations, {result.counts.objective} objective evaluations")
+    return first, second
+
+
+def plot_run(
     result: GradientOptimizationResult,
     folder: Path | None,
     show: bool,
     keep: bool,
     first: TruncatedNewtonIteration,
     second: FloatArray,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Truncated Newton"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "contour": plots.plot_point_optimization_contour_2d(
-                    result.problem.objective, result.problem.bounds
-                ),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(
-                    result,
-                    algorithm=method,
-                    use_design_space_as_axis_limits=False,
-                    contour_use_design_space_limits=False,
-                ),
-                "gradient_norm": plots.plot_gradients(result, optimization_method=method),
-                "directions": plots.plot_point_gradient_progress(
-                    result, optimization_method=method
-                ),
-                "line_search": plots.plot_point_line_search_progress(result, 0),
-                "trial_order": plots.plot_line_search(result, 0, optimization_method=method),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(9.5, 8.0))
-                _draw(figure, first, second)
-            if folder is not None:
-                save_figure(figure, folder / "truncated_newton.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result,
+                algorithm=method,
+                use_design_space_as_axis_limits=False,
+                contour_use_design_space_limits=False,
+                animate=animate,
+            ),
+        )
+        record("gradient_norm", plots.plot_gradients(result, optimization_method=method))
+        record(
+            "directions",
+            plots.plot_point_gradient_progress(result, optimization_method=method, animate=animate),
+        )
+        record("line_search", plots.plot_point_line_search_progress(result, 0, animate=animate))
+        record("trial_order", plots.plot_line_search(result, 0, optimization_method=method))
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(9.5, 8.0))
+            _draw(figure, first, second)
+        record("truncated_newton", figure)
 
 
 def _draw(figure: Figure, first: TruncatedNewtonIteration, second_direction: FloatArray) -> None:
@@ -290,5 +304,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

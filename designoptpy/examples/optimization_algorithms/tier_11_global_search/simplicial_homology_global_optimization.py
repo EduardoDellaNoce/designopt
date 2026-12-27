@@ -20,6 +20,7 @@ heuristic stop. Only the sum of squares proves the minimum cost here.
 See :mod:`designoptpy.point.methods.simplicial_homology_global_optimization`.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder.
 
 Compare the last two grids. Does the number of vertices grow when the pool size stays fixed?
@@ -50,7 +51,6 @@ from matplotlib.lines import Line2D
 from designoptpy.core.arrays import BoolArray, FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     OptimizationProblem,
     OptimizationStatus,
@@ -203,19 +203,13 @@ def _draw(
     )
 
 
-def solve() -> SimplicialHomologyResult:
-    """Return the triangulations, starts and local endpoints."""
-    problem = OptimizationProblem.from_bounds(_cost, [0, 0], [-2, -2], [2, 2])
-    result = solve_point(problem, "simplicial-homology", log_evaluations=True)
-    assert isinstance(result, SimplicialHomologyResult)
-    return result
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> SimplicialHomologyResult:
     """Solve the two-variable problem and compare the first two grids.
 
@@ -227,6 +221,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -245,99 +243,125 @@ def run(
             "simplicial_homology_global_optimization", results_folder=Path(results_folder)
         )
     ) as archive:
+        problem = OptimizationProblem.from_bounds(_cost, [0, 0], [-2, -2], [2, 2])
+        result = solve_point(problem, "simplicial-homology", log_evaluations=True)
+        assert isinstance(result, SimplicialHomologyResult)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        grids = [row for row in result.history if isinstance(row, SimplicialHomologyIteration)]
-        if not (
-            result.status is OptimizationStatus.POOL_SIZE_STABLE
-            and not result.success
-            and [row.pool_size for row in grids] == [1, 2, 2, 2]
-            and np.array_equal(grids[0].starts, [[0, 0]])
-            and sorted(grids[1].starts.tolist()) == [[-1, 0], [1, 0]]
-            and np.array_equal(
-                np.vstack([row.starts for row in grids]), [r.start for r in result.local_runs]
-            )
-            and len(result.candidates) == 2
-        ):
-            raise ArithmeticError("The grids must yield one start, then two on each refinement.")
-        for local in result.local_runs[:3]:
-            side = -1 if local.start[0] < 0 else 1
-            if not local.result.converged or not np.allclose(local.result.point, [side, side / 3]):
-                raise ArithmeticError("The displayed runs must reach the two known minima.")
-        for grid in grids[:2]:
-            _grid(result, grid)
-        for grid in grids:
-            print(
-                f"Grid {grid.iteration} has {grid.vertex_count} vertices. "
-                f"Local starts are {grid.starts.tolist()}."
-            )
-        for candidate in result.candidates:
-            local_result = candidate.result
-            print(f"Endpoint {local_result.point} has cost {local_result.objective_value:.3g}.")
-        print(f"The search stopped with {result.status} after {result.n_iterations} grids.")
-        print("The sum of squares proves the minimum cost is zero.")
-        target_points = np.array([[1, 1 / 3], [-1, -1 / 3]])
-        cost = _cost(result.point[None, :])[0]
-        if not (
-            result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)
-        ):
-            raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
-        distances = np.linalg.norm(target_points - result.point, axis=1)
-        nearest = target_points[np.argmin(distances)]
-        print(f"Best observed design {result.point}, cost {cost:.6g}.")
-        print(f"Nearest known minimum {nearest}, distance {np.min(distances):.4g}.")
-        print("Known minimum 0. The search gives no global certificate.")
-        print(
-            f"{result.status.value}, {result.n_iterations} iterations, "
-            f"{result.counts.objective} objective evaluations."
-        )
         if folder is not None or show_figures or keep_figures:
-            from designoptpy.point import plotting as plots
-
-            existing = set(plt.get_fignums())
-            try:
-                with plt.ioff():
-                    with plt.rc_context(figure_style(font_size=12)):
-                        figure = plt.figure(figsize=(12, 9.5), layout="none")
-                        _draw(figure, result, grids)
-                        if folder is not None:
-                            save_figure(
-                                figure, folder / "simplicial_homology_global_optimization.png"
-                            )
-                    views = {
-                        "summary": plots.plot_results(result),
-                        "contour": plots.plot_point_optimization_contour_2d(
-                            result.problem.objective, result.problem.bounds
-                        ),
-                        "dashboard": plots.plot_point_optimization_results(result),
-                        "progress": plots.plot_objective_value_progress_nd(
-                            result, algorithm="Simplicial homology global optimization"
-                        ),
-                    }
-                    for index, view in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{index}"] = view
-                    if folder is not None:
-                        for label, plot in views.items():
-                            save_figure(plot.figure, folder / f"{label}.png")
-                if show_figures:
-                    plt.show(block=not keep_figures)
-            except BaseException:
-                keep_figures = False
-                raise
-            finally:
-                if not keep_figures:
-                    for number in set(plt.get_fignums()) - existing:
-                        plt.close(number)
+            plot_run(
+                result,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        else:
+            explain_steps(result, False)
         return result
+
+
+def explain_steps(result: SimplicialHomologyResult, draw: bool) -> Figure | None:
+    """Trace the decisions and check the recorded result."""
+    grids = [row for row in result.history if isinstance(row, SimplicialHomologyIteration)]
+    if not (
+        result.status is OptimizationStatus.POOL_SIZE_STABLE
+        and not result.success
+        and [row.pool_size for row in grids] == [1, 2, 2, 2]
+        and np.array_equal(grids[0].starts, [[0, 0]])
+        and sorted(grids[1].starts.tolist()) == [[-1, 0], [1, 0]]
+        and np.array_equal(
+            np.vstack([row.starts for row in grids]), [r.start for r in result.local_runs]
+        )
+        and len(result.candidates) == 2
+    ):
+        raise ArithmeticError("The grids must yield one start, then two on each refinement.")
+    for local in result.local_runs[:3]:
+        side = -1 if local.start[0] < 0 else 1
+        if not local.result.converged or not np.allclose(local.result.point, [side, side / 3]):
+            raise ArithmeticError("The displayed runs must reach the two known minima.")
+    for grid in grids[:2]:
+        _grid(result, grid)
+    for grid in grids:
+        print(
+            f"Grid {grid.iteration} has {grid.vertex_count} vertices. "
+            f"Local starts are {grid.starts.tolist()}."
+        )
+    for candidate in result.candidates:
+        local_result = candidate.result
+        print(f"Endpoint {local_result.point} has cost {local_result.objective_value:.3g}.")
+    print(f"The search stopped with {result.status} after {result.n_iterations} grids.")
+    print("The sum of squares proves the minimum cost is zero.")
+    target_points = np.array([[1, 1 / 3], [-1, -1 / 3]])
+    cost = _cost(result.point[None, :])[0]
+    if not (result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)):
+        raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
+    distances = np.linalg.norm(target_points - result.point, axis=1)
+    nearest = target_points[np.argmin(distances)]
+    print(f"Best observed design {result.point}, cost {cost:.6g}.")
+    print(f"Nearest known minimum {nearest}, distance {np.min(distances):.4g}.")
+    print("Known minimum 0. The search gives no global certificate.")
+    print(
+        f"{result.status.value}, {result.n_iterations} iterations, "
+        f"{result.counts.objective} objective evaluations."
+    )
+    if draw:
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(12, 9.5), layout="none")
+            _draw(figure, result, grids)
+            return figure
+    return None
+
+
+def plot_run(
+    result: SimplicialHomologyResult,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        decision = explain_steps(result, True)
+        assert decision is not None
+        record("simplicial_homology_global_optimization", decision)
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result, algorithm="Simplicial homology global optimization", animate=animate
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

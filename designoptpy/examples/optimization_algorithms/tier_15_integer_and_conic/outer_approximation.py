@@ -25,11 +25,12 @@ Compare the master choices in decision.png with the feasible designs in
 constraints.png. What happens if the first tangent touches the optimum?::
 
     from examples.optimization_algorithms.tier_15_integer_and_conic import outer_approximation
-    trial = outer_approximation.solve(start_k=1)
+    trial = outer_approximation.run(results_folder=None,show_figures=False, start_k=1)
     for step in trial.history:
         print(step.master.point[:2], step.lower_bound, step.objective_value)
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -107,26 +108,84 @@ def _check_masters(result: OuterApproximationResult) -> list[FloatArray]:
     return models
 
 
-def solve(*, start_k: int = 0) -> OuterApproximationResult:
-    """Return the search starting at the least feasible cost for integer start_k in [0, 3]."""
-    start_y = _cost(np.array([start_k]))[0]
-    problem = OptimizationProblem.from_bounds(
-        lambda p: p[:, 1],
-        [start_k, start_y],
-        [0, -8],
-        [3, 24],
-        integer_variables=[0],
-        constraints=NonlinearConstraints(
-            inequality=lambda p: _cost(p[:, 0]) - p[:, 1], tolerance=0
-        ),
-    )
-    result = outer_approximation(
-        problem,
-        options=OuterApproximationOptions(assume_convex=True),
-        gradient_function=lambda scalar, x: np.array([0.0, 1.0]),
-        jacobian_function=lambda problem, x: (np.array([[4 * x[0] - 3, -1]]), np.empty((0, 2))),
-    )
+def run(
+    *,
+    start_k: int = 0,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> OuterApproximationResult:
+    """Trace three master solves and verify their decisions by enumeration.
 
+    Parameters
+    ----------
+    start_k : int
+        Initial integer between 0 and 3.
+    results_folder : str, Path or None, default="RESULTS"
+        Parent of the run folder. None writes no files.
+    show_figures : bool, default=True
+        Show the figures after recording the run.
+    keep_figures : bool, default=False
+        Leave the figures open for inspection and return without waiting.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
+
+    Returns
+    -------
+    OuterApproximationResult
+        The best design, continuous solves, master problems and verified gap.
+
+    Raises
+    ------
+    ArithmeticError
+        A recorded choice or bound disagrees with enumeration.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("outer_approximation", results_folder=Path(results_folder))
+    ) as archive:
+        start_y = _cost(np.array([start_k]))[0]
+        problem = OptimizationProblem.from_bounds(
+            lambda p: p[:, 1],
+            [start_k, start_y],
+            [0, -8],
+            [3, 24],
+            integer_variables=[0],
+            constraints=NonlinearConstraints(
+                inequality=lambda p: _cost(p[:, 0]) - p[:, 1], tolerance=0
+            ),
+        )
+        result = outer_approximation(
+            problem,
+            options=OuterApproximationOptions(assume_convex=True),
+            gradient_function=lambda scalar, x: np.array([0.0, 1.0]),
+            jacobian_function=lambda problem, x: (np.array([[4 * x[0] - 3, -1]]), np.empty((0, 2))),
+        )
+        explain_steps(start_y, start_k, result)
+        models = check_solution(result) if start_k == 0 else ([])
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result,
+                models,
+                folder,
+                show_figures,
+                keep_figures,
+                animate=animate,
+                save_gifs=save_gifs,
+            )
+        return result
+
+
+def explain_steps(start_y: float, start_k: int, result: OuterApproximationResult) -> None:
+    """Trace the decisions and check the recorded result."""
     integers = np.arange(4, dtype=float)
     tangent = start_y + (4 * start_k - 3) * (integers - start_k)
     print("Fixed integer costs", _cost(integers), "First tangent", tangent)
@@ -151,101 +210,61 @@ def solve(*, start_k: int = 0) -> OuterApproximationResult:
         "Continuous solves",
         len(result.local_runs),
     )
-    return result
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> OuterApproximationResult:
-    """Trace three master solves and verify their decisions by enumeration.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figures after recording the run.
-    keep_figures : bool, default=False
-        Leave the figures open for inspection and return without waiting.
-
-    Returns
-    -------
-    OuterApproximationResult
-        The best design, continuous solves, master problems and verified gap.
-
-    Raises
-    ------
-    ArithmeticError
-        A recorded choice or bound disagrees with enumeration.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("outer_approximation", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        models = _check_masters(result)
-        for i, cuts in enumerate(models, 1):
-            slope, offset = cuts[-1]
-            print(f"Master {i} adds y >= {slope:g} k {offset:+g}.")
-        if folder is not None or show_figures or keep_figures:
-            _show_run(result, models, folder, show_figures, keep_figures)
-        return result
+def check_solution(result: OuterApproximationResult) -> list[FloatArray]:
+    """Check the full run and return the data for the decision figure."""
+    models = _check_masters(result)
+    for i, cuts in enumerate(models, 1):
+        slope, offset = cuts[-1]
+        print(f"Master {i} adds y >= {slope:g} k {offset:+g}.")
+    return models
 
 
-def _show_run(
+def plot_run(
     result: OuterApproximationResult,
     models: list[FloatArray],
     folder: Path | None,
     show: bool,
     keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Outer approximation"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "contour": plots.plot_point_optimization_contour_2d(
-                    result.problem.objective, result.problem.bounds
-                ),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-                "constraints": plots.plot_constraint_optimization_progress(
-                    result, optimization_method=method
-                ),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        record(
+            "constraints",
+            plots.plot_constraint_optimization_progress(
+                result, optimization_method=method, animate=None if animate else False
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        if models:
             with plt.rc_context(figure_style(font_size=14)):
                 figure = plt.figure(figsize=(13.2, 7.3), layout="none")
                 _draw(figure, result, models)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+            record("decision", figure)
 
 
 def _draw(figure: Figure, result: OuterApproximationResult, models: list[FloatArray]) -> None:
@@ -348,5 +367,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )
