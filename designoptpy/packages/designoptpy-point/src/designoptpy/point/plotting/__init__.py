@@ -26,6 +26,7 @@ from .animation import (
     AnimationOptions,
     SliderOptions,
     plot_create_gif_video_slider,
+    plot_session,
 )
 from .base import (
     LandscapeGrid,
@@ -44,7 +45,11 @@ from .gradient import (
     plot_wolfe_conditions,
 )
 from .population import animate_population, plot_population, plot_population_progress
-from .progress import plot_constraint_optimization_progress, plot_objective_value_progress_nd
+from .progress import (
+    plot_constraint_optimization_progress,
+    plot_design_matrix,
+    plot_objective_value_progress_nd,
+)
 from .results import (
     ReferenceGradientOptions,
     plot_point_design_variable_summaries,
@@ -72,6 +77,7 @@ __all__ = [
     "plot_constraint_boundaries_2d",
     "plot_constraint_optimization_progress",
     "plot_create_gif_video_slider",
+    "plot_design_matrix",
     "plot_gradients",
     "plot_line_search",
     "plot_objective_value_progress_nd",
@@ -85,5 +91,6 @@ __all__ = [
     "plot_population",
     "plot_population_progress",
     "plot_results",
+    "plot_session",
     "plot_wolfe_conditions",
 ]

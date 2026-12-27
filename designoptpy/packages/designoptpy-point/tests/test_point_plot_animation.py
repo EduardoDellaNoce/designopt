@@ -27,6 +27,7 @@ from designoptpy.point.plotting import (
     PlotOptions,
     SliderOptions,
     plot_create_gif_video_slider,
+    plot_session,
 )
 
 
@@ -314,3 +315,19 @@ def test_plot_option_records_reject_invalid_policies(
     """Invalid slider geometry, initial frame, frame filename, and grid policy raise errors."""
     with pytest.raises(error, match=token):
         factory(**keywords)
+
+
+def test_save_only_session_leaves_existing_windows_open(tmp_path: Path) -> None:
+    """Export figures without window numbers and leave existing windows open."""
+    existing = plt.figure()
+    try:
+        before = set(plt.get_fignums())
+        with plot_session(tmp_path, show=False) as record:
+            record("standalone", Figure())
+            record("managed", plt.figure())
+            assert set(plt.get_fignums()) == before
+        assert (tmp_path / "standalone.png").is_file()
+        assert (tmp_path / "managed.png").is_file()
+        assert set(plt.get_fignums()) == before
+    finally:
+        plt.close(existing)

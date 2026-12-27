@@ -59,12 +59,14 @@ from designoptpy.point import (
 from designoptpy.point.least_squares import LeastSquaresProblem
 from designoptpy.point.methods.gauss_newton import gauss_newton
 from designoptpy.point.plotting import (
+    AnimationController,
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
     ReferenceGradientOptions,
     plot_bayesian,
     plot_constraint_boundaries_2d,
+    plot_design_matrix,
     plot_gradients,
     plot_line_search,
     plot_point_design_variable_summaries,
@@ -1666,3 +1668,41 @@ def test_contour_key_on_a_large_offset_gives_each_level_its_own_label() -> None:
         assert len(set(labels)) == len(labels)
     finally:
         plt.close(plot.figure)
+
+
+def test_design_matrix_keeps_each_row_on_one_scale_and_replays_both_orientations() -> None:
+    """The diagonal must preserve retained iteration numbers when playback goes backwards."""
+    result = sparse_gradient_result()
+    replay = plot_design_matrix(result, selected_variables=[1, 0])
+    assert isinstance(replay, AnimationController)
+    try:
+        top, right, left, bottom = replay.figure.axes[:4]
+        limits = [ax.get_ylim() for ax in (top, right, left, bottom)]
+        assert limits[0] == limits[1] and limits[2] == limits[3]
+        assert replay.slider is not None
+        replay.slider.set_val(2)
+        x, y = result.point_history[:3].T
+        for axis, horizontal, vertical in (
+            (top, [0, 1, 3], y),
+            (right, x, y),
+            (left, y, x),
+            (bottom, [0, 1, 3], x),
+        ):
+            np.testing.assert_array_equal(axis.lines[0].get_xdata(), horizontal)
+            np.testing.assert_array_equal(axis.lines[0].get_ydata(), vertical)
+        assert [ax.get_ylim() for ax in (top, right, left, bottom)] == limits
+    finally:
+        replay.close()
+
+
+def test_still_design_matrix_shows_all_pairs_and_full_history() -> None:
+    """A three-variable run must include all six directed pairs and all three timelines."""
+    result = _recorded_result([[1.0, 2.0, 3.0], [2.0, 3.0, 1.0]], [0.0] * 3, [5.0] * 3)
+    still = plot_design_matrix(result, animate=False)
+    assert isinstance(still, PlotResult)
+    assert len(still.axes) == 9
+    for index, axis in enumerate(still.axes):
+        row, column = divmod(index, 3)
+        x = [0, 1] if row == column else result.point_history[:, column]
+        np.testing.assert_array_equal(axis.lines[0].get_xdata(), x)
+        np.testing.assert_array_equal(axis.lines[0].get_ydata(), result.point_history[:, row])

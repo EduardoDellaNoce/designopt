@@ -46,7 +46,7 @@ from matplotlib.font_manager import FontProperties
 from matplotlib.gridspec import GridSpecFromSubplotSpec
 from matplotlib.lines import Line2D
 from matplotlib.patheffects import withStroke
-from matplotlib.ticker import FixedLocator
+from matplotlib.ticker import FixedLocator, MaxNLocator
 
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import ExactDecimalFormatter, ItemCount, set_omission_note
@@ -205,6 +205,165 @@ def _fit_corner_history(
         height = top - bottom - room_bottom
     corner_grid.set_width_ratios([room_left, max(right - left - room_left, 1.0)])
     corner_grid.set_height_ratios([max(room_top, 1e-3), max(height, 1.0), room_bottom])
+
+
+@_close_new_figures_on_error
+def plot_design_matrix(
+    result: OptimizationResult,
+    *,
+    selected_variables: Sequence[int] | None = None,
+    variable_names: tuple[str, ...] | None = None,
+    animate: bool | None = None,
+    animation_options: AnimationOptions | None = None,
+    plot_options: PlotOptions | None = None,
+) -> PlotResult | AnimationController:
+    """Trace each design variable against iteration and against every other variable.
+
+    Read across a row to keep the vertical variable and scale fixed. The shaded
+    diagonal shows iteration on the horizontal axis. Other cells use the column
+    variable. Arrows mark up to four large early moves. The limits stay fixed during playback.
+
+    Parameters
+    ----------
+    result : OptimizationResult
+        Initial design and retained steps. Population runs trace the recorded best design.
+    selected_variables : sequence of int or None
+        Distinct zero-based indices in display order. None includes all variables.
+        Select a subset for large problems. The panel count grows quadratically.
+    variable_names : tuple of str or None
+        One name per problem variable. None uses numbered coordinates.
+    animate : bool or None
+        False shows the full path. None animates unless only plot_options is supplied.
+    animation_options : AnimationOptions or None
+        Slider, playback and export settings.
+    plot_options : PlotOptions or None
+        Static display and export settings.
+
+    Returns
+    -------
+    PlotResult or AnimationController
+        Static axes in row order, or one frame per recorded design, including the start.
+
+    Raises
+    ------
+    ValueError
+        The selection is empty, repeated or out of range, or the name count is wrong.
+    """
+    dimension = result.problem.bounds.dimension
+    names = _variable_names(dimension, variable_names)
+    indices = tuple(range(dimension)) if selected_variables is None else tuple(selected_variables)
+    if (
+        not indices
+        or any(
+            isinstance(index, (bool, np.bool_))
+            or not isinstance(index, (int, np.integer))
+            or not 0 <= index < dimension
+            for index in indices
+        )
+        or len(set(indices)) != len(indices)
+    ):
+        raise ValueError("selected_variables must contain distinct valid variable indices.")
+    if animate is None:
+        animate = plot_options is None or animation_options is not None
+
+    history = result.point_history
+    iterations = np.array([0, *(step.iteration for step in result.history)])
+    n = len(indices)
+    # Select the same early moves in every projection. Ignore roundoff near convergence.
+    path_values = history[:, indices]
+    span = np.ptp(path_values, axis=0)
+    lengths = np.linalg.norm(np.diff(path_values, axis=0) / np.where(span, span, 1), axis=1)
+    long_steps = np.flatnonzero(lengths > 0.35)[:4]
+    side = max(7.6, 2.6 * n, 5 + len(str(len(iterations))))
+    with _figure_context(True):
+        figure, panels = plt.subplots(n, n, sharey="row", squeeze=False, figsize=(side, side + 0.9))
+        title = figure.suptitle(f"Design path, iterations 0 to {iterations[-1]}")
+        arrows: list[tuple[int, Artist]] = []
+        curves: list[tuple[Line2D, Line2D, np.ndarray, np.ndarray]] = []
+        for row, i in enumerate(indices):
+            y = history[:, i]
+            for column, j in enumerate(indices):
+                axis = panels[row, column]
+                x = iterations if i == j else history[:, j]
+                if i == j:
+                    axis.set_facecolor("#EDF4FA")
+                    _iteration_axis(axis, 5, iterations)
+                else:
+                    axis.xaxis.set_major_locator(MaxNLocator(nbins=4))
+                axis.yaxis.set_major_locator(MaxNLocator(nbins=4))
+                axis.margins(x=0.1, y=0.1)
+                _set_grid(axis, plot_options is None or plot_options.show_grid)
+                if column == 0:
+                    axis.set_ylabel(names[i])
+                axis.set_xlabel("iteration" if i == j else names[j])
+                (path,) = axis.plot(
+                    x, y, color=item_color(0), marker="o", markersize=3, linewidth=1.3
+                )
+                (start,) = axis.plot(
+                    x[:1], y[:1], "o", ms=8, mfc="white", mec=item_color(0), mew=1.5
+                )
+                (current,) = axis.plot(x[-1:], y[-1:], "D", ms=6, color="#A44708", mec="white")
+                start.set_zorder(4)
+                current.set_zorder(5)
+                curves.append((path, current, x, y))
+                if i != j:
+                    for k in long_steps:
+                        # Two arrows on a retraced line must point in opposite directions.
+                        fraction = 0.21 if k == long_steps[0] else 0.48
+                        dx, dy = x[k + 1] - x[k], y[k + 1] - y[k]
+                        head = (x[k] + fraction * dx, y[k] + fraction * dy)
+                        arrow = axis.annotate(
+                            "",
+                            head,
+                            (head[0] - 0.16 * dx, head[1] - 0.16 * dy),
+                            arrowprops=dict(
+                                arrowstyle="-|>",
+                                color="#091D30",
+                                shrinkA=0,
+                                shrinkB=0,
+                                mutation_scale=11,
+                            ),
+                        )
+                        arrows.append((int(k + 1), arrow))
+        figure.align_ylabels(panels[:, 0])
+        figure.legend(
+            [start, path, Line2D([], [], color="#091D30", marker=">", markersize=6), current],
+            [
+                "start",
+                "recorded design",
+                "direction",
+                "current design" if animate else "last recorded design",
+            ],
+            loc="outside lower center" if not animate else "upper center",
+            ncols=4,
+            columnspacing=1.2,
+            frameon=False,
+            bbox_to_anchor=(0.5, 0.056) if animate else None,
+        )
+        for axis in panels.flat:
+            axis.autoscale_view()
+            axis.set_autoscale_on(False)
+        if not animate:
+            return _finalize_plot(
+                PlotResult(figure, tuple(panels.flat)), plot_options, "design_matrix.png"
+            )
+
+        def update(frame: int) -> tuple[Artist, ...]:
+            """Reveal the retained path through one design."""
+            title.set_text(f"Design path through iteration {iterations[frame]}")
+            changed: list[Artist] = [title]
+            for step, arrow in arrows:
+                arrow.set_visible(step <= frame)
+                changed.append(arrow)
+            for line, marker, horizontal, vertical in curves:
+                line.set_data(horizontal[: frame + 1], vertical[: frame + 1])
+                marker.set_data(horizontal[frame : frame + 1], vertical[frame : frame + 1])
+                changed.extend((line, marker))
+            return tuple(changed)
+
+        return plot_create_gif_video_slider(
+            figure, len(iterations), update, animation_options=animation_options
+        )
 
 
 @_close_new_figures_on_error
