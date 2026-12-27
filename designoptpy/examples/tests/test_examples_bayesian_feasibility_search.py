@@ -8,14 +8,18 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from examples.simple_examples.bayesian_feasibility_search import run
+from examples.optimization_algorithms.tier_14_expensive_evaluations import (
+    bayesian_feasibility_search,
+)
 
 
 def test_bayesian_feasibility_lesson_finds_a_feasible_observation(tmp_path: Path) -> None:
     """The lesson seeks feasibility first, ends feasible near an optimum, and saves its run."""
     # The lesson minimizes (x - 0.5)^2 on [0, 1] outside (0.3, 0.7); the exact optima have 0.04.
     # Both initial designs lie in the forbidden interval, so iteration 0 scores feasibility alone.
-    result = run(trial_batch_size=10, results_folder=tmp_path, show_figures=False)
+    result = bayesian_feasibility_search.run(
+        trial_batch_size=10, results_folder=tmp_path, show_figures=False
+    )
     assert result.feasible is True
     # The bound 0.05 admits x in [0.2764, 0.3] or [0.7, 0.7236].
     assert result.objective_value <= 0.05

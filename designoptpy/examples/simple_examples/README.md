@@ -32,42 +32,8 @@ Read [steepest_descent.py](../optimization_algorithms/tier_01_first_steps/steepe
 | [quadratic_approximation.py](quadratic_approximation.py) | Why reciprocal and quadratic models with the same initial slope lead to different steps. |
 | [point_constrained_search.py](point_constrained_search.py) | SLP, SQP, penalty, augmented-Lagrangian, and barrier searches toward a constrained minimum, with its multiplier. |
 | [point_population_search.py](point_population_search.py) | The genetic algorithm, differential evolution, and particle swarm on the four minima of the Himmelblau function. |
-| [dividing_rectangles.py](dividing_rectangles.py) | Why the dividing rectangles method splits some small rectangles and keeps exploring large ones. |
-| [simulated_annealing.py](simulated_annealing.py) | How a temperature reset changes the chance of accepting an uphill move. |
-| [stogo.py](stogo.py) | See how sampled gradients guide the next box split. |
-| [basin_hopping.py](basin_hopping.py) | Why basin hopping compares local minima after each perturbation. |
-| [simplicial_homology_global_optimization.py](simplicial_homology_global_optimization.py) | Why refining a triangular grid changes which vertices start local searches. |
-| [successive_halving.py](successive_halving.py) | How a cheap ranking can discard a promising design and why Hyperband starts fresh. |
-| [radial_basis_optimization.py](radial_basis_optimization.py) | How prediction and distance together select a design that wins neither comparison alone. |
-| [tree_parzen_estimator.py](tree_parzen_estimator.py) | Why the largest probability ratio can favor a less frequent design. |
-| [random_forest_optimization.py](random_forest_optimization.py) | Why disagreement between trees gives a trial a positive expected gain. |
-| [multiobjective_bayesian_optimization.py](multiobjective_bayesian_optimization.py) | How a predicted gain in dominated area compares with the measured gain. |
-| [multistart.py](multistart.py) | How three policies select local starts from the same nine samples. |
-| [esch.py](esch.py) | Follow one child from crossover through Cauchy mutation and selection. |
-| [controlled_random_search.py](controlled_random_search.py) | How a rejected simplex reflection guides a second trial. |
-| [stochastic_ranking_evolution_strategy.py](stochastic_ranking_evolution_strategy.py) | How an infeasible design can become the first parent in stochastic ranking. |
-| [natural_evolution_strategy.py](natural_evolution_strategy.py) | How the same rank weights update full and diagonal covariance matrices. |
-| [artificial_bee_colony.py](artificial_bee_colony.py) | Why a scout can replace the best food source. |
-| [ant_colony.py](ant_colony.py) | How an ant selects a sampling center and draws a new design. |
 | [mixed_integer_operators.py](mixed_integer_operators.py) | How Laplace crossover and power mutation keep fractional coordinates until the last integer choice. |
-| [cma_restarts.py](cma_restarts.py) | How population sizes and evaluation counts change after each CMA-ES restart. |
-| [cma_covariance.py](cma_covariance.py) | Why diagonal covariance cannot rotate a sampling ellipse along a tilted valley. |
-| [conic_interior_point.py](conic_interior_point.py) | How three cone constraints determine the smallest enclosing circle. |
-| [branch_and_bound.py](branch_and_bound.py) | Why one Gomory cut can replace ten branches in a linear program. |
-| [nonlinear_branch_and_bound.py](nonlinear_branch_and_bound.py) | Why rounding a fractional optimum leaves room to improve the continuous variables. |
-| [outer_approximation.py](outer_approximation.py) | How a new tangent changes the next integer choice. |
-| [spatial_branch_and_bound.py](spatial_branch_and_bound.py) | How splitting a box tightens a convex lower bound. |
 | [programming_solver_demos.py](programming_solver_demos.py) | The linear, quadratic, SLP, SQP, and moving-asymptotes solvers on hand-derived programs. |
-| [pareto_survival.py](pareto_survival.py) | How three survival rules choose five designs from the same Pareto front. |
-| [adaptive_geometry.py](adaptive_geometry.py) | How a new neighbor changes a Pareto survival score. |
-| [strength_pareto_evolution.py](strength_pareto_evolution.py) | Why removing one design changes the nearest gaps before the next removal. |
-| [hypervolume_evolution.py](hypervolume_evolution.py) | Why hypervolume contributions use only the worst front. |
-| [decomposition_evolution.py](decomposition_evolution.py) | How an updated ideal point changes the scores that determine replacements. |
-| [scalarized_pareto_front.py](scalarized_pareto_front.py) | How an objective limit and equal Chebyshev weights select different designs. |
-| [normal_boundary_intersection.py](normal_boundary_intersection.py) | Why a point on the normal through the payoff segment can be dominated. |
-| [goal_attainment.py](goal_attainment.py) | Why subtracting goals changes the minimax solution. |
-| [pareto_search_demo.py](pareto_search_demo.py) | A Pareto archive against a known front and its exact hypervolume. |
-| [bayesian_feasibility_search.py](bayesian_feasibility_search.py) | Bayesian optimization that models the probability of feasibility instead of querying the constraint. |
 | [point_progress_views.py](point_progress_views.py) | Replays of a gradient search, its line search, and a constrained search. |
 | [population_progress_views.py](population_progress_views.py) | How each population method builds its next population, stage by stage. |
 
