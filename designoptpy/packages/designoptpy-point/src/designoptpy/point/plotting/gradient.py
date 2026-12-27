@@ -976,7 +976,7 @@ def plot_point_gradient_progress(
     landscape_grid: LandscapeGrid | None = None,
     use_design_space_as_axis_limits: bool = True,
     style_options: ProgressStyleOptions | None = None,
-    animate: bool = False,
+    animate: bool | None = None,
     animation_options: AnimationOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
@@ -1037,7 +1037,8 @@ def plot_point_gradient_progress(
         design units on each side.
     style_options : ProgressStyleOptions | None
         Overrides for the contours, the path, the markers, and the arrows.
-    animate : bool
+    animate : bool or None
+        None animates unless you supply only ``plot_options``. False gives a static plot.
         True returns an animation controller instead of a static plot.
     animation_options : AnimationOptions | None
         Frame rate, slider, export, and pause options of an animation.
@@ -1064,6 +1065,9 @@ def plot_point_gradient_progress(
     Above 40 accepted designs, the path line is thinner, and markers show only about ten landmark
     designs, so that overlapping markers do not hide the route.
     """
+
+    if animate is None:
+        animate = plot_options is None or animation_options is not None
 
     landscape = _landscape_settings(
         contour_resolution, max_landscape_evaluations, landscape_batch_size, landscape_grid
@@ -1605,7 +1609,7 @@ def plot_point_line_search_progress(
     objective_value_along_line_discretization: int = 100,
     pause_between_frames: bool = True,
     style_options: ProgressStyleOptions | None = None,
-    animate: bool = False,
+    animate: bool | None = None,
     animation_options: AnimationOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
@@ -1659,7 +1663,8 @@ def plot_point_line_search_progress(
         Replaces ``pause_between_frames`` of ``animation_options`` (see :class:`AnimationOptions`).
     style_options : ProgressStyleOptions | None
         Overrides for the curve, the phase markers, and the selected step.
-    animate : bool
+    animate : bool or None
+        None animates unless you supply only ``plot_options``. False gives a static plot.
         True returns an animation controller instead of a static plot.
     animation_options : AnimationOptions | None
         Frame rate, slider, and export options of an animation. A slider label left at
@@ -1683,6 +1688,9 @@ def plot_point_line_search_progress(
     IndexError
         ``iteration`` is outside the retained gradient records.
     """
+
+    if animate is None:
+        animate = plot_options is None or animation_options is not None
 
     gradient_steps = _gradient_iterations(result)
     if not gradient_steps:

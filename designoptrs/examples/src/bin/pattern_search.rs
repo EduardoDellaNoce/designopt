@@ -15,7 +15,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_path, say};
+use designopt_examples::{RunOptions, gradient_views::show_path, say};
 use designopt_point::{
     PatternSearchOptions, PointBounds, pattern_search, trajectory::RetainedTrajectory,
 };
@@ -26,14 +26,8 @@ fn bowl(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Which neighbor should pattern search try next?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Which neighbor should pattern search try next?")?
     else {
         return Ok(());
     };
@@ -51,40 +45,7 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
-    let first = result
-        .history
-        .first()
-        .ok_or_else(|| DesignOptError::Numerical("The lesson needs a poll.".into()))?;
-
-    // All four coordinate moves fit inside the box at this start.
-    let width = bounds.lengths();
-    let mut best = start.clone();
-    for (axis, sign) in [(0, -1.0), (1, -1.0), (1, 1.0), (0, 1.0)] {
-        let mut neighbor = start.clone();
-        neighbor[axis] += sign * options.initial_mesh_size * width[axis];
-        let cost = bowl(neighbor.view());
-        say!(out, "Neighbor {neighbor} costs {cost}.");
-        if cost < bowl(best.view()) {
-            best = neighbor;
-        }
-    }
-    say!(
-        out,
-        "Best of all four {best}. Recorded move to {} after {} evaluations.",
-        first.point,
-        first.n_poll_evaluations
-    );
-    say!(
-        out,
-        "Mesh size changed from {:.1}% to {:.1}%.",
-        100.0 * first.mesh_size,
-        100.0 * first.next_mesh_size
-    );
-    if options.complete_poll && first.point != best {
-        return Err(DesignOptError::Numerical(
-            "The complete poll missed its best neighbor.".into(),
-        ));
-    }
+    explain_steps(&out, &bounds, &start, &options, &result)?;
 
     let target = array![1.0, 2.0];
     let error = &result.point - &target;
@@ -129,4 +90,48 @@ fn main() -> Result<()> {
         ));
     }
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    bounds: &PointBounds,
+    start: &ndarray::Array1<f64>,
+    options: &PatternSearchOptions,
+    result: &designopt_point::pattern_search::PatternSearchResult,
+) -> Result<()> {
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("The lesson needs a poll.".into()))?;
+
+    // All four coordinate moves fit inside the box at this start.
+    let width = bounds.lengths();
+    let mut best = start.clone();
+    for (axis, sign) in [(0, -1.0), (1, -1.0), (1, 1.0), (0, 1.0)] {
+        let mut neighbor = start.clone();
+        neighbor[axis] += sign * options.initial_mesh_size * width[axis];
+        let cost = bowl(neighbor.view());
+        say!(out, "Neighbor {neighbor} costs {cost}.");
+        if cost < bowl(best.view()) {
+            best = neighbor;
+        }
+    }
+    say!(
+        out,
+        "Best of all four {best}. Recorded move to {} after {} evaluations.",
+        first.point,
+        first.n_poll_evaluations
+    );
+    say!(
+        out,
+        "Mesh size changed from {:.1}% to {:.1}%.",
+        100.0 * first.mesh_size,
+        100.0 * first.next_mesh_size
+    );
+    if options.complete_poll && first.point != best {
+        return Err(DesignOptError::Numerical(
+            "The complete poll missed its best neighbor.".into(),
+        ));
+    }
+    Ok(())
 }

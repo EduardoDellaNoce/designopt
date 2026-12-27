@@ -142,7 +142,9 @@ pub fn show_population(
             Some(&mut |x: ArrayView1<'_, f64>| Ok(cost(x))),
             &Default::default(),
         )?;
-        out.write_svg("stages.svg", &view.svg(Some(0), &figure())?)?;
+        out.write_replay("stages", view.frame_count(), 0, |k| {
+            view.svg(Some(k), &figure())
+        })?;
     }
     draw(out, name, &replay, bounds, cost)
 }
@@ -249,7 +251,7 @@ fn draw(
         )
     });
     let path = recorded_path(replay.path.row(0), Some(replay.objective[0]), rows);
-    show_path(out, name, &path, &limits, cost, &[])?;
+    show_path(out, &format!("{name} best"), &path, &limits, cost, &[])?;
     if bounds.dimension() < 2 {
         return Ok(());
     }
@@ -276,9 +278,11 @@ fn draw(
         ..Default::default()
     };
     let data = replay.data(bounds.lower().view(), bounds.upper().view(), &contours);
-    out.write_svg(
-        "population_history.svg",
-        &objective_progress_svg(&data, None, &options, &figure())?,
+    out.write_replay(
+        "population_history",
+        data.frame_count(),
+        data.frame_count().saturating_sub(1),
+        |k| objective_progress_svg(&data, Some(k), &options, &figure()),
     )?;
     let frames: Vec<_> = replay
         .populations
@@ -298,9 +302,11 @@ fn draw(
         method: name,
         contour: contours.first(),
     };
-    out.write_svg(
-        "population_progress.svg",
-        &population_progress_svg(&movement, None, &Default::default(), &figure())?,
+    out.write_replay(
+        "population_progress",
+        movement.frame_count(),
+        movement.frame_count().saturating_sub(1),
+        |k| population_progress_svg(&movement, Some(k), &Default::default(), &figure()),
     )?;
     Ok(())
 }

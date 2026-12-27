@@ -68,42 +68,8 @@ fn main() -> Result<()> {
         None,
     )?;
 
-    let first = &full.history[0];
-    let weights = first.weights.as_ref().expect("ParEGO weights");
-    let values = first
-        .population_objectives
-        .slice_axis(Axis(0), Slice::from(..first.training_sample_count));
-    let low = values.fold_axis(Axis(0), f64::INFINITY, |a, b| a.min(*b));
-    let high = values.fold_axis(Axis(0), f64::NEG_INFINITY, |a, b| a.max(*b));
-    let weighted = (&values - &low) / (&high - &low) * weights;
-    let scores = weighted.map_axis(Axis(1), |row| {
-        row[0].max(row[1]) + options.augmentation * row.sum()
-    });
-    let best = scores.iter().copied().fold(f64::INFINITY, f64::min);
-    let gains = expected_improvement(first.trial_points.view(), &first.surrogates[0], best, 0.)?;
-    let winner = (0..gains.len())
-        .max_by(|&a, &b| gains[a].total_cmp(&gains[b]))
-        .expect("new trials");
-    if (&gains - &first.predicted_improvement)
-        .iter()
-        .any(|g| g.abs() > 1e-9)
-        || first.trial_points.row(winner) != first.offspring.row(0)
-    {
-        return Err(DesignOptError::Numerical(
-            "The scalarized first scores must predict the measured design.".into(),
-        ));
-    }
-    say!(
-        out,
-        "First weights {weights:.4}   scaled scores {scores:.4}"
-    );
-    say!(
-        out,
-        "Expected gain {:.6e} at x = {}   measured costs {}",
-        gains[winner],
-        first.trial_points[[winner, 0]],
-        first.offspring_objectives.row(0)
-    );
+    explain_steps(&out, &options, &full)?;
+
     let exact: f64 = (0..=9).map(|x| 1. + f64::from(x * x) / 9.).sum();
     let area = full
         .final_hypervolume
@@ -144,4 +110,48 @@ fn main() -> Result<()> {
     }
 
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    options: &MultiobjectiveBayesianOptions,
+    full: &designopt_point::multiobjective_bayesian_optimization::MultiobjectiveBayesianResult,
+) -> Result<()> {
+    let first = &full.history[0];
+    let weights = first.weights.as_ref().expect("ParEGO weights");
+    let values = first
+        .population_objectives
+        .slice_axis(Axis(0), Slice::from(..first.training_sample_count));
+    let low = values.fold_axis(Axis(0), f64::INFINITY, |a, b| a.min(*b));
+    let high = values.fold_axis(Axis(0), f64::NEG_INFINITY, |a, b| a.max(*b));
+    let weighted = (&values - &low) / (&high - &low) * weights;
+    let scores = weighted.map_axis(Axis(1), |row| {
+        row[0].max(row[1]) + options.augmentation * row.sum()
+    });
+    let best = scores.iter().copied().fold(f64::INFINITY, f64::min);
+    let gains = expected_improvement(first.trial_points.view(), &first.surrogates[0], best, 0.)?;
+    let winner = (0..gains.len())
+        .max_by(|&a, &b| gains[a].total_cmp(&gains[b]))
+        .expect("new trials");
+    if (&gains - &first.predicted_improvement)
+        .iter()
+        .any(|g| g.abs() > 1e-9)
+        || first.trial_points.row(winner) != first.offspring.row(0)
+    {
+        return Err(DesignOptError::Numerical(
+            "The scalarized first scores must predict the measured design.".into(),
+        ));
+    }
+    say!(
+        out,
+        "First weights {weights:.4}   scaled scores {scores:.4}"
+    );
+    say!(
+        out,
+        "Expected gain {:.6e} at x = {}   measured costs {}",
+        gains[winner],
+        first.trial_points[[winner, 0]],
+        first.offspring_objectives.row(0)
+    );
+    Ok(())
 }

@@ -18,7 +18,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{
-    Capabilities, RunOptions,
+    RunOptions,
     gradient_views::{show_path, show_search},
     say,
 };
@@ -36,14 +36,8 @@ fn valley(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "How does one saved step change the next direction?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("How does one saved step change the next direction?")?
     else {
         return Ok(());
     };
@@ -62,40 +56,7 @@ fn main() -> Result<()> {
         None,
         None,
     )?;
-    let [first, second, ..] = example.history.as_slice() else {
-        return Err(DesignOptError::Numerical(
-            "The bowl comparison needs two gradients.".into(),
-        ));
-    };
-
-    // Each loop has a single term after one accepted step.
-    let s = &first.point - &first.starting_point;
-    let y = &second.gradient - &first.gradient;
-    let curvature = s.dot(&y);
-    let alpha = s.dot(&second.gradient) / curvature;
-    let remainder = &second.gradient - alpha * &y;
-    let scale = curvature / y.dot(&y);
-    let scaled = scale * remainder;
-    let beta = y.dot(&scaled) / curvature;
-    let direction = -(scaled + (alpha - beta) * &s);
-    say!(out, "Bowl displacement {s:.4}   gradient change {y:.4}");
-    say!(
-        out,
-        "Curvature {curvature:.6}   initial inverse scale {scale:.6}"
-    );
-    say!(
-        out,
-        "One-pair direction {direction:.6}   recorded {:.6}",
-        second.search_direction
-    );
-    if !(&direction - &second.search_direction)
-        .iter()
-        .all(|d| d.abs() < 1e-8)
-    {
-        return Err(DesignOptError::Numerical(
-            "The one-pair calculation disagrees with the second direction.".into(),
-        ));
-    }
+    explain_steps(&out, &example)?;
 
     let bounds = PointBounds::new(array![0.0, 0.0], array![1.5, 1.5])?;
     let result = limited_memory_bfgs(
@@ -177,4 +138,45 @@ fn main() -> Result<()> {
         ));
     }
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    example: &designopt_point::OptimizationResult,
+) -> Result<()> {
+    let [first, second, ..] = example.history.as_slice() else {
+        return Err(DesignOptError::Numerical(
+            "The bowl comparison needs two gradients.".into(),
+        ));
+    };
+
+    // Each loop has a single term after one accepted step.
+    let s = &first.point - &first.starting_point;
+    let y = &second.gradient - &first.gradient;
+    let curvature = s.dot(&y);
+    let alpha = s.dot(&second.gradient) / curvature;
+    let remainder = &second.gradient - alpha * &y;
+    let scale = curvature / y.dot(&y);
+    let scaled = scale * remainder;
+    let beta = y.dot(&scaled) / curvature;
+    let direction = -(scaled + (alpha - beta) * &s);
+    say!(out, "Bowl displacement {s:.4}   gradient change {y:.4}");
+    say!(
+        out,
+        "Curvature {curvature:.6}   initial inverse scale {scale:.6}"
+    );
+    say!(
+        out,
+        "One-pair direction {direction:.6}   recorded {:.6}",
+        second.search_direction
+    );
+    if !(&direction - &second.search_direction)
+        .iter()
+        .all(|d| d.abs() < 1e-8)
+    {
+        return Err(DesignOptError::Numerical(
+            "The one-pair calculation disagrees with the second direction.".into(),
+        ));
+    }
+    Ok(())
 }

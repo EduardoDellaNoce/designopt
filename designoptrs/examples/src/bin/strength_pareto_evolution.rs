@@ -109,6 +109,34 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    explain_steps(&out)?;
+
+    // Let the solver sample its own initial population for the full search.
+    let domain = DesignBox::new(array![0., -0.5], array![1., 0.5])?;
+    let mut distances = |x: ArrayView1<'_, f64>| {
+        Ok(designopt_examples::pareto_search_demo::distance_objectives(
+            x,
+        ))
+    };
+    let mut search = designopt_point::population::ParetoProblem::new(&mut distances, &domain);
+    let controls = StrengthParetoEvolutionOptions {
+        population_size: 20,
+        archive_size: Some(16),
+        max_iterations: 20,
+        ..Default::default()
+    };
+    let full = designopt_point::population::strength_pareto_evolution(
+        &mut search,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(7),
+        &controls,
+        None,
+    )?;
+    designopt_examples::pareto_search_demo::show_distance_archive(&out, &full)?;
+    out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput) -> Result<()> {
     let six = select(6)?;
     let five = select(5)?;
     let four = select(4)?;
@@ -153,30 +181,7 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg("strength_pareto_evolution.svg", &removals_svg(&six, &five))?;
     }
-
-    // Let the solver sample its own initial population for the full search.
-    let domain = DesignBox::new(array![0., -0.5], array![1., 0.5])?;
-    let mut distances = |x: ArrayView1<'_, f64>| {
-        Ok(designopt_examples::pareto_search_demo::distance_objectives(
-            x,
-        ))
-    };
-    let mut search = designopt_point::population::ParetoProblem::new(&mut distances, &domain);
-    let controls = StrengthParetoEvolutionOptions {
-        population_size: 20,
-        archive_size: Some(16),
-        max_iterations: 20,
-        ..Default::default()
-    };
-    let full = designopt_point::population::strength_pareto_evolution(
-        &mut search,
-        None,
-        &mut ChaCha8Rng::seed_from_u64(7),
-        &controls,
-        None,
-    )?;
-    designopt_examples::pareto_search_demo::show_distance_archive(&out, &full)?;
-    out.finish()
+    Ok(())
 }
 
 /// Draw both fronts at the same scale and show the gap that resolves each tie.

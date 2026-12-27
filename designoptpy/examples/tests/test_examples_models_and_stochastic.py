@@ -33,8 +33,8 @@ from designoptpy.point import NewuoaIteration, UobyqaIteration
 
 def test_interpolation_recovers_or_retains_curvature() -> None:
     """A full fit must recover the mixed term, and replacement must preserve known curvature."""
-    full = uobyqa.solve()
-    partial = newuoa.solve()
+    full = uobyqa.run(results_folder=None, show_figures=False)
+    partial = newuoa.run(results_folder=None, show_figures=False)
     assert full.success and partial.success
     assert_allclose(full.point, 0, atol=1e-7)
     assert_allclose(partial.point, [1, 1])
@@ -48,14 +48,14 @@ def test_interpolation_recovers_or_retains_curvature() -> None:
 def test_constrained_models_reach_the_correct_boundary() -> None:
     """Stopping at the first contact or at the uncorrected tangent would miss these solutions."""
     for result, target in (
-        (bobyqa.solve(), [1.4, 0.6]),
-        (lincoa.solve(), [0.5, -0.5]),
-        (cobyqa.solve(), [1, 0.25]),
+        (bobyqa.run(results_folder=None, show_figures=False), [1.4, 0.6]),
+        (lincoa.run(results_folder=None, show_figures=False), [0.5, -0.5]),
+        (cobyqa.run(results_folder=None, show_figures=False), [1, 0.25]),
     ):
         assert result.success and result.feasible
         assert_allclose(result.history[0].point, target, atol=1e-7)
         assert_allclose(result.point, target, atol=1e-7)
-    linear = cobyla.solve()
+    linear = cobyla.run(results_folder=None, show_figures=False)
     assert linear.success and linear.feasible
     assert_allclose(linear.history[0].point, [2, 1])
     assert 0 <= linear.point[0] <= 2 + 1e-7
@@ -64,7 +64,10 @@ def test_constrained_models_reach_the_correct_boundary() -> None:
 
 def test_mesh_refinement_opens_a_direction_between_axes() -> None:
     """Both illustrated polls must escape the coordinate minimum along the valley."""
-    for search in (ltmads.solve(), mesh_adaptive_search.solve()):
+    for search in (
+        ltmads.run(results_folder=None, show_figures=False),
+        mesh_adaptive_search.run(results_folder=None, show_figures=False),
+    ):
         assert search.success
         assert_allclose(search.history[2].point, 0)
         x, y = search.history[3].point
@@ -74,7 +77,7 @@ def test_mesh_refinement_opens_a_direction_between_axes() -> None:
 
 def test_smaller_stencil_leads_to_the_right_hand_trough() -> None:
     """The first two stencils miss a lower value to the left of the start."""
-    result = implicit_filtering.solve()
+    result = implicit_filtering.run(results_folder=None, show_figures=False)
     assert result.success
     assert_allclose(result.history[0].point, [0.5])
     assert_allclose(result.history[1].point, [0.65])
@@ -86,7 +89,7 @@ def test_smaller_stencil_leads_to_the_right_hand_trough() -> None:
 
 def test_mean_batch_loss_can_rise_at_the_full_minimum() -> None:
     """The two losses must move in opposite directions during the illustrated epoch."""
-    result = stochastic_gradient.solve()
+    result = stochastic_gradient.run(results_folder=None, show_figures=False)
     assert result.success
     previous, final = result.history[-2:]
     assert previous.mean_batch_loss < final.mean_batch_loss
@@ -98,12 +101,12 @@ def test_sampled_rules_give_distinct_first_epochs() -> None:
     """The shared sample order must expose the lookahead and moment corrections."""
     # The first two pairs have mean weights 3 and 2.
     for result, first_endpoint in (
-        (momentum.solve(), 2.12),
-        (nesterov.solve(), 1.88),
-        (adagrad.solve(), 0.723607),
-        (rmsprop.solve(), 0.906373),
-        (adam.solve(), 2.128125),
-        (amsgrad.solve(), 2.111503),
+        (momentum.run(results_folder=None, show_figures=False), 2.12),
+        (nesterov.run(results_folder=None, show_figures=False), 1.88),
+        (adagrad.run(results_folder=None, show_figures=False), 0.723607),
+        (rmsprop.run(results_folder=None, show_figures=False), 0.906373),
+        (adam.run(results_folder=None, show_figures=False), 2.128125),
+        (amsgrad.run(results_folder=None, show_figures=False), 2.111503),
     ):
         assert result.success
         assert_allclose(result.history[0].point, first_endpoint, atol=1e-6)
@@ -112,12 +115,12 @@ def test_sampled_rules_give_distinct_first_epochs() -> None:
 
 def test_soft_threshold_and_restart_steps() -> None:
     """Thresholding must zero a component, and restarting must discard extrapolation."""
-    plain = proximal_gradient.solve()
+    plain = proximal_gradient.run(results_folder=None, show_figures=False)
     assert plain.success
     assert_allclose(plain.history[0].point, [1, 0])
     assert_allclose(plain.point, [2, 0], atol=3e-6)
     assert_allclose(plain.composite_problem.objective(plain.point), plain.objective_value)
-    ordinary, restarted = fista.solve()
+    ordinary, restarted = fista.run(results_folder=None, show_figures=False)
     assert ordinary.success and restarted.success
     before, overshoot, after = restarted.history[11:14]
     assert before.objective_value < overshoot.objective_value

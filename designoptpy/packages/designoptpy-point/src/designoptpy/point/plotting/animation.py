@@ -21,7 +21,8 @@ labels and titles change. A later window resize does not lay the panels out agai
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from tempfile import NamedTemporaryFile
@@ -39,10 +40,11 @@ from matplotlib.widgets import Slider
 
 from designoptpy.core.arrays import ImmutableArrayRecord
 from designoptpy.core.io.outputs import rename_staged, staged_output_files
+from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import NEUTRAL_COLOR, PHASE_COLOR, raster_dpi, text_size
 from designoptpy.point.problem import _as_real_scalar
 
-from .base import _close_new_figures_on_error, _savefig_keywords, _sync_legend_entries
+from .base import PlotResult, _close_new_figures_on_error, _savefig_keywords, _sync_legend_entries
 
 FADED_NOTE = "faded legend entries: not drawn in this frame"
 """Note below the slider while a frame has faded legend entries."""
@@ -211,9 +213,9 @@ class AnimationOptions(ImmutableArrayRecord):
 class AnimationController:
     """Matplotlib animation with an optional frame slider and exports.
 
-    Closing the controller stops its timer and closes its figure. A ``with`` block closes it on
-    exit, also after an error. The module docstring explains why playback and exports skip the
-    redraw request of :meth:`set_frame`.
+    The figure keeps its controller alive. Moving the slider pauses playback.
+    Closing the controller stops the timer and closes the figure. A ``with`` block
+    closes it on exit, also after an error.
 
     Attributes
     ----------
@@ -627,7 +629,23 @@ def plot_create_gif_video_slider(
         configuration=configuration,
     )
     if slider is not None:
-        slider.on_changed(lambda value: controller.set_frame(round(value)))
+
+        def select_frame(value: float) -> None:
+            """Stop playback so the timer cannot undo the selected frame."""
+            if animation.event_source is not None:
+                animation.pause()
+            controller.set_frame(round(value))
+
+        slider.on_changed(select_frame)
+
+    # Matplotlib keeps weak references to widget methods. Keep the controller alive
+    # while the window is open, even if the caller only keeps the figure.
+    def stop_playback(_event: object) -> None:
+        """Stop the timer when the figure closes."""
+        if controller.animation.event_source is not None:
+            controller.animation.pause()
+
+    figure.canvas.mpl_connect("close_event", stop_playback)
     # Request one draw of the initial frame, without the interactive pause. On a noninteractive
     # canvas this draw also starts the Matplotlib animation.
     controller._show_frame(initial_frame)
@@ -671,3 +689,59 @@ def plot_create_gif_video_slider(
     if configuration.save_path is not None:
         controller.save(configuration.save_path)
     return controller
+
+
+@contextmanager
+def plot_session(
+    folder: Path | None = None, *, show: bool = True, keep: bool = False, save_gifs: bool = True
+) -> Iterator[Callable[[str, PlotResult | AnimationController | Figure], None]]:
+    """Collect figures for one run and display them together.
+
+    Create the plots inside the block. The recorder saves each displayed frame
+    immediately. On exit, the session closes new figures unless you keep them.
+    An error always closes the new figures. Existing windows stay open.
+
+    Parameters
+    ----------
+    folder : Path or None
+        Output directory. None disables file output.
+    show : bool
+        Show the figures on exit. Wait for the windows to close unless keep is true.
+    keep : bool
+        Leave the new figures open for interactive inspection.
+    save_gifs : bool
+        Save a replay for each animation alongside its still image.
+
+    Yields
+    ------
+    callable
+        Call record(name, plot) with a filename stem and a new plot or figure.
+
+    Raises
+    ------
+    OSError
+        An output file cannot be written.
+    """
+
+    def record(name: str, plot: PlotResult | AnimationController | Figure) -> None:
+        figure = plot if isinstance(plot, Figure) else plot.figure
+        if folder is not None:
+            save_figure(figure, folder / f"{name}.png")
+            if save_gifs and isinstance(plot, AnimationController):
+                plot.save(folder / f"{name}.gif", dpi=100)
+        if not show and not keep and getattr(figure, "number", None) not in existing:
+            plt.close(figure)
+
+    existing = set(plt.get_fignums())
+    try:
+        with plt.ioff():
+            yield record
+        if show:
+            plt.show(block=not keep)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)

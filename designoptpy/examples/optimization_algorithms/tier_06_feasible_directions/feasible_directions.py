@@ -23,11 +23,12 @@ are as large as allowed. At the horizontal limit, Zoutendijk uses a
 push-off factor of two. This requires d2 <= -2b and gives (1, -1).
 The next full step can then reach the corner exactly.
 
-After topkis, zoutendijk = solve(), compare their first three points.
+After topkis, zoutendijk = run(), compare their first three points.
 Look at decision.png for the first steps and constraints.png for the
 full Topkis-Veinott path.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -41,6 +42,7 @@ from pathlib import Path
 import numpy as np
 from matplotlib.figure import Figure
 
+from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting.style import TOL_BRIGHT
 from designoptpy.point import (
@@ -55,29 +57,79 @@ from designoptpy.point import (
 _LIMIT = 0.25
 
 
-def solve() -> tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResult]:
-    """Predict both first directions and check feasibility along both complete paths."""
-    gradient = np.array([-1.0, -0.5])
-    row = np.array([[0.0, 1.0]])
-    problem = OptimizationProblem.from_bounds(
-        lambda points: points @ gradient,
-        [0, 0],
-        [-3, -3],
-        [2.25, 3],
-        linear_constraints=LinearConstraints(2, row, np.array([_LIMIT])),
-    )
-    topkis, zoutendijk = (
-        feasible_directions(
-            problem,
-            options=options,
-            gradient_function=lambda _, point: gradient,
-            jacobian_function=lambda _, point: (row, np.empty((0, 2))),
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResult]:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
+
+    Returns
+    -------
+    tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResult]
+        Full Topkis-Veinott and Zoutendijk runs, in that order.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("feasible_directions", results_folder=Path(results_folder))
+    ) as archive:
+        gradient = np.array([-1.0, -0.5])
+        row = np.array([[0.0, 1.0]])
+        problem = OptimizationProblem.from_bounds(
+            lambda points: points @ gradient,
+            [0, 0],
+            [-3, -3],
+            [2.25, 3],
+            linear_constraints=LinearConstraints(2, row, np.array([_LIMIT])),
         )
-        for options in (
-            FeasibleDirectionsOptions(),
-            FeasibleDirectionsOptions(variant="zoutendijk", push_off_factors=2.0),
+        topkis, zoutendijk = (
+            feasible_directions(
+                problem,
+                options=options,
+                gradient_function=lambda _, point: gradient,
+                jacobian_function=lambda _, point: (row, np.empty((0, 2))),
+            )
+            for options in (
+                FeasibleDirectionsOptions(),
+                FeasibleDirectionsOptions(variant="zoutendijk", push_off_factors=2.0),
+            )
         )
-    )
+        result = (topkis, zoutendijk)
+        explain_steps(topkis, zoutendijk, gradient, problem)
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
+        return result
+
+
+def explain_steps(
+    topkis: ConstrainedOptimizationResult,
+    zoutendijk: ConstrainedOptimizationResult,
+    gradient: FloatArray,
+    problem: OptimizationProblem,
+) -> None:
+    """Trace the decisions and check the recorded result."""
     # At d1 = 1 the two margins agree when 1 + d2/2 = slack - d2.
     d2 = (_LIMIT - 1) / 1.5
     print("Predicted Topkis-Veinott direction", [1.0, d2])
@@ -93,95 +145,54 @@ def solve() -> tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResul
         print(result.status.value, result.point, "Entire path feasible", feasible)
         print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
         print(f"{result.n_iterations} iterations, {result.counts.objective} objective evaluations")
-    return topkis, zoutendijk
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResult]:
-    """Run the lesson and optionally draw the recorded steps.
-
-    Parameters
-    ----------
-    results_folder : str or Path or None
-        Parent of the run folder. None disables recording.
-    show_figures : bool
-        Open the figures. Close the windows to resume unless keep_figures is true.
-    keep_figures : bool
-        Leave the figures open for interactive work.
-
-    Returns
-    -------
-    tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResult]
-        Full Topkis-Veinott and Zoutendijk runs, in that order.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("feasible_directions", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
-        return result
-
-
-def _show_run(
+def plot_run(
     results: tuple[ConstrainedOptimizationResult, ConstrainedOptimizationResult],
     folder: Path | None,
     show: bool,
     keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Topkis-Veinott"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            result, zoutendijk = results
-            views = {
-                "summary": plots.plot_results(result),
-                "contour": plots.plot_point_optimization_contour_2d(
-                    result.problem.objective, result.problem.bounds
-                ),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-                "constraints": plots.plot_constraint_optimization_progress(
-                    result, optimization_method=method
-                ),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(9.6, 7.5))
-                first, second = result.history[0], zoutendijk.history[0]
-                assert isinstance(first, FeasibleDirectionsIteration)
-                assert isinstance(second, FeasibleDirectionsIteration)
-                _draw(figure, first, second)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        result, zoutendijk = results
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        record(
+            "constraints",
+            plots.plot_constraint_optimization_progress(
+                result, optimization_method=method, animate=None if animate else False
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(9.6, 7.5))
+            first, second = result.history[0], zoutendijk.history[0]
+            assert isinstance(first, FeasibleDirectionsIteration)
+            assert isinstance(second, FeasibleDirectionsIteration)
+            _draw(figure, first, second)
+        record("decision", figure)
 
 
 def _draw(
@@ -304,5 +315,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

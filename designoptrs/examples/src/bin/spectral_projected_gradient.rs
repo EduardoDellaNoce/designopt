@@ -26,7 +26,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{show_path, show_search};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -43,38 +43,9 @@ fn objective(x: ArrayView1<'_, f64>) -> f64 {
     0.5 * x[0].powi(2) + 3.0 * x[1].powi(2)
 }
 
-/// Change only the number of accepted values in the reference window.
-fn minimize(bounds: &PointBounds, memory: usize) -> Result<SpectralProjectedGradientResult> {
-    let result = spectral_projected_gradient(
-        &mut |x: ArrayView1<'_, f64>| Ok(objective(x)),
-        array![10.0, 1.0].view(),
-        bounds,
-        &SpectralProjectedGradientOptions {
-            memory,
-            sufficient_decrease_fraction: DECREASE_FRACTION,
-            gradient_tolerance: 1e-8,
-            ..Default::default()
-        },
-        Some(&mut |x: ArrayView1<'_, f64>| Ok(array![x[0], 6.0 * x[1]])),
-        None,
-    )?;
-    if !result.success || !result.point.iter().all(|x| x.abs() < 1e-8) || result.history.len() < 3 {
-        return Err(DesignOptError::Numerical(format!(
-            "Window length {memory} must reach the minimum after at least three steps. {}",
-            result.message
-        )));
-    }
-    Ok(result)
-}
-
 /// Check the projection, both Armijo decisions and the decrease that follows the rise.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false).read_env(
         "Compare spectral projected gradient with one or two accepted values in the reference window.",
     )?
     else {
@@ -82,8 +53,93 @@ fn main() -> Result<()> {
     };
     let out = run.start()?;
     let bounds = PointBounds::new(array![-10.0, -5.0], array![10.0, 3.0])?;
+    let minimize =
+        |bounds: &PointBounds, memory: usize| -> Result<SpectralProjectedGradientResult> {
+            let result = spectral_projected_gradient(
+                &mut |x: ArrayView1<'_, f64>| Ok(objective(x)),
+                array![10.0, 1.0].view(),
+                bounds,
+                &SpectralProjectedGradientOptions {
+                    memory,
+                    sufficient_decrease_fraction: DECREASE_FRACTION,
+                    gradient_tolerance: 1e-8,
+                    ..Default::default()
+                },
+                Some(&mut |x: ArrayView1<'_, f64>| Ok(array![x[0], 6.0 * x[1]])),
+                None,
+            )?;
+            if !result.success
+                || !result.point.iter().all(|x| x.abs() < 1e-8)
+                || result.history.len() < 3
+            {
+                return Err(DesignOptError::Numerical(format!(
+                    "Window length {memory} must reach the minimum after at least three steps. {}",
+                    result.message
+                )));
+            }
+            Ok(result)
+        };
     let one = minimize(&bounds, 1)?;
     let two = minimize(&bounds, 2)?;
+    explain_steps(&out, &bounds, &one, &two)?;
+
+    for (memory, result) in [(1, &one), (2, &two)] {
+        let feasible = result
+            .history
+            .iter()
+            .all(|row| bounds.contains(row.point.view()));
+        say!(
+            out,
+            "Window {memory}   {} after {} iterations and {} evaluations. Entire path feasible {feasible}.",
+            result.status.as_str(),
+            result.n_iterations,
+            result.counts.objective
+        );
+        if !feasible {
+            return Err(DesignOptError::Numerical(
+                "The projected path left its bounds.".into(),
+            ));
+        }
+    }
+    let directions: Vec<_> = two
+        .history
+        .iter()
+        .map(|row| {
+            row.search_direction
+                .as_ref()
+                .expect("retained direction")
+                .view()
+        })
+        .collect();
+    show_path(
+        &out,
+        "Spectral projected gradient, two values",
+        &two.trajectory(),
+        &bounds,
+        objective,
+        &directions,
+    )?;
+    let full = &two.history[1];
+    let d = &directions[1];
+    let search = full.line_search.clone().expect("retained search").into();
+    show_search(
+        &out,
+        "",
+        full.iteration,
+        &search,
+        full.step_size,
+        full.objective_value,
+        |t| objective((&full.starting_point + t * d).view()),
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    bounds: &PointBounds,
+    one: &SpectralProjectedGradientResult,
+    two: &SpectralProjectedGradientResult,
+) -> Result<()> {
     let half = &one.history[1];
     let first = &two.history[0];
     let full = &two.history[1];
@@ -159,53 +215,7 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg("decision.svg", &search_svg(half, full, slope, unbounded[1]))?;
     }
-    for (memory, result) in [(1, &one), (2, &two)] {
-        let feasible = result
-            .history
-            .iter()
-            .all(|row| bounds.contains(row.point.view()));
-        say!(
-            out,
-            "Window {memory}   {} after {} iterations and {} evaluations. Entire path feasible {feasible}.",
-            result.status.as_str(),
-            result.n_iterations,
-            result.counts.objective
-        );
-        if !feasible {
-            return Err(DesignOptError::Numerical(
-                "The projected path left its bounds.".into(),
-            ));
-        }
-    }
-    let directions: Vec<_> = two
-        .history
-        .iter()
-        .map(|row| {
-            row.search_direction
-                .as_ref()
-                .expect("retained direction")
-                .view()
-        })
-        .collect();
-    show_path(
-        &out,
-        "Spectral projected gradient, two values",
-        &two.trajectory(),
-        &bounds,
-        objective,
-        &directions,
-    )?;
-    let search = full.line_search.clone().expect("retained search").into();
-    show_search(
-        &out,
-        "",
-        full.iteration,
-        &search,
-        full.step_size,
-        full.objective_value,
-        |t| objective((&full.starting_point + t * d).view()),
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Compare the two limits on the same segment. A quadratic Bézier curve represents the objective exactly.

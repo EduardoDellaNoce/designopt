@@ -43,7 +43,7 @@
 use std::ffi::OsString;
 
 use designopt_core::{DesignBox, DesignOptError, Result, format_general};
-use designopt_examples::{Capabilities, RunOptions, run_results, say};
+use designopt_examples::{RunOptions, run_results, say};
 use designopt_plotting::style::{BAD_COLOR, GOOD_COLOR, MarkerShape, NEUTRAL_COLOR};
 use designopt_plotting::{
     AxesOptions, FigureOptions, OverlayGeometry, OverlayLayer, OverlayOptions, overlay_svg,
@@ -76,13 +76,7 @@ const OBSERVATION_SIZE: f64 = 7.0;
 fn parse_arguments(
     arguments: impl IntoIterator<Item = OsString>,
 ) -> Result<Option<(RunOptions, usize)>> {
-    let mut options = RunOptions::new(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-    );
+    let mut options = RunOptions::optimization(env!("CARGO_BIN_NAME"), true);
     let mut trial_batch_size = BayesianOptions::default().trial_batch_size;
     let mut arguments = arguments.into_iter();
     while let Some(argument) = arguments.next() {
@@ -172,48 +166,18 @@ fn main() -> Result<()> {
         &options,
     )?;
 
-    let first = result
-        .history
-        .first()
-        .ok_or_else(|| DesignOptError::Numerical("Missing first acquisition.".into()))?;
-    let model = first
-        .previous_feasibility_model
-        .as_ref()
-        .ok_or_else(|| DesignOptError::Numerical("Missing constraint model.".into()))?;
-    let prediction = model.inequality_models[0].predict(
-        first.candidate_points.view(),
-        designopt_point::bayesian::UncertaintyKind::Latent,
-    )?;
-    let mut best = 0;
-    for (i, &score) in first.predicted_improvement.iter().enumerate() {
-        let mean = prediction.mean()[i];
-        let deviation = prediction.standard_deviation()[i];
-        let probability = if deviation > 0. {
-            designopt_surrogate::normal_cdf(-mean / deviation)
-        } else {
-            f64::from(mean <= 0.)
-        };
-        if (probability - score).abs() > 1e-10 {
-            return Err(DesignOptError::Numerical(
-                "Expected feasibility alone to set the first scores.".into(),
-            ));
-        }
-        if score > first.predicted_improvement[best] {
-            best = i;
-        }
-    }
-    if first.candidate_points.row(best) != first.evaluated_points.row(0) {
-        return Err(DesignOptError::Numerical(
-            "The first trial must have the largest feasibility score.".into(),
-        ));
-    }
-    say!(
-        out,
-        "First predicted probability {}   tested x = {:.6}   measured residual {:.6}",
-        first.predicted_improvement[best],
-        first.evaluated_points[[0, 0]],
-        constraint(first.evaluated_points.row(0))
-    );
+    explain_steps(&out, &result)?;
+
+    report_search(&out, &result, &bounds, &options)?;
+    out.finish()
+}
+
+fn report_search(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::bayesian::BayesianOptimizationResult,
+    bounds: &DesignBox,
+    options: &BayesianOptions,
+) -> Result<()> {
     let residual: Vec<f64> = result
         .evaluated_constraints
         .iter()
@@ -361,12 +325,12 @@ fn main() -> Result<()> {
         };
         let limits = designopt_point::PointBounds::new(array![0.], array![1.])?;
         designopt_examples::gradient_views::show_constraint_replay(
-            &out,
+            out,
             "Bayesian feasibility search",
             &replay,
             &limits,
             objective,
-            residuals,
+            |x| ConstraintResiduals::new(array![constraint(x)], array![]),
         )?;
         let figure = designopt_plotting::FigureOptions {
             width: 640,
@@ -374,90 +338,28 @@ fn main() -> Result<()> {
             ..Default::default()
         };
         let history = designopt_plotting::bayesian_history_svg(
-            &bayesian_history(&result),
+            &bayesian_history(result),
             &Default::default(),
             &figure,
         )?;
         out.write_svg("history.svg", &history)?;
         // Read the saved models. Drawing these curves requires no new objective measurement.
         let frames = bayesian_progress_1d(
-            &result,
-            &bounds,
+            result,
+            bounds,
             None,
             &mut designopt_point::bayesian::AcquisitionFunction::ExpectedImprovement,
             &BayesianProgressOptions {
                 objective_curve: ObjectiveCurve::Omit,
-                frame_stride: 10,
                 ..Default::default()
             },
             &figure,
         )?;
-        for frame in frames {
-            out.write_svg(&format!("{}.svg", frame.name), &frame.plot)?;
-        }
+        out.write_replay("model", frames.len(), 0, |k| Ok(frames[k].plot.clone()))?;
 
-        let points = |keep: bool| -> Vec<[f64; 2]> {
-            (0..feasible.len())
-                .filter(|&row| feasible[row] == keep)
-                .map(|row| {
-                    [
-                        result.evaluated_points[[row, 0]],
-                        result.evaluated_objectives[row],
-                    ]
-                })
-                .collect()
-        };
-        let markers = |label: &str, color, shape, size, points| OverlayLayer {
-            label: label.into(),
-            color,
-            geometry: OverlayGeometry::Markers {
-                points,
-                shape,
-                size,
-            },
-        };
-        let layers = [
-            markers(
-                "Feasible observations",
-                GOOD_COLOR,
-                MarkerShape::Circle,
-                OBSERVATION_SIZE,
-                points(true),
-            ),
-            markers(
-                "Infeasible observations",
-                BAD_COLOR,
-                MarkerShape::Cross,
-                OBSERVATION_SIZE,
-                points(false),
-            ),
-            // The analytic optima are plus signs of about twice the observation size.
-            markers(
-                "Analytic feasible optima",
-                NEUTRAL_COLOR,
-                MarkerShape::Plus,
-                2.0 * OBSERVATION_SIZE,
-                ANALYTIC_OPTIMA.to_vec(),
-            ),
-        ];
-        out.write_svg(
-            "bayesian_observations.svg",
-            &overlay_svg(
-                &layers,
-                &OverlayOptions::default(),
-                &FigureOptions {
-                    title: "Bayesian-search observations; color shows feasibility".into(),
-                    ..FigureOptions::default()
-                },
-                &AxesOptions {
-                    x_label: "x".into(),
-                    y_label: "Objective".into(),
-                    ..AxesOptions::default()
-                },
-            )?,
-        )?;
+        show_observations(out, result, &feasible)?;
         let settings = json!({
-            "trial_batch_size": trial_batch_size,
+            "trial_batch_size": options.trial_batch_size,
             "initial_evaluations": options.initial_evaluations,
             "max_iterations": options.max_iterations,
             "constraint_tolerance": run_results::optional_number(options.constraint_tolerance),
@@ -483,7 +385,124 @@ fn main() -> Result<()> {
         });
         out.write_results(settings, results)?;
     }
-    out.finish()
+    Ok(())
+}
+
+fn show_observations(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::bayesian::BayesianOptimizationResult,
+    feasible: &[bool],
+) -> Result<()> {
+    let points = |keep: bool| -> Vec<[f64; 2]> {
+        (0..feasible.len())
+            .filter(|&row| feasible[row] == keep)
+            .map(|row| {
+                [
+                    result.evaluated_points[[row, 0]],
+                    result.evaluated_objectives[row],
+                ]
+            })
+            .collect()
+    };
+    let markers = |label: &str, color, shape, size, points| OverlayLayer {
+        label: label.into(),
+        color,
+        geometry: OverlayGeometry::Markers {
+            points,
+            shape,
+            size,
+        },
+    };
+    let layers = [
+        markers(
+            "Feasible observations",
+            GOOD_COLOR,
+            MarkerShape::Circle,
+            OBSERVATION_SIZE,
+            points(true),
+        ),
+        markers(
+            "Infeasible observations",
+            BAD_COLOR,
+            MarkerShape::Cross,
+            OBSERVATION_SIZE,
+            points(false),
+        ),
+        // The analytic optima are plus signs of about twice the observation size.
+        markers(
+            "Analytic feasible optima",
+            NEUTRAL_COLOR,
+            MarkerShape::Plus,
+            2.0 * OBSERVATION_SIZE,
+            ANALYTIC_OPTIMA.to_vec(),
+        ),
+    ];
+    out.write_svg(
+        "bayesian_observations.svg",
+        &overlay_svg(
+            &layers,
+            &OverlayOptions::default(),
+            &FigureOptions {
+                title: "Bayesian-search observations; color shows feasibility".into(),
+                ..FigureOptions::default()
+            },
+            &AxesOptions {
+                x_label: "x".into(),
+                y_label: "Objective".into(),
+                ..AxesOptions::default()
+            },
+        )?,
+    )?;
+    Ok(())
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::bayesian::BayesianOptimizationResult,
+) -> Result<()> {
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("Missing first acquisition.".into()))?;
+    let model = first
+        .previous_feasibility_model
+        .as_ref()
+        .ok_or_else(|| DesignOptError::Numerical("Missing constraint model.".into()))?;
+    let prediction = model.inequality_models[0].predict(
+        first.candidate_points.view(),
+        designopt_point::bayesian::UncertaintyKind::Latent,
+    )?;
+    let mut best = 0;
+    for (i, &score) in first.predicted_improvement.iter().enumerate() {
+        let mean = prediction.mean()[i];
+        let deviation = prediction.standard_deviation()[i];
+        let probability = if deviation > 0. {
+            designopt_surrogate::normal_cdf(-mean / deviation)
+        } else {
+            f64::from(mean <= 0.)
+        };
+        if (probability - score).abs() > 1e-10 {
+            return Err(DesignOptError::Numerical(
+                "Expected feasibility alone to set the first scores.".into(),
+            ));
+        }
+        if score > first.predicted_improvement[best] {
+            best = i;
+        }
+    }
+    if first.candidate_points.row(best) != first.evaluated_points.row(0) {
+        return Err(DesignOptError::Numerical(
+            "The first trial must have the largest feasibility score.".into(),
+        ));
+    }
+    say!(
+        out,
+        "First predicted probability {}   tested x = {:.6}   measured residual {:.6}",
+        first.predicted_improvement[best],
+        first.evaluated_points[[0, 0]],
+        constraint(first.evaluated_points.row(0))
+    );
+    Ok(())
 }
 
 #[cfg(test)]

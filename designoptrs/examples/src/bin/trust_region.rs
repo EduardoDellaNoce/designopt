@@ -17,7 +17,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_path, say};
+use designopt_examples::{RunOptions, gradient_views::show_path, say};
 use designopt_point::{
     PointBounds,
     trajectory::RetainedTrajectory,
@@ -34,14 +34,8 @@ fn valley(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "How far can we trust a quadratic prediction?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("How far can we trust a quadratic prediction?")?
     else {
         return Ok(());
     };
@@ -63,25 +57,7 @@ fn main() -> Result<()> {
         None,
         None,
     )?;
-    let first = example
-        .history
-        .first()
-        .ok_or_else(|| DesignOptError::Numerical("The bowl needs a trial.".into()))?;
-    let gradient = array![-8.0_f64, -8.0];
-    let hessian = array![[2.0, 0.0], [0.0, 8.0]];
-    let step = -&gradient * (options.initial_radius / gradient.dot(&gradient).sqrt());
-    let predicted = -(gradient.dot(&step) + step.dot(&hessian.dot(&step)) / 2.0);
-    say!(
-        out,
-        "Bowl boundary step {step:.5}   recorded {:.5}",
-        first.search_direction
-    );
-    say!(
-        out,
-        "Predicted decrease {predicted:.6}   measured {:.6}   next radius {}",
-        bowl(start.view()) - bowl(first.trial_point.view()),
-        first.next_trust_radius
-    );
+    explain_steps(&out, &start, &options, &example)?;
 
     let bounds = PointBounds::new(array![0.0, 0.0], array![1.5, 1.5])?;
     let result = trust_region(
@@ -170,4 +146,32 @@ fn main() -> Result<()> {
         ));
     }
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    start: &ndarray::Array1<f64>,
+    options: &TrustRegionOptions,
+    example: &designopt_point::trust_region::TrustRegionResult,
+) -> Result<()> {
+    let first = example
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("The bowl needs a trial.".into()))?;
+    let gradient = array![-8.0_f64, -8.0];
+    let hessian = array![[2.0, 0.0], [0.0, 8.0]];
+    let step = -&gradient * (options.initial_radius / gradient.dot(&gradient).sqrt());
+    let predicted = -(gradient.dot(&step) + step.dot(&hessian.dot(&step)) / 2.0);
+    say!(
+        out,
+        "Bowl boundary step {step:.5}   recorded {:.5}",
+        first.search_direction
+    );
+    say!(
+        out,
+        "Predicted decrease {predicted:.6}   measured {:.6}   next radius {}",
+        bowl(start.view()) - bowl(first.trial_point.view()),
+        first.next_trust_radius
+    );
+    Ok(())
 }

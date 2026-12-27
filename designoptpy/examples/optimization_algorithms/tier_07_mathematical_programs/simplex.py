@@ -28,10 +28,11 @@ The comparison counts pivots on the revised problem only. It excludes the
 original solve and the work to reconstruct the basis. A warm start can take
 more pivots on other programs. See :mod:`designoptpy.point.methods.simplex`.
 
-Compare solve().history[0].point with solve().point. Why is the first
+Compare run().history[0].point with run().point. Why is the first
 plan feasible but still too expensive? In decision.png compare both starts.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -52,21 +53,6 @@ from designoptpy.core.plotting.style import GOOD_COLOR, ITEM_COLORS, darker_colo
 from designoptpy.point import LinearProgrammingResult, simplex
 
 
-def solve() -> LinearProgrammingResult:
-    """Follow both simplex pivots from the origin on the revised problem."""
-    result = simplex([-2.0, -1.0], 12.0, [[1.0, 1.0]], [6.0], None, None, [0.0, 0.0], [3.0, np.inf])
-    # Job x saves more per hour. The first limit reached ends this pivot.
-    first_x = min(3.0, 6.0)
-    print("Predicted first vertex", [first_x, 0.0], "Recorded", result.history[0].point)
-    print("Hours left for y", 6 - first_x, "Final plan", result.point)
-    x, y = result.point
-    print("Largest violation", max(0.0, -x, -y, x - 3, x + y - 6))
-    print(
-        "Cost above 12 - 6 - 3", (12 - 2 * x - y) - 3, "Solver lower bound", result.dual_lower_bound
-    )
-    return result
-
-
 def _warm_start() -> tuple[LinearProgrammingResult, LinearProgrammingResult]:
     """Reuse the original basis after reducing the hours available on x."""
     rows = ([-2.0, -1.0], 12.0, [[1.0, 1.0]], [6.0], None, None, [0.0, 0.0])
@@ -84,6 +70,8 @@ def run(
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> LinearProgrammingResult:
     """Run the lesson and optionally draw the recorded steps.
 
@@ -95,6 +83,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -106,60 +98,83 @@ def run(
         if results_folder is None
         else RunArchive("simplex", results_folder=Path(results_folder))
     ) as archive:
+        result = simplex(
+            [-2.0, -1.0], 12.0, [[1.0, 1.0]], [6.0], None, None, [0.0, 0.0], [3.0, np.inf]
+        )
+        explain_steps(result)
+        old, warm = check_solution(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        print(result.status.value, result.point, "Cost", result.objective_value)
-        print("Iterations", result.n_iterations)
-        old, warm = _warm_start()
         if folder is not None or show_figures or keep_figures:
-            _show_run(result, old, warm, folder, show_figures, keep_figures)
+            plot_run(
+                result,
+                old,
+                warm,
+                folder,
+                show_figures,
+                keep_figures,
+                animate=animate,
+                save_gifs=save_gifs,
+            )
         return result
 
 
-def _show_run(
+def explain_steps(result: LinearProgrammingResult) -> None:
+    """Trace the decisions and check the recorded result."""
+    # Job x saves more per hour. The first limit reached ends this pivot.
+    first_x = min(3.0, 6.0)
+    print("Predicted first vertex", [first_x, 0.0], "Recorded", result.history[0].point)
+    print("Hours left for y", 6 - first_x, "Final plan", result.point)
+    x, y = result.point
+    print("Largest violation", max(0.0, -x, -y, x - 3, x + y - 6))
+    print(
+        "Cost above 12 - 6 - 3", (12 - 2 * x - y) - 3, "Solver lower bound", result.dual_lower_bound
+    )
+
+
+def check_solution(
+    result: LinearProgrammingResult,
+) -> tuple[LinearProgrammingResult, LinearProgrammingResult]:
+    """Check the full run and return the data for the decision figure."""
+    print(result.status.value, result.point, "Cost", result.objective_value)
+    print("Iterations", result.n_iterations)
+    old, warm = _warm_start()
+    return old, warm
+
+
+def plot_run(
     result: LinearProgrammingResult,
     old: LinearProgrammingResult,
     warm: LinearProgrammingResult,
     folder: Path | None,
     show: bool,
     keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Simplex"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=14)):
-                figure = plt.figure(figsize=(13.2, 7.8), layout="none")
-                _draw(figure, old, warm, result, np.array([3.0, 0.0]), 6.0)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=14)):
+            figure = plt.figure(figsize=(13.2, 7.8), layout="none")
+            _draw(figure, old, warm, result, np.array([3.0, 0.0]), 6.0)
+        record("decision", figure)
 
 
 def _draw(
@@ -322,5 +337,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

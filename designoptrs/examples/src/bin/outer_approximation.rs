@@ -29,7 +29,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_examples::{
     gradient_views::show_constraint_replay, progress_views::ConstraintReplay,
 };
@@ -63,14 +63,8 @@ fn residuals(x: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Follow the integer choices in outer approximation.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Follow the integer choices in outer approximation.")?
     else {
         return Ok(());
     };
@@ -107,29 +101,8 @@ fn main() -> Result<()> {
         INTEGERS.map(cost),
         INTEGERS.map(|k| 4. - 3. * k)
     );
-    for (step, &a) in result.history.iter().zip(&anchors) {
-        say!(
-            out,
-            "Master {} adds y >= {} k {:+} and chooses k = {}, y = {}. The curve requires y >= {}. Best feasible cost {}.",
-            step.iteration,
-            slope(a),
-            cost(a) - slope(a) * a,
-            step.master.point[0],
-            step.master.point[1],
-            cost(step.master.point[0]),
-            step.objective_value
-        );
-    }
-    say!(
-        out,
-        "{} at {} after {} master solves and {} continuous solves. Lower bound {}. Absolute gap {}.",
-        result.status.as_str(),
-        result.point,
-        result.n_iterations,
-        result.local_runs.len(),
-        result.lower_bound.expect("checked bound"),
-        result.absolute_gap.expect("checked gap")
-    );
+    explain_steps(&out, &result, &anchors)?;
+
     if out.diagnostics() {
         problem.initial_design = array![[1., 3.]];
         let trial =
@@ -190,6 +163,37 @@ fn main() -> Result<()> {
         )?;
     }
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &OuterApproximationResult,
+    anchors: &[f64],
+) -> Result<()> {
+    for (step, &a) in result.history.iter().zip(anchors) {
+        say!(
+            out,
+            "Master {} adds y >= {} k {:+} and chooses k = {}, y = {}. The curve requires y >= {}. Best feasible cost {}.",
+            step.iteration,
+            slope(a),
+            cost(a) - slope(a) * a,
+            step.master.point[0],
+            step.master.point[1],
+            cost(step.master.point[0]),
+            step.objective_value
+        );
+    }
+    say!(
+        out,
+        "{} at {} after {} master solves and {} continuous solves. Lower bound {}. Absolute gap {}.",
+        result.status.as_str(),
+        result.point,
+        result.n_iterations,
+        result.local_runs.len(),
+        result.lower_bound.expect("checked bound"),
+        result.absolute_gap.expect("checked gap")
+    );
+    Ok(())
 }
 
 /// Reconstruct the highest tangent from the integers already fixed by the solver.

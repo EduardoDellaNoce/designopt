@@ -20,10 +20,11 @@ trust step reaches its minimum within the trust radius. Each cost contour
 is a circle around (1, 0). The smallest circle that touches the feasible
 region gives the solution. See :mod:`designoptpy.point.methods.lincoa`.
 
-Compare decision.png with solve().history[0].interpolation_points.
+Compare decision.png with run().history[0].interpolation_points.
 Remove the samples with x + y > 0. Can the remaining costs still determine both curvatures?
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -59,14 +60,57 @@ def _cost(points: FloatArray) -> FloatArray:
     return cost
 
 
-def solve() -> ConstrainedOptimizationResult:
-    """Compare initial samples with the first feasible LINCOA step."""
-    limit = LinearConstraints(2, np.array([[1.0, 1.0]]), np.zeros(1))
-    problem = OptimizationProblem.from_bounds(
-        _cost, [0, 0], [-2, -2], [2, 2], linear_constraints=limit
-    )
-    result = lincoa(problem, options=LincoaOptions(retain_model=True))
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> ConstrainedOptimizationResult:
+    """Run the lesson and optionally draw the recorded steps.
 
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
+
+    Returns
+    -------
+    ConstrainedOptimizationResult
+        Full run with the recorded decisions.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("lincoa", results_folder=Path(results_folder))
+    ) as archive:
+        limit = LinearConstraints(2, np.array([[1.0, 1.0]]), np.zeros(1))
+        problem = OptimizationProblem.from_bounds(
+            _cost, [0, 0], [-2, -2], [2, 2], linear_constraints=limit
+        )
+        result = lincoa(problem, options=LincoaOptions(retain_model=True))
+        explain_steps(result, limit)
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
+        return result
+
+
+def explain_steps(result: ConstrainedOptimizationResult, limit: LinearConstraints) -> None:
+    """Trace the decisions and check the recorded result."""
     first = result.history[0]
     assert isinstance(first, LincoaIteration)
     points, values = first.interpolation_points, first.interpolation_values
@@ -87,92 +131,54 @@ def solve() -> ConstrainedOptimizationResult:
     print(result.status.value, result.point, "Cost", result.objective_value)
     print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
     print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
-    return result
 
 
-def run(
+def plot_run(
+    result: ConstrainedOptimizationResult,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
     *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> ConstrainedOptimizationResult:
-    """Run the lesson and optionally draw the recorded steps.
-
-    Parameters
-    ----------
-    results_folder : str or Path or None
-        Parent of the run folder. None disables recording.
-    show_figures : bool
-        Open the figures. Close the windows to resume unless keep_figures is true.
-    keep_figures : bool
-        Leave the figures open for interactive work.
-
-    Returns
-    -------
-    ConstrainedOptimizationResult
-        Full run with the recorded decisions.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("lincoa", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
-        return result
-
-
-def _show_run(
-    result: ConstrainedOptimizationResult, folder: Path | None, show: bool, keep: bool
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "LINCOA"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "contour": plots.plot_point_optimization_contour_2d(
-                    result.problem.objective, result.problem.bounds
-                ),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-                "constraints": plots.plot_constraint_optimization_progress(
-                    result, optimization_method=method
-                ),
-            }
-            for number, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{number}"] = view
-            with plt.rc_context(figure_style(font_size=14)):
-                figure = plt.figure(figsize=(11.5, 7.5), layout="none")
-                first = result.history[0]
-                assert isinstance(first, LincoaIteration)
-                limit = result.problem.linear_constraints
-                assert limit is not None
-                _draw(figure, first, limit)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        record(
+            "constraints",
+            plots.plot_constraint_optimization_progress(
+                result, optimization_method=method, animate=None if animate else False
+            ),
+        )
+        for number, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{number}", view)
+        with plt.rc_context(figure_style(font_size=14)):
+            figure = plt.figure(figsize=(11.5, 7.5), layout="none")
+            first = result.history[0]
+            assert isinstance(first, LincoaIteration)
+            limit = result.problem.linear_constraints
+            assert limit is not None
+            _draw(figure, first, limit)
+        record("decision", figure)
 
 
 def _draw(figure: Figure, first: LincoaIteration, limit: LinearConstraints) -> None:
@@ -339,5 +345,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

@@ -17,10 +17,11 @@ At the bounded fit it points straight out of the box. Increasing the first coeff
 is forbidden. Changing the second gives no first-order decrease. These signs certify
 a minimum for this convex cost. See :mod:`designoptpy.point.methods.linear_least_squares`.
 
-Compare the hollow square in decision.png with solve().history[0].point.
+Compare the hollow square in decision.png with run().history[0].point.
 Which point did the solver visit on its way to (2, 3)?
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -35,6 +36,7 @@ import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patheffects import withStroke
 
+from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting.style import TOL_BRIGHT, darker_color
 from designoptpy.point import (
@@ -43,34 +45,13 @@ from designoptpy.point import (
 )
 
 
-def solve() -> LinearLeastSquaresResult:
-    """Compare clipping with a full fit and return the bounded solution."""
-    matrix = np.array([[1.0, 1.0], [1.0, 0.0]])
-    targets = np.array([5.0, 4.0])
-    unconstrained = np.linalg.solve(matrix, targets)
-    upper = np.array([2.0, np.inf])
-    clipped = np.minimum(unconstrained, upper)
-    error = matrix @ clipped - targets
-    print("Exact fit", unconstrained, "After clipping", clipped, "Cost", error @ error / 2)
-
-    result = bounded_least_squares(matrix, targets, [0.0, 0.0], upper)
-    first = result.history[0]
-    print("First bounded step", first.point)
-    # Only the sum depends on the free coefficient.
-    target = np.array([upper[0], targets[0] - upper[0]])
-    residual = matrix @ result.point - targets
-    print(result.status.value, result.point, "Residuals", residual, "Cost", residual @ residual / 2)
-    print("Final negative gradient", -matrix.T @ residual)
-    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
-    print(f"{result.counts.subproblems} free-set solves")
-    return result
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> LinearLeastSquaresResult:
     """Run the lesson and optionally draw the recorded steps.
 
@@ -82,6 +63,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -93,52 +78,70 @@ def run(
         if results_folder is None
         else RunArchive("bounded_least_squares", results_folder=Path(results_folder))
     ) as archive:
+        matrix = np.array([[1.0, 1.0], [1.0, 0.0]])
+        targets = np.array([5.0, 4.0])
+        upper = np.array([2.0, np.inf])
+        result = bounded_least_squares(matrix, targets, [0.0, 0.0], upper)
+        explain_steps(matrix, targets, upper, result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
         if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
         return result
 
 
-def _show_run(
-    result: LinearLeastSquaresResult, folder: Path | None, show: bool, keep: bool
+def explain_steps(
+    matrix: FloatArray, targets: FloatArray, upper: FloatArray, result: LinearLeastSquaresResult
+) -> None:
+    """Trace the decisions and check the recorded result."""
+    unconstrained = np.linalg.solve(matrix, targets)
+    clipped = np.minimum(unconstrained, upper)
+    error = matrix @ clipped - targets
+    print("Exact fit", unconstrained, "After clipping", clipped, "Cost", error @ error / 2)
+    first = result.history[0]
+    print("First bounded step", first.point)
+    # Only the sum depends on the free coefficient.
+    target = np.array([upper[0], targets[0] - upper[0]])
+    residual = matrix @ result.point - targets
+    print(result.status.value, result.point, "Residuals", residual, "Cost", residual @ residual / 2)
+    print("Final negative gradient", -matrix.T @ residual)
+    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
+    print(f"{result.counts.subproblems} free-set solves")
+
+
+def plot_run(
+    result: LinearLeastSquaresResult,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Bounded least squares"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(10.5, 8.2))
-                _draw(figure, result)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 8.2))
+            _draw(figure, result)
+        record("decision", figure)
 
 
 def _draw(figure: Figure, bvls: LinearLeastSquaresResult) -> None:
@@ -269,5 +272,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

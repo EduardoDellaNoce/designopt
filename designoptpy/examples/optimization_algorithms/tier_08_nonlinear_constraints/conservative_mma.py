@@ -15,10 +15,11 @@ boundary to the left. The next trial passes the check. The figure compares both 
 See :mod:`designoptpy.point.methods.method_of_moving_asymptotes` for
 the curvature update and the limits of the feasibility guarantee.
 
-Compare solve().history[0].rho with the two models in decision.png.
+Compare run().history[0].rho with the two models in decision.png.
 Which column changes? Check the final x against the limit of 0.5.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -55,39 +56,86 @@ def _model(x: FloatArray, rho: float | FloatArray) -> FloatArray:
     return -1 + 2 * rho * x**2 / (1 - x**2)
 
 
-def solve(*, trials: list[float] | None = None) -> ConstrainedOptimizationResult:
-    """Compare the first two model boundaries with the trials and finish the search.
+def run(
+    *,
+    trials: list[float] | None = None,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> ConstrainedOptimizationResult:
+    """Run the lesson and optionally draw the recorded steps.
 
     Parameters
     ----------
     trials : list of float or None
         An empty list collects the first two trial coordinates, including the rejected trial.
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
     ConstrainedOptimizationResult
-        Full run with the accepted steps and curvature updates.
+        Full conservative run including the first retry.
     """
-    observed: list[float] = []
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("conservative_mma", results_folder=Path(results_folder))
+    ) as archive:
+        if trials is None:
+            trials = []
+        observed: list[float] = []
 
-    def objective(points: FloatArray) -> FloatArray:
-        """Record the start and the trials. Exact derivatives need no objective probes."""
-        observed.extend(points[:, 0])
-        return -16 * points[:, 0]
+        def objective(points: FloatArray) -> FloatArray:
+            """Record the start and the trials. Exact derivatives need no objective probes."""
+            observed.extend(points[:, 0])
+            return -16 * points[:, 0]
 
-    problem = OptimizationProblem.from_bounds(
-        objective,
-        [0.0],
-        [0.0],
-        [1.0],
-        constraints=NonlinearConstraints(inequality=_constraint),
-    )
-    result = method_of_moving_asymptotes(
-        problem,
-        options=MmaOptions(globalization="conservative", raa0=0.8),
-        gradient_function=lambda _, point: np.array([-16.0]),
-        jacobian_function=lambda _, point: (np.array([[64 * point[0] ** 3]]), np.empty((0, 1))),
-    )
+        problem = OptimizationProblem.from_bounds(
+            objective,
+            [0.0],
+            [0.0],
+            [1.0],
+            constraints=NonlinearConstraints(inequality=_constraint),
+        )
+        result = method_of_moving_asymptotes(
+            problem,
+            options=MmaOptions(globalization="conservative", raa0=0.8),
+            gradient_function=lambda _, point: np.array([-16.0]),
+            jacobian_function=lambda _, point: (np.array([[64 * point[0] ** 3]]), np.empty((0, 1))),
+        )
+        explain_steps(result, observed, trials)
+        check_solution(result)
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result,
+                np.array(trials),
+                folder,
+                show_figures,
+                keep_figures,
+                animate=animate,
+                save_gifs=save_gifs,
+            )
+        return result
+
+
+def explain_steps(
+    result: ConstrainedOptimizationResult, observed: list[float], trials: list[float] | None
+) -> None:
+    """Trace the decisions and check the recorded result."""
     step = result.history[0]
     assert isinstance(step, MmaIteration) and step.rho is not None
     rho = step.rho[:, 1]
@@ -101,95 +149,54 @@ def solve(*, trials: list[float] | None = None) -> ConstrainedOptimizationResult
     print("Recorded first accepted x", step.point[0], "Retries", step.inner_iterations)
     x = result.point[0]
     print("Constraint residual", 16 * x**4 - 1, "Cost minus minimum", -16 * x + 8)
-    return result
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> ConstrainedOptimizationResult:
-    """Run the lesson and optionally draw the recorded steps.
-
-    Parameters
-    ----------
-    results_folder : str or Path or None
-        Parent of the run folder. None disables recording.
-    show_figures : bool
-        Open the figures. Close the windows to resume unless keep_figures is true.
-    keep_figures : bool
-        Leave the figures open for interactive work.
-
-    Returns
-    -------
-    ConstrainedOptimizationResult
-        Full conservative run including the first retry.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("conservative_mma", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        trials: list[float] = []
-        result = solve(trials=trials)
-        print(result.status.value, result.point, "Cost", result.objective_value)
-        print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
-        if folder is not None or show_figures or keep_figures:
-            _show_run(result, np.array(trials), folder, show_figures, keep_figures)
-        return result
+def check_solution(result: ConstrainedOptimizationResult) -> None:
+    """Compare the full run with the reference solution."""
+    print(result.status.value, result.point, "Cost", result.objective_value)
+    print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
 
 
-def _show_run(
+def plot_run(
     result: ConstrainedOptimizationResult,
     trials: FloatArray,
     folder: Path | None,
     show: bool,
     keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Conservative moving asymptotes"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-                "constraints": plots.plot_constraint_optimization_progress(
-                    result, optimization_method=method
-                ),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(11, 5.7), layout="constrained")
-                step = result.history[0]
-                assert isinstance(step, MmaIteration) and step.rho is not None
-                rho = step.rho[:, 1]
-                _draw(figure, trials, rho)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        record(
+            "constraints",
+            plots.plot_constraint_optimization_progress(
+                result, optimization_method=method, animate=None if animate else False
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(11, 5.7), layout="constrained")
+            step = result.history[0]
+            assert isinstance(step, MmaIteration) and step.rho is not None
+            rho = step.rho[:, 1]
+            _draw(figure, trials, rho)
+        record("decision", figure)
 
 
 def _draw(figure: Figure, trials: FloatArray, rho: FloatArray) -> None:
@@ -270,5 +277,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

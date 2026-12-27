@@ -18,7 +18,7 @@ def test_bayesian_feasibility_lesson_finds_a_feasible_observation(tmp_path: Path
     # The lesson minimizes (x - 0.5)^2 on [0, 1] outside (0.3, 0.7); the exact optima have 0.04.
     # Both initial designs lie in the forbidden interval, so iteration 0 scores feasibility alone.
     result = bayesian_feasibility_search.run(
-        trial_batch_size=10, results_folder=tmp_path, show_figures=False
+        trial_batch_size=10, results_folder=tmp_path, show_figures=False, save_gifs=False
     )
     assert result.feasible is True
     # The bound 0.05 admits x in [0.2764, 0.3] or [0.7, 0.7236].

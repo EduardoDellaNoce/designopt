@@ -27,7 +27,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{
-    Capabilities, RunOptions,
+    RunOptions,
     gradient_views::{recorded_path, show_path},
     population_views::check_best,
     say,
@@ -51,14 +51,8 @@ const POLICIES: [&str; 3] = [
 ];
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare three multistart selection rules on the Branin function.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare three multistart selection rules on the Branin function.")?
     else {
         return Ok(());
     };
@@ -119,14 +113,8 @@ fn main() -> Result<()> {
     if result.status != designopt_point::OptimizationStatus::MaxIterations || result.success {
         return Err(DesignOptError::Numerical(result.message));
     }
-    for batch in &result.history {
-        say!(
-            out,
-            "Linkage batch {} starts {} local searches.",
-            batch.iteration,
-            batch.starts.nrows()
-        );
-    }
+    explain_steps(&out, &result)?;
+
     let evaluate = |x: ArrayView1<'_, f64>| {
         (x[1] - 5.1 * x[0].powi(2) / (4. * PI.powi(2)) + 5. * x[0] / PI - 6.).powi(2)
             + 10. * (1. - 1. / (8. * PI)) * x[0].cos()
@@ -156,6 +144,18 @@ fn main() -> Result<()> {
     );
     show_path(&out, "Multistart", &history, &problem.bounds, evaluate, &[])?;
     out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput, result: &MultistartResult) -> Result<()> {
+    for batch in &result.history {
+        say!(
+            out,
+            "Linkage batch {} starts {} local searches.",
+            batch.iteration,
+            batch.starts.nrows()
+        );
+    }
+    Ok(())
 }
 
 fn starts(result: &MultistartResult) -> String {

@@ -36,6 +36,7 @@ Try stopping after the first child. Can the search rule out a better design?::
     print(short.status, short.point, short.lower_bound, short.absolute_gap)
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -78,11 +79,69 @@ def search(*, max_nodes: int = 10_000, use_cut: bool = False) -> BranchAndBoundR
     return branch_and_bound(model, options=options)
 
 
-def solve() -> tuple[BranchAndBoundResult, BranchAndBoundResult]:
-    """Compare the first split with a Gomory cut and return both complete searches."""
-    plain = search()
-    cut = search(use_cut=True)
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> tuple[BranchAndBoundResult, BranchAndBoundResult]:
+    """Compare two searches against every integer pair in the box.
 
+    Parameters
+    ----------
+    results_folder : str, Path or None, default="RESULTS"
+        Parent of the run folder. None writes no files.
+    show_figures : bool, default=True
+        Show the figures after recording the run.
+    keep_figures : bool, default=False
+        Leave the figures open for inspection and return without waiting.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
+
+    Returns
+    -------
+    plain, cut : BranchAndBoundResult
+        Results with ordinary branching and with a Gomory cut, respectively.
+
+    Raises
+    ------
+    ArithmeticError
+        A recorded search or optimum disagrees with the illustrated geometry.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("branch_and_bound", results_folder=Path(results_folder))
+    ) as archive:
+        plain = search()
+        cut = search(use_cut=True)
+        explain_steps(plain, cut)
+        feasible, nodes, root, splits = check_solution(plain, cut)
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                plain,
+                feasible,
+                nodes,
+                root,
+                splits,
+                folder,
+                show_figures,
+                keep_figures,
+                animate=animate,
+                save_gifs=save_gifs,
+            )
+        return plain, cut
+
+
+def explain_steps(plain: BranchAndBoundResult, cut: BranchAndBoundResult) -> None:
+    """Trace the decisions and check the recorded result."""
     # Where the relaxed edge meets y = 6, x lies strictly between two integers.
     x = 17 / 3 - 6
     print(f"At y = 6 the relaxation gives x = {x:.4f}.")
@@ -113,90 +172,55 @@ def solve() -> tuple[BranchAndBoundResult, BranchAndBoundResult]:
             "Linear programs",
             result.counts.subproblems,
         )
-    return plain, cut
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> tuple[BranchAndBoundResult, BranchAndBoundResult]:
-    """Compare two searches against every integer pair in the box.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figures after recording the run.
-    keep_figures : bool, default=False
-        Leave the figures open for inspection and return without waiting.
-
-    Returns
-    -------
-    plain, cut : BranchAndBoundResult
-        Results with ordinary branching and with a Gomory cut, respectively.
-
-    Raises
-    ------
-    ArithmeticError
-        A recorded search or optimum disagrees with the illustrated geometry.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("branch_and_bound", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        plain, cut = solve()
-        pairs = np.array([(x, y) for x in range(-3, 5) for y in range(-2, 7)], dtype=np.int64)
-        totals = pairs.sum(axis=1)
-        original = 3 * totals <= 17
-        if not np.array_equal(original, totals <= 5):
-            raise ArithmeticError("The cut must preserve every feasible integer pair.")
-        feasible = pairs[original]
-        optimum = -totals[original].max()
-        for result in (plain, cut):
-            if not (
-                result.status is OptimizationStatus.OPTIMAL
-                and result.feasible
-                and result.objective_value == result.lower_bound == optimum
-                and result.absolute_gap == 0
-                and np.any(np.all(feasible == result.point, axis=1))
-                and -result.point.sum() == optimum
-                and len(result.history) == result.n_iterations
-            ):
-                raise ArithmeticError("The checked gap must close at the enumerated optimum.")
-
-        nodes = [step for step in plain.history if isinstance(step, BranchAndBoundIteration)]
-        splits = sum(step.branch_variable is not None for step in nodes)
-        root = cut.history[0]
+def check_solution(
+    plain: BranchAndBoundResult, cut: BranchAndBoundResult
+) -> tuple[IntArray, list[BranchAndBoundIteration], BranchAndBoundIteration, int]:
+    """Check the full run and return the data for the decision figure."""
+    pairs = np.array([(x, y) for x in range(-3, 5) for y in range(-2, 7)], dtype=np.int64)
+    totals = pairs.sum(axis=1)
+    original = 3 * totals <= 17
+    if not np.array_equal(original, totals <= 5):
+        raise ArithmeticError("The cut must preserve every feasible integer pair.")
+    feasible = pairs[original]
+    optimum = -totals[original].max()
+    for result in (plain, cut):
         if not (
-            isinstance(root, BranchAndBoundIteration)
-            and len(cut.history) == 1
-            and root.global_cuts == 1
-            and root.lower_bound == root.incumbent == optimum
-            and root.branch_variable is None
-            and len(nodes) == 2 * splits + 1 > 2
-            and nodes[0].branch_variable == 0
-            and nodes[0].incumbent is None
-            and np.array_equal(nodes[1].point, [-1, 6])
-            and all(step.incumbent == optimum for step in nodes[1:])
-            and all(step.lower_bound == -17 / 3 for step in nodes[:-1])
-            and nodes[-1].lower_bound == optimum
+            result.status is OptimizationStatus.OPTIMAL
+            and result.feasible
+            and result.objective_value == result.lower_bound == optimum
+            and result.absolute_gap == 0
+            and np.any(np.all(feasible == result.point, axis=1))
+            and -result.point.sum() == optimum
+            and len(result.history) == result.n_iterations
         ):
-            raise ArithmeticError("The node histories must show when each search closed the gap.")
-        print(f"The cut keeps all {len(feasible)} feasible integer pairs. Minimum cost {optimum}.")
-        print(f"Without cuts, the global lower bound stays at -17/3 until node {len(nodes)}.")
-        if folder is not None or show_figures or keep_figures:
-            _show_run(plain, feasible, nodes, root, splits, folder, show_figures, keep_figures)
-        return plain, cut
+            raise ArithmeticError("The checked gap must close at the enumerated optimum.")
+
+    nodes = [step for step in plain.history if isinstance(step, BranchAndBoundIteration)]
+    splits = sum(step.branch_variable is not None for step in nodes)
+    root = cut.history[0]
+    if not (
+        isinstance(root, BranchAndBoundIteration)
+        and len(cut.history) == 1
+        and root.global_cuts == 1
+        and root.lower_bound == root.incumbent == optimum
+        and root.branch_variable is None
+        and len(nodes) == 2 * splits + 1 > 2
+        and nodes[0].branch_variable == 0
+        and nodes[0].incumbent is None
+        and np.array_equal(nodes[1].point, [-1, 6])
+        and all(step.incumbent == optimum for step in nodes[1:])
+        and all(step.lower_bound == -17 / 3 for step in nodes[:-1])
+        and nodes[-1].lower_bound == optimum
+    ):
+        raise ArithmeticError("The node histories must show when each search closed the gap.")
+    print(f"The cut keeps all {len(feasible)} feasible integer pairs. Minimum cost {optimum}.")
+    print(f"Without cuts, the global lower bound stays at -17/3 until node {len(nodes)}.")
+    return feasible, nodes, root, splits
 
 
-def _show_run(
+def plot_run(
     result: BranchAndBoundResult,
     feasible: IntArray,
     nodes: list[BranchAndBoundIteration],
@@ -205,44 +229,37 @@ def _show_run(
     folder: Path | None,
     show: bool,
     keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Branch-and-bound without cuts"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "contour": plots.plot_point_optimization_contour_2d(
-                    result.problem.objective, result.problem.bounds
-                ),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=14)):
-                figure = plt.figure(figsize=(13.2, 7.6), layout="none")
-                _draw(figure, feasible, nodes, root, splits)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=14)):
+            figure = plt.figure(figsize=(13.2, 7.6), layout="none")
+            _draw(figure, feasible, nodes, root, splits)
+        record("decision", figure)
 
 
 def _draw(
@@ -376,5 +393,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

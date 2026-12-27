@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import NoReturn
 
@@ -58,12 +59,14 @@ from designoptpy.point import (
 from designoptpy.point.least_squares import LeastSquaresProblem
 from designoptpy.point.methods.gauss_newton import gauss_newton
 from designoptpy.point.plotting import (
+    AnimationController,
     PlotOptions,
     PlotResult,
     ProgressStyleOptions,
     ReferenceGradientOptions,
     plot_bayesian,
     plot_constraint_boundaries_2d,
+    plot_design_matrix,
     plot_gradients,
     plot_line_search,
     plot_point_design_variable_summaries,
@@ -523,7 +526,7 @@ def test_contour_keys_name_quantiles_only_when_the_quantile_rule_set_the_levels(
     # gives the levels [0.25, 0.341, 0.5, 0.864, 1.0, 1.25].
     # The key is the y label of the inset colorbar axes of each contour axes. The dashboard
     # breaks the label into two lines.
-    for contour_axis in (dashboard.axes[2], standalone.axes[0]):
+    for contour_axis in (dashboard.axes[-1], standalone.axes[0]):
         (colorbar_axis,) = contour_axis.child_axes
         assert colorbar_axis.get_ylabel().replace("\n", ", ") == expected
 
@@ -575,7 +578,11 @@ def test_contour_reuses_axes_and_controls_colorbar_aspect_and_limits() -> None:
     ("plotter", "result_factory", "expected"),
     [
         (plot_line_search, gradient_trace_result, [[0.0, 1.28], [0.5, 0.5]]),
-        (plot_point_line_search_progress, gradient_trace_result, [[0.0, 1.28], [0.5, 0.5]]),
+        (
+            partial(plot_point_line_search_progress, animate=False),
+            gradient_trace_result,
+            [[0.0, 1.28], [0.5, 0.5]],
+        ),
         (
             plot_bayesian,
             bayesian_stage_result,
@@ -656,11 +663,7 @@ def test_unbounded_normalization_uses_history_range_per_coordinate() -> None:
         [np.inf, 4.0, 7.0, np.inf],
     )
     with np.errstate(invalid="raise", divide="raise"):
-        plotted = plot_point_optimization_results(
-            result,
-            make_normalized_design_variable_plots=True,
-            make_individual_design_variable_plots=True,
-        )
+        plotted = plot_point_optimization_results(result)
         plotted.figure.canvas.draw()
     normalized_axis = plotted.axes[2]
     # Column 0 uses its history range [10, 20] and column 1 its bounds [0, 4].
@@ -678,11 +681,15 @@ def test_history_only_dashboard_does_not_evaluate_unbounded_normalization() -> N
     with np.errstate(invalid="raise", divide="raise"):
         plotted = plot_point_optimization_results(
             result,
+            make_normalized_design_variable_plots=False,
+            make_individual_design_variable_plots=False,
+            pairwise_projections=False,
             show_contour=False,
             show_surface=False,
             show_constraints=False,
         )
         plotted.figure.canvas.draw()
+    assert len(plotted.axes) == 2
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_ydata(), [0.0, 2.0], atol=1e-12)
 
 
@@ -1236,7 +1243,7 @@ def test_pairwise_projections_draw_selected_pairs_colored_by_recorded_objective(
     assert_allclose(np.asarray(markers.get_array()), result.objective_history, atol=1e-12)
 
     # Without a selection, the panels follow the unordered pairs in combination order.
-    every_pair = plot_point_optimization_results(result, pairwise_projections=True)
+    every_pair = plot_point_optimization_results(result)
     assert [
         axis.get_gid() for axis in every_pair.axes if str(axis.get_gid()).startswith("pairwise-")
     ] == ["pairwise-0-1", "pairwise-0-2", "pairwise-1-2"]
@@ -1261,7 +1268,7 @@ def test_history_tick_cap_keeps_both_end_coordinates() -> None:
 @pytest.mark.parametrize(
     "keywords",
     [
-        {"selected_pairs": [(0, 1)]},
+        {"pairwise_projections": False, "selected_pairs": [(0, 1)]},
         {"pairwise_projections": True, "selected_pairs": [(0, 0)]},
         {"maximum_history_ticks": 1},
     ],
@@ -1661,3 +1668,41 @@ def test_contour_key_on_a_large_offset_gives_each_level_its_own_label() -> None:
         assert len(set(labels)) == len(labels)
     finally:
         plt.close(plot.figure)
+
+
+def test_design_matrix_keeps_each_row_on_one_scale_and_replays_both_orientations() -> None:
+    """The diagonal must preserve retained iteration numbers when playback goes backwards."""
+    result = sparse_gradient_result()
+    replay = plot_design_matrix(result, selected_variables=[1, 0])
+    assert isinstance(replay, AnimationController)
+    try:
+        top, right, left, bottom = replay.figure.axes[:4]
+        limits = [ax.get_ylim() for ax in (top, right, left, bottom)]
+        assert limits[0] == limits[1] and limits[2] == limits[3]
+        assert replay.slider is not None
+        replay.slider.set_val(2)
+        x, y = result.point_history[:3].T
+        for axis, horizontal, vertical in (
+            (top, [0, 1, 3], y),
+            (right, x, y),
+            (left, y, x),
+            (bottom, [0, 1, 3], x),
+        ):
+            np.testing.assert_array_equal(axis.lines[0].get_xdata(), horizontal)
+            np.testing.assert_array_equal(axis.lines[0].get_ydata(), vertical)
+        assert [ax.get_ylim() for ax in (top, right, left, bottom)] == limits
+    finally:
+        replay.close()
+
+
+def test_still_design_matrix_shows_all_pairs_and_full_history() -> None:
+    """A three-variable run must include all six directed pairs and all three timelines."""
+    result = _recorded_result([[1.0, 2.0, 3.0], [2.0, 3.0, 1.0]], [0.0] * 3, [5.0] * 3)
+    still = plot_design_matrix(result, animate=False)
+    assert isinstance(still, PlotResult)
+    assert len(still.axes) == 9
+    for index, axis in enumerate(still.axes):
+        row, column = divmod(index, 3)
+        x = [0, 1] if row == column else result.point_history[:, column]
+        np.testing.assert_array_equal(axis.lines[0].get_xdata(), x)
+        np.testing.assert_array_equal(axis.lines[0].get_ydata(), result.point_history[:, row])

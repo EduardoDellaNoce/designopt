@@ -299,7 +299,12 @@ def pareto_search_demo(
         ),
         hypervolume_target=None if hypervolume_target is None else float(hypervolume_target),
     )
-    problem = OptimizationProblem.from_bounds(
+    return check_archive(pareto_search(distance_problem(), options=options), hypervolume_target)
+
+
+def distance_problem() -> OptimizationProblem:
+    """Define the two squared distances and the lower bound on the first variable."""
+    return OptimizationProblem.from_bounds(
         distance_objectives,
         np.empty((0, 2)),
         [-2.0, -2.0],
@@ -307,7 +312,12 @@ def pareto_search_demo(
         constraints=NonlinearConstraints(inequality=x1_at_least_quarter),
         name="two distances with x1 >= 0.25",
     )
-    result = pareto_search(problem, options=options)
+
+
+def check_archive(
+    result: MultiobjectiveOptimizationResult, hypervolume_target: float | None = None
+) -> ParetoDemoResult:
+    """Measure how closely the archive follows the known front."""
     front = check_front(result.pareto_designs, result.pareto_objectives)
     archived = int(result.pareto_designs.shape[0])
     demo = ParetoDemoResult(
@@ -433,33 +443,6 @@ class ParetoDemoResults(ImmutableArrayRecord):
     elapsed_seconds: float
 
 
-def solve() -> ParetoDemoResult:
-    """Check a crowded front and return the full search of the constrained box."""
-    parents = np.array([[0.25, 0], [0.5, 0], [0.75, 0], [1, 0]])
-    problem = OptimizationProblem.from_bounds(
-        distance_objectives,
-        parents,
-        [-2, -2],
-        [2, 2],
-        constraints=NonlinearConstraints(inequality=x1_at_least_quarter),
-    )
-    options = ParetoSearchOptions(
-        population_size=4, offspring_size=1, max_iterations=1, mutation_rate=0.0, rng=0
-    )
-    step = pareto_search(problem, options=options).history[0]
-    # The second objective decreases as the first increases on this front.
-    x = np.sort(np.r_[parents[:, 0], step.offspring[:, 0]])
-    values = np.column_stack((x**2, (1 - x) ** 2))
-    spans = np.abs(values[2:] - values[:-2]) / np.ptp(values, axis=0)
-    crowding = spans.sum(axis=1)
-    removed = 1 + int(np.argmin(crowding))
-    print("Locations on the front", x, "Interior crowding distances", crowding)
-    print("Predicted removal", x[removed], "Survivors", step.population[:, 0])
-    if not np.allclose(np.sort(step.population[:, 0]), np.delete(x, removed)):
-        raise ArithmeticError("The least crowded interior members must survive.")
-    return pareto_search_demo()
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
@@ -498,7 +481,6 @@ def run(
     ParetoDemoResults
         The three searches and the elapsed time.
     """
-    figures: list[Figure] = []
     with (
         nullcontext()
         if results_folder is None
@@ -507,7 +489,11 @@ def run(
         if archive is not None:
             print(f"Run folder: {archive.path}", flush=True)
         start = time.perf_counter()
-        default = solve()
+        problem = distance_problem()
+        options = ParetoSearchOptions(max_iterations=100, population_size=40, rng=1)
+        result = pareto_search(problem, options=options)
+        default = check_archive(result)
+        explain_steps()
         reachable = pareto_search_demo(hypervolume_target=0.8)
         unreachable = pareto_search_demo(hypervolume_target=0.82)
         print(
@@ -522,82 +508,94 @@ def run(
             unreachable_target=unreachable,
             elapsed_seconds=elapsed,
         )
-        # Without a run folder and without a request to show or keep them, the views are
-        # not drawn.
         if archive is not None or show_figures or keep_figures:
-            # Matplotlib and the plotting views load only when a figure is drawn.
-            import matplotlib.pyplot as plt
-
-            from designoptpy.core.plotting import figure_style
-            from designoptpy.core.plotting.figures import save_figure
-            from designoptpy.point.plotting import plot_point_multiobjective_optimization_results
-
-            # Interactive mode (plt.ion(), for example in IPython with a window backend)
-            # displays a pyplot figure when it is created: before the show step, and also with
-            # show_figures=False. plt.ioff() turns it off here and restores it on exit.
-            with plt.ioff(), plt.rc_context(figure_style()):
-                try:
-                    view = plot_point_multiobjective_optimization_results(
-                        default.result, objective_value_names=("$f_{1}$", "$f_{2}$")
-                    )
-                    figures.append(view.figure)
-                    figures.append(plot_front_check(default))
-                    if archive is not None:
-                        assert archive.path is not None
-                        save_figure(view.figure, archive.path / "pareto_archive.png")
-                        save_figure(figures[-1], archive.path / "front_check.png")
-                except BaseException:
-                    for figure in figures:
-                        plt.close(figure)
-                    raise
-        # The results file is the last result file of a saved run. The settings are the
-        # fixed values of the three searches; the archive arrays stay in the returned record,
-        # because each seed reproduces them.
+            plot_run(default, archive.path if archive else None, show_figures, keep_figures)
         if archive is not None:
             assert archive.path is not None
-            write_run_results(
-                archive.path,
-                run_name="pareto_search",
-                elapsed_seconds=elapsed,
-                settings={
-                    "seed": 1,
-                    "max_iterations": 100,
-                    "population_size": 40,
-                    "hypervolume_reference_point": list(HYPERVOLUME_REFERENCE_POINT),
-                    "hypervolume_targets": [0.8, 0.82],
-                },
-                results={
-                    "exact_front_hypervolume": EXACT_FRONT_HYPERVOLUME,
-                    **{
-                        name: {
-                            "status": demo.status,
-                            "solver_success": demo.solver_success,
-                            "useful_completion": demo.useful_completion,
-                            "feasible": demo.feasible,
-                            "archive_size": int(demo.pareto_designs.shape[0]),
-                            "front_design_deviation": demo.front.front_design_deviation,
-                            "front_residual": demo.front.front_residual,
-                            "archive_hypervolume": demo.front.archive_hypervolume,
-                            "final_hypervolume": demo.final_hypervolume,
-                        }
-                        for name, demo in (
-                            ("default", default),
-                            ("reachable_target", reachable),
-                            ("unreachable_target", unreachable),
-                        )
-                    },
-                },
-            )
-    if figures:
-        import matplotlib.pyplot as plt
-
-        if show_figures:
-            # A blocking show returns when the user closes the windows.
-            plt.show(block=not keep_figures)
-        if not keep_figures:
-            for figure in figures:
-                plt.close(figure)
+            save_results(archive.path, results)
     return results
+
+
+def plot_run(default: ParetoDemoResult, folder: Path | None, show: bool, keep: bool) -> None:
+    """Compare archived designs with the analytical front."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(folder, show=show, keep=keep) as record:
+        record(
+            "pareto_archive",
+            plots.plot_point_multiobjective_optimization_results(
+                default.result, objective_value_names=("$f_{1}$", "$f_{2}$")
+            ),
+        )
+        record("front_check", plot_front_check(default))
+
+
+def save_results(folder: Path, results: ParetoDemoResults) -> None:
+    """Record the target comparison and reproducible settings."""
+    default, reachable, unreachable = (
+        results.default,
+        results.reachable_target,
+        results.unreachable_target,
+    )
+    write_run_results(
+        folder,
+        run_name="pareto_search",
+        elapsed_seconds=results.elapsed_seconds,
+        settings={
+            "seed": 1,
+            "max_iterations": 100,
+            "population_size": 40,
+            "hypervolume_reference_point": list(HYPERVOLUME_REFERENCE_POINT),
+            "hypervolume_targets": [0.8, 0.82],
+        },
+        results={
+            "exact_front_hypervolume": EXACT_FRONT_HYPERVOLUME,
+            **{
+                name: {
+                    "status": demo.status,
+                    "solver_success": demo.solver_success,
+                    "useful_completion": demo.useful_completion,
+                    "feasible": demo.feasible,
+                    "archive_size": int(demo.pareto_designs.shape[0]),
+                    "front_design_deviation": demo.front.front_design_deviation,
+                    "front_residual": demo.front.front_residual,
+                    "archive_hypervolume": demo.front.archive_hypervolume,
+                    "final_hypervolume": demo.final_hypervolume,
+                }
+                for name, demo in (
+                    ("default", default),
+                    ("reachable_target", reachable),
+                    ("unreachable_target", unreachable),
+                )
+            },
+        },
+    )
+
+
+def explain_steps() -> None:
+    """Trace the decisions and check the recorded result."""
+    parents = np.array([[0.25, 0], [0.5, 0], [0.75, 0], [1, 0]])
+    problem = OptimizationProblem.from_bounds(
+        distance_objectives,
+        parents,
+        [-2, -2],
+        [2, 2],
+        constraints=NonlinearConstraints(inequality=x1_at_least_quarter),
+    )
+    options = ParetoSearchOptions(
+        population_size=4, offspring_size=1, max_iterations=1, mutation_rate=0.0, rng=0
+    )
+    step = pareto_search(problem, options=options).history[0]
+    # The second objective decreases as the first increases on this front.
+    x = np.sort(np.r_[parents[:, 0], step.offspring[:, 0]])
+    values = np.column_stack((x**2, (1 - x) ** 2))
+    spans = np.abs(values[2:] - values[:-2]) / np.ptp(values, axis=0)
+    crowding = spans.sum(axis=1)
+    removed = 1 + int(np.argmin(crowding))
+    print("Locations on the front", x, "Interior crowding distances", crowding)
+    print("Predicted removal", x[removed], "Survivors", step.population[:, 0])
+    if not np.allclose(np.sort(step.population[:, 0]), np.delete(x, removed)):
+        raise ArithmeticError("The least crowded interior members must survive.")
 
 
 if __name__ == "__main__":

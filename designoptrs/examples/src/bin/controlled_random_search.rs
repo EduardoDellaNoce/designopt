@@ -21,7 +21,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, population_views::show_domain, say};
+use designopt_examples::{RunOptions, population_views::show_domain, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::population::{
@@ -34,12 +34,7 @@ use rand_chacha::ChaCha8Rng;
 
 /// Follow the first iteration and check the strict replacement decision.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false).read_env(
         "Compare a simplex reflection and a local mutation in controlled random search.",
     )?
     else {
@@ -63,6 +58,25 @@ fn main() -> Result<()> {
         &mut Default::default(),
         None,
     )?;
+    explain_steps(&out, &initial, &result)?;
+
+    show_domain(
+        &out,
+        "Controlled random search",
+        &result,
+        |x| x.dot(&x),
+        0.,
+        None,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    initial: &ndarray::Array2<f64>,
+    result: &designopt_point::population::FeasiblePopulationResult,
+) -> Result<()> {
+    let sphere = |point: ArrayView1<'_, f64>| point.dot(&point);
     let [record, ..] = result.history.as_slice() else {
         return Err(DesignOptError::Numerical(
             "Expected one completed iteration.".into(),
@@ -80,7 +94,7 @@ fn main() -> Result<()> {
     }
 
     let best = initial.row(0);
-    let cutoff = sphere(initial.row(step.worst_index))?;
+    let cutoff = sphere(initial.row(step.worst_index));
     let reflection = step.trials.row(0);
     let mutation = step.trials.row(1);
     let factors = (&mutation - &best) / (&best - &reflection);
@@ -88,11 +102,11 @@ fn main() -> Result<()> {
     let accepted = step.trial_objectives[1];
     if !(reflection == &best + &initial.row(1) - initial.row(2)
         && factors.iter().all(|u| (0.0..1.0).contains(u))
-        && failed == sphere(reflection)?
-        && accepted == sphere(mutation)?
+        && failed == sphere(reflection)
+        && accepted == sphere(mutation)
         && failed > cutoff
         && cutoff > accepted
-        && accepted > sphere(best)?
+        && accepted > sphere(best)
         && step.accepted
         && record
             .population
@@ -129,16 +143,7 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg("controlled_random_search.svg", &trials_svg(step, cutoff))?;
     }
-
-    show_domain(
-        &out,
-        "Controlled random search",
-        &result,
-        |x| x.dot(&x),
-        0.,
-        None,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Draw the replacement circle, the sampled simplex and both trials at the same scale.

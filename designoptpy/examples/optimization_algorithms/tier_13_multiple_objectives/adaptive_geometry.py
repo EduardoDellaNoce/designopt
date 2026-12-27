@@ -27,7 +27,7 @@ the other. The exact front satisfies sqrt(f1) + sqrt(f2) = 1. Its dominated
 area up to (1, 1) is the integral of 2 sqrt(u) - u from 0 to 1, or 5/6.
 The residual checks proximity. The area also detects gaps in coverage.
 
-Compare solve().history[0].geometry_exponent with the last fitted exponent.
+Compare run().history[0].geometry_exponent with the last fitted exponent.
 Does it approach 0.5, the exponent of the exact front?
 
 Run this file directly. Use --no-show to save the figures without windows.
@@ -49,7 +49,6 @@ from matplotlib.patheffects import withStroke
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     MultiobjectiveOptimizationResult,
     OptimizationProblem,
@@ -57,7 +56,6 @@ from designoptpy.point import (
     pareto_hypervolume,
     pareto_search,
 )
-from designoptpy.point import plotting as plots
 
 
 def _scores(candidates: FloatArray, scored: FloatArray) -> FloatArray:
@@ -235,27 +233,6 @@ def _decision(draw: bool) -> Figure | None:
     return figure
 
 
-def solve() -> MultiobjectiveOptimizationResult:
-    """Return the full search for the segment joining the two targets."""
-
-    def distances(points: FloatArray) -> FloatArray:
-        x, y = points.T
-        return np.column_stack((x**2 + y**2, (1 - x) ** 2 + y**2))
-
-    problem = OptimizationProblem.from_bounds(distances, np.empty((0, 2)), [0, -0.5], [1, 0.5])
-    options = ParetoSearchOptions(
-        survival="adaptive-geometry", population_size=20, max_iterations=20, rng=7
-    )
-    result = pareto_search(problem, options=options)
-    costs = result.pareto_objectives
-    residual = np.sqrt(costs).sum(axis=1) - 1
-    area = pareto_hypervolume(costs, np.ones(2))
-    print("Full search", result.status.value, result.counts.objective, "evaluations")
-    print(len(costs), "archived designs. Largest absolute front residual", np.max(np.abs(residual)))
-    print("Dominated area up to (1, 1)", area, "Exact area", 5 / 6)
-    return result
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
@@ -288,34 +265,52 @@ def run(
         if results_folder is None
         else RunArchive("adaptive_geometry", results_folder=Path(results_folder))
     ) as archive:
+
+        def distances(points: FloatArray) -> FloatArray:
+            x, y = points.T
+            return np.column_stack((x**2 + y**2, (1 - x) ** 2 + y**2))
+
+        problem = OptimizationProblem.from_bounds(distances, np.empty((0, 2)), [0, -0.5], [1, 0.5])
+        options = ParetoSearchOptions(
+            survival="adaptive-geometry", population_size=20, max_iterations=20, rng=7
+        )
+        result = pareto_search(problem, options=options)
+        explain_steps(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        existing = set(plt.get_fignums())
-        try:
-            draw = folder is not None or show_figures or keep_figures
-            decision = _decision(draw)
-            result = solve()
-            if draw:
-                with plt.ioff():
-                    views = {
-                        "front": plots.plot_point_multiobjective_optimization_results(result).figure
-                    }
-                    assert decision is not None
-                    views["selection"] = decision
-                    if folder is not None:
-                        for label, view in views.items():
-                            save_figure(view, folder / f"{label}.png")
-            if show_figures:
-                plt.show(block=not keep_figures)
-            return result
-        except BaseException:
-            keep_figures = False
-            raise
-        finally:
-            if not keep_figures:
-                for number in set(plt.get_fignums()) - existing:
-                    plt.close(number)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(result, folder, show_figures=show_figures, keep_figures=keep_figures)
+        else:
+            _decision(False)
+        return result
+
+
+def explain_steps(result: MultiobjectiveOptimizationResult) -> None:
+    """Trace the decisions and check the recorded result."""
+    costs = result.pareto_objectives
+    residual = np.sqrt(costs).sum(axis=1) - 1
+    area = pareto_hypervolume(costs, np.ones(2))
+    print("Full search", result.status.value, result.counts.objective, "evaluations")
+    print(len(costs), "archived designs. Largest absolute front residual", np.max(np.abs(residual)))
+    print("Dominated area up to (1, 1)", area, "Exact area", 5 / 6)
+
+
+def plot_run(
+    result: MultiobjectiveOptimizationResult,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(folder, show=show_figures, keep=keep_figures) as record:
+        decision = _decision(True)
+        record("front", plots.plot_point_multiobjective_optimization_results(result))
+        assert decision is not None
+        record("selection", decision)
 
 
 if __name__ == "__main__":

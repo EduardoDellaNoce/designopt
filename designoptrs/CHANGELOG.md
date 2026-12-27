@@ -4,6 +4,11 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- The point dashboard now includes individual and normalized histories and pairwise projections by default.
+- Added `design_matrix_svg` with both orientations of each variable pair and iteration histories on the diagonal.
+- Optimization lessons now show the solver in `main` and explain individual steps separately.
+- Lessons with replay now save sliders and GIFs by default. Use `--no-gif` to skip GIFs or `--static` for stills.
+
 - Added integer and conic programming lessons that check bounds and certificates.
 
 - Added Pareto and expensive optimization lessons that compare predictions with measured outcomes.

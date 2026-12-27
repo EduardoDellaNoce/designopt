@@ -8,6 +8,13 @@ Run a lesson from `designoptpy`. Each file defines its own problem.
 uv run python examples/optimization_algorithms/tier_01_first_steps/steepest_descent.py
 ```
 
+Open `run()` to see the problem, options and solver call. Follow the explanation helpers to inspect a step.
+For a recorded design path, open `matrix.png` or move the matrix slider. Each row keeps the same vertical variable.
+The diagonal shows its history. Each other column pairs it with the variable on the horizontal axis.
+
+Use `--no-gif` to skip replay files and keep sliders. Use `--static` for stills only.
+In Python, pass `save_gifs=False` or `animate=False` to lessons with replay controls.
+
 Choose a tier by the question you want to answer. Each lesson runs on its own.
 
 | How do I take a step? | How do I handle constraints or limited information? | How do I choose among competing designs? |
@@ -205,7 +212,7 @@ Open a Python prompt in `designoptpy`. Check the first two designs without drawi
 ```python
 from examples.optimization_algorithms.tier_01_first_steps import steepest_descent
 
-result = steepest_descent.solve()
+result = steepest_descent.run(results_folder=None, show_figures=False)
 for step in result.history[:2]:
     print(step.point, step.objective_value)
 ```

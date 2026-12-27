@@ -20,6 +20,7 @@ For larger x the drop costs at most 0.25 and x²(1 - 0.2x) + 0.4x >= -0.3.
 See :mod:`designoptpy.point.methods.stogo` for the method.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder.
 
 Which visit first finds the better endpoint? Compare the recorded costs.
@@ -48,7 +49,6 @@ from matplotlib.figure import Figure
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import ITEM_COLORS
 from designoptpy.point import (
     OptimizationProblem,
@@ -284,19 +284,13 @@ def _draw(
         figure.text(0.5, y, line, ha="center", color=purple if y == 0.035 else ink, fontsize=15)
 
 
-def solve() -> StogoResult:
-    """Return the complete StoGO search history and best observation."""
-    problem = OptimizationProblem.from_bounds(lambda p: _merit(p[:, 0]), [0], [-1], [1])
-    options = StogoOptions(max_iterations=25, starts_per_box=1, rng=799)
-    result = stogo(problem, options=options, gradient_function=lambda _, x: _slope(x))
-    return result
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> StogoResult:
     """Compare two box estimates and verify the split against the next visits.
 
@@ -308,6 +302,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -324,93 +322,116 @@ def run(
         if results_folder is None
         else RunArchive("stogo", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(lambda p: _merit(p[:, 0]), [0], [-1], [1])
+        options = StogoOptions(max_iterations=25, starts_per_box=1, rng=799)
+        result = stogo(problem, options=options, gradient_function=lambda _, x: _slope(x))
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        _, left, right, child_a, child_b = result.history[:5]
-        midpoint_estimates = _check_box(result, left), _check_box(result, right)
-        endpoint = float(_merit(np.array([-1.0]))[0])
-        if not (
-            left.sample[0] == -0.5
-            and right.sample[0] == 0.5
-            and midpoint_estimates[0] < midpoint_estimates[1]
-            and left.estimated_lower_bound is not None
-            and right.estimated_lower_bound is not None
-            and right.estimated_lower_bound < left.estimated_lower_bound
-            and child_a.parent_iteration == child_b.parent_iteration == right.iteration
-            and child_a.bounds.upper[0] == child_b.bounds.lower[0] == 0.5
-            and endpoint < min(left.estimated_lower_bound, child_b.objective_value)
-        ):
-            raise ArithmeticError(
-                "The right box must split while the better left endpoint goes unseen."
-            )
-        for name, box, baseline in zip(
-            ("Left", "Right"), (left, right), midpoint_estimates, strict=True
-        ):
-            print(
-                f"{name} midpoint alone gives {baseline:.3f}. With a start at "
-                f"{box.starts[0, 0]:.3f}, the estimate is {box.sample_value:.3f} "
-                f"- 0.5 x {box.gradient_limits[0]:.3f} = {box.estimated_lower_bound:.3f}."
-            )
-        print("The right estimate is lower. Visits four and five split that box at x = 0.5.")
-        print(
-            f"Best merit after five visits is {child_b.objective_value:.4f} "
-            f"at x = {child_b.point[0]:.4f}. The endpoint check gives f(-1) = {endpoint:.2f}."
-        )
-        target = np.array([-1.0])
-        cost = _merit(result.point)[0]
-        if not (
-            result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)
-        ):
-            raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
-        print(f"Best observed design {result.point}, cost {cost:.6g}.")
-        print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
-        print(f"Known minimum {endpoint:.6g}. The search gives no global certificate.")
-        print(
-            f"{result.status.value}, {result.n_iterations} iterations, "
-            f"{result.counts.objective} objective evaluations."
-        )
         if folder is not None or show_figures or keep_figures:
-            from designoptpy.point import plotting as plots
-
-            existing = set(plt.get_fignums())
-            try:
-                with plt.ioff():
-                    with plt.rc_context(figure_style(font_size=15)):
-                        figure = plt.figure(figsize=(13.2, 7.6), layout="none")
-                        _draw(figure, left, right, midpoint_estimates, endpoint)
-                        if folder is not None:
-                            save_figure(figure, folder / "stogo.png")
-                    views = {
-                        "summary": plots.plot_results(result),
-                        "dashboard": plots.plot_point_optimization_results(result),
-                        "progress": plots.plot_objective_value_progress_nd(
-                            result, algorithm="StoGO"
-                        ),
-                    }
-                    for index, view in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{index}"] = view
-                    if folder is not None:
-                        for label, plot in views.items():
-                            save_figure(plot.figure, folder / f"{label}.png")
-                if show_figures:
-                    plt.show(block=not keep_figures)
-            except BaseException:
-                keep_figures = False
-                raise
-            finally:
-                if not keep_figures:
-                    for number in set(plt.get_fignums()) - existing:
-                        plt.close(number)
+            plot_run(
+                result,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        else:
+            explain_steps(result, False)
         return result
+
+
+def explain_steps(result: StogoResult, draw: bool) -> Figure | None:
+    """Trace the decisions and check the recorded result."""
+    _, left, right, child_a, child_b = result.history[:5]
+    midpoint_estimates = _check_box(result, left), _check_box(result, right)
+    endpoint = float(_merit(np.array([-1.0]))[0])
+    if not (
+        left.sample[0] == -0.5
+        and right.sample[0] == 0.5
+        and midpoint_estimates[0] < midpoint_estimates[1]
+        and left.estimated_lower_bound is not None
+        and right.estimated_lower_bound is not None
+        and right.estimated_lower_bound < left.estimated_lower_bound
+        and child_a.parent_iteration == child_b.parent_iteration == right.iteration
+        and child_a.bounds.upper[0] == child_b.bounds.lower[0] == 0.5
+        and endpoint < min(left.estimated_lower_bound, child_b.objective_value)
+    ):
+        raise ArithmeticError(
+            "The right box must split while the better left endpoint goes unseen."
+        )
+    for name, box, baseline in zip(
+        ("Left", "Right"), (left, right), midpoint_estimates, strict=True
+    ):
+        print(
+            f"{name} midpoint alone gives {baseline:.3f}. With a start at "
+            f"{box.starts[0, 0]:.3f}, the estimate is {box.sample_value:.3f} "
+            f"- 0.5 x {box.gradient_limits[0]:.3f} = {box.estimated_lower_bound:.3f}."
+        )
+    print("The right estimate is lower. Visits four and five split that box at x = 0.5.")
+    print(
+        f"Best merit after five visits is {child_b.objective_value:.4f} "
+        f"at x = {child_b.point[0]:.4f}. The endpoint check gives f(-1) = {endpoint:.2f}."
+    )
+    target = np.array([-1.0])
+    cost = _merit(result.point)[0]
+    if not (result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)):
+        raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
+    print(f"Best observed design {result.point}, cost {cost:.6g}.")
+    print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
+    print(f"Known minimum {endpoint:.6g}. The search gives no global certificate.")
+    print(
+        f"{result.status.value}, {result.n_iterations} iterations, "
+        f"{result.counts.objective} objective evaluations."
+    )
+    if draw:
+        with plt.rc_context(figure_style(font_size=15)):
+            figure = plt.figure(figsize=(13.2, 7.6), layout="none")
+            _draw(figure, left, right, midpoint_estimates, endpoint)
+            return figure
+    return None
+
+
+def plot_run(
+    result: StogoResult,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        decision = explain_steps(result, True)
+        assert decision is not None
+        record("stogo", decision)
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm="StoGO", animate=animate),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

@@ -56,6 +56,44 @@ fn small_plot() -> SvgPlot {
     .unwrap()
 }
 
+/// Optimization runs keep the chosen still when the caller disables GIFs or all replay.
+#[test]
+fn optimization_replay_respects_output_options() {
+    for (flag, slides, gif) in [
+        (None, true, cfg!(feature = "gif-export")),
+        (Some("--no-gif"), true, false),
+        (Some("--static"), false, false),
+    ] {
+        let scratch = ScratchFolder::new("replay");
+        let mut options = RunOptions::optimization("lesson", false)
+            .parse(["--no-show", "--embed-fonts"].into_iter().chain(flag))
+            .unwrap();
+        options.results_folder = Some(scratch.0.clone());
+        let out = options.start().unwrap();
+        let folder = out.folder().unwrap().to_owned();
+        let mut rendered = Vec::new();
+        out.write_replay("path", 2, 1, |k| {
+            rendered.push(k);
+            Ok(small_plot())
+        })
+        .unwrap();
+        out.finish().unwrap();
+        assert_eq!(rendered, if slides { vec![0, 1] } else { vec![1] });
+        assert!(folder.join("path.svg").is_file());
+        assert_eq!(folder.join("path.gif").is_file(), gif);
+        let index = fs::read_to_string(folder.join("index.html")).unwrap();
+        assert_eq!(index.contains("path/frame_0001.svg"), slides);
+        if slides {
+            let manifest: serde_json::Value =
+                serde_json::from_slice(&fs::read(folder.join("path/frames.json")).unwrap())
+                    .unwrap();
+            assert_eq!(manifest["initial_position"], 1);
+            let first = fs::read_to_string(folder.join("path/frame_0000.svg")).unwrap();
+            assert!(first.contains("@font-face"));
+        }
+    }
+}
+
 /// Every lesson accepts `--no-save` and `--output DIRECTORY`; other options follow its capabilities.
 #[test]
 fn options_outside_the_lesson_capabilities_are_input_errors() {

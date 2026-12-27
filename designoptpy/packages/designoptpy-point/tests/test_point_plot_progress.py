@@ -184,7 +184,9 @@ def test_scalar_contour_progress_gradient_and_line_search_surfaces() -> None:
     assert_allclose(
         (vertices[:, 0] - 0.25) ** 2 + (vertices[:, 1] + 0.1) ** 2, 0.25, atol=1e-3, rtol=0.0
     )
-    plotted = plot_objective_value_progress_nd(result, show_contour=False, style_options=styles)
+    plotted = plot_objective_value_progress_nd(
+        result, show_contour=False, style_options=styles, animate=False
+    )
     assert_xy_data(plotted.axes, "trajectory", result.point_history)
     assert_xy_data(
         plotted.axes,
@@ -193,9 +195,11 @@ def test_scalar_contour_progress_gradient_and_line_search_surfaces() -> None:
             ([0, *(record.iteration for record in result.history)], result.objective_history)
         ),
     )
-    gradient = plot_point_gradient_progress(result, show_contour=False, style_options=styles)
+    gradient = plot_point_gradient_progress(
+        result, show_contour=False, style_options=styles, animate=False
+    )
     assert_xy_data(gradient.axes, "trajectory", result.point_history)
-    line_search = plot_point_line_search_progress(result, style_options=styles)
+    line_search = plot_point_line_search_progress(result, style_options=styles, animate=False)
     curves = [
         line for axis in line_search.axes for line in axis.lines if line.get_gid() == "trial-curve"
     ]
@@ -227,7 +231,7 @@ def test_constrained_population_and_multiobjective_surfaces() -> None:
         constrained_problem,
         options=SlpOptions(max_iterations=2),
     )
-    constraint_plot = plot_constraint_optimization_progress(constrained)
+    constraint_plot = plot_constraint_optimization_progress(constrained, animate=False)
     objectives = constrained.objective_history[1:]
     assert any(
         np.asarray(line.get_ydata()).shape == objectives.shape
@@ -253,7 +257,9 @@ def test_constrained_population_and_multiobjective_surfaces() -> None:
     styles = ProgressStyleOptions(
         current_population={"gid": "current"}, next_population={"gid": "next"}
     )
-    static = plot_population_progress(population, show_contour=False, style_options=styles)
+    static = plot_population_progress(
+        population, show_contour=False, style_options=styles, animate=False
+    )
     assert_xy_data(static.axes, "current", population.history[-2].population)
     assert_xy_data(static.axes, "next", population.final_population)
     animation = plot_population_progress(
@@ -318,6 +324,7 @@ def test_objective_progress_builds_pairwise_axes_without_contours() -> None:
         style_options=ProgressStyleOptions(
             path={"gid": "trajectory"}, objective_line={"gid": "objective"}
         ),
+        animate=False,
     )
     names = ("length", "width", "height")
     for first, second in ((0, 1), (0, 2), (1, 2)):
@@ -349,6 +356,7 @@ def test_objective_progress_builds_pairwise_axes_without_contours() -> None:
         style_options=ProgressStyleOptions(
             path={"gid": "trajectory"}, objective_line={"gid": "objective"}
         ),
+        animate=False,
     )
     assert_xy_data(two_plot.axes, "trajectory", two_result.point_history)
     assert_xy_data(
@@ -358,7 +366,9 @@ def test_objective_progress_builds_pairwise_axes_without_contours() -> None:
 
 def test_objective_progress_accepts_11_variables() -> None:
     """Objective progress accepts more than ten design variables."""
-    plotted = plot_objective_value_progress_nd(gradient_trace_result(11), contour_resolution=5)
+    plotted = plot_objective_value_progress_nd(
+        gradient_trace_result(11), contour_resolution=5, animate=False
+    )
     assert not isinstance(plotted, AnimationController)
     assert isinstance(plotted.figure, Figure)
     plt.close(plotted.figure)
@@ -367,7 +377,7 @@ def test_objective_progress_accepts_11_variables() -> None:
 def test_single_column_objective_progress_stacks_its_panels() -> None:
     """A single-column objective progress is 3.4 inches wide with the history below the path."""
     plotted = plot_objective_value_progress_nd(
-        gradient_trace_result(), column="single", contour_resolution=5
+        gradient_trace_result(), column="single", contour_resolution=5, animate=False
     )
     assert not isinstance(plotted, AnimationController)
     try:
@@ -392,6 +402,7 @@ def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies()
             path={"color": "magenta", "gid": "trajectory"},
             direction_arrow={"color": "cyan", "gid": "step"},
         ),
+        animate=False,
     )
     assert not isinstance(plotted, AnimationController)
     assert not isinstance(plotted, AnimationController)
@@ -410,6 +421,7 @@ def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies()
         include_legend=False,
         arrow_scale=0.1,
         style_options=ProgressStyleOptions(direction_arrow={"gid": "step"}),
+        animate=False,
     )
     larger_arrows = [
         patch for axis in larger.axes for patch in axis.patches if patch.get_gid() == "step"
@@ -427,7 +439,6 @@ def test_objective_progress_exposes_axis_arrow_renderer_and_animation_policies()
         show_contour=False,
         include_arrow=False,
         include_legend=False,
-        animate=True,
         style_options=ProgressStyleOptions(
             path={"gid": "trajectory"}, direction_arrow={"gid": "step"}
         ),
@@ -503,7 +514,9 @@ def test_path_style_keeps_a_list_markevery_as_marker_positions() -> None:
     )
     styles = ProgressStyleOptions(path={"gid": "path", "marker": "o", "markevery": [1]})
     assert styles != ProgressStyleOptions(path={"gid": "path", "marker": "o", "markevery": (1,)})
-    plot = plot_objective_value_progress_nd(result, show_contour=False, style_options=styles)
+    plot = plot_objective_value_progress_nd(
+        result, show_contour=False, style_options=styles, animate=False
+    )
     plot.figure.canvas.draw()
     paths = [line for axis in plot.axes for line in axis.lines if line.get_gid() == "path"]
     assert paths
@@ -574,7 +587,7 @@ def test_selected_pairs_and_panel_budget_bound_objective_work() -> None:
         OptimizationProblem(objective, [[0.0, 0.0, 0.0]], Bounds([0.0] * 3, [1.0] * 3))
     )
     plot_objective_value_progress_nd(
-        result, selected_pairs=((0, 2), (1, 2)), panel_budget=2, contour_resolution=4
+        result, selected_pairs=((0, 2), (1, 2)), panel_budget=2, contour_resolution=4, animate=False
     )
     # One drawn contour at resolution 4 evaluates 4**2 rows.
     assert rows == 16
@@ -583,7 +596,7 @@ def test_selected_pairs_and_panel_budget_bound_objective_work() -> None:
 def test_panel_budget_selects_one_projection_for_high_dimensional_progress() -> None:
     """A two-panel budget for 34 variables keeps the objective history panel."""
     plotted = plot_objective_value_progress_nd(
-        single_step_result(34), show_contour=False, panel_budget=2
+        single_step_result(34), show_contour=False, panel_budget=2, animate=False
     )
     assert isinstance(plotted, PlotResult)
     # One projection uses one panel; the objective panel keeps iterations 0 and 5.
@@ -602,6 +615,7 @@ def test_history_only_panel_budget_performs_no_objective_queries() -> None:
     plotted = plot_objective_value_progress_nd(
         replace(result, problem=replace(result.problem, objective=forbidden)),
         panel_budget=1,
+        animate=False,
     )
     assert isinstance(plotted, PlotResult)
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_ydata(), [8.5, 2.125], atol=1e-12)
@@ -641,6 +655,7 @@ def test_contour_boundaries_reject_original_complex_values(
             plot_objective_value_progress_nd(
                 replace(result, problem=replace(result.problem, objective=objective)),
                 contour_resolution=3,
+                animate=False,
             )
 
 
@@ -753,6 +768,7 @@ def test_gradient_arrows_start_at_actual_sparse_step_origin() -> None:
         sparse_gradient_result(),
         show_contour=False,
         style_options=ProgressStyleOptions(gradient_arrow={"gid": "gradient"}),
+        animate=False,
     )
     plotted.figure.canvas.draw()
     axis = plotted.axes[0]
@@ -787,6 +803,7 @@ def test_gradient_arrow_head_stays_within_a_short_vector(
         arrow_scale=arrow_scale,
         show_contour=False,
         style_options=ProgressStyleOptions(gradient_arrow={"gid": "gradient", **arrow_options}),
+        animate=False,
     )
     plotted.figure.canvas.draw()
     axis = plotted.axes[0]
@@ -847,7 +864,6 @@ def test_gradient_progress_supports_spatial_vectors_and_slider_updates() -> None
         result,
         arrow_scale=0.1,
         show_contour=False,
-        animate=True,
         style_options=ProgressStyleOptions(
             path={"gid": "trajectory"},
             gradient_arrow={"gid": "gradient"},
@@ -897,7 +913,9 @@ def test_line_curve_uses_saved_merit_at_actual_sparse_origin() -> None:
         ),
     )
     plotted = plot_point_line_search_progress(
-        result, style_options=ProgressStyleOptions(line_search_curve={"gid": "controlled-merit"})
+        result,
+        style_options=ProgressStyleOptions(line_search_curve={"gid": "controlled-merit"}),
+        animate=False,
     )
     curve = next(line for line in plotted.axes[0].lines if line.get_gid() == "controlled-merit")
     assert curve.get_xdata()[0] == pytest.approx(0.0, abs=1e-12)
@@ -1121,6 +1139,7 @@ def test_rejected_line_trial_remains_distinct_from_accepted_incumbent() -> None:
             accepted_point={"gid": "incumbent"},
             sectioning_point={"gid": "trial"},
         ),
+        animate=False,
     )
     collections = {artist.get_gid(): artist for artist in plot.axes[0].collections}
     np.testing.assert_allclose(collections["incumbent"].get_offsets(), [[0.0, 1.0]], atol=1e-12)
@@ -1141,7 +1160,6 @@ def test_animated_line_search_reveals_populated_markers() -> None:
     result = steepest_descent(problem, options=LocalOptions(max_iterations=1))
     controller = plot_point_line_search_progress(
         result,
-        animate=True,
         pause_between_frames=False,
         plot_objective_value_along_line=False,
         style_options=ProgressStyleOptions(accepted_point={"gid": "accepted-trial"}),
@@ -1260,6 +1278,7 @@ def test_line_search_converts_unavailable_objectives_and_exposes_trace_options()
             line_search_curve={"color": "magenta", "gid": "curve"},
             accepted_point={"marker": "s"},
         ),
+        animate=False,
     )
     assert not isinstance(plotted, AnimationController)
     assert not isinstance(plotted, AnimationController)
@@ -1306,7 +1325,11 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
     # The largest violation of the residuals 0.15 (inequality) and 0.1 (equality) is 0.15.
     assert_xy_data(static.axes, "violation", [[0.0, 0.85], [1.0, 0.15], [2.0, 0.0]])
     records_only = plot_constraint_optimization_progress(
-        result, show_contour=False, evaluate_start_constraints=False, style_options=styles
+        result,
+        show_contour=False,
+        evaluate_start_constraints=False,
+        style_options=styles,
+        animate=False,
     )
     assert_xy_data(records_only.axes, "violation", [[1.0, 0.15], [2.0, 0.0]])
     inequality_vertices = contour_vertices(static.axes, "inequality")
@@ -1345,7 +1368,6 @@ def test_constraint_progress_plots_boundaries_path_and_animation_state() -> None
         optimization_method="Contract method",
         contour_resolution=8,
         show_contour=False,
-        animate=True,
         style_options=styles,
         animation_options=AnimationOptions(slider=SliderOptions(initial_frame=0)),
     )
@@ -1395,6 +1417,7 @@ def test_disabled_constraint_backgrounds_do_not_evaluate_the_objective() -> None
         show_contour=False,
         show_constraint_boundaries=False,
         style_options=ProgressStyleOptions(inequality_constraint={"colors": "purple"}),
+        animate=False,
     )
     assert isinstance(plotted.figure, Figure)
 

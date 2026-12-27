@@ -36,7 +36,7 @@ use std::fmt::Write;
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_constraint_replay};
 use designopt_examples::progress_views::ConstraintReplay;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::style::{BLUE, FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_plotting::{ConstraintRecord, SvgPlot};
 use designopt_point::branch_and_bound::{
@@ -52,14 +52,8 @@ fn residuals(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Compare ordinary branching with a Gomory cut.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Compare ordinary branching with a Gomory cut.")?
     else {
         return Ok(());
     };
@@ -87,90 +81,8 @@ fn main() -> Result<()> {
     )?;
 
     // Check both the cut and the optimum independently of the search trees.
-    let mut pairs = Vec::new();
-    for x in -3..=4 {
-        for y in -2..=6 {
-            let feasible = 3 * x + 3 * y <= 17;
-            if feasible != (x + y <= 5) {
-                return Err(DesignOptError::Numerical(
-                    "The cut must preserve every feasible integer pair.".into(),
-                ));
-            }
-            if feasible {
-                pairs.push((x, y));
-            }
-        }
-    }
-    let optimum = f64::from(
-        pairs
-            .iter()
-            .map(|&(x, y)| -x - y)
-            .min()
-            .expect("the origin is feasible"),
-    );
-    for result in [&plain, &cut] {
-        if result.status != OptimizationStatus::Optimal
-            || result.feasible != Some(true)
-            || result.objective_value != Some(optimum)
-            || result.lower_bound != Some(optimum)
-            || result.absolute_gap != Some(0.)
-            || result.history.len() != result.n_iterations
-            || !pairs
-                .iter()
-                .any(|&(x, y)| result.point == array![f64::from(x), f64::from(y)])
-            || -result.point.sum() != optimum
-        {
-            return Err(DesignOptError::Numerical(
-                "Each search must close the gap at the enumerated optimum.".into(),
-            ));
-        }
-    }
+    let (pairs, optimum) = explain_steps(&out, &plain, &cut)?;
 
-    let nodes = &plain.history;
-    let splits = nodes
-        .iter()
-        .filter(|step| step.branch_variable.is_some())
-        .count();
-    if cut.history.len() != 1
-        || cut.history[0].global_cuts != 1
-        || cut.history[0].branch_variable.is_some()
-        || cut.history[0].incumbent != Some(optimum)
-        || cut.history[0].lower_bound != Some(optimum)
-        || splits == 0
-        || nodes.len() != 2 * splits + 1
-        || nodes[0].branch_variable != Some(0)
-        || nodes[1].point != array![-1., 6.]
-        || nodes[0].incumbent.is_some()
-        || nodes[0].point != plain.initial_point
-        || nodes.iter().any(|s| s.objective_value != s.incumbent)
-        || nodes[1..]
-            .iter()
-            .any(|step| step.incumbent != Some(optimum))
-        || nodes[..nodes.len() - 1]
-            .iter()
-            .any(|step| step.lower_bound != Some(-17. / 3.))
-        || nodes.last().and_then(|step| step.lower_bound) != Some(optimum)
-    {
-        return Err(DesignOptError::Numerical(
-            "The node histories must show when each gap closes.".into(),
-        ));
-    }
-    say!(
-        out,
-        "The cut x + y <= 5 keeps all {} feasible integer pairs.",
-        pairs.len()
-    );
-    say!(
-        out,
-        "After branching on x, node {} finds {} at cost {optimum}.",
-        nodes[1].iteration,
-        nodes[1].point
-    );
-    say!(
-        out,
-        "The global lower bound stays at -17/3 until node {}.",
-        nodes.len()
-    );
     for (name, result) in [("Branch-and-bound", &plain), ("Branch-and-cut", &cut)] {
         let count = result.n_iterations;
         let unit = if count == 1 { "node" } else { "nodes" };
@@ -217,10 +129,23 @@ fn main() -> Result<()> {
             ));
         }
     }
+    show_search(&out, &model, &plain, &cut, &pairs)?;
+    out.finish()
+}
+
+fn show_search(
+    out: &designopt_examples::RunOutput,
+    model: &designopt_point::programming::LinearProgram,
+    plain: &designopt_point::branch_and_bound::BranchAndBoundResult,
+    cut: &designopt_point::branch_and_bound::BranchAndBoundResult,
+    pairs: &[(i32, i32)],
+) -> Result<()> {
+    let nodes = &plain.history;
+    let splits = nodes.iter().filter(|s| s.branch_variable.is_some()).count();
     if out.folder().is_some() {
         out.write_svg(
             "decision.svg",
-            &search_svg(&pairs, nodes, &cut.history[0], splits),
+            &search_svg(pairs, nodes, &cut.history[0], splits),
         )?;
     }
     let bounds = PointBounds::new(model.bounds.lower.clone(), model.bounds.upper.clone())?;
@@ -260,14 +185,105 @@ fn main() -> Result<()> {
         tolerance: Some(0.),
     };
     show_constraint_replay(
-        &out,
+        out,
         "Branch-and-bound without cuts",
         &replay,
         &bounds,
         |p| -p.sum(),
         residuals,
     )?;
-    out.finish()
+    Ok(())
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    plain: &designopt_point::branch_and_bound::BranchAndBoundResult,
+    cut: &designopt_point::branch_and_bound::BranchAndBoundResult,
+) -> Result<(Vec<(i32, i32)>, f64)> {
+    let mut pairs = Vec::new();
+    for x in -3..=4 {
+        for y in -2..=6 {
+            let feasible = 3 * x + 3 * y <= 17;
+            if feasible != (x + y <= 5) {
+                return Err(DesignOptError::Numerical(
+                    "The cut must preserve every feasible integer pair.".into(),
+                ));
+            }
+            if feasible {
+                pairs.push((x, y));
+            }
+        }
+    }
+    let optimum = f64::from(
+        pairs
+            .iter()
+            .map(|&(x, y)| -x - y)
+            .min()
+            .expect("the origin is feasible"),
+    );
+    for result in [plain, cut] {
+        if result.status != OptimizationStatus::Optimal
+            || result.feasible != Some(true)
+            || result.objective_value != Some(optimum)
+            || result.lower_bound != Some(optimum)
+            || result.absolute_gap != Some(0.)
+            || result.history.len() != result.n_iterations
+            || !pairs
+                .iter()
+                .any(|&(x, y)| result.point == array![f64::from(x), f64::from(y)])
+            || -result.point.sum() != optimum
+        {
+            return Err(DesignOptError::Numerical(
+                "Each search must close the gap at the enumerated optimum.".into(),
+            ));
+        }
+    }
+    let nodes = &plain.history;
+    let splits = nodes
+        .iter()
+        .filter(|step| step.branch_variable.is_some())
+        .count();
+    if cut.history.len() != 1
+        || cut.history[0].global_cuts != 1
+        || cut.history[0].branch_variable.is_some()
+        || cut.history[0].incumbent != Some(optimum)
+        || cut.history[0].lower_bound != Some(optimum)
+        || splits == 0
+        || nodes.len() != 2 * splits + 1
+        || nodes[0].branch_variable != Some(0)
+        || nodes[1].point != array![-1., 6.]
+        || nodes[0].incumbent.is_some()
+        || nodes[0].point != plain.initial_point
+        || nodes.iter().any(|s| s.objective_value != s.incumbent)
+        || nodes[1..]
+            .iter()
+            .any(|step| step.incumbent != Some(optimum))
+        || nodes[..nodes.len() - 1]
+            .iter()
+            .any(|step| step.lower_bound != Some(-17. / 3.))
+        || nodes.last().and_then(|step| step.lower_bound) != Some(optimum)
+    {
+        return Err(DesignOptError::Numerical(
+            "The node histories must show when each gap closes.".into(),
+        ));
+    }
+    say!(
+        out,
+        "The cut x + y <= 5 keeps all {} feasible integer pairs.",
+        pairs.len()
+    );
+    say!(
+        out,
+        "After branching on x, node {} finds {} at cost {optimum}.",
+        nodes[1].iteration,
+        nodes[1].point
+    );
+    say!(
+        out,
+        "The global lower bound stays at -17/3 until node {}.",
+        nodes.len()
+    );
+    Ok((pairs, optimum))
 }
 
 /// Compare the strip excluded by the cut with the cost gap left by branching.

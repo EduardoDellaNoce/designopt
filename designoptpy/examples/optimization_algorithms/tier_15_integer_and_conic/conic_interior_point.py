@@ -33,10 +33,11 @@ the products gives r + h @ z >= 0. Thus -h @ z bounds every feasible radius.
 Compare the first circle with decision.png. How much does it miss by?::
 
     from examples.optimization_algorithms.tier_15_integer_and_conic import conic_interior_point
-    trial = conic_interior_point.solve(max_steps=1)
+    trial = conic_interior_point.run(results_folder=None,show_figures=False, max_steps=1)
     print(trial.status, trial.history[0].primal_residual, trial.dual_lower_bound)
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -68,21 +69,85 @@ from designoptpy.point import (
 POINTS = np.array([[0.0, 0.0], [6.0, 0.0], [3.0, 4.0]])
 
 
-def solve(*, max_steps: int = 100) -> ConicProgrammingResult:
-    """Return the circle search for a nonnegative limit on predictor-corrector pairs."""
-    # For each point (a, b), h - G @ [r, x, y] must give [r, x - a, y - b].
-    program = ConicProgram(
-        c=np.array([1.0, 0.0, 0.0]),
-        A=np.empty((0, 3)),
-        b=np.empty(0),
-        G=np.tile(-np.eye(3), (len(POINTS), 1)),
-        h=np.column_stack((np.zeros(len(POINTS)), -POINTS)).ravel(),
-        cones=(SecondOrderCone(3),) * len(POINTS),
-    )
+def run(
+    *,
+    max_steps: int = 100,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> ConicProgrammingResult:
+    """Solve the enclosing-circle problem and check the radius by symmetry.
 
-    result = solve_conic_program(
-        program, options=ConicInteriorPointOptions(max_iterations=max_steps)
-    )
+    Parameters
+    ----------
+    max_steps : int
+        Nonnegative limit on predictor-corrector pairs.
+    results_folder : str, Path or None, default="RESULTS"
+        Parent of the run folder. None writes no files.
+    show_figures : bool, default=True
+        Show the figures after recording the run.
+    keep_figures : bool, default=False
+        Leave the figures open for inspection and return without waiting.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
+
+    Returns
+    -------
+    ConicProgrammingResult
+        Certified radius, center, bounds and recorded interior-point steps.
+
+    Raises
+    ------
+    ArithmeticError
+        The bounds or the three tight distances disagree with the geometric solution.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("conic_interior_point", results_folder=Path(results_folder))
+    ) as archive:
+        # For each point (a, b), h - G @ [r, x, y] must give [r, x - a, y - b].
+        program = ConicProgram(
+            c=np.array([1.0, 0.0, 0.0]),
+            A=np.empty((0, 3)),
+            b=np.empty(0),
+            G=np.tile(-np.eye(3), (len(POINTS), 1)),
+            h=np.column_stack((np.zeros(len(POINTS)), -POINTS)).ravel(),
+            cones=(SecondOrderCone(3),) * len(POINTS),
+        )
+
+        result = solve_conic_program(
+            program, options=ConicInteriorPointOptions(max_iterations=max_steps)
+        )
+        explain_steps(result, program)
+        distances, gap = (
+            check_solution(result)
+            if result.status is OptimizationStatus.OPTIMAL
+            else (np.linalg.norm(POINTS - result.point[1:], axis=1), None)
+        )
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result,
+                distances,
+                gap,
+                folder,
+                show_figures,
+                keep_figures,
+                animate=animate,
+                save_gifs=save_gifs,
+            )
+        return result
+
+
+def explain_steps(result: ConicProgrammingResult, program: ConicProgram) -> None:
+    """Trace the decisions and check the recorded result."""
     if result.history:
         first = result.history[0]
         assert isinstance(first, ConicInteriorPointIteration)
@@ -122,116 +187,71 @@ def solve(*, max_steps: int = 100) -> ConicProgrammingResult:
         "Gap",
         result.duality_gap,
     )
-    return result
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> ConicProgrammingResult:
-    """Solve the enclosing-circle problem and check the radius by symmetry.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figures after recording the run.
-    keep_figures : bool, default=False
-        Leave the figures open for inspection and return without waiting.
-
-    Returns
-    -------
-    ConicProgrammingResult
-        Certified radius, center, bounds and recorded interior-point steps.
-
-    Raises
-    ------
-    ArithmeticError
-        The bounds or the three tight distances disagree with the geometric solution.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("conic_interior_point", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        radius, x, y = result.point
-        distances = np.linalg.norm(POINTS - result.point[1:], axis=1)
-        lower, upper, gap = result.dual_lower_bound, result.objective_value, result.duality_gap
-        if not (
-            result.status is OptimizationStatus.OPTIMAL
-            and result.feasible
-            and lower is not None
-            and lower <= 25 / 8 <= upper
-            and gap is not None
-            and 0 <= gap < 1e-8
-            and np.allclose(result.point, [25 / 8, 3, 7 / 8], atol=1e-8, rtol=0.0)
-            and np.allclose(distances, radius, atol=1e-8, rtol=0.0)
-        ):
-            raise ArithmeticError("The solver must certify radius 25/8 at center (3, 7/8).")
-        print(f"The center is ({x:.6f}, {y:.6f}). The radius is {radius:.6f}.")
-        for name, distance in zip("ABC", distances, strict=True):
-            print(f"Distance to {name} = {distance:.6f}.")
-        print(f"{lower:.17g} <= minimum radius <= {upper:.17g}.")
-        if folder is not None or show_figures or keep_figures:
-            _show_run(result, distances, gap, folder, show_figures, keep_figures)
-        return result
+def check_solution(result: ConicProgrammingResult) -> tuple[FloatArray, float]:
+    """Check the full run and return the data for the decision figure."""
+    radius, x, y = result.point
+    distances = np.linalg.norm(POINTS - result.point[1:], axis=1)
+    lower, upper, gap = result.dual_lower_bound, result.objective_value, result.duality_gap
+    if not (
+        result.status is OptimizationStatus.OPTIMAL
+        and result.feasible
+        and lower is not None
+        and lower <= 25 / 8 <= upper
+        and gap is not None
+        and 0 <= gap < 1e-8
+        and np.allclose(result.point, [25 / 8, 3, 7 / 8], atol=1e-8, rtol=0.0)
+        and np.allclose(distances, radius, atol=1e-8, rtol=0.0)
+    ):
+        raise ArithmeticError("The solver must certify radius 25/8 at center (3, 7/8).")
+    print(f"The center is ({x:.6f}, {y:.6f}). The radius is {radius:.6f}.")
+    for name, distance in zip("ABC", distances, strict=True):
+        print(f"Distance to {name} = {distance:.6f}.")
+    print(f"{lower:.17g} <= minimum radius <= {upper:.17g}.")
+    return distances, gap
 
 
-def _show_run(
+def plot_run(
     result: ConicProgrammingResult,
     distances: FloatArray,
-    gap: float,
+    gap: float | None,
     folder: Path | None,
     show: bool,
     keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Conic interior point"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(
-                    result,
-                    algorithm=method,
-                    show_contour=False,
-                    use_design_space_as_axis_limits=False,
-                    variable_names=("Radius", "Center x", "Center y"),
-                ),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result,
+                algorithm=method,
+                show_contour=False,
+                use_design_space_as_axis_limits=False,
+                variable_names=("Radius", "Center x", "Center y"),
+                animate=animate,
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        if gap is not None:
             with plt.rc_context(figure_style(font_size=14)):
                 figure = plt.figure(figsize=(13.2, 7.6), layout="none")
                 _draw(figure, POINTS, result.point, distances, result.n_iterations, gap)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+            record("decision", figure)
 
 
 def _draw(
@@ -361,5 +381,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

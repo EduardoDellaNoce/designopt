@@ -20,7 +20,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_constrained;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, NonlinearConstraints, SlpOptions,
@@ -37,14 +37,8 @@ fn circle(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare the predicted and actual decrease in a move box.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare the predicted and actual decrease in a move box.")?
     else {
         return Ok(());
     };
@@ -67,40 +61,7 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
-    let first = result
-        .history
-        .first()
-        .ok_or_else(|| DesignOptError::Numerical(result.message.clone()))?;
-
-    let step = first
-        .slp
-        .as_ref()
-        .ok_or_else(|| DesignOptError::Numerical("Missing first linear model.".into()))?;
-    let corner = array![options.move_limit, -options.move_limit];
-    let predicted = -array![-1.5, 0.5].dot(&corner);
-    let actual = predicted - corner.dot(&corner) / 2.;
-    say!(
-        out,
-        "Predicted corner step {corner}. Recorded {}.",
-        step.step
-    );
-    say!(
-        out,
-        "Linear decrease {predicted:.6}. Decrease with curvature {actual:.6}."
-    );
-    say!(
-        out,
-        "Recorded merit decreases {:.6} predicted and {:.6} actual.",
-        step.predicted_merit_reduction,
-        step.actual_merit_reduction
-    );
-    if !((step.predicted_merit_reduction - predicted).abs() < 1e-6
-        && (step.actual_merit_reduction - actual).abs() < 1e-6)
-    {
-        return Err(DesignOptError::Numerical(
-            "The first move box should give a feasible corner.".into(),
-        ));
-    }
+    explain_steps(&out, &options, &result)?;
 
     let point = result.point.view();
     let residual = point.dot(&point) - 1.;
@@ -135,4 +96,46 @@ fn main() -> Result<()> {
         &tolerances,
     )?;
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    options: &SlpOptions,
+    result: &designopt_point::constrained::ConstrainedOptimizationResult,
+) -> Result<()> {
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical(result.message.clone()))?;
+
+    let step = first
+        .slp
+        .as_ref()
+        .ok_or_else(|| DesignOptError::Numerical("Missing first linear model.".into()))?;
+    let corner = array![options.move_limit, -options.move_limit];
+    let predicted = -array![-1.5, 0.5].dot(&corner);
+    let actual = predicted - corner.dot(&corner) / 2.;
+    say!(
+        out,
+        "Predicted corner step {corner}. Recorded {}.",
+        step.step
+    );
+    say!(
+        out,
+        "Linear decrease {predicted:.6}. Decrease with curvature {actual:.6}."
+    );
+    say!(
+        out,
+        "Recorded merit decreases {:.6} predicted and {:.6} actual.",
+        step.predicted_merit_reduction,
+        step.actual_merit_reduction
+    );
+    if !((step.predicted_merit_reduction - predicted).abs() < 1e-6
+        && (step.actual_merit_reduction - actual).abs() < 1e-6)
+    {
+        return Err(DesignOptError::Numerical(
+            "The first move box should give a feasible corner.".into(),
+        ));
+    }
+    Ok(())
 }

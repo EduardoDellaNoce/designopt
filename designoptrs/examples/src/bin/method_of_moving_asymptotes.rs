@@ -24,7 +24,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_constrained;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
     ConstraintResiduals, ConstraintTolerances, MovingAsymptotesOptions, NonlinearConstraints,
@@ -41,14 +41,8 @@ fn circle(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Inspect a reciprocal model before and after the first reversal.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Inspect a reciprocal model before and after the first reversal.")?
     else {
         return Ok(());
     };
@@ -71,39 +65,7 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
-    let first = result
-        .history
-        .first()
-        .ok_or_else(|| DesignOptError::Numerical(result.message.clone()))?;
-
-    // Symmetry keeps y at zero. Rebuild the reciprocal constraint along x.
-    let distance = 5. * options.initial_asymptote_fraction;
-    let t = first.point[0] - start[0];
-    let common = 0.001 + options.raa0 / 5.;
-    let symmetric = 2. * common * distance * t * t / (distance * distance - t * t);
-    let model = -0.75 + distance * t / (distance - t) + symmetric;
-    let actual = first.point.dot(&first.point) - 1.;
-    say!(
-        out,
-        "First model residual {model:.3e}. Actual residual {actual:.6}."
-    );
-    for step in result.history.iter().take(3) {
-        let poles = step
-            .moving_asymptotes
-            .as_ref()
-            .ok_or_else(|| DesignOptError::Numerical("Missing asymptotes.".into()))?;
-        say!(
-            out,
-            "Pole spacing {:.4}. Trial x {:.7}.",
-            poles.upper_poles[0] - poles.lower_poles[0],
-            step.point[0]
-        );
-    }
-    if !(model.abs() < 1e-5 && actual > 0.) {
-        return Err(DesignOptError::Numerical(
-            "Expected the first model to underestimate the constraint at its boundary.".into(),
-        ));
-    }
+    explain_steps(&out, &start, &options, &result)?;
 
     let point = result.point.view();
     let residual = point.dot(&point) - 1.;
@@ -138,4 +100,46 @@ fn main() -> Result<()> {
         &tolerances,
     )?;
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    start: &ndarray::Array1<f64>,
+    options: &MovingAsymptotesOptions,
+    result: &designopt_point::constrained::ConstrainedOptimizationResult,
+) -> Result<()> {
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical(result.message.clone()))?;
+
+    // Symmetry keeps y at zero. Rebuild the reciprocal constraint along x.
+    let distance = 5. * options.initial_asymptote_fraction;
+    let t = first.point[0] - start[0];
+    let common = 0.001 + options.raa0 / 5.;
+    let symmetric = 2. * common * distance * t * t / (distance * distance - t * t);
+    let model = -0.75 + distance * t / (distance - t) + symmetric;
+    let actual = first.point.dot(&first.point) - 1.;
+    say!(
+        out,
+        "First model residual {model:.3e}. Actual residual {actual:.6}."
+    );
+    for step in result.history.iter().take(3) {
+        let poles = step
+            .moving_asymptotes
+            .as_ref()
+            .ok_or_else(|| DesignOptError::Numerical("Missing asymptotes.".into()))?;
+        say!(
+            out,
+            "Pole spacing {:.4}. Trial x {:.7}.",
+            poles.upper_poles[0] - poles.lower_poles[0],
+            step.point[0]
+        );
+    }
+    if !(model.abs() < 1e-5 && actual > 0.) {
+        return Err(DesignOptError::Numerical(
+            "Expected the first model to underestimate the constraint at its boundary.".into(),
+        ));
+    }
+    Ok(())
 }

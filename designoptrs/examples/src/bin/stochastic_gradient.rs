@@ -28,7 +28,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_path};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -48,14 +48,8 @@ fn full_loss(p: ndarray::ArrayView1<'_, f64>) -> f64 {
 
 /// Check the final pair, both losses and the independent full-gradient test.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare the mean batch loss with the full loss at the end of each epoch.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare the mean batch loss with the full loss at the end of each epoch.")?
     else {
         return Ok(());
     };
@@ -92,18 +86,8 @@ fn main() -> Result<()> {
     };
     // This shuffle illustrates opposite changes in the two measured losses.
     let mut rng = ChaCha8Rng::seed_from_u64(3667);
-    // Replay the first epoch with a copy of the seeded generator.
-    let mut pairs = TARGETS;
-    pairs.shuffle(&mut rng.clone());
-    let mut predicted = 0.;
-    for pair in pairs.chunks_exact(options.batch_size) {
-        let slope = predicted - (pair[0] + pair[1]) / 2.;
-        predicted -= options.learning_rate * slope;
-        say!(
-            out,
-            "Pair {pair:?}   gradient {slope}   predicted x {predicted}"
-        );
-    }
+    let predicted = explain_steps(&out, &options, &rng)?;
+
     let result = stochastic_gradient(&mut problem, &mut rng, &options, None)?;
     let history = &result.history;
     say!(out, "Recorded first endpoint {}", history[0].point);
@@ -191,6 +175,26 @@ fn main() -> Result<()> {
         &[],
     )?;
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    options: &StochasticGradientOptions,
+    rng: &ChaCha8Rng,
+) -> Result<f64> {
+    // Replay the first epoch with a copy of the seeded generator.
+    let mut pairs = TARGETS;
+    pairs.shuffle(&mut rng.clone());
+    let mut predicted = 0.;
+    for pair in pairs.chunks_exact(options.batch_size) {
+        let slope = predicted - (pair[0] + pair[1]) / 2.;
+        predicted -= options.learning_rate * slope;
+        say!(
+            out,
+            "Pair {pair:?}   gradient {slope}   predicted x {predicted}"
+        );
+    }
+    Ok(predicted)
 }
 
 /// Compare measured losses on one vertical scale. The labels align with the final observations.

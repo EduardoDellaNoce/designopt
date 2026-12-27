@@ -22,7 +22,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_path};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::linear_least_squares::{
@@ -32,12 +32,7 @@ use ndarray::{Array1, Axis, array};
 
 /// Compare clipping with a bounded refit and check the gradient at the new minimum.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false).read_env(
         "Compare clipping with refitting after a new upper bound on the first coefficient.",
     )?
     else {
@@ -57,6 +52,44 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
+    explain_steps(&out, &a, &options, &original, &bounded)?;
+
+    let residual = a.dot(&bounded.point) - &b;
+    say!(
+        out,
+        "{} after {} free-set solves. Residuals {residual:.3}",
+        bounded.status.as_str(),
+        bounded.counts.subproblems
+    );
+    let path = recorded_path(
+        bounded.initial_point.view(),
+        Some(bounded.initial_objective_value),
+        bounded
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Bounded least squares",
+        &path,
+        bounded.model.bounds(),
+        |x| {
+            let residual = a.dot(&x) - &b;
+            0.5 * residual.dot(&residual)
+        },
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    a: &ndarray::Array2<f64>,
+    options: &LinearLeastSquaresOptions,
+    original: &Array1<f64>,
+    bounded: &LinearLeastSquaresResult,
+) -> Result<()> {
     if !bounded.success {
         return Err(DesignOptError::Numerical(
             "The bounded fit failed its optimality check.".into(),
@@ -76,7 +109,7 @@ fn main() -> Result<()> {
     let close = |x: &Array1<f64>, expected: [f64; 2]| {
         (x[0] - expected[0]).abs() < 1e-12 && (x[1] - expected[1]).abs() < 1e-12
     };
-    if !(close(&original, [4., 1.])
+    if !(close(original, [4., 1.])
         && first.blocking_variable == Some(0)
         && close(&first.point, [2., 0.])
         && bounded.history.len() == 2
@@ -125,36 +158,10 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg(
             "decision.svg",
-            &fit_svg(&original, &bounded, &clipped, clipped_cost, &w),
+            &fit_svg(original, bounded, &clipped, clipped_cost, &w),
         )?;
     }
-    let residual = a.dot(&bounded.point) - &b;
-    say!(
-        out,
-        "{} after {} free-set solves. Residuals {residual:.3}",
-        bounded.status.as_str(),
-        bounded.counts.subproblems
-    );
-    let path = recorded_path(
-        bounded.initial_point.view(),
-        Some(bounded.initial_objective_value),
-        bounded
-            .history
-            .iter()
-            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
-    );
-    show_path(
-        &out,
-        "Bounded least squares",
-        &path,
-        bounded.model.bounds(),
-        |x| {
-            let residual = a.dot(&x) - &b;
-            0.5 * residual.dot(&residual)
-        },
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Draw the cost contours, bounded step and negative gradient on equal coordinate scales.

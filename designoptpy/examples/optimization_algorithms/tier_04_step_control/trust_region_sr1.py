@@ -20,11 +20,12 @@ The solver never tries x = 1. The updated model takes a step of 1 to the minimum
 
 Compare both models. How can the gradient stay fixed as curvature changes?
 
-    from examples.optimization_algorithms.tier_04_step_control.trust_region_sr1 import solve
-    for trial in solve().history:
+    from examples.optimization_algorithms.tier_04_step_control.trust_region_sr1 import run
+    for trial in run().history:
         print(trial.starting_point, trial.gradient, trial.hessian, trial.step_accepted)
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -65,21 +66,13 @@ def _model(trial: TrustRegionIteration, x: FloatArray) -> FloatArray:
     return start_value + slope * step + curvature * step**2 / 2
 
 
-def solve() -> TrustRegionResult:
-    """Return all trials on the quadratic with a symmetric rank-one model."""
-    problem = OptimizationProblem.from_bounds(_objective, [-1], [-5], [5])
-    return trust_region(
-        problem,
-        options=TrustRegionOptions(hessian="sr1", initial_radius=8),
-        gradient_function=lambda scalar, x: 4 * x,
-    )
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> TrustRegionResult:
     """Run the lesson and check the returned design against the known minimum.
 
@@ -91,6 +84,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -102,40 +99,58 @@ def run(
         if results_folder is None
         else RunArchive("trust_region_sr1", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(_objective, [-1], [-5], [5])
+        result = trust_region(
+            problem,
+            options=TrustRegionOptions(hessian="sr1", initial_radius=8),
+            gradient_function=lambda scalar, x: 4 * x,
+        )
+        first, second, trial_slope, old_model_x = check_solution(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        first, second = result.history[:2]
-        assert isinstance(first, TrustRegionIteration) and isinstance(second, TrustRegionIteration)
-        trial_slope = 4 * first.trial_point[0]
-        curvature = (trial_slope - first.gradient[0]) / first.search_direction[0]
-        # Apply the smaller radius to the original model without submitting another trial.
-        old_step = -first.gradient[0] / first.hessian[0, 0]
-        old_model_x = first.point[0] + np.clip(old_step, -second.trust_radius, second.trust_radius)
-        print(
-            f"Predicted decrease {first.predicted_reduction:g}. Actual {first.actual_reduction:g}."
-        )
-        print("Trial", first.trial_point, "Accepted", first.step_accepted, "Retained", first.point)
-        print(f"Trial slope {trial_slope:g}. Curvature from the two slopes {curvature:g}.")
-        print(f"Model curvature changes from {first.hessian[0, 0]:g} to {second.hessian[0, 0]:g}.")
-        print(
-            f"At radius {second.trust_radius:g} the original model would try x = {old_model_x:g}."
-        )
-        print("Updated model proposes", second.trial_point, "Accepted", second.step_accepted)
-        target = np.array([0.0])
-        cost = _objective(result.point[None, :])[0]
-        print(result.status.value, result.point, f"Cost {cost:.5g} (minimum 0)")
-        print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
-        print(f"{result.n_iterations} iterations, {result.counts.objective} objective evaluations")
         if folder is not None or show_figures or keep_figures:
-            _show_run(
-                result, folder, show_figures, keep_figures, first, second, trial_slope, old_model_x
+            plot_run(
+                result,
+                folder,
+                show_figures,
+                keep_figures,
+                first,
+                second,
+                trial_slope,
+                old_model_x,
+                animate=animate,
+                save_gifs=save_gifs,
             )
         return result
 
 
-def _show_run(
+def check_solution(
+    result: TrustRegionResult,
+) -> tuple[TrustRegionIteration, TrustRegionIteration, float, float]:
+    """Check the full run and return the data for the decision figure."""
+    first, second = result.history[:2]
+    assert isinstance(first, TrustRegionIteration) and isinstance(second, TrustRegionIteration)
+    trial_slope = 4 * first.trial_point[0]
+    curvature = (trial_slope - first.gradient[0]) / first.search_direction[0]
+    # Apply the smaller radius to the original model without submitting another trial.
+    old_step = -first.gradient[0] / first.hessian[0, 0]
+    old_model_x = first.point[0] + np.clip(old_step, -second.trust_radius, second.trust_radius)
+    print(f"Predicted decrease {first.predicted_reduction:g}. Actual {first.actual_reduction:g}.")
+    print("Trial", first.trial_point, "Accepted", first.step_accepted, "Retained", first.point)
+    print(f"Trial slope {trial_slope:g}. Curvature from the two slopes {curvature:g}.")
+    print(f"Model curvature changes from {first.hessian[0, 0]:g} to {second.hessian[0, 0]:g}.")
+    print(f"At radius {second.trust_radius:g} the original model would try x = {old_model_x:g}.")
+    print("Updated model proposes", second.trial_point, "Accepted", second.step_accepted)
+    target = np.array([0.0])
+    cost = _objective(result.point[None, :])[0]
+    print(result.status.value, result.point, f"Cost {cost:.5g} (minimum 0)")
+    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
+    print(f"{result.n_iterations} iterations, {result.counts.objective} objective evaluations")
+    return first, second, trial_slope, old_model_x
+
+
+def plot_run(
     result: TrustRegionResult,
     folder: Path | None,
     show: bool,
@@ -144,46 +159,37 @@ def _show_run(
     second: TrustRegionIteration,
     trial_slope: float,
     old_model_x: float,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "SR1 trust region"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(
-                    result,
-                    algorithm=method,
-                    use_design_space_as_axis_limits=False,
-                    contour_use_design_space_limits=False,
-                ),
-                "gradient_norm": plots.plot_gradients(result, optimization_method=method),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(10.5, 6.8))
-                _draw(figure, first, second, trial_slope, old_model_x)
-            if folder is not None:
-                save_figure(figure, folder / "trust_region_sr1.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result,
+                algorithm=method,
+                use_design_space_as_axis_limits=False,
+                contour_use_design_space_limits=False,
+                animate=animate,
+            ),
+        )
+        record("gradient_norm", plots.plot_gradients(result, optimization_method=method))
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 6.8))
+            _draw(figure, first, second, trial_slope, old_model_x)
+        record("trust_region_sr1", figure)
 
 
 def _draw(
@@ -314,5 +320,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

@@ -112,7 +112,7 @@ def test_jde_stage_title_uses_the_retained_trial_controls() -> None:
     assert not record.accepted.any()
     assert controls.mutation_factors[0] != options.mutation_factor
     assert controls.crossover_probabilities[0] != options.crossover_probability
-    plot = plot_population_progress(result, stage="auto", show_contour=False)
+    plot = plot_population_progress(result, stage="auto", show_contour=False, animate=False)
     assert isinstance(plot, PlotResult)
     try:
         title = plot.figure.get_suptitle()
@@ -145,7 +145,9 @@ def test_sade_title_uses_the_learned_strategy_probability() -> None:
     strategy = record.strategy_indices[np.argmax(record.accepted)]
     probability = controls.strategy_probabilities[strategy]
     assert probability != 0.25
-    plot = plot_population_progress(result, stage="auto", show_contour=False, column="single")
+    plot = plot_population_progress(
+        result, stage="auto", show_contour=False, column="single", animate=False
+    )
     assert isinstance(plot, PlotResult)
     try:
         title = plot.figure.get_suptitle()

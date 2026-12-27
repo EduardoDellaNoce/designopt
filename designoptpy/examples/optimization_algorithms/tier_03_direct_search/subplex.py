@@ -23,6 +23,7 @@ Each bar shows movement as a fraction of the bound width.
 Try z = 0.2 at the start. Which variable moves to last place?
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -56,25 +57,6 @@ def _objective(points: FloatArray) -> FloatArray:
     return np.asarray((x - 1) ** 2 + 4 * (y - 2) ** 2 + z**2, dtype=float)
 
 
-def solve() -> ConstrainedOptimizationResult:
-    """Predict the second simplex offsets and return the full search on the bowl."""
-    problem = OptimizationProblem.from_bounds(_objective, [-3, 1, 1.7], [-5] * 3, [5] * 3)
-    options = SubplexOptions(simplex_reduction=0.25)
-    result = subplex(problem, options=options)
-    first, second = result.history[:2]
-    assert isinstance(first, SubplexIteration) and isinstance(second, SubplexIteration)
-    width = problem.bounds.upper - problem.bounds.lower
-    change = (first.point - result.initial_point) / width
-    order = np.argsort(-np.abs(change), kind="stable")
-    # In one group the next simplex starts smaller. A stationary coordinate reverses direction.
-    signs = np.where(change == 0, -first.steps, change)
-    offsets = np.copysign(options.simplex_reduction * np.abs(first.steps), signs)
-    print("Cycle 1 groups", first.subspaces, "Relative movement", change)
-    print("Predicted order", order, "Cycle 2 groups", second.subspaces)
-    print("Predicted offsets", offsets, "Recorded", second.steps)
-    return result
-
-
 def _partition() -> tuple[SubplexIteration, SubplexIteration, dict[int, float]]:
     """Check all allowed splits on a six-variable sum of squares."""
     initial = [0.30, -0.74, 0.17, -0.22, 0.84, -0.68]
@@ -104,6 +86,8 @@ def run(
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> ConstrainedOptimizationResult:
     """Run the lesson and check the returned design against the known minimum.
 
@@ -115,6 +99,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -126,66 +114,93 @@ def run(
         if results_folder is None
         else RunArchive("subplex", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(_objective, [-3, 1, 1.7], [-5] * 3, [5] * 3)
+        options = SubplexOptions(simplex_reduction=0.25)
+        result = subplex(problem, options=options)
+        explain_steps(result, problem, options)
+        partition = check_solution(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        partition = _partition()
-        result = solve()
-        target = np.array([1.0, 2.0, 0.0])
-        cost = _objective(result.point[None, :])[0]
-        print(result.status.value, result.point, f"Cost {cost:.5g} (minimum 0)")
-        print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
-        print(f"{result.n_iterations} iterations, {result.counts.objective} objective evaluations")
         if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures, partition)
+            plot_run(
+                result,
+                folder,
+                show_figures,
+                keep_figures,
+                partition,
+                animate=animate,
+                save_gifs=save_gifs,
+            )
         return result
 
 
-def _show_run(
+def explain_steps(
+    result: ConstrainedOptimizationResult, problem: OptimizationProblem, options: SubplexOptions
+) -> None:
+    """Trace the decisions and check the recorded result."""
+    first, second = result.history[:2]
+    assert isinstance(first, SubplexIteration) and isinstance(second, SubplexIteration)
+    width = problem.bounds.upper - problem.bounds.lower
+    change = (first.point - result.initial_point) / width
+    order = np.argsort(-np.abs(change), kind="stable")
+    # In one group the next simplex starts smaller. A stationary coordinate reverses direction.
+    signs = np.where(change == 0, -first.steps, change)
+    offsets = np.copysign(options.simplex_reduction * np.abs(first.steps), signs)
+    print("Cycle 1 groups", first.subspaces, "Relative movement", change)
+    print("Predicted order", order, "Cycle 2 groups", second.subspaces)
+    print("Predicted offsets", offsets, "Recorded", second.steps)
+
+
+def check_solution(
+    result: ConstrainedOptimizationResult,
+) -> tuple[SubplexIteration, SubplexIteration, dict[int, float]]:
+    """Check the full run and return the data for the decision figure."""
+    partition = _partition()
+    target = np.array([1.0, 2.0, 0.0])
+    cost = _objective(result.point[None, :])[0]
+    print(result.status.value, result.point, f"Cost {cost:.5g} (minimum 0)")
+    print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
+    print(f"{result.n_iterations} iterations, {result.counts.objective} objective evaluations")
+    return partition
+
+
+def plot_run(
     result: ConstrainedOptimizationResult,
     folder: Path | None,
     show: bool,
     keep: bool,
     partition: tuple[SubplexIteration, SubplexIteration, dict[int, float]],
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Subplex"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(
-                    result,
-                    algorithm=method,
-                    use_design_space_as_axis_limits=False,
-                    contour_use_design_space_limits=False,
-                ),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(9.5, 5.7))
-                _draw(figure, *partition)
-            if folder is not None:
-                save_figure(figure, folder / "subplex.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result,
+                algorithm=method,
+                use_design_space_as_axis_limits=False,
+                contour_use_design_space_limits=False,
+                animate=animate,
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(9.5, 5.7))
+            _draw(figure, *partition)
+        record("subplex", figure)
 
 
 def _draw(
@@ -252,5 +267,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

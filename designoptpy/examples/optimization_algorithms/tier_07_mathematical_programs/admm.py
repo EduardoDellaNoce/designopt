@@ -20,9 +20,10 @@ The lower bound equals the feasible cost, so the duality gap is zero.
 See :mod:`designoptpy.point.methods.admm` for the method.
 
 In decision.png find the first step where both residuals pass.
-Compare solve().history[-1].point with the polished design in solve().point.
+Compare run().history[-1].point with the polished design in run().point.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -48,37 +49,13 @@ from designoptpy.point import (
 )
 
 
-def solve() -> QuadraticProgrammingResult:
-    """Compare the first split and the last projection with the polished design."""
-    program = QuadraticProgram(
-        quadratic=np.eye(1),
-        linear=np.array([-4.0]),
-        constant=4.0,
-        bounds=Bounds(np.array([-np.inf]), np.array([1.0])),
-    )
-    options = AdmmOptions(
-        rho=1.0, sigma=0.25, relaxation=1.25, absolute_tolerance=0.1, relative_tolerance=0.0
-    )
-    result = solve_quadratic_program(program, [0], method="admm", options=options)
-    steps = [s for s in result.history if isinstance(s, AdmmIteration)]
-    # At zero the two quadratic regularizers add rho and sigma to curvature 2.
-    trial = 4 / (2 + options.rho + options.sigma)
-    relaxed = options.relaxation * trial
-    projected = min(1.0, relaxed)
-    print("Relaxed step", relaxed, "Projected copy", projected)
-    print("Predicted disagreement", abs(relaxed - projected), "Recorded", steps[0].primal_residual)
-    print("Last split", steps[-1].point, "Cost", steps[-1].objective_value)
-    x = result.point[0]
-    print("Polished bound residual", x - 1, "Cost above 1", (x - 2) ** 2 - 1)
-    print("Stationarity residual", 2 * (x - 2) + result.inequality_multipliers[0])
-    return result
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> QuadraticProgrammingResult:
     """Run the lesson and optionally draw the recorded steps.
 
@@ -90,6 +67,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -101,60 +82,94 @@ def run(
         if results_folder is None
         else RunArchive("admm", results_folder=Path(results_folder))
     ) as archive:
+        program = QuadraticProgram(
+            quadratic=np.eye(1),
+            linear=np.array([-4.0]),
+            constant=4.0,
+            bounds=Bounds(np.array([-np.inf]), np.array([1.0])),
+        )
+        options = AdmmOptions(
+            rho=1.0, sigma=0.25, relaxation=1.25, absolute_tolerance=0.1, relative_tolerance=0.0
+        )
+        result = solve_quadratic_program(program, [0], method="admm", options=options)
+        explain_steps(result, options)
+        check_solution(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        print(result.status.value, result.point, "Cost", result.objective_value)
-        print("Iterations", result.n_iterations)
         if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
         return result
 
 
-def _show_run(
-    result: QuadraticProgrammingResult, folder: Path | None, show: bool, keep: bool
+def explain_steps(result: QuadraticProgrammingResult, options: AdmmOptions) -> None:
+    """Trace the decisions and check the recorded result."""
+    steps = [s for s in result.history if isinstance(s, AdmmIteration)]
+    # At zero the two quadratic regularizers add rho and sigma to curvature 2.
+    trial = 4 / (2 + options.rho + options.sigma)
+    relaxed = options.relaxation * trial
+    projected = min(1.0, relaxed)
+    print("Relaxed step", relaxed, "Projected copy", projected)
+    print("Predicted disagreement", abs(relaxed - projected), "Recorded", steps[0].primal_residual)
+    print("Last split", steps[-1].point, "Cost", steps[-1].objective_value)
+    x = result.point[0]
+    print("Polished bound residual", x - 1, "Cost above 1", (x - 2) ** 2 - 1)
+    print("Stationarity residual", 2 * (x - 2) + result.inequality_multipliers[0])
+
+
+def check_solution(result: QuadraticProgrammingResult) -> None:
+    """Compare the full run with the reference solution."""
+    print(result.status.value, result.point, "Cost", result.objective_value)
+    print("Iterations", result.n_iterations)
+
+
+def plot_run(
+    result: QuadraticProgrammingResult,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Alternating direction method of multipliers"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            # Polishing follows the last recorded split. It is not another splitting iteration.
-            for history_view in views.values():
-                history_view.figure.suptitle(
-                    f"History before polishing (polished cost {result.objective_value:g})"
-                )
-            with plt.rc_context(figure_style(font_size=14)):
-                figure = plt.figure(figsize=(11.5, 7.5), layout="none")
-                steps = [step for step in result.history if isinstance(step, AdmmIteration)]
-                _draw(figure, steps, result)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+
+        def record_history(name: str, view: plots.PlotResult | plots.AnimationController) -> None:
+            view.figure.text(
+                0.5,
+                0.003,
+                f"History before polishing (polished cost {result.objective_value:g})",
+                ha="center",
+                va="bottom",
+                fontsize=9,
+            )
+            record(name, view)
+
+        record_history("summary", plots.plot_results(result))
+        record_history("dashboard", plots.plot_point_optimization_results(result))
+        record_history("matrix", plots.plot_design_matrix(result, animate=animate))
+        record_history(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record_history(f"variable_{index}", view)
+        # Polishing follows the last recorded split. It is not another splitting iteration.
+
+        with plt.rc_context(figure_style(font_size=14)):
+            figure = plt.figure(figsize=(11.5, 7.5), layout="none")
+            steps = [step for step in result.history if isinstance(step, AdmmIteration)]
+            _draw(figure, steps, result)
+        record("decision", figure)
 
 
 def _draw(figure: Figure, steps: list[AdmmIteration], result: QuadraticProgrammingResult) -> None:
@@ -298,5 +313,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

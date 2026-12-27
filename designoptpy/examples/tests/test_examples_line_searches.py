@@ -31,12 +31,12 @@ def _first_search(result: GradientOptimizationResult) -> LineSearchResult:
 
 def test_interval_searches_find_the_line_minimum() -> None:
     """Both interval searches must show how they combine sampling and a fitted parabola."""
-    golden = _first_search(golden_section.solve())
+    golden = _first_search(golden_section.run(results_folder=None, show_figures=False))
     assert_allclose(golden.step_size, 0.2)
     phases = {trial.search_type for trial in golden.iterations}
     assert {"bracketing", "sectioning", "quadratic_interpolation"} <= phases
 
-    fitted = _first_search(brent.solve())
+    fitted = _first_search(brent.run(results_folder=None, show_figures=False))
     assert isinstance(fitted, BrentSearchResult) and fitted.interval_converged
     assert_allclose(fitted.step_size, 0.2)
     phases = {trial.search_type for trial in fitted.iterations}
@@ -45,7 +45,7 @@ def test_interval_searches_find_the_line_minimum() -> None:
 
 def test_armijo_rejects_an_improving_trial() -> None:
     """The first descent must show why a lower cost can fail the decrease test."""
-    search = _first_search(armijo.solve())
+    search = _first_search(armijo.run(results_folder=None, show_figures=False))
     assert any(
         trial.objective is not None and trial.objective < 20 for trial in search.iterations[1:-1]
     )
@@ -54,10 +54,10 @@ def test_armijo_rejects_an_improving_trial() -> None:
 
 def test_wolfe_searches_refine_the_first_interval() -> None:
     """The two Wolfe lessons must reach their respective acceptance conditions."""
-    strong = _first_search(more_thuente.solve())
+    strong = _first_search(more_thuente.run(results_folder=None, show_figures=False))
     assert strong.acceptance_condition == "strong-wolfe"
     assert any(trial.search_type == "interpolation" for trial in strong.iterations)
-    ordinary = _first_search(hager_zhang.solve())
+    ordinary = _first_search(hager_zhang.run(results_folder=None, show_figures=False))
     assert ordinary.acceptance_condition == "wolfe"
     assert any(trial.search_type == "secant" for trial in ordinary.iterations)
 

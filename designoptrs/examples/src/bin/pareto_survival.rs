@@ -216,7 +216,37 @@ fn main() -> Result<()> {
     };
     let out = run.start()?;
     let directions = reference_directions(2, 4, None)?;
-    let study = compare(&directions)?;
+    explain_steps(&out, &directions)?;
+
+    // Let the solver sample its own initial population for the full search.
+    let domain = DesignBox::new(array![0., -0.5], array![1., 0.5])?;
+    let mut distances = |x: ArrayView1<'_, f64>| {
+        Ok(designopt_examples::pareto_search_demo::distance_objectives(
+            x,
+        ))
+    };
+    let mut search = designopt_point::population::ParetoProblem::new(&mut distances, &domain);
+    let controls = ParetoSearchOptions {
+        population_size: 16,
+        survival: ParetoSurvival::ReferenceDirections,
+        reference_directions: Some(reference_directions(2, 15, None)?),
+        max_iterations: 20,
+        ..Default::default()
+    };
+    let full = designopt_point::population::pareto_search_with_domain(
+        &mut search,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(7),
+        &controls,
+        &designopt_point::population::PopulationFeasibilityOptions::default(),
+        None,
+    )?;
+    designopt_examples::pareto_search_demo::show_distance_archive(&out, &full)?;
+    out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput, directions: &Array2<f64>) -> Result<()> {
+    let study = compare(directions)?;
     say!(
         out,
         "The common archive holds {} tradeoffs.",
@@ -245,34 +275,9 @@ fn main() -> Result<()> {
         study.radius
     );
     if out.folder().is_some() {
-        out.write_svg("pareto_survival.svg", &survival_svg(&study, &directions))?;
+        out.write_svg("pareto_survival.svg", &survival_svg(&study, directions))?;
     }
-
-    // Let the solver sample its own initial population for the full search.
-    let domain = DesignBox::new(array![0., -0.5], array![1., 0.5])?;
-    let mut distances = |x: ArrayView1<'_, f64>| {
-        Ok(designopt_examples::pareto_search_demo::distance_objectives(
-            x,
-        ))
-    };
-    let mut search = designopt_point::population::ParetoProblem::new(&mut distances, &domain);
-    let controls = ParetoSearchOptions {
-        population_size: 16,
-        survival: ParetoSurvival::ReferenceDirections,
-        reference_directions: Some(reference_directions(2, 15, None)?),
-        max_iterations: 20,
-        ..Default::default()
-    };
-    let full = designopt_point::population::pareto_search_with_domain(
-        &mut search,
-        None,
-        &mut ChaCha8Rng::seed_from_u64(7),
-        &controls,
-        &designopt_point::population::PopulationFeasibilityOptions::default(),
-        None,
-    )?;
-    designopt_examples::pareto_search_demo::show_distance_archive(&out, &full)?;
-    out.finish()
+    Ok(())
 }
 
 /// Draw three equally scaled objective planes. The straight front maps x to (x, x) in screen units.

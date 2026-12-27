@@ -20,7 +20,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_path;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_point::{
     PatternSearchOptions, PatternSearchPoll, PointBounds, pattern_search,
     trajectory::RetainedTrajectory,
@@ -31,14 +31,8 @@ fn objective(p: ArrayView1<'_, f64>) -> f64 {
     (3. * p[0] - 4. * p[1]).abs() + (p[0] - 4.).powi(2) / 4.
 }
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "How does a triangular basis find a valley between the axes?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("How does a triangular basis find a valley between the axes?")?
     else {
         return Ok(());
     };
@@ -59,6 +53,25 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
+    explain_steps(&out, &bounds, &options, &result)?;
+
+    show_path(
+        &out,
+        "LTMADS",
+        &result.trajectory(),
+        &bounds,
+        objective,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    bounds: &PointBounds,
+    options: &PatternSearchOptions,
+    result: &designopt_point::pattern_search::PatternSearchResult,
+) -> Result<()> {
     let fourth = &result.history[3];
     let spacing = bounds.lengths()[0] * fourth.mesh_size;
     // At x = 8 mesh units, cancel the term 3x - 4y to stay on the valley floor.
@@ -108,13 +121,5 @@ fn main() -> Result<()> {
             );
         }
     }
-    show_path(
-        &out,
-        "LTMADS",
-        &result.trajectory(),
-        &bounds,
-        objective,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }

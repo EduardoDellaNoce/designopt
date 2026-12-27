@@ -21,7 +21,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{draw_search, show_path};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::{LineSearchTrace, LineSearchTrial};
 use designopt_point::{
     PointBounds,
@@ -44,14 +44,8 @@ fn cost(p: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Why can the best linear fit give a poor first trial?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Why can the best linear fit give a poor first trial?")?
     else {
         return Ok(());
     };
@@ -66,25 +60,8 @@ fn main() -> Result<()> {
         Some(&mut |p: ArrayView1<'_, f64>| Ok(jacobian(p))),
         None,
     )?;
-    let first = result
-        .history
-        .first()
-        .ok_or_else(|| DesignOptError::Numerical("No first trial.".into()))?;
-    // The linear prediction of x² must reach the mean of 3 and 5.
-    let prediction = array![(4. - start[0].powi(2)) / (2. * start[0]), 1.0];
-    let trial = &start + &prediction;
-    say!(
-        out,
-        "Linear fit predicts {prediction:.5}. Recorded direction {:.5}.",
-        first.search_direction
-    );
-    say!(
-        out,
-        "Initial cost {:.5}. Full trial cost {:.5}. Accepted fraction {}.",
-        cost(start.view()),
-        cost(trial.view()),
-        first.step_size
-    );
+    explain_steps(&out, &start, &result)?;
+
     let target = array![2., 1.];
     let gap = &result.point - &target;
     let distance = gap.dot(&gap).sqrt();
@@ -135,6 +112,7 @@ fn main() -> Result<()> {
         &directions,
     )?;
     // The first row is the known cost at the start of this line search.
+    let first = &result.history[0];
     let trials: Vec<_> = first
         .trials
         .iter()
@@ -160,4 +138,31 @@ fn main() -> Result<()> {
         cost((&start + t * &first.search_direction).view())
     })?;
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    start: &Array1<f64>,
+    result: &designopt_point::least_squares::LeastSquaresResult,
+) -> Result<()> {
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("No first trial.".into()))?;
+    // The linear prediction of x² must reach the mean of 3 and 5.
+    let prediction = array![(4. - start[0].powi(2)) / (2. * start[0]), 1.0];
+    let trial = start + &prediction;
+    say!(
+        out,
+        "Linear fit predicts {prediction:.5}. Recorded direction {:.5}.",
+        first.search_direction
+    );
+    say!(
+        out,
+        "Initial cost {:.5}. Full trial cost {:.5}. Accepted fraction {}.",
+        cost(start.view()),
+        cost(trial.view()),
+        first.step_size
+    );
+    Ok(())
 }

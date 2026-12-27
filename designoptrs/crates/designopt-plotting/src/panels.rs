@@ -1368,6 +1368,19 @@ pub(crate) fn with_footer_note(figure: SvgPlot, note: &str, size: f64) -> Result
     if note.is_empty() {
         return Ok(figure);
     }
+    let [width, _] = figure.size()?;
+    let lines = count_lines(note, f64::from(width), size);
+    let extra = crate::frame::count_band(lines.len(), size).ceil() + 4.;
+    with_footer(figure, extra, |svg, w, h| {
+        write_count_lines(svg, &lines, w, h, size)
+    })
+}
+
+pub(crate) fn with_footer(
+    figure: SvgPlot,
+    extra: f64,
+    draw: impl FnOnce(&mut String, f64, f64),
+) -> Result<SvgPlot> {
     let text = &figure.svg;
     let end = text
         .find('>')
@@ -1377,8 +1390,7 @@ pub(crate) fn with_footer_note(figure: SvgPlot, note: &str, size: f64) -> Result
     }
     let root = &text[..end];
     let (width, own) = (dimension(root, "width")?, dimension(root, "height")?);
-    let lines = count_lines(note, f64::from(width), size);
-    let height = f64::from(own) + crate::frame::count_band(lines.len(), size).ceil() + 4.0;
+    let height = f64::from(own) + extra.ceil();
     if height > 32768.0 {
         return Err(invalid("figure exceeds 32768 pixels in height"));
     }
@@ -1397,7 +1409,7 @@ pub(crate) fn with_footer_note(figure: SvgPlot, note: &str, size: f64) -> Result
         (width, own),
     );
     write!(svg, "<g font-family=\"{FONT_FAMILY}\">").unwrap();
-    write_count_lines(&mut svg, &lines, f64::from(width), f64::from(height), size);
+    draw(&mut svg, f64::from(width), f64::from(height));
     svg.push_str("</g></svg>");
     Ok(SvgPlot { svg, ..figure })
 }

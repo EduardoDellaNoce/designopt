@@ -25,7 +25,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_path};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::EquationProblem;
@@ -40,14 +40,8 @@ fn residual(u: f64, v: f64) -> Array1<f64> {
 
 /// Check the common observation, both model predictions and the final root.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare the second steps of Broyden's direct and inverse updates.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare the second steps of Broyden's direct and inverse updates.")?
     else {
         return Ok(());
     };
@@ -73,8 +67,39 @@ fn main() -> Result<()> {
     )?;
 
     // Adding the two equations gives u + v = 2. Solve the first for the positive u.
+    explain_steps(&out, &direct, &inverse)?;
+
+    let path = recorded_path(
+        direct.initial_point.view(),
+        direct.initial_objective_value,
+        direct
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Broyden, direct update",
+        &path,
+        &PointBounds::unbounded(2)?,
+        |x| {
+            residual(x[0], x[1])
+                .iter()
+                .map(|r| r.abs())
+                .fold(0., f64::max)
+        },
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    direct: &designopt_point::equations::EquationResult<BroydenIteration>,
+    inverse: &designopt_point::equations::EquationResult<BroydenIteration>,
+) -> Result<()> {
     let root = (5.0_f64.sqrt() - 1.0) / 2.0;
-    for (name, result) in [("Direct", &direct), ("Inverse", &inverse)] {
+    for (name, result) in [("Direct", direct), ("Inverse", inverse)] {
         let error = residual(result.point[0], result.point[1]);
         say!(
             out,
@@ -145,28 +170,7 @@ fn main() -> Result<()> {
         "decision.svg",
         &predictions(first, second, alternative, root),
     )?;
-    let path = recorded_path(
-        direct.initial_point.view(),
-        direct.initial_objective_value,
-        direct
-            .history
-            .iter()
-            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
-    );
-    show_path(
-        &out,
-        "Broyden, direct update",
-        &path,
-        &PointBounds::unbounded(2)?,
-        |x| {
-            residual(x[0], x[1])
-                .iter()
-                .map(|r| r.abs())
-                .fold(0., f64::max)
-        },
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Compare the two recorded model zeros with the exact residual along the second steps.

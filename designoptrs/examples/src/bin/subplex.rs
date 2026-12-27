@@ -27,7 +27,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_path, say};
+use designopt_examples::{RunOptions, gradient_views::show_path, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, item_color};
 use designopt_point::PointBounds;
@@ -46,12 +46,7 @@ fn bowl(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false).read_env(
         "Predict the next simplex on the bowl and compare possible splits on six squares.",
     )?
     else {
@@ -72,12 +67,26 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
+    explain_steps(&out, &bounds, &initial, &options, &result)?;
+
+    show_path(&out, "Subplex", &result.trajectory(), &bounds, bowl, &[])?;
+    compare_partitions(&out)?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    bounds: &PointBounds,
+    initial: &Array1<f64>,
+    options: &SubplexOptions,
+    result: &designopt_point::subplex::SubplexResult,
+) -> Result<()> {
     let [first, second, ..] = result.history.as_slice() else {
         return Err(DesignOptError::Numerical(
             "The bowl comparison needs two cycles.".into(),
         ));
     };
-    let change = (&first.point - &initial) / bounds.lengths();
+    let change = (&first.point - initial) / bounds.lengths();
     let mut order = [0, 1, 2];
     order.sort_by(|&a, &b| change[b].abs().total_cmp(&change[a].abs()));
     let mut offsets = first.steps.clone();
@@ -123,9 +132,7 @@ fn main() -> Result<()> {
         result.n_iterations,
         result.counts.objective
     );
-    show_path(&out, "Subplex", &result.trajectory(), &bounds, bowl, &[])?;
-    compare_partitions(&out)?;
-    out.finish()
+    Ok(())
 }
 
 /// Compare every admissible first split with the next recorded search groups.

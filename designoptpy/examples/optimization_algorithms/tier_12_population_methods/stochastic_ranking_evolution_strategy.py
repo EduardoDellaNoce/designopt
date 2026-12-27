@@ -19,6 +19,7 @@ observations, including the offspring. The solver returns B after the last gener
 See :mod:`designoptpy.point.methods.stochastic_ranking_evolution_strategy`.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder.
 
 Which comparison keeps A ahead of B? Compare the draw with the probability bar.
@@ -47,7 +48,6 @@ from matplotlib.figure import Figure
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import GOOD_COLOR, INFEASIBLE_RING_COLOR
 from designoptpy.point import (
     NonlinearConstraints,
@@ -199,26 +199,13 @@ def _draw(
         rule.text(center, 0.20, winner, ha="center", va="center", color=color, fontsize=13)
 
 
-def solve() -> PopulationOptimizationResult:
-    """Return the complete Stochastic ranking search history and best observation."""
-    problem = OptimizationProblem.from_bounds(
-        _objective,
-        [[1], [3], [4]],
-        [0],
-        [5],
-        constraints=NonlinearConstraints(inequality=lambda x: 3 - x[:, 0], tolerance=0.0),
-    )
-    options = StochasticRankingEvolutionStrategyOptions(
-        population_size=3, parent_count=2, max_iterations=20, rng=1, retain_evaluations=True
-    )
-    return stochastic_ranking_evolution_strategy(problem, options=options)
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> PopulationOptimizationResult:
     """Compare the first ranked parent with the best feasible observation.
 
@@ -230,6 +217,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -248,105 +239,136 @@ def run(
             "stochastic_ranking_evolution_strategy", results_folder=Path(results_folder)
         )
     ) as archive:
+        problem = OptimizationProblem.from_bounds(
+            _objective,
+            [[1], [3], [4]],
+            [0],
+            [5],
+            constraints=NonlinearConstraints(inequality=lambda x: 3 - x[:, 0], tolerance=0.0),
+        )
+        options = StochasticRankingEvolutionStrategyOptions(
+            population_size=3, parent_count=2, max_iterations=20, rng=1, retain_evaluations=True
+        )
+        result = stochastic_ranking_evolution_strategy(problem, options=options)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        first = result.history[0]
-        assert isinstance(first, StochasticRankingEvolutionStrategyIteration)
-        assert result.initial_population_evaluations is not None
-        violation = np.array(
-            [
-                record.constraints.violation(None)[0]
-                for record in result.initial_population_evaluations
-                if record is not None and record.constraints is not None
-            ]
-        )
-        if not (
-            np.array_equal(violation, np.maximum(3 - result.initial_population[:, 0], 0))
-            and np.array_equal(result.initial_population_objectives, [1, 9, 16])
-            and np.array_equal(violation, [2, 0, 0])
-            and np.array_equal(first.selected_indices, [0, 1])
-            and result.feasible
-            and np.array_equal(result.point, [3])
-            and result.objective_value == 9
-        ):
-            raise ArithmeticError(
-                "A must rank first among the parents and B must remain best feasible."
-            )
-        # No random points were needed. Replay the shuffle and the A-B comparison.
-        rng = np.random.default_rng(1)
-        order = rng.permutation(3)
-        draw = rng.random()
-        if not (np.array_equal(order, [0, 1, 2]) and draw < 0.45):
-            raise ArithmeticError("The first comparison must use the objective.")
-        print(f"Order A, B, C. Draw {draw:.3f} < 0.45 selects cost. A beats B.")
-        print("B beats C because both satisfy the constraint and B costs less.")
-        print("No pair swaps, so ranking stops after one pass.")
-        print("The first two parents are A and B, in that order.")
-        print(f"A has objective 1 and violates the constraint by {violation[0]:g}.")
-        print(f"B remains best feasible with objective {result.objective_value:g}.")
-        target = np.array([3.0])
-        cost = _objective(result.point[None, :])[0]
-        if not (
-            result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)
-        ):
-            raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
-        print(f"Best observed design {result.point}, cost {cost:.6g}.")
-        print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
-        print("Known minimum 9. The search gives no global certificate.")
-        print(
-            f"{result.status.value}, {result.n_iterations} iterations, "
-            f"{result.counts.objective} objective evaluations."
-        )
         if folder is not None or show_figures or keep_figures:
-            from designoptpy.point import plotting as plots
-
-            existing = set(plt.get_fignums())
-            try:
-                with plt.ioff():
-                    with plt.rc_context(figure_style(font_size=12)):
-                        figure = plt.figure(figsize=(10.5, 7))
-                        _draw(
-                            figure,
-                            result,
-                            violation,
-                            StochasticRankingEvolutionStrategyOptions().objective_probability,
-                        )
-                        if folder is not None:
-                            save_figure(
-                                figure, folder / "stochastic_ranking_evolution_strategy.png"
-                            )
-                    views = {
-                        "summary": plots.plot_results(result),
-                        "dashboard": plots.plot_point_optimization_results(result),
-                        "progress": plots.plot_objective_value_progress_nd(
-                            result, algorithm="Stochastic ranking"
-                        ),
-                        "population": plots.plot_population(result),
-                    }
-                    for index, view in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{index}"] = view
-                    if folder is not None:
-                        for label, plot in views.items():
-                            save_figure(plot.figure, folder / f"{label}.png")
-                if show_figures:
-                    plt.show(block=not keep_figures)
-            except BaseException:
-                keep_figures = False
-                raise
-            finally:
-                if not keep_figures:
-                    for number in set(plt.get_fignums()) - existing:
-                        plt.close(number)
+            plot_run(
+                result,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        else:
+            explain_steps(result, make_figure=False)
         return result
+
+
+def explain_steps(result: PopulationOptimizationResult, *, make_figure: bool) -> Figure | None:
+    """Trace the decisions and check the recorded result."""
+    first = result.history[0]
+    assert isinstance(first, StochasticRankingEvolutionStrategyIteration)
+    assert result.initial_population_evaluations is not None
+    violation = np.array(
+        [
+            record.constraints.violation(None)[0]
+            for record in result.initial_population_evaluations
+            if record is not None and record.constraints is not None
+        ]
+    )
+    if not (
+        np.array_equal(violation, np.maximum(3 - result.initial_population[:, 0], 0))
+        and np.array_equal(result.initial_population_objectives, [1, 9, 16])
+        and np.array_equal(violation, [2, 0, 0])
+        and np.array_equal(first.selected_indices, [0, 1])
+        and result.feasible
+        and np.array_equal(result.point, [3])
+        and result.objective_value == 9
+    ):
+        raise ArithmeticError(
+            "A must rank first among the parents and B must remain best feasible."
+        )
+    # No random points were needed. Replay the shuffle and the A-B comparison.
+    rng = np.random.default_rng(1)
+    order = rng.permutation(3)
+    draw = rng.random()
+    if not (np.array_equal(order, [0, 1, 2]) and draw < 0.45):
+        raise ArithmeticError("The first comparison must use the objective.")
+    print(f"Order A, B, C. Draw {draw:.3f} < 0.45 selects cost. A beats B.")
+    print("B beats C because both satisfy the constraint and B costs less.")
+    print("No pair swaps, so ranking stops after one pass.")
+    print("The first two parents are A and B, in that order.")
+    print(f"A has objective 1 and violates the constraint by {violation[0]:g}.")
+    print(f"B remains best feasible with objective {result.objective_value:g}.")
+    target = np.array([3.0])
+    cost = _objective(result.point[None, :])[0]
+    if not (result.feasible and np.isclose(cost, result.objective_value, rtol=1e-12, atol=1e-14)):
+        raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
+    print(f"Best observed design {result.point}, cost {cost:.6g}.")
+    print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
+    print("Known minimum 9. The search gives no global certificate.")
+    print(
+        f"{result.status.value}, {result.n_iterations} iterations, "
+        f"{result.counts.objective} objective evaluations."
+    )
+    if make_figure:
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 7))
+            _draw(
+                figure,
+                result,
+                violation,
+                StochasticRankingEvolutionStrategyOptions().objective_probability,
+            )
+            return figure
+    return None
+
+
+def plot_run(
+    result: PopulationOptimizationResult,
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        decision = explain_steps(result, make_figure=True)
+        assert decision is not None
+        record("stochastic_ranking_evolution_strategy", decision)
+        record("summary", plots.plot_results(result))
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result, algorithm="Stochastic ranking", animate=animate
+            ),
+        )
+        record("population", plots.plot_population(result))
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

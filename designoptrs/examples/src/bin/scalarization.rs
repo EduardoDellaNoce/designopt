@@ -14,7 +14,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 
 use designopt_point::{
     PointBounds,
@@ -31,14 +31,8 @@ fn costs(x: f64) -> [f64; 2] {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Which compromise does a weighted sum select?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Which compromise does a weighted sum select?")?
     else {
         return Ok(());
     };
@@ -49,31 +43,8 @@ fn main() -> Result<()> {
         weights: Some(weights.clone()),
         ..Default::default()
     };
-    let x = [0.25, 0.325, 0.375];
-    let values = Array2::from_shape_fn((x.len(), 2), |(i, j)| costs(x[i])[j]);
-    let linear = scalarize_linear(values.view(), Some(&settings))?;
-    let squared = scalarize_quadratic(values.view(), Some(&settings))?;
-    let worst = scalarize_worst_case(values.view(), Some(&settings))?;
-    for (i, pair) in values.rows().into_iter().enumerate() {
-        let a = weights[0] * pair[0];
-        let b = weights[1] * pair[1];
-        if (linear[i] - a - b).abs() > 1e-12
-            || (squared[i] - a * a - b * b).abs() > 1e-12
-            || worst[i] != a.max(b)
-        {
-            return Err(DesignOptError::Numerical(
-                "Check the weighted terms.".into(),
-            ));
-        }
-        say!(
-            out,
-            "x = {}   sum {:.6}   sum of squares {:.6}   maximum {:.6}",
-            x[i],
-            linear[i],
-            squared[i],
-            worst[i]
-        );
-    }
+    explain_steps(&out, &weights, &settings)?;
+
     let bounds = PointBounds::new(array![0.], array![1.])?;
     let objective = |x: ArrayView1<'_, f64>| {
         let [a, b] = costs(x[0]);
@@ -140,4 +111,37 @@ fn main() -> Result<()> {
     }
 
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    weights: &ndarray::Array1<f64>,
+    settings: &ScalarizationOptions,
+) -> Result<()> {
+    let x = [0.25, 0.325, 0.375];
+    let values = Array2::from_shape_fn((x.len(), 2), |(i, j)| costs(x[i])[j]);
+    let linear = scalarize_linear(values.view(), Some(settings))?;
+    let squared = scalarize_quadratic(values.view(), Some(settings))?;
+    let worst = scalarize_worst_case(values.view(), Some(settings))?;
+    for (i, pair) in values.rows().into_iter().enumerate() {
+        let a = weights[0] * pair[0];
+        let b = weights[1] * pair[1];
+        if (linear[i] - a - b).abs() > 1e-12
+            || (squared[i] - a * a - b * b).abs() > 1e-12
+            || worst[i] != a.max(b)
+        {
+            return Err(DesignOptError::Numerical(
+                "Check the weighted terms.".into(),
+            ));
+        }
+        say!(
+            out,
+            "x = {}   sum {:.6}   sum of squares {:.6}   maximum {:.6}",
+            x[i],
+            linear[i],
+            squared[i],
+            worst[i]
+        );
+    }
+    Ok(())
 }

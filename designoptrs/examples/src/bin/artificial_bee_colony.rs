@@ -20,7 +20,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, population_views::show_domain, say};
+use designopt_examples::{RunOptions, population_views::show_domain, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::population::{
@@ -33,14 +33,8 @@ use rand_chacha::ChaCha8Rng;
 
 /// Inspect the first cycle and check how the best observation survives a scout replacement.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Trace onlooker choices and a scout replacement in an artificial bee colony.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Trace onlooker choices and a scout replacement in an artificial bee colony.")?
     else {
         return Ok(());
     };
@@ -69,6 +63,23 @@ fn main() -> Result<()> {
         &mut Default::default(),
         None,
     )?;
+    explain_steps(&out, &result)?;
+
+    show_domain(
+        &out,
+        "Artificial bee colony",
+        &result,
+        |x| x.dot(&x),
+        0.,
+        None,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::population::FeasiblePopulationResult,
+) -> Result<()> {
     let first = result
         .history
         .first()
@@ -151,16 +162,7 @@ fn main() -> Result<()> {
             &cycle_svg(cycle, &sources, &visits, &rejected, new),
         )?;
     }
-
-    show_domain(
-        &out,
-        "Artificial bee colony",
-        &result,
-        |x| x.dot(&x),
-        0.,
-        None,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Compare source probabilities with the onlookers' choices and show the four rejected neighbors.

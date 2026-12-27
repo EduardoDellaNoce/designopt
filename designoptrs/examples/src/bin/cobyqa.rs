@@ -31,7 +31,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_constrained;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_point::PointBounds;
@@ -56,14 +56,8 @@ fn constraint(point: ArrayView1<'_, f64>) -> f64 {
 
 /// Recover the tangent model and the correction from the first recorded step.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Inspect a COBYQA correction on a parabola.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Inspect a COBYQA correction on a parabola.")?
     else {
         return Ok(());
     };
@@ -86,8 +80,27 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
+    explain_steps(&out, &result)?;
+
+    show_constrained(
+        &out,
+        "COBYQA",
+        &result,
+        start.view(),
+        &bounds,
+        objective,
+        residuals,
+        &limits.tolerances,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::constrained::ConstrainedOptimizationResult,
+) -> Result<()> {
     let Some(first) = result.history.first() else {
-        return Err(DesignOptError::Numerical(result.message));
+        return Err(DesignOptError::Numerical(result.message.clone()));
     };
     let Some(ConstrainedDiagnostics::Cobyqa(step)) = first.diagnostics.as_deref() else {
         return Err(DesignOptError::Numerical("Missing COBYQA decision.".into()));
@@ -238,17 +251,7 @@ fn main() -> Result<()> {
             );
         }
     }
-    show_constrained(
-        &out,
-        "COBYQA",
-        &result,
-        start.view(),
-        &bounds,
-        objective,
-        residuals,
-        &limits.tolerances,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Compare all five samples with a closer view of the first corrected trial.

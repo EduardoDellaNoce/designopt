@@ -29,7 +29,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::FONT_FAMILY;
 use designopt_point::scalarized_pareto_front::VectorProblem;
@@ -43,14 +43,8 @@ const GOALS: [f64; 2] = [0.60, 0.90];
 
 /// Solve both problems and check that each bound touches both lines.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare minimax and goal attainment on two opposing objectives.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare minimax and goal attainment on two opposing objectives.")?
     else {
         return Ok(());
     };
@@ -76,48 +70,12 @@ fn main() -> Result<()> {
     let transformation = goal_attainment_problem(ArrayView1::from(&GOALS), array![1., 1.].view())?;
     let goals = transformation.with_problem(&mut problem, minimize)?;
 
-    for (result, targets) in [(&minimax, [0.0, 0.0]), (&goals, GOALS)] {
-        let (x, bound) = (result.point[0], result.point[1]);
-        let touches = |value: f64| (value - bound).abs() <= 1e-7;
-        if !(result.success
-            && result.feasible == Some(true)
-            && result.objective_value.is_some_and(touches)
-            && touches(x - targets[0])
-            && touches(1.0 - x - targets[1])
-            && result.final_constraints.as_ref().is_some_and(|row| {
-                row.inequality.len() == 2 && row.inequality.iter().all(|r| r.abs() <= 1e-7)
-            }))
-        {
-            return Err(DesignOptError::Numerical(
-                "Both inequalities must be active at each solution.".into(),
-            ));
-        }
-    }
     if goal_outcomes(&transformation, &mut problem, &goals)? != [Some(true), Some(true)] {
         return Err(DesignOptError::Numerical(
             "Both objectives must meet their goals.".into(),
         ));
     }
-    say!(
-        out,
-        "Minimax gives x = {:.2} and t = {:.2}.",
-        minimax.point[0],
-        minimax.point[1]
-    );
-    say!(
-        out,
-        "Goal attainment gives x = {:.2} and gamma = {:.2}.",
-        goals.point[0],
-        goals.point[1]
-    );
-    say!(
-        out,
-        "Both objectives lie {:.2} below their goals.",
-        -goals.point[1]
-    );
-    if out.folder().is_some() {
-        out.write_svg("goal_attainment.svg", &comparison(&minimax, &goals))?;
-    }
+    explain_steps(&out, &minimax, &goals)?;
 
     let scalar = &goals;
     let designopt_point::workflow::SolverDetails::Constrained(local) = &scalar.details else {
@@ -182,6 +140,51 @@ fn main() -> Result<()> {
     }
 
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    minimax: &SolveResult,
+    goals: &SolveResult,
+) -> Result<()> {
+    for (result, targets) in [(minimax, [0.0, 0.0]), (goals, GOALS)] {
+        let (x, bound) = (result.point[0], result.point[1]);
+        let touches = |value: f64| (value - bound).abs() <= 1e-7;
+        if !(result.success
+            && result.feasible == Some(true)
+            && result.objective_value.is_some_and(touches)
+            && touches(x - targets[0])
+            && touches(1.0 - x - targets[1])
+            && result.final_constraints.as_ref().is_some_and(|row| {
+                row.inequality.len() == 2 && row.inequality.iter().all(|r| r.abs() <= 1e-7)
+            }))
+        {
+            return Err(DesignOptError::Numerical(
+                "Both inequalities must be active at each solution.".into(),
+            ));
+        }
+    }
+    say!(
+        out,
+        "Minimax gives x = {:.2} and t = {:.2}.",
+        minimax.point[0],
+        minimax.point[1]
+    );
+    say!(
+        out,
+        "Goal attainment gives x = {:.2} and gamma = {:.2}.",
+        goals.point[0],
+        goals.point[1]
+    );
+    say!(
+        out,
+        "Both objectives lie {:.2} below their goals.",
+        -goals.point[1]
+    );
+    if out.folder().is_some() {
+        out.write_svg("goal_attainment.svg", &comparison(minimax, goals))?;
+    }
+    Ok(())
 }
 
 /// Draw the two upper envelopes at the same scale, centered on the measured ties.

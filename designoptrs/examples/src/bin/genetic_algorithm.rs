@@ -19,7 +19,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, population_views::show_population, say};
+use designopt_examples::{RunOptions, population_views::show_population, say};
 use designopt_point::population::{
     GeneticAlgorithmOptions, PopulationDetails, PopulationOptions, genetic_algorithm,
 };
@@ -33,14 +33,8 @@ fn himmelblau(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "How does a draw select the first parent?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("How does a draw select the first parent?")?
     else {
         return Ok(());
     };
@@ -72,6 +66,17 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
+    explain_steps(&out, &initial, &result)?;
+
+    show_population(&out, "Genetic algorithm", &result, &bounds, himmelblau, 0.)?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    initial: &ndarray::Array2<f64>,
+    result: &designopt_point::population::PopulationResult,
+) -> Result<()> {
     let first = result
         .history
         .first()
@@ -122,6 +127,5 @@ fn main() -> Result<()> {
             "The chosen parent must own the sampled interval.".into(),
         ));
     }
-    show_population(&out, "Genetic algorithm", &result, &bounds, himmelblau, 0.)?;
-    out.finish()
+    Ok(())
 }

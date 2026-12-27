@@ -31,7 +31,7 @@ use std::fmt::Write;
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_constraint_replay;
 use designopt_examples::progress_views::ConstraintReplay;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::ConstraintRecord;
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color};
@@ -52,14 +52,8 @@ fn objective(p: ArrayView1<'_, f64>) -> f64 {
 
 /// Predict the first feasible trial and solve over the full square.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Inspect one two-stage COBYLA step from an infeasible start.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Inspect one two-stage COBYLA step from an infeasible start.")?
     else {
         return Ok(());
     };
@@ -76,8 +70,49 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = cobyla(&mut problem, &options, None)?;
+    explain_steps(&out, &options, &result)?;
+
+    if out.folder().is_some() {
+        let path = result.trajectory();
+        let initial = residuals(result.initial_point.view())?;
+        let mut records = Vec::new();
+        // The trajectory stores the designs. Residuals belong to the interpolation records.
+        for (path_row, row) in std::iter::once(Some(&initial))
+            .chain(result.history.iter().map(|s| s.constraints.as_ref()))
+            .enumerate()
+        {
+            let row = row.ok_or_else(|| {
+                DesignOptError::Numerical("Missing constraint observation.".into())
+            })?;
+            records.push(ConstraintRecord {
+                path_row,
+                violation: row.violation(),
+                feasible: row.feasible(&limits.tolerances)?,
+            });
+        }
+        let replay = ConstraintReplay {
+            path: path.points,
+            iterations: path.iterations.iter().map(|&k| k as usize).collect(),
+            objective: path
+                .objective_values
+                .iter()
+                .map(|v| v.unwrap_or(f64::NAN))
+                .collect(),
+            records,
+            tolerance: Some(limits.tolerances.inequality[0]),
+        };
+        show_constraint_replay(&out, "COBYLA", &replay, &bounds, objective, residuals)?;
+    }
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    options: &CobylaOptions,
+    result: &designopt_point::interpolation::InterpolationResult<CobylaIteration>,
+) -> Result<()> {
     let Some(step) = result.history.first() else {
-        return Err(DesignOptError::Numerical(result.message));
+        return Err(DesignOptError::Numerical(result.message.clone()));
     };
     let start = &result.initial_point;
     let residual = step
@@ -158,38 +193,7 @@ fn main() -> Result<()> {
             );
         }
     }
-    if out.folder().is_some() {
-        let path = result.trajectory();
-        let initial = residuals(result.initial_point.view())?;
-        let mut records = Vec::new();
-        // The trajectory stores the designs. Residuals belong to the interpolation records.
-        for (path_row, row) in std::iter::once(Some(&initial))
-            .chain(result.history.iter().map(|s| s.constraints.as_ref()))
-            .enumerate()
-        {
-            let row = row.ok_or_else(|| {
-                DesignOptError::Numerical("Missing constraint observation.".into())
-            })?;
-            records.push(ConstraintRecord {
-                path_row,
-                violation: row.violation(),
-                feasible: row.feasible(&limits.tolerances)?,
-            });
-        }
-        let replay = ConstraintReplay {
-            path: path.points,
-            iterations: path.iterations.iter().map(|&k| k as usize).collect(),
-            objective: path
-                .objective_values
-                .iter()
-                .map(|v| v.unwrap_or(f64::NAN))
-                .collect(),
-            records,
-            tolerance: Some(limits.tolerances.inequality[0]),
-        };
-        show_constraint_replay(&out, "COBYLA", &replay, &bounds, objective, residuals)?;
-    }
-    out.finish()
+    Ok(())
 }
 
 /// Show the feasible cap and the two coordinate changes of the accepted trial.

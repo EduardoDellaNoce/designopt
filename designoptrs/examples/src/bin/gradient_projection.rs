@@ -19,7 +19,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_constrained;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -42,14 +42,8 @@ fn cost(p: ArrayView1<'_, f64>) -> f64 {
 
 /// Check the first projection, the step to the blocking face and stationarity at the corner.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Follow the projected direction to the first blocking constraint.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Follow the projected direction to the first blocking constraint.")?
     else {
         return Ok(());
     };
@@ -60,9 +54,10 @@ fn main() -> Result<()> {
     let tolerances = ConstraintTolerances::uniform(2, 0, 1e-6)?;
     let mut residuals = inequalities;
     let mut constraints = NonlinearConstraints::new(&mut residuals, tolerances.clone())?;
+    let start = array![0., 1.];
     let result = gradient_projection_with_callbacks(
         &mut |p: ArrayView1<'_, f64>| Ok(cost(p)),
-        array![0., 1.].view(),
+        start.view(),
         &bounds,
         &mut constraints,
         &GradientProjectionOptions::default(),
@@ -79,6 +74,35 @@ fn main() -> Result<()> {
         None,
     )?;
 
+    explain_steps(&out, &target, &limits, &result)?;
+
+    let residual = inequalities(result.point.view())?;
+    say!(
+        out,
+        "{} after {} objective evaluations. Inequality residuals {:.3e}",
+        result.status.as_str(),
+        result.counts.objective,
+        residual.inequality
+    );
+    show_constrained(
+        &out,
+        "Gradient projection",
+        &result,
+        start.view(),
+        &bounds,
+        cost,
+        inequalities,
+        &tolerances,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    target: &Array1<f64>,
+    limits: &Array1<f64>,
+    result: &designopt_point::constrained::ConstrainedOptimizationResult,
+) -> Result<()> {
     let first = result.history.first().ok_or_else(|| {
         DesignOptError::Numerical(format!("No projected step. {}", result.message))
     })?;
@@ -98,12 +122,12 @@ fn main() -> Result<()> {
         "Predicted projection {tangent}. Fraction to the next face {fraction}."
     );
     let close = |v: Array1<f64>| v.iter().all(|d| d.abs() < 1e-12);
-    if !(close(start + &descent - &target)
+    if !(close(start + &descent - target)
         && close(direction - &tangent)
         && (step.step_length - fraction).abs() < 1e-12
         && close(&step.step - step.step_length * direction)
-        && close(&first.point - &limits)
-        && close(&result.point - &limits)
+        && close(&first.point - limits)
+        && close(&result.point - limits)
         && result.success
         && result
             .stationarity_evidence
@@ -145,25 +169,7 @@ fn main() -> Result<()> {
             &projection_svg(start, &descent, direction, &first.point),
         )?;
     }
-    let residual = inequalities(result.point.view())?;
-    say!(
-        out,
-        "{} after {} objective evaluations. Inequality residuals {:.3e}",
-        result.status.as_str(),
-        result.counts.objective,
-        residual.inequality
-    );
-    show_constrained(
-        &out,
-        "Gradient projection",
-        &result,
-        start.view(),
-        &bounds,
-        cost,
-        inequalities,
-        &tolerances,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Display the checked integer coordinates without signed zeros from projection roundoff.

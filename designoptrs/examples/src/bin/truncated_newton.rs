@@ -23,7 +23,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{
-    Capabilities, RunOptions,
+    RunOptions,
     gradient_views::{show_path, show_search},
     say,
 };
@@ -42,14 +42,8 @@ fn objective(point: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Follow the first truncated Newton step near a saddle.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Follow the first truncated Newton step near a saddle.")?
     else {
         return Ok(());
     };
@@ -78,9 +72,47 @@ fn main() -> Result<()> {
         None,
     )?;
 
-    let ([first, second, ..], [(p1, c1), (p2, c2)]) =
-        (result.history.as_slice(), probes.as_slice())
-    else {
+    explain_steps(&out, &diagonal, &probes, &result)?;
+
+    let directions: Vec<_> = result
+        .history
+        .iter()
+        .map(|step| {
+            step.search_direction
+                .as_ref()
+                .expect("retained direction")
+                .view()
+        })
+        .collect();
+    show_path(
+        &out,
+        "Truncated Newton",
+        &result.trajectory(),
+        &bounds,
+        objective,
+        &directions,
+    )?;
+    let first = &result.history[0];
+    let search = first.line_search.as_ref().expect("retained line search");
+    show_search(
+        &out,
+        "",
+        first.iteration,
+        &search.clone().into(),
+        first.step_size,
+        first.objective_value,
+        |t| objective((&first.starting_point + t * &directions[0]).view()),
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    diagonal: &Array1<f64>,
+    probes: &[(Array1<f64>, f64)],
+    result: &designopt_point::truncated_newton::TruncatedNewtonResult,
+) -> Result<()> {
+    let ([first, second, ..], [(p1, c1), (p2, c2)]) = (result.history.as_slice(), probes) else {
         return Err(DesignOptError::Numerical(format!(
             "Expected two CG passes and two outer steps. {}",
             result.message
@@ -90,7 +122,7 @@ fn main() -> Result<()> {
     let g = first.gradient.as_ref().expect("retained gradient");
     // On the first ray, f(x + t p) = f(x) + t gᵀp + t² pᵀHp / 2.
     let ray_minimum = &first.starting_point - p1 * (g.dot(p1) / c1);
-    let newton = &first.starting_point - g / &diagonal;
+    let newton = &first.starting_point - g / diagonal;
     let on_second_line = &first.point + p2 * ((newton[0] - first.point[0]) / p2[0]);
     if !(first.inner_exit == TruncatedNewtonInnerExit::NegativeCurvature
         && first.inner_iterations == 2
@@ -163,35 +195,7 @@ fn main() -> Result<()> {
         result.n_iterations,
         result.counts.objective
     );
-    let directions: Vec<_> = result
-        .history
-        .iter()
-        .map(|step| {
-            step.search_direction
-                .as_ref()
-                .expect("retained direction")
-                .view()
-        })
-        .collect();
-    show_path(
-        &out,
-        "Truncated Newton",
-        &result.trajectory(),
-        &bounds,
-        objective,
-        &directions,
-    )?;
-    let search = first.line_search.as_ref().expect("retained line search");
-    show_search(
-        &out,
-        "",
-        first.iteration,
-        &search.clone().into(),
-        first.step_size,
-        first.objective_value,
-        |t| objective((&first.starting_point + t * &directions[0]).view()),
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Draw the objective contours and exact Newton point behind the measured first step.

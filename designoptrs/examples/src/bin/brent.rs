@@ -22,7 +22,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_run, say};
+use designopt_examples::{RunOptions, gradient_views::show_run, say};
 use designopt_point::{
     PointBounds,
     gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent_with_line_search},
@@ -39,14 +39,8 @@ fn gradient(x: ArrayView1<'_, f64>) -> Array1<f64> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Why does Brent still sample after finding the bottom?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Why does Brent still sample after finding the bottom?")?
     else {
         return Ok(());
     };
@@ -74,43 +68,7 @@ fn main() -> Result<()> {
         out,
         "First line from {start} along {direction} up to t = {maximum}"
     );
-    say!(
-        out,
-        "Phase                              t           cost   working interval"
-    );
-    let mut best = f64::INFINITY;
-    for trial in &search.iterations {
-        let value = trial.objective_value.expect("sampled cost");
-        let (left, right) = trial.working_interval;
-        let decision = if trial.phase == LineSearchPhase::Selection {
-            "confirm best"
-        } else if value < best {
-            best = value;
-            "new best"
-        } else {
-            "keep best"
-        };
-        say!(
-            out,
-            "{:23} {:.10} {value:14.11}   [{left:.10}, {right:.10}] {decision}",
-            trial.phase.as_str(),
-            trial.step_size,
-        );
-    }
-    say!(
-        out,
-        "Final interval {:?}   within tolerance {}",
-        search.final_interval,
-        search.interval_converged,
-    );
-    say!(
-        out,
-        "Line minimum at t = {:.6}. Selected t = {:.8}. Step accepted {}. {} objective evaluations.",
-        -slope / curvature,
-        search.step_size,
-        search.converged,
-        search.n_evaluations
-    );
+    explain_steps(&out, slope, curvature, &search)?;
 
     let local = LocalOptions {
         objective_tolerance: 1e-12,
@@ -164,4 +122,50 @@ fn main() -> Result<()> {
         ));
     }
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    slope: f64,
+    curvature: f64,
+    search: &designopt_point::line_search::BrentSearchResult,
+) -> Result<()> {
+    say!(
+        out,
+        "Phase                              t           cost   working interval"
+    );
+    let mut best = f64::INFINITY;
+    for trial in &search.iterations {
+        let value = trial.objective_value.expect("sampled cost");
+        let (left, right) = trial.working_interval;
+        let decision = if trial.phase == LineSearchPhase::Selection {
+            "confirm best"
+        } else if value < best {
+            best = value;
+            "new best"
+        } else {
+            "keep best"
+        };
+        say!(
+            out,
+            "{:23} {:.10} {value:14.11}   [{left:.10}, {right:.10}] {decision}",
+            trial.phase.as_str(),
+            trial.step_size,
+        );
+    }
+    say!(
+        out,
+        "Final interval {:?}   within tolerance {}",
+        search.final_interval,
+        search.interval_converged,
+    );
+    say!(
+        out,
+        "Line minimum at t = {:.6}. Selected t = {:.8}. Step accepted {}. {} objective evaluations.",
+        -slope / curvature,
+        search.step_size,
+        search.converged,
+        search.n_evaluations
+    );
+    Ok(())
 }

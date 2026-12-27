@@ -35,17 +35,28 @@
 use std::ffi::OsString;
 use std::time::Instant;
 
+use designopt_core::DesignBox;
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::pareto_search_demo::{
     EXACT_FRONT_HYPERVOLUME, HYPERVOLUME_REFERENCE_POINT, ParetoDemoOptions, ParetoDemoResult,
-    archive_line, front_check_svg, pareto_search_demo, target_line,
+    archive_line, front_check_svg, target_line,
+};
+use designopt_examples::pareto_search_demo::{
+    check_archive, distance_objectives, x1_at_least_quarter,
 };
 use designopt_examples::run_results::{number, numbers, optional_number, unavailable};
 use designopt_examples::{Capabilities, PANEL_SIZE, RunOptions, say};
 use designopt_plotting::{
     FigureOptions, ParetoArchiveData, ParetoArchivePlotOptions, pareto_archive_svg,
 };
+use designopt_point::constrained::NonlinearConstraints;
+use designopt_point::population::{
+    ParetoProblem, PopulationFeasibilityOptions, pareto_search_with_domain,
+};
 use ndarray::Array2;
+use ndarray::{Array1, ArrayView1, array};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 use serde_json::{Value, json};
 
 /// Hypervolume targets of the two target experiments: 0.8 is reachable, and 0.82 lies above the exact
@@ -155,74 +166,34 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
-    use designopt_point::population::{ParetoSearchOptions, pareto_search};
-    use ndarray::{ArrayView1, array};
-    use rand::SeedableRng;
-    let parents = array![[0.25, 0.], [0.5, 0.], [0.75, 0.], [1., 0.]];
-    let mut distances = |x: ArrayView1<'_, f64>| {
-        Ok(designopt_examples::pareto_search_demo::distance_objectives(
-            x,
-        ))
-    };
-    let first = pareto_search(
-        &mut distances,
-        &designopt_core::DesignBox::new(array![0.25, -2.], array![1., 2.])?,
-        Some(parents.view()),
-        &mut rand_chacha::ChaCha8Rng::seed_from_u64(1),
-        &ParetoSearchOptions {
-            population_size: 4,
-            offspring_size: Some(1),
-            max_iterations: 1,
-            crossover_rate: 1.,
-            mutation_rate: 0.,
-            ..Default::default()
-        },
-        None,
-    )?;
-    let mut x = first.pareto_designs.column(0).to_vec();
-    x.sort_by(f64::total_cmp);
-    let spans: Vec<_> = x
-        .windows(3)
-        .map(|w| {
-            (w[2].powi(2) - w[0].powi(2)) / (1. - 0.25_f64.powi(2))
-                + ((1. - w[0]).powi(2) - (1. - w[2]).powi(2)) / 0.75_f64.powi(2)
-        })
-        .collect();
-    let mut kept = first
-        .final_population
-        .as_ref()
-        .expect("retained survivors")
-        .points
-        .column(0)
-        .to_vec();
-    kept.sort_by(f64::total_cmp);
-    say!(
-        out,
-        "Locations {x:.4?}   Interior crowding distances {spans:.4?}   Survivors {kept:.4?}"
-    );
-    let removed = 1 + spans
-        .iter()
-        .enumerate()
-        .min_by(|a, b| a.1.total_cmp(b.1))
-        .expect("interior members")
-        .0;
-    x.remove(removed);
-    if x != kept {
-        return Err(DesignOptError::Numerical(
-            "Expected the most crowded interior member to leave.".into(),
-        ));
-    }
+    explain_steps(&out)?;
+
     let started = Instant::now();
     let mut searches = Vec::new();
     let [reachable, unreachable] = HYPERVOLUME_TARGETS;
     for hypervolume_target in [None, Some(reachable), Some(unreachable)] {
-        let demo = pareto_search_demo(
-            &ParetoDemoOptions {
-                hypervolume_target,
-                ..options.clone()
-            },
-            seed,
+        let search = ParetoDemoOptions {
+            hypervolume_target,
+            ..options.clone()
+        }
+        .search_options()?;
+        let bounds = DesignBox::new(array![-2.0, -2.0], array![2.0, 2.0])?;
+        let mut objectives =
+            |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> { Ok(distance_objectives(x)) };
+        let mut residuals = x1_at_least_quarter;
+        let mut constraints =
+            NonlinearConstraints::with_optional_tolerances(&mut residuals, None, None)?;
+        let mut problem = ParetoProblem::new(&mut objectives, &bounds);
+        problem.constraints = Some(&mut constraints);
+        let result = pareto_search_with_domain(
+            &mut problem,
+            None,
+            &mut ChaCha8Rng::seed_from_u64(seed),
+            &search,
+            &PopulationFeasibilityOptions::default(),
+            None,
         )?;
+        let demo = check_archive(result)?;
         say!(out, "{}", archive_line(&demo));
         if let Some(line) = target_line(&demo) {
             say!(out, "{line}");
@@ -287,4 +258,63 @@ fn main() -> Result<()> {
         }),
     )?;
     out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput) -> Result<()> {
+    use designopt_point::population::{ParetoSearchOptions, pareto_search};
+    let parents = array![[0.25, 0.], [0.5, 0.], [0.75, 0.], [1., 0.]];
+    let mut distances = |x: ArrayView1<'_, f64>| {
+        Ok(designopt_examples::pareto_search_demo::distance_objectives(
+            x,
+        ))
+    };
+    let first = pareto_search(
+        &mut distances,
+        &designopt_core::DesignBox::new(array![0.25, -2.], array![1., 2.])?,
+        Some(parents.view()),
+        &mut rand_chacha::ChaCha8Rng::seed_from_u64(1),
+        &ParetoSearchOptions {
+            population_size: 4,
+            offspring_size: Some(1),
+            max_iterations: 1,
+            crossover_rate: 1.,
+            mutation_rate: 0.,
+            ..Default::default()
+        },
+        None,
+    )?;
+    let mut x = first.pareto_designs.column(0).to_vec();
+    x.sort_by(f64::total_cmp);
+    let spans: Vec<_> = x
+        .windows(3)
+        .map(|w| {
+            (w[2].powi(2) - w[0].powi(2)) / (1. - 0.25_f64.powi(2))
+                + ((1. - w[0]).powi(2) - (1. - w[2]).powi(2)) / 0.75_f64.powi(2)
+        })
+        .collect();
+    let mut kept = first
+        .final_population
+        .as_ref()
+        .expect("retained survivors")
+        .points
+        .column(0)
+        .to_vec();
+    kept.sort_by(f64::total_cmp);
+    say!(
+        out,
+        "Locations {x:.4?}   Interior crowding distances {spans:.4?}   Survivors {kept:.4?}"
+    );
+    let removed = 1 + spans
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(b.1))
+        .expect("interior members")
+        .0;
+    x.remove(removed);
+    if x != kept {
+        return Err(DesignOptError::Numerical(
+            "Expected the most crowded interior member to leave.".into(),
+        ));
+    }
+    Ok(())
 }

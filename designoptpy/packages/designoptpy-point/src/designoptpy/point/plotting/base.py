@@ -3711,7 +3711,12 @@ def _keep_markers_inside(axis: Axes, *, design_space: bool = False) -> None:
             values = xy[:, coordinate]
             shown = values[np.isfinite(values) & ((values > 0.0) if log else True)]
             share = (radius + MARKER_EDGE_GAP) * figure.dpi / 72.0 / pixels
-            points.extend((float(value), share) for value in (np.log10(shown) if log else shown))
+            # A marker wider than the panel cannot fit at any data scale.
+            # Expanding the range for it would only multiply the tick count.
+            if share < 0.5:
+                points.extend(
+                    (float(value), share) for value in (np.log10(shown) if log else shown)
+                )
         if not points:
             continue
         limits = np.asarray(axis.get_ylim() if coordinate else axis.get_xlim())

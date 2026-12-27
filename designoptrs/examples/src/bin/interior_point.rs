@@ -28,7 +28,7 @@ use designopt_examples::gradient_views::show_constrained;
 use designopt_point::constrained::ConstraintTolerances;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -41,14 +41,8 @@ use ndarray::{ArrayView1, array};
 
 /// Check the first two full steps and the final distance to the bound.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare two interior-point steps at different barrier weights.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare two interior-point steps at different barrier weights.")?
     else {
         return Ok(());
     };
@@ -87,6 +81,26 @@ fn main() -> Result<()> {
             result.message
         )));
     }
+    explain_steps(&out, &result, final_gap)?;
+
+    show_constrained(
+        &out,
+        "Primal-dual interior point",
+        &result,
+        array![0.].view(),
+        &bounds,
+        |p| 1. - p[0],
+        rows,
+        &tolerances,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::constrained::ConstrainedOptimizationResult,
+    final_gap: f64,
+) -> Result<()> {
     let [first, second, ..] = result.history.as_slice() else {
         return Err(DesignOptError::Numerical("Expected two full steps.".into()));
     };
@@ -113,17 +127,7 @@ fn main() -> Result<()> {
         result.counts.objective,
         result.point
     );
-    show_constrained(
-        &out,
-        "Primal-dual interior point",
-        &result,
-        array![0.].view(),
-        &bounds,
-        |p| 1. - p[0],
-        rows,
-        &tolerances,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 struct Step {

@@ -28,7 +28,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, population_views::show_domain, say};
+use designopt_examples::{RunOptions, population_views::show_domain, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::population::{
@@ -39,32 +39,6 @@ use designopt_point::population::{
 use ndarray::{Array1, Array2, ArrayView1, Ix1, Ix2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-
-/// Run the search with the specified covariance.
-fn generations(
-    bounds: &DesignBox,
-    covariance: NaturalEvolutionCovariance,
-) -> Result<FeasiblePopulationResult> {
-    let mut objective = |x: ArrayView1<'_, f64>| {
-        Ok((x[0] + 0.75 * x[1]).powi(2) + 25.0 * (x[1] - 0.75 * x[0]).powi(2))
-    };
-    let options = NaturalEvolutionStrategyOptions {
-        covariance,
-        population_size: Some(8),
-        max_iterations: 50,
-        initial_step_size: 0.1,
-        ..Default::default()
-    };
-    natural_evolution_strategy(
-        &mut PopulationProblem::new(&mut objective, bounds),
-        Some(array![[0., 1.]].view()),
-        &mut ChaCha8Rng::seed_from_u64(692),
-        &options,
-        &Default::default(),
-        &mut Default::default(),
-        None,
-    )
-}
 
 /// Read the free-coordinate evidence of a complete generation.
 fn update(record: &FeasiblePopulationIteration) -> &NaturalEvolutionStrategyIteration {
@@ -121,21 +95,57 @@ fn distribution(bounds: &DesignBox, record: &FeasiblePopulationIteration) -> Res
 
 /// Compare both distributions after an update from the same weighted samples.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare two natural evolution strategies on a tilted quadratic.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare two natural evolution strategies on a tilted quadratic.")?
     else {
         return Ok(());
     };
     let out = run.start()?;
     let bounds = DesignBox::new(array![-5., -5.], array![5., 5.])?;
+    let generations = |bounds: &DesignBox,
+                       covariance: NaturalEvolutionCovariance|
+     -> Result<FeasiblePopulationResult> {
+        let mut objective = |x: ArrayView1<'_, f64>| {
+            Ok((x[0] + 0.75 * x[1]).powi(2) + 25.0 * (x[1] - 0.75 * x[0]).powi(2))
+        };
+        let options = NaturalEvolutionStrategyOptions {
+            covariance,
+            population_size: Some(8),
+            max_iterations: 50,
+            initial_step_size: 0.1,
+            ..Default::default()
+        };
+        natural_evolution_strategy(
+            &mut PopulationProblem::new(&mut objective, bounds),
+            Some(array![[0., 1.]].view()),
+            &mut ChaCha8Rng::seed_from_u64(692),
+            &options,
+            &Default::default(),
+            &mut Default::default(),
+            None,
+        )
+    };
     let result = generations(&bounds, NaturalEvolutionCovariance::Full)?;
     let separable = generations(&bounds, NaturalEvolutionCovariance::Separable)?;
+    explain_steps(&out, &bounds, &result, &separable)?;
+
+    show_domain(
+        &out,
+        "Natural evolution strategy",
+        &result,
+        |x| (x[0] + 0.75 * x[1]).powi(2) + 25. * (x[1] - 0.75 * x[0]).powi(2),
+        0.,
+        None,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    bounds: &DesignBox,
+    result: &FeasiblePopulationResult,
+    separable: &FeasiblePopulationResult,
+) -> Result<()> {
     let [first, full_next, ..] = result.history.as_slice() else {
         return Err(DesignOptError::Numerical(
             "Missing full covariance generations.".into(),
@@ -146,9 +156,9 @@ fn main() -> Result<()> {
             "Missing separable generations.".into(),
         ));
     };
-    let start = distribution(&bounds, first)?;
-    let full = distribution(&bounds, full_next)?;
-    let separate = distribution(&bounds, separate_next)?;
+    let start = distribution(bounds, first)?;
+    let full = distribution(bounds, full_next)?;
+    let separate = distribution(bounds, separate_next)?;
     let weights = &update(first).utilities;
     let rows = first.population.as_ref().expect("retained samples");
     let other = comparison.population.as_ref().expect("retained samples");
@@ -190,15 +200,7 @@ fn main() -> Result<()> {
         result.objective_value.expect("finite objective"),
         separable.objective_value.expect("finite objective")
     );
-    show_domain(
-        &out,
-        "Natural evolution strategy",
-        &result,
-        |x| (x[0] + 0.75 * x[1]).powi(2) + 25. * (x[1] - 0.75 * x[0]).powi(2),
-        0.,
-        None,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Transform a unit circle by the sampled distribution factor in the second panel.

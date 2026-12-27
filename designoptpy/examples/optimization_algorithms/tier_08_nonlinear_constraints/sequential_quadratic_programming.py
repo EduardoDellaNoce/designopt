@@ -14,10 +14,11 @@ The line search weighs the cost against the violation. It takes only
 part of the proposed step. The next model uses the new tangent.
 See :mod:`designoptpy.point.methods.sequential_quadratic_programming`.
 
-In solve().history[0].line_search.iterations, find the trial with step_size
+In run().history[0].line_search.iterations, find the trial with step_size
 equal to one. How does its merit compare with the accepted trial?
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -51,35 +52,13 @@ def _circle(points: FloatArray) -> FloatArray:
     return points[:, 0] ** 2 + points[:, 1] ** 2 - 1
 
 
-def solve() -> SqpResult:
-    """Project the target onto the first tangent and check the accepted step."""
-    problem = OptimizationProblem.from_bounds(
-        _cost,
-        [0.5, 0.5],
-        [-2.0, -2.0],
-        [3.0, 2.0],
-        constraints=NonlinearConstraints(inequality=_circle),
-    )
-    result = sequential_quadratic_programming(problem)
-    first = result.history[0]
-    assert isinstance(first, SqpIteration)
-    normal = np.array([1.0, 1.0])
-    target = np.array([2.0, 0.0])
-    projection = target - (normal @ target - 1.5) / (normal @ normal) * normal
-    print("Model minimum", projection, "Recorded", first.starting_point + first.search_direction)
-    print("Circle residual at model minimum", _circle(projection[None, :])[0])
-    print("Accepted fraction", first.step_size, "Residual", _circle(first.point[None, :])[0])
-    point = result.point[None, :]
-    print("Circle residual", _circle(point)[0], "Cost minus 0.5", _cost(point)[0] - 0.5)
-    print("Distance to (1, 0)", np.linalg.norm(result.point - [1.0, 0.0]))
-    return result
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> SqpResult:
     """Run the lesson and optionally draw the recorded steps.
 
@@ -91,6 +70,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -102,58 +85,95 @@ def run(
         if results_folder is None
         else RunArchive("sequential_quadratic_programming", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(
+            _cost,
+            [0.5, 0.5],
+            [-2.0, -2.0],
+            [3.0, 2.0],
+            constraints=NonlinearConstraints(inequality=_circle),
+        )
+        result = sequential_quadratic_programming(problem)
+        explain_steps(result)
+        check_solution(result)
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        print(result.status.value, result.point, "Cost", result.objective_value)
-        print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
         if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
         return result
 
 
-def _show_run(result: SqpResult, folder: Path | None, show: bool, keep: bool) -> None:
-    """Draw the recorded run and close only the figures created here."""
-    import matplotlib.pyplot as plt
+def explain_steps(result: SqpResult) -> None:
+    """Trace the decisions and check the recorded result."""
+    first = result.history[0]
+    assert isinstance(first, SqpIteration)
+    normal = np.array([1.0, 1.0])
+    target = np.array([2.0, 0.0])
+    projection = target - (normal @ target - 1.5) / (normal @ normal) * normal
+    print("Model minimum", projection, "Recorded", first.starting_point + first.search_direction)
+    print("Circle residual at model minimum", _circle(projection[None, :])[0])
+    print("Accepted fraction", first.step_size, "Residual", _circle(first.point[None, :])[0])
+    point = result.point[None, :]
+    print("Circle residual", _circle(point)[0], "Cost minus 0.5", _cost(point)[0] - 0.5)
+    print("Distance to (1, 0)", np.linalg.norm(result.point - [1.0, 0.0]))
 
-    from designoptpy.core.plotting.figures import save_figure
+
+def check_solution(result: SqpResult) -> None:
+    """Compare the full run with the reference solution."""
+    print(result.status.value, result.point, "Cost", result.objective_value)
+    print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
+
+
+def plot_run(
+    result: SqpResult,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
+    *,
+    animate: bool,
+    save_gifs: bool,
+) -> None:
+    """Draw the recorded run and close only the figures created here."""
+
     from designoptpy.point import plotting as plots
 
     method = "Sequential quadratic programming"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "contour": plots.plot_point_optimization_contour_2d(
-                    result.problem.objective, result.problem.bounds
-                ),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-                "constraints": plots.plot_constraint_optimization_progress(
-                    result, optimization_method=method
-                ),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            if folder is not None:
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        record(
+            "constraints",
+            plots.plot_constraint_optimization_progress(
+                result, optimization_method=method, animate=None if animate else False
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

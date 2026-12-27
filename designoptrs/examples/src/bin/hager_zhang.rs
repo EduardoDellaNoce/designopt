@@ -25,7 +25,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{
-    Capabilities, RunOptions, RunOutput,
+    RunOptions, RunOutput,
     gradient_views::{show_run, show_wolfe},
     say,
 };
@@ -104,14 +104,8 @@ fn rounded_search(out: &RunOutput) -> Result<()> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "What if rounding hides a decrease?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("What if rounding hides a decrease?")?
     else {
         return Ok(());
     };
@@ -140,15 +134,7 @@ fn main() -> Result<()> {
         out,
         "First line from {start} along {direction} up to t = {maximum}"
     );
-    explain(&out, &search, &options);
-    say!(
-        out,
-        "Line minimum at t = {:.6}. Selected t = {:.8}. Step accepted {}. {} objective evaluations.",
-        -slope / curvature,
-        search.step_size,
-        search.converged,
-        search.n_evaluations
-    );
+    explain_steps(&out, slope, curvature, &options, &search)?;
 
     let local = LocalOptions {
         objective_tolerance: 1e-12,
@@ -209,4 +195,23 @@ fn main() -> Result<()> {
         ));
     }
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    slope: f64,
+    curvature: f64,
+    options: &ApproximateWolfeOptions,
+    search: &ScalarLineSearchResult,
+) -> Result<()> {
+    explain(out, search, options);
+    say!(
+        out,
+        "Line minimum at t = {:.6}. Selected t = {:.8}. Step accepted {}. {} objective evaluations.",
+        -slope / curvature,
+        search.step_size,
+        search.converged,
+        search.n_evaluations
+    );
+    Ok(())
 }

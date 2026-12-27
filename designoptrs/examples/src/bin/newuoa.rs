@@ -25,7 +25,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_path;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
 use designopt_point::PointBounds;
 use designopt_point::newuoa::{NewuoaIteration, NewuoaOptions, newuoa};
@@ -39,14 +39,8 @@ fn objective(p: ArrayView1<'_, f64>) -> f64 {
 
 /// Check the first replacement and compare both fits to the resulting samples.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Compare two quadratic fits to the same five NEWUOA samples.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Compare two quadratic fits to the same five NEWUOA samples.")?
     else {
         return Ok(());
     };
@@ -62,8 +56,25 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = newuoa(&mut problem, &options, None)?;
+    explain_steps(&out, &result)?;
+
+    show_path(
+        &out,
+        "NEWUOA",
+        &result.trajectory(),
+        &problem.bounds,
+        objective,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::interpolation::InterpolationResult<NewuoaIteration>,
+) -> Result<()> {
     let [first, second, ..] = result.history.as_slice() else {
-        return Err(DesignOptError::Numerical(result.message));
+        return Err(DesignOptError::Numerical(result.message.clone()));
     };
     let near = |a: f64, b: f64| (a - b).abs() < 1e-10;
     if !(result.success && result.point.iter().all(|&x| near(x, 1.0))) {
@@ -177,15 +188,7 @@ fn main() -> Result<()> {
             );
         }
     }
-    show_path(
-        &out,
-        "NEWUOA",
-        &result.trajectory(),
-        &problem.bounds,
-        objective,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Compare the recorded model with a fit that starts from zero curvature.

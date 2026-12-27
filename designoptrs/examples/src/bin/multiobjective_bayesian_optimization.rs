@@ -85,6 +85,64 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
+    explain_steps(&out, &result)?;
+
+    let full = multiobjective_bayesian_optimization(
+        &mut problem,
+        Some(array![[0.], [3.], [9.]].view()),
+        &mut ChaCha8Rng::seed_from_u64(4),
+        &MultiobjectiveBayesianOptions {
+            max_iterations: 7,
+            ..options
+        },
+        None,
+    )?;
+    let exact: f64 = (0..=9).map(|x| 1. + f64::from(x * x) / 9.).sum();
+    let area = full
+        .final_hypervolume
+        .ok_or_else(|| DesignOptError::Numerical("Expected a checked hypervolume.".into()))?;
+    say!(
+        out,
+        "Full search {}   {} objective rows   {} model fits   {} scored candidates",
+        full.status.as_str(),
+        full.counts.objective,
+        full.model_fits,
+        full.acquisition_rows
+    );
+    say!(out, "Observed area {area:.6}   complete area {exact:.6}");
+    if area > exact + 1e-10 || full.pareto_designs.nrows() != full.counts.objective {
+        return Err(DesignOptError::Numerical(
+            "Expected one tradeoff per measured design.".into(),
+        ));
+    }
+
+    if out.folder().is_some() {
+        let side = designopt_examples::PANEL_SIZE[0] / 2;
+        let front = designopt_plotting::pareto_archive_svg(
+            &designopt_plotting::ParetoArchiveData {
+                pareto_designs: full.pareto_designs.view(),
+                pareto_objectives: full.pareto_objectives.view(),
+                final_population_objectives: Some(full.final_population_objectives.view()),
+                lower_bounds: &[0.],
+                upper_bounds: &[9.],
+            },
+            &Default::default(),
+            &designopt_plotting::FigureOptions {
+                width: side,
+                height: side,
+                ..Default::default()
+            },
+        )?;
+        out.write_svg("front.svg", &front)?;
+    }
+
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::multiobjective_bayesian_optimization::MultiobjectiveBayesianResult,
+) -> Result<()> {
     let ([step], Some(reference), Some(area)) = (
         result.history.as_slice(),
         &result.hypervolume_reference_point,
@@ -163,56 +221,7 @@ fn main() -> Result<()> {
             "Check the measured area gain.".into(),
         ));
     }
-    let full = multiobjective_bayesian_optimization(
-        &mut problem,
-        Some(array![[0.], [3.], [9.]].view()),
-        &mut ChaCha8Rng::seed_from_u64(4),
-        &MultiobjectiveBayesianOptions {
-            max_iterations: 7,
-            ..options
-        },
-        None,
-    )?;
-    let exact: f64 = (0..=9).map(|x| 1. + f64::from(x * x) / 9.).sum();
-    let area = full
-        .final_hypervolume
-        .ok_or_else(|| DesignOptError::Numerical("Expected a checked hypervolume.".into()))?;
-    say!(
-        out,
-        "Full search {}   {} objective rows   {} model fits   {} scored candidates",
-        full.status.as_str(),
-        full.counts.objective,
-        full.model_fits,
-        full.acquisition_rows
-    );
-    say!(out, "Observed area {area:.6}   complete area {exact:.6}");
-    if area > exact + 1e-10 || full.pareto_designs.nrows() != full.counts.objective {
-        return Err(DesignOptError::Numerical(
-            "Expected one tradeoff per measured design.".into(),
-        ));
-    }
-
-    if out.folder().is_some() {
-        let side = designopt_examples::PANEL_SIZE[0] / 2;
-        let front = designopt_plotting::pareto_archive_svg(
-            &designopt_plotting::ParetoArchiveData {
-                pareto_designs: full.pareto_designs.view(),
-                pareto_objectives: full.pareto_objectives.view(),
-                final_population_objectives: Some(full.final_population_objectives.view()),
-                lower_bounds: &[0.],
-                upper_bounds: &[9.],
-            },
-            &Default::default(),
-            &designopt_plotting::FigureOptions {
-                width: side,
-                height: side,
-                ..Default::default()
-            },
-        )?;
-        out.write_svg("front.svg", &front)?;
-    }
-
-    out.finish()
+    Ok(())
 }
 
 /// Show the same selected design in the trial ranking and in the cost plane.

@@ -23,7 +23,7 @@ def test_a_feasible_integer_pair_leaves_an_open_gap_without_the_cut() -> None:
     assert short.objective_value == -5
     assert short.absolute_gap is not None
     assert_allclose(short.absolute_gap, 2 / 3)
-    plain, cut = branch_and_bound.solve()
+    plain, cut = branch_and_bound.run(results_folder=None, show_figures=False)
     for result in (plain, cut):
         assert result.status is OptimizationStatus.OPTIMAL
         assert result.lower_bound == result.objective_value == short.objective_value
@@ -32,8 +32,10 @@ def test_a_feasible_integer_pair_leaves_an_open_gap_without_the_cut() -> None:
 
 def test_nonlinear_search_needs_convexity_to_certify_the_gap() -> None:
     """A local solve alone must leave the global gap unavailable."""
-    checked = nonlinear_branch_and_bound.solve()
-    local = nonlinear_branch_and_bound.solve(assume_convex=False)
+    checked = nonlinear_branch_and_bound.run(results_folder=None, show_figures=False)
+    local = nonlinear_branch_and_bound.run(
+        results_folder=None, show_figures=False, assume_convex=False
+    )
     for result in (checked, local):
         assert result.feasible
         assert_allclose(result.point, [1, 1])
@@ -46,7 +48,7 @@ def test_nonlinear_search_needs_convexity_to_certify_the_gap() -> None:
 
 def test_a_tangent_at_the_best_integer_still_underestimates_its_neighbor() -> None:
     """Even a correct initial design leaves the first master bound below its cost."""
-    result = outer_approximation.solve(start_k=1)
+    result = outer_approximation.run(results_folder=None, show_figures=False, start_k=1)
     first = result.history[0]
     assert isinstance(first, OuterApproximationIteration)
     assert first.lower_bound == 2 < first.objective_value
@@ -57,8 +59,8 @@ def test_a_tangent_at_the_best_integer_still_underestimates_its_neighbor() -> No
 
 def test_splitting_the_first_box_finds_zero_before_proving_it() -> None:
     """A zero cost cannot close the search while the lower bound is negative by two."""
-    short = spatial_branch_and_bound.solve(max_boxes=3)
-    full = spatial_branch_and_bound.solve()
+    short = spatial_branch_and_bound.run(results_folder=None, show_figures=False, max_boxes=3)
+    full = spatial_branch_and_bound.run(results_folder=None, show_figures=False)
     assert short.objective_value == full.objective_value == 0
     assert short.status is OptimizationStatus.MAX_ITERATIONS
     assert short.absolute_gap is not None
@@ -69,9 +71,9 @@ def test_splitting_the_first_box_finds_zero_before_proving_it() -> None:
 
 def test_circle_bounds_require_a_feasible_radius() -> None:
     """A small trial circle that misses a point cannot certify the minimum radius."""
-    first = conic_interior_point.solve(max_steps=1)
+    first = conic_interior_point.run(results_folder=None, show_figures=False, max_steps=1)
     assert not first.feasible and first.duality_gap is None
-    result = conic_interior_point.solve()
+    result = conic_interior_point.run(results_folder=None, show_figures=False)
     assert result.status is OptimizationStatus.OPTIMAL and result.feasible
     assert result.dual_lower_bound is not None
     assert result.dual_lower_bound <= 25 / 8 <= result.objective_value

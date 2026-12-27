@@ -23,7 +23,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_path, say};
+use designopt_examples::{RunOptions, gradient_views::show_path, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -73,12 +73,7 @@ impl Model {
 
 /// Check the rejected trial and compare both models at the smaller radius.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false).read_env(
         "Learn curvature from a rejected trial with the symmetric rank-one (SR1) update.",
     )?
     else {
@@ -100,6 +95,28 @@ fn main() -> Result<()> {
         None,
         None,
     )?;
+    explain_steps(&out, &result)?;
+
+    let directions: Vec<_> = result
+        .history
+        .iter()
+        .map(|step| step.search_direction.view())
+        .collect();
+    show_path(
+        &out,
+        "SR1 trust region",
+        &result.trajectory(),
+        &bounds,
+        |x| objective(x[0]),
+        &directions,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::trust_region::TrustRegionResult,
+) -> Result<()> {
     let [first, second] = result.history.as_slice() else {
         return Err(DesignOptError::Numerical(
             "Expected two trust-region trials.".into(),
@@ -168,20 +185,7 @@ fn main() -> Result<()> {
         result.n_iterations,
         result.counts.objective
     );
-    let directions: Vec<_> = result
-        .history
-        .iter()
-        .map(|step| step.search_direction.view())
-        .collect();
-    show_path(
-        &out,
-        "SR1 trust region",
-        &result.trajectory(),
-        &bounds,
-        |x| objective(x[0]),
-        &directions,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Overlay the two exact parabolas and connect each prediction to the corresponding objective.

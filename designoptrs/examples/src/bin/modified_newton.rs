@@ -13,7 +13,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_run, say};
+use designopt_examples::{RunOptions, gradient_views::show_run, say};
 use designopt_point::{
     PointBounds,
     gradient_methods::{GradientCallbacks, LocalOptions, ModifiedNewtonOptions, modified_newton},
@@ -29,14 +29,8 @@ fn valley(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Why does Newton need a curvature correction in a bending valley?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Why does Newton need a curvature correction in a bending valley?")?
     else {
         return Ok(());
     };
@@ -61,17 +55,8 @@ fn main() -> Result<()> {
         GradientCallbacks::default(),
         None,
     )?;
-    let downhill = array![2.0 * (1.0 - start[0]), 8.0 * (2.0 - start[1])];
-    let direction = downhill / array![2.0, 8.0];
-    say!(
-        out,
-        "Bowl prediction {direction}   recorded {}   first design {}",
-        example.history[0]
-            .search_direction
-            .as_ref()
-            .expect("retained direction"),
-        example.history[0].point
-    );
+    explain_steps(&out, &start, &example)?;
+
     let bounds = PointBounds::new(array![0.0, 0.0], array![1.5, 1.5])?;
     let result = modified_newton(
         &mut |x: ArrayView1<'_, f64>| Ok(valley(x)),
@@ -112,4 +97,23 @@ fn main() -> Result<()> {
         ));
     }
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    start: &ndarray::Array1<f64>,
+    example: &designopt_point::gradient_methods::GradientOptimizationResult,
+) -> Result<()> {
+    let downhill = array![2.0 * (1.0 - start[0]), 8.0 * (2.0 - start[1])];
+    let direction = downhill / array![2.0, 8.0];
+    say!(
+        out,
+        "Bowl prediction {direction}   recorded {}   first design {}",
+        example.history[0]
+            .search_direction
+            .as_ref()
+            .expect("retained direction"),
+        example.history[0].point
+    );
+    Ok(())
 }

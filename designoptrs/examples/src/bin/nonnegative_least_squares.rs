@@ -16,19 +16,13 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_path};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_point::linear_least_squares::{LinearLeastSquaresOptions, nonnegative_least_squares};
 use ndarray::array;
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Which coefficient can improve a fit from zero?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Which coefficient can improve a fit from zero?")?
     else {
         return Ok(());
     };
@@ -48,18 +42,8 @@ fn main() -> Result<()> {
         &LinearLeastSquaresOptions::default(),
         None,
     )?;
-    let first = fit
-        .history
-        .first()
-        .ok_or_else(|| DesignOptError::Numerical("No free-set solve.".into()))?;
-    say!(
-        out,
-        "Recorded first point {}. Released index {}.",
-        first.point,
-        first
-            .entering_variable
-            .expect("first variable released from zero")
-    );
+    explain_steps(&out, &fit)?;
+
     let target = if b[0] >= b[1] {
         array![b[1], b[0] - b[1]]
     } else {
@@ -115,4 +99,23 @@ fn main() -> Result<()> {
         &[],
     )?;
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    fit: &designopt_point::linear_least_squares::LinearLeastSquaresResult,
+) -> Result<()> {
+    let first = fit
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("No free-set solve.".into()))?;
+    say!(
+        out,
+        "Recorded first point {}. Released index {}.",
+        first.point,
+        first
+            .entering_variable
+            .expect("first variable released from zero")
+    );
+    Ok(())
 }

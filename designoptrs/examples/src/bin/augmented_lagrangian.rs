@@ -21,7 +21,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_constrained;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
     AugmentedLagrangianOptions, ConstraintResiduals, ConstraintTolerances, NonlinearConstraints,
@@ -38,14 +38,8 @@ fn circle(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Follow the multiplier as the search approaches the circle.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Follow the multiplier as the search approaches the circle.")?
     else {
         return Ok(());
     };
@@ -65,36 +59,7 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
-    let first = result
-        .history
-        .first()
-        .ok_or_else(|| DesignOptError::Numerical(result.message.clone()))?;
-
-    // The first multiplier estimate is zero.
-    let predicted = (options.initial_penalty * (first.point.dot(&first.point) - 1.)).max(0.);
-    say!(
-        out,
-        "Predicted first multiplier {predicted:.6}. Recorded {:.6}.",
-        first.inequality_multipliers[0]
-    );
-    for step in &result.history {
-        say!(
-            out,
-            "Penalty {:.2}. Multiplier {:.7}.",
-            step.penalty_parameter,
-            step.inequality_multipliers[0]
-        );
-    }
-    let multiplier = result.inequality_multipliers[0];
-    let balance = (1. + 2. * multiplier) * &result.point - array![2., 0.];
-    say!(out, "Stationarity residual {balance:.3e}.");
-    if !((predicted - first.inequality_multipliers[0]).abs() < 1e-10
-        && (multiplier - 0.5).abs() < 1e-5)
-    {
-        return Err(DesignOptError::Numerical(
-            "Expected the multiplier to balance both gradients.".into(),
-        ));
-    }
+    explain_steps(&out, &options, &result)?;
 
     let point = result.point.view();
     let residual = point.dot(&point) - 1.;
@@ -129,4 +94,42 @@ fn main() -> Result<()> {
         &tolerances,
     )?;
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    options: &AugmentedLagrangianOptions,
+    result: &designopt_point::constrained::ConstrainedOptimizationResult,
+) -> Result<()> {
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical(result.message.clone()))?;
+
+    // The first multiplier estimate is zero.
+    let predicted = (options.initial_penalty * (first.point.dot(&first.point) - 1.)).max(0.);
+    say!(
+        out,
+        "Predicted first multiplier {predicted:.6}. Recorded {:.6}.",
+        first.inequality_multipliers[0]
+    );
+    for step in &result.history {
+        say!(
+            out,
+            "Penalty {:.2}. Multiplier {:.7}.",
+            step.penalty_parameter,
+            step.inequality_multipliers[0]
+        );
+    }
+    let multiplier = result.inequality_multipliers[0];
+    let balance = (1. + 2. * multiplier) * &result.point - array![2., 0.];
+    say!(out, "Stationarity residual {balance:.3e}.");
+    if !((predicted - first.inequality_multipliers[0]).abs() < 1e-10
+        && (multiplier - 0.5).abs() < 1e-5)
+    {
+        return Err(DesignOptError::Numerical(
+            "Expected the multiplier to balance both gradients.".into(),
+        ));
+    }
+    Ok(())
 }

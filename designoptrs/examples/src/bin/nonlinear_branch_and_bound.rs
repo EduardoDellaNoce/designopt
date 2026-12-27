@@ -30,7 +30,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_path;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BLUE, FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_point::constrained::ConstrainedCallbacks;
@@ -52,14 +52,8 @@ fn gradient(x: f64, y: f64) -> [f64; 2] {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Check the global gap after one integer split.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Check the global gap after one integer split.")?
     else {
         return Ok(());
     };
@@ -84,42 +78,8 @@ fn main() -> Result<()> {
     };
     let result =
         nonlinear_branch_and_bound_with_callbacks(&mut problem, &options, &mut callbacks, None)?;
-    let nodes = check(&result)?;
-    for x in [1.0_f64, 2.] {
-        say!(
-            out,
-            "At x = {x} the least possible cost is {:.2} at y = {x}.",
-            (x - 1.4).powi(2)
-        );
-    }
-    for node in &nodes {
-        say!(
-            out,
-            "{} gives ({:.6}, {:.6}) with a checked lower bound of {:.6}. The incumbent ({:.6}, {:.6}) costs {:.6}. The global lower bound is {:.6}.",
-            node.name,
-            node.x,
-            node.y,
-            display_bound(node.bound),
-            node.best_x,
-            node.best_y,
-            node.upper,
-            display_bound(node.lower)
-        );
-    }
-    say!(
-        out,
-        "{} after {} nodes and {} objective evaluations. The final absolute gap is {:.3e}.",
-        result.status.as_str(),
-        result.n_iterations,
-        result.counts.objective,
-        result.absolute_gap.expect("checked gap")
-    );
-    say!(
-        out,
-        "Prune x = 2 because its lower bound {:.3} exceeds the incumbent cost {:.3}.",
-        nodes[2].bound,
-        nodes[1].upper
-    );
+    let nodes = explain_steps(&out, &result)?;
+
     if out.diagnostics() {
         let local = nonlinear_branch_and_bound_with_callbacks(
             &mut problem,
@@ -159,6 +119,49 @@ fn main() -> Result<()> {
         &[],
     )?;
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &NonlinearBranchAndBoundResult,
+) -> Result<[Node; 3]> {
+    let nodes = check(result)?;
+    for x in [1.0_f64, 2.] {
+        say!(
+            out,
+            "At x = {x} the least possible cost is {:.2} at y = {x}.",
+            (x - 1.4).powi(2)
+        );
+    }
+    for node in &nodes {
+        say!(
+            out,
+            "{} gives ({:.6}, {:.6}) with a checked lower bound of {:.6}. The incumbent ({:.6}, {:.6}) costs {:.6}. The global lower bound is {:.6}.",
+            node.name,
+            node.x,
+            node.y,
+            display_bound(node.bound),
+            node.best_x,
+            node.best_y,
+            node.upper,
+            display_bound(node.lower)
+        );
+    }
+    say!(
+        out,
+        "{} after {} nodes and {} objective evaluations. The final absolute gap is {:.3e}.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective,
+        result.absolute_gap.expect("checked gap")
+    );
+    say!(
+        out,
+        "Prune x = 2 because its lower bound {:.3} exceeds the incumbent cost {:.3}.",
+        nodes[2].bound,
+        nodes[1].upper
+    );
+    Ok(nodes)
 }
 
 /// Avoid negative zero when printing the root bound to six or fewer decimal places.

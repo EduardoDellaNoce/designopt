@@ -74,6 +74,35 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    explain_steps(&out)?;
+
+    // Let the solver sample its own initial population for the full search.
+    let domain = DesignBox::new(array![0., -0.5], array![1., 0.5])?;
+    let mut distances = |x: ArrayView1<'_, f64>| {
+        Ok(designopt_examples::pareto_search_demo::distance_objectives(
+            x,
+        ))
+    };
+    let mut search = designopt_point::population::ParetoProblem::new(&mut distances, &domain);
+    let controls = ParetoSearchOptions {
+        population_size: 20,
+        survival: ParetoSurvival::AdaptiveGeometry,
+        max_iterations: 20,
+        ..Default::default()
+    };
+    let full = designopt_point::population::pareto_search_with_domain(
+        &mut search,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(7),
+        &controls,
+        &designopt_point::population::PopulationFeasibilityOptions::default(),
+        None,
+    )?;
+    designopt_examples::pareto_search_demo::show_distance_archive(&out, &full)?;
+    out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput) -> Result<()> {
     // The catalog follows increasing first objective. The four parents omit D.
     let catalog = [[0.0, 1.0], [0.2, 0.7], [0.5, 0.5], [0.9, 0.25], [1.0, 0.0]];
     let mut objective =
@@ -153,31 +182,7 @@ fn main() -> Result<()> {
         let figure = neighbors_svg([a, d, c, f, b], before, after);
         out.write_svg("adaptive_geometry.svg", &figure)?;
     }
-
-    // Let the solver sample its own initial population for the full search.
-    let domain = DesignBox::new(array![0., -0.5], array![1., 0.5])?;
-    let mut distances = |x: ArrayView1<'_, f64>| {
-        Ok(designopt_examples::pareto_search_demo::distance_objectives(
-            x,
-        ))
-    };
-    let mut search = designopt_point::population::ParetoProblem::new(&mut distances, &domain);
-    let controls = ParetoSearchOptions {
-        population_size: 20,
-        survival: ParetoSurvival::AdaptiveGeometry,
-        max_iterations: 20,
-        ..Default::default()
-    };
-    let full = designopt_point::population::pareto_search_with_domain(
-        &mut search,
-        None,
-        &mut ChaCha8Rng::seed_from_u64(7),
-        &controls,
-        &designopt_point::population::PopulationFeasibilityOptions::default(),
-        None,
-    )?;
-    designopt_examples::pareto_search_demo::show_distance_archive(&out, &full)?;
-    out.finish()
+    Ok(())
 }
 
 /// Show both measurements on identical axes. The paths add horizontal and vertical gaps.

@@ -32,8 +32,8 @@ from designoptpy.point import (
 
 def test_poll_and_expansion_take_different_first_steps_on_the_same_bowl() -> None:
     """The poll must choose the lower of two improvements and the simplex must expand."""
-    poll = pattern_search.solve()
-    triangle = nelder_mead.solve()
+    poll = pattern_search.run(results_folder=None, show_figures=False)
+    triangle = nelder_mead.run(results_folder=None, show_figures=False)
     assert_allclose(poll.history[0].point, [-2, 1])
     first = triangle.history[0]
     assert isinstance(first, NelderMeadIteration)
@@ -46,7 +46,7 @@ def test_poll_and_expansion_take_different_first_steps_on_the_same_bowl() -> Non
 
 def test_powell_replaces_the_horizontal_direction() -> None:
     """The learned diagonal must reach the minimum before the extension probe."""
-    result = powell_conjugate_directions.solve()
+    result = powell_conjugate_directions.run(results_folder=None, show_figures=False)
     first = result.history[0]
     assert isinstance(first, PowellConjugateDirectionsIteration)
     assert first.replaced_direction == 0
@@ -59,7 +59,7 @@ def test_powell_replaces_the_horizontal_direction() -> None:
 
 def test_subplex_offsets_follow_the_first_cycle() -> None:
     """The movement ranking must reorder the simplex and reverse the z offset."""
-    result = subplex.solve()
+    result = subplex.run(results_folder=None, show_figures=False)
     second = result.history[1]
     assert isinstance(second, SubplexIteration)
     assert second.subspaces == ((0, 2, 1),)
@@ -70,7 +70,7 @@ def test_subplex_offsets_follow_the_first_cycle() -> None:
 
 def test_valley_runs_limit_memory_or_reject_a_bad_model_step() -> None:
     """Both methods must reach the valley minimum with their illustrated safeguards."""
-    limited = limited_memory_bfgs.solve()
+    limited = limited_memory_bfgs.run(results_folder=None, show_figures=False)
     assert (
         max(
             step.next_memory_size
@@ -79,7 +79,7 @@ def test_valley_runs_limit_memory_or_reject_a_bad_model_step() -> None:
         )
         == 2
     )
-    region = trust_region.solve()
+    region = trust_region.run(results_folder=None, show_figures=False)
     first = region.history[0]
     assert isinstance(first, TrustRegionIteration)
     assert not first.step_accepted and first.next_trust_radius < first.trust_radius
@@ -91,7 +91,7 @@ def test_valley_runs_limit_memory_or_reject_a_bad_model_step() -> None:
 
 def test_negative_curvature_stops_the_newton_solve_before_the_saddle() -> None:
     """The line search must use the first inner step and reach a box minimum."""
-    result = truncated_newton.solve()
+    result = truncated_newton.run(results_folder=None, show_figures=False)
     first = result.history[0]
     assert isinstance(first, TruncatedNewtonIteration)
     assert first.inner_exit == "negative_curvature" and not first.descent_fallback
@@ -102,7 +102,7 @@ def test_negative_curvature_stops_the_newton_solve_before_the_saddle() -> None:
 
 def test_dogleg_boundary_cuts_the_second_segment() -> None:
     """The first step must pass the Cauchy point and stop before the Newton point."""
-    result = trust_region_dogleg.solve()
+    result = trust_region_dogleg.run(results_folder=None, show_figures=False)
     first = result.history[0]
     assert isinstance(first, TrustRegionIteration)
     assert first.step_accepted
@@ -115,7 +115,7 @@ def test_dogleg_boundary_cuts_the_second_segment() -> None:
 
 def test_sr1_learns_curvature_from_a_rejected_trial() -> None:
     """The second model must recover the true curvature at the unchanged design."""
-    result = trust_region_sr1.solve()
+    result = trust_region_sr1.run(results_folder=None, show_figures=False)
     first, second = result.history[:2]
     assert isinstance(first, TrustRegionIteration) and isinstance(second, TrustRegionIteration)
     assert not first.step_accepted and second.step_accepted
@@ -131,6 +131,6 @@ def test_lanczos_distinguishes_the_subspace_minimum_from_the_ball_minimum() -> N
     assert lanczos.subspace_converged and lanczos.ball_optimal is None
     assert dense.ball_optimal
     assert_allclose([lanczos.trial_objective_value, dense.trial_objective_value], [-0.5, -7 / 6])
-    result = trust_region_lanczos.solve()
+    result = trust_region_lanczos.run(results_folder=None, show_figures=False)
     assert result.success
     assert_allclose(result.point, [1, 2])

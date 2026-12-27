@@ -11,11 +11,12 @@ horizontal direction d = (4, 0). The second constraint blocks motion at x = 2.
 The solver accepts the step d / 2 and checks stationarity at the corner.
 See :mod:`designoptpy.point.methods.gradient_projection` for the method.
 
-Compare decision.png with solve().history[0].step. Which component of
+Compare decision.png with run().history[0].step. Which component of
 the original direction does projection remove? Which constraint limits
 the remaining component?
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder. After import, run(keep_figures=True)
 leaves the views open for inspection.
 """
@@ -47,16 +48,60 @@ def _objective(points: FloatArray) -> FloatArray:
     return ((points[:, 0] - 4) ** 2 + (points[:, 1] - 3) ** 2) / 2
 
 
-def solve() -> GradientProjectionResult:
-    """Project onto the first face and compare the predicted step with the full run."""
-    problem = OptimizationProblem.from_bounds(
-        _objective,
-        [0, 1],
-        [-1.0, -1.0],
-        [5.0, 4.0],
-        linear_constraints=LinearConstraints(2, np.eye(2), np.array([2, 1])),
-    )
-    result = gradient_projection(problem, gradient_function=lambda scalar, x: x - [4, 3])
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
+) -> GradientProjectionResult:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
+
+    Returns
+    -------
+    GradientProjectionResult
+        Full run with projected directions and constraint multipliers.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("gradient_projection", results_folder=Path(results_folder))
+    ) as archive:
+        problem = OptimizationProblem.from_bounds(
+            _objective,
+            [0, 1],
+            [-1.0, -1.0],
+            [5.0, 4.0],
+            linear_constraints=LinearConstraints(2, np.eye(2), np.array([2, 1])),
+        )
+        result = gradient_projection(problem, gradient_function=lambda scalar, x: x - [4, 3])
+        explain_steps(result)
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        if folder is not None or show_figures or keep_figures:
+            plot_run(
+                result, folder, show_figures, keep_figures, animate=animate, save_gifs=save_gifs
+            )
+        return result
+
+
+def explain_steps(result: GradientProjectionResult) -> None:
+    """Trace the decisions and check the recorded result."""
     start = np.array([0.0, 1.0])
     descent = np.array([4.0, 3.0]) - start
     normal = np.array([0.0, 1.0])
@@ -70,90 +115,52 @@ def solve() -> GradientProjectionResult:
     print(result.status.value, result.point, "Inequality residuals", result.point - target)
     print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
     print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
-    return result
 
 
-def run(
+def plot_run(
+    result: GradientProjectionResult,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
     *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> GradientProjectionResult:
-    """Run the lesson and optionally draw the recorded steps.
-
-    Parameters
-    ----------
-    results_folder : str or Path or None
-        Parent of the run folder. None disables recording.
-    show_figures : bool
-        Open the figures. Close the windows to resume unless keep_figures is true.
-    keep_figures : bool
-        Leave the figures open for interactive work.
-
-    Returns
-    -------
-    GradientProjectionResult
-        Full run with projected directions and constraint multipliers.
-    """
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("gradient_projection", results_folder=Path(results_folder))
-    ) as archive:
-        folder = archive.path if archive else None
-        if folder is not None:
-            print(f"Run folder: {folder}", flush=True)
-        result = solve()
-        if folder is not None or show_figures or keep_figures:
-            _show_run(result, folder, show_figures, keep_figures)
-        return result
-
-
-def _show_run(
-    result: GradientProjectionResult, folder: Path | None, show: bool, keep: bool
+    animate: bool,
+    save_gifs: bool,
 ) -> None:
     """Draw the recorded run and close only the figures created here."""
     import matplotlib.pyplot as plt
 
     from designoptpy.core.plotting import figure_style
-    from designoptpy.core.plotting.figures import save_figure
     from designoptpy.point import plotting as plots
 
     method = "Gradient projection"
-    existing = set(plt.get_fignums())
-    try:
-        with plt.ioff():
-            views = {
-                "summary": plots.plot_results(result),
-                "contour": plots.plot_point_optimization_contour_2d(
-                    result.problem.objective, result.problem.bounds
-                ),
-                "dashboard": plots.plot_point_optimization_results(result),
-                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
-                "constraints": plots.plot_constraint_optimization_progress(
-                    result, optimization_method=method
-                ),
-            }
-            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
-                views[f"variable_{index}"] = view
-            with plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(9.5, 7.6))
-                first = result.history[0]
-                assert isinstance(first, GradientProjectionIteration)
-                _draw(figure, first)
-            if folder is not None:
-                save_figure(figure, folder / "decision.png")
-                for label, plot in views.items():
-                    save_figure(plot.figure, folder / f"{label}.png")
-        if show:
-            plt.show(block=not keep)
-    except BaseException:
-        keep = False
-        raise
-    finally:
-        if not keep:
-            for number in set(plt.get_fignums()) - existing:
-                plt.close(number)
+    with plots.plot_session(folder, show=show, keep=keep, save_gifs=save_gifs) as record:
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(result, algorithm=method, animate=animate),
+        )
+        record(
+            "constraints",
+            plots.plot_constraint_optimization_progress(
+                result, optimization_method=method, animate=None if animate else False
+            ),
+        )
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(9.5, 7.6))
+            first = result.history[0]
+            assert isinstance(first, GradientProjectionIteration)
+            _draw(figure, first)
+        record("decision", figure)
 
 
 def _draw(figure: Figure, first: GradientProjectionIteration) -> None:
@@ -284,5 +291,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

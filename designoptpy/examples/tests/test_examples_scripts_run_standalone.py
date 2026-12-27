@@ -41,7 +41,8 @@ def _script_arguments(path: Path) -> list[str]:
     """Return the arguments of a short run without windows for the script at ``path``."""
     # A script without figures or windows does not accept --no-show, so it receives the flag only
     # where its source declares it.
-    arguments = ["--no-show"] if "--no-show" in path.read_text(encoding="utf-8") else []
+    source = path.read_text(encoding="utf-8")
+    arguments = [flag for flag in ("--no-show", "--no-gif") if flag in source]
     module_name = ".".join(path.relative_to(REPO_ROOT).with_suffix("").parts)
     # Importing an example runs no study. A script whose default call runs a long study defines
     # FAST_FIRST_RUN and accepts --fast-first-run, so no hand-kept list of long scripts is needed.

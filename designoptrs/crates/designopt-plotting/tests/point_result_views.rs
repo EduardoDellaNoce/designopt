@@ -40,6 +40,15 @@ fn quadratic(x: &[f64], y: &[f64]) -> Array2<f64> {
     Array2::from_shape_fn((y.len(), x.len()), |(j, i)| x[i] * x[i] + y[j] * y[j])
 }
 
+fn compact() -> PointResultPlotOptions {
+    PointResultPlotOptions {
+        make_individual_design_variable_plots: false,
+        make_normalized_design_variable_plots: false,
+        pairwise_projections: false,
+        ..Default::default()
+    }
+}
+
 /// A two-variable dashboard draws its panels in DesignOptPy order and names only used quantiles.
 #[test]
 fn two_variable_dashboard_draws_history_contour_and_surface_panels() {
@@ -66,7 +75,7 @@ fn two_variable_dashboard_draws_history_contour_and_surface_panels() {
         }),
         gradient: None,
     };
-    let style = PointResultPlotOptions::default();
+    let style = compact();
     let result = point_optimization_results_svg(&data, &style, &FigureOptions::default()).unwrap();
     assert_eq!(
         result.panels,
@@ -80,11 +89,7 @@ fn two_variable_dashboard_draws_history_contour_and_surface_panels() {
     parse(&result.figure.svg);
     assert!(result.figure.svg.contains("at quantiles"));
 
-    let all = PointResultPlotOptions {
-        make_individual_design_variable_plots: true,
-        make_normalized_design_variable_plots: true,
-        ..PointResultPlotOptions::default()
-    };
+    let all = PointResultPlotOptions::default();
     let result = point_optimization_results_svg(&data, &all, &FigureOptions::default()).unwrap();
     assert_eq!(
         result.panels,
@@ -97,6 +102,7 @@ fn two_variable_dashboard_draws_history_contour_and_surface_panels() {
             ResultPanel::IndividualError(0),
             ResultPanel::Individual(1),
             ResultPanel::IndividualError(1),
+            ResultPanel::Pairwise([0, 1]),
             ResultPanel::Contour,
             ResultPanel::Surface
         ]
@@ -167,12 +173,8 @@ fn three_variable_dashboard_has_no_spatial_panels() {
         landscape: None,
         gradient: None,
     };
-    let result = point_optimization_results_svg(
-        &data,
-        &PointResultPlotOptions::default(),
-        &FigureOptions::default(),
-    )
-    .unwrap();
+    let result =
+        point_optimization_results_svg(&data, &compact(), &FigureOptions::default()).unwrap();
     assert_eq!(
         result.panels,
         [ResultPanel::DesignHistory, ResultPanel::ObjectiveHistory]
@@ -355,7 +357,7 @@ fn logarithmic_iteration_axis_omits_and_counts_the_initial_row() {
     let draw = |renderer: HistoryRenderer| {
         let style = PointResultPlotOptions {
             line_type: renderer,
-            ..PointResultPlotOptions::default()
+            ..compact()
         };
         point_optimization_results_svg(&data, &style, &FigureOptions::default()).unwrap()
     };
@@ -504,7 +506,7 @@ fn visibility_switches_hide_supplied_data() {
     };
     let hidden_constraints = PointResultPlotOptions {
         show_constraints: false,
-        ..PointResultPlotOptions::default()
+        ..compact()
     };
     let result =
         point_optimization_results_svg(&data, &hidden_constraints, &FigureOptions::default())
@@ -525,7 +527,7 @@ fn visibility_switches_hide_supplied_data() {
     let constraints_only = PointResultPlotOptions {
         show_contour: false,
         show_surface: Some(false),
-        ..PointResultPlotOptions::default()
+        ..compact()
     };
     let result =
         point_optimization_results_svg(&data, &constraints_only, &FigureOptions::default())
@@ -588,7 +590,7 @@ fn pairwise_panels_follow_selected_pairs() {
         let style = PointResultPlotOptions {
             pairwise_projections: switch,
             selected_pairs: pairs,
-            ..PointResultPlotOptions::default()
+            ..compact()
         };
         point_optimization_results_svg(&data, &style, &FigureOptions::default())
     };
@@ -633,15 +635,18 @@ fn pairwise_panels_follow_selected_pairs() {
         landscape: None,
         gradient: None,
     };
-    let style = PointResultPlotOptions {
-        pairwise_projections: true,
-        ..PointResultPlotOptions::default()
-    };
-    assert!(matches!(
-        point_optimization_results_svg(&one_variable, &style, &FigureOptions::default()),
-        Err(DesignOptError::InvalidInput(message))
-            if message == "pairwise projections require at least two design variables"
-    ));
+    let single = point_optimization_results_svg(
+        &one_variable,
+        &Default::default(),
+        &FigureOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        !single
+            .panels
+            .iter()
+            .any(|panel| matches!(panel, ResultPanel::Pairwise(_)))
+    );
 }
 
 /// A history tick cap labels retained iterations, keeps both ends, and rejects caps below two.
@@ -1000,4 +1005,64 @@ fn dashboard_writes_one_count_note_for_records_and_grid_values() {
     assert!(svg.contains("records shown: 2;"));
     assert!(svg.contains("grid values shown: 8;"));
     parse(&svg);
+}
+
+/// Reversing the selected coordinates must reverse each projection and preserve the iteration gaps.
+#[test]
+fn matrix_replays_retained_designs_on_fixed_row_scales() {
+    use designopt_plotting::{DesignHistoryData, design_matrix_svg};
+    let designs = array![[0., 1., 0.], [1., 0., 1.], [2., 2., 2.]];
+    let history = DesignHistoryData {
+        iterations: &[0., 3., 7.],
+        designs: designs.view(),
+        lower_bounds: &[0.; 3],
+        upper_bounds: &[2.; 3],
+    };
+    let draw = |columns: &[usize], k| {
+        design_matrix_svg(&history, Some(columns), k, &FigureOptions::default())
+    };
+    let first = draw(&[1, 0], Some(0)).unwrap();
+    let middle = draw(&[1, 0], Some(1)).unwrap();
+    let last = draw(&[1, 0], None).unwrap();
+    parse(&last.svg);
+    assert_eq!(first.size().unwrap(), last.size().unwrap());
+    assert_eq!(middle.plotted, 8);
+    assert!(middle.svg.contains("through iteration 3"));
+    let paths = |svg: &str| {
+        svg.split("<polyline ")
+            .skip(1)
+            .map(|p| {
+                p.split("points=\"")
+                    .nth(1)
+                    .unwrap()
+                    .split('"')
+                    .next()
+                    .unwrap()
+                    .trim()
+                    .to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let lines = paths(&middle.svg);
+    assert_eq!(lines.len(), 4);
+    let values = |i: usize| {
+        lines[i]
+            .split_whitespace()
+            .map(|point| {
+                let (x, y) = point.split_once(',').unwrap();
+                (x.parse::<f64>().unwrap(), y.parse::<f64>().unwrap())
+            })
+            .collect::<Vec<_>>()
+    };
+    for row in [0, 2] {
+        assert_eq!(values(row)[1].1, values(row + 1)[1].1);
+    }
+    assert!(values(1)[0].0 < values(1)[1].0 && values(2)[0].0 > values(2)[1].0);
+    for (short, long) in lines.iter().zip(paths(&last.svg)) {
+        assert!(long.starts_with(short));
+    }
+    assert_eq!(draw(&[0, 1, 2], None).unwrap().plotted, 27);
+    assert!(draw(&[1, 1], None).is_err());
+    assert!(draw(&[3], None).is_err());
+    assert!(draw(&[0], Some(3)).is_err());
 }

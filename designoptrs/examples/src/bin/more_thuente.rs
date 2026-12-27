@@ -22,7 +22,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_run, say};
+use designopt_examples::{RunOptions, gradient_views::show_run, say};
 use designopt_point::{
     PointBounds,
     gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent},
@@ -39,14 +39,8 @@ fn gradient(x: ArrayView1<'_, f64>) -> Array1<f64> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "How close to horizontal must the line become?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("How close to horizontal must the line become?")?
     else {
         return Ok(());
     };
@@ -75,40 +69,7 @@ fn main() -> Result<()> {
         out,
         "First line from {start} along {direction} up to t = {maximum}"
     );
-    let initial = &search.history[0];
-    let value = initial.objective_value.expect("start cost");
-    let initial_slope = initial.directional_derivative.expect("start slope");
-    let limit = options.curvature_fraction * initial_slope.abs();
-    say!(
-        out,
-        "Start cost {value}, slope {initial_slope}. Required |slope| <= {limit}"
-    );
-    for trial in &search.history[1..] {
-        let change = trial.objective_value.expect("sampled cost") - value;
-        let armijo = options.sufficient_decrease_fraction * trial.step_size * initial_slope;
-        let magnitude = trial.directional_derivative.expect("sampled slope").abs();
-        say!(
-            out,
-            "{} t = {:.6}, change {change:.6} <= {armijo:.6} ({}), |slope| {magnitude:.6} <= {limit} ({})",
-            trial.phase.as_str(),
-            trial.step_size,
-            change <= armijo,
-            magnitude <= limit,
-        );
-    }
-    say!(
-        out,
-        "Acceptance condition {}",
-        search.acceptance_condition.map_or("none", |a| a.as_str())
-    );
-    say!(
-        out,
-        "Line minimum at t = {:.6}. Selected t = {:.8}. Step accepted {}. {} objective evaluations.",
-        -slope / curvature,
-        search.step_size,
-        search.converged,
-        search.n_evaluations
-    );
+    explain_steps(&out, slope, curvature, &options, &search)?;
 
     let local = LocalOptions {
         objective_tolerance: 1e-12,
@@ -168,4 +129,48 @@ fn main() -> Result<()> {
         ));
     }
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    slope: f64,
+    curvature: f64,
+    options: &StrongWolfeOptions,
+    search: &designopt_point::line_search::ScalarLineSearchResult,
+) -> Result<()> {
+    let initial = &search.history[0];
+    let value = initial.objective_value.expect("start cost");
+    let initial_slope = initial.directional_derivative.expect("start slope");
+    let limit = options.curvature_fraction * initial_slope.abs();
+    say!(
+        out,
+        "Start cost {value}, slope {initial_slope}. Required |slope| <= {limit}"
+    );
+    for trial in &search.history[1..] {
+        let change = trial.objective_value.expect("sampled cost") - value;
+        let armijo = options.sufficient_decrease_fraction * trial.step_size * initial_slope;
+        let magnitude = trial.directional_derivative.expect("sampled slope").abs();
+        say!(
+            out,
+            "{} t = {:.6}, change {change:.6} <= {armijo:.6} ({}), |slope| {magnitude:.6} <= {limit} ({})",
+            trial.phase.as_str(),
+            trial.step_size,
+            change <= armijo,
+            magnitude <= limit,
+        );
+    }
+    say!(
+        out,
+        "Acceptance condition {}",
+        search.acceptance_condition.map_or("none", |a| a.as_str())
+    );
+    say!(
+        out,
+        "Line minimum at t = {:.6}. Selected t = {:.8}. Step accepted {}. {} objective evaluations.",
+        -slope / curvature,
+        search.step_size,
+        search.converged,
+        search.n_evaluations
+    );
+    Ok(())
 }

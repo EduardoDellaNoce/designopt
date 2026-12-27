@@ -23,6 +23,7 @@ deviation along the principal axes before reflection at the bounds.
 See :mod:`designoptpy.point.methods.natural_evolution_strategy` for the update.
 
 Run this file directly. Use --no-show to save the figures without windows.
+Use --static for stills or --no-gif to skip replay files.
 Use --no-save to skip the run folder.
 
 Compare the final means. Did learning a correlation help on this run?
@@ -53,7 +54,6 @@ from matplotlib.patheffects import withStroke
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import TOL_BRIGHT, darker_color
 from designoptpy.point import (
     NaturalEvolutionStrategyIteration,
@@ -262,25 +262,13 @@ def _draw(
     )
 
 
-def solve() -> dict[str, PopulationOptimizationResult]:
-    """Return both histories from the same initial distribution."""
-    problem = OptimizationProblem.from_bounds(_cost, [0, 1], [-5, -5], [5, 5])
-    results: dict[str, PopulationOptimizationResult] = {}
-    mode: Literal["full", "separable"]
-    for mode in ("full", "separable"):
-        options = NaturalEvolutionStrategyOptions(
-            covariance=mode, max_iterations=50, population_size=8, initial_step_size=0.1, rng=568
-        )
-        result = natural_evolution_strategy(problem, options=options)
-        results[mode] = result
-    return results
-
-
 def run(
     *,
     results_folder: str | Path | None = "RESULTS",
     show_figures: bool = True,
     keep_figures: bool = False,
+    animate: bool = True,
+    save_gifs: bool = True,
 ) -> dict[str, PopulationOptimizationResult]:
     """Compare two natural evolution strategies after one distribution update.
 
@@ -292,6 +280,10 @@ def run(
         Open the figures. Close the windows to resume unless keep_figures is true.
     keep_figures : bool
         Leave the figures open for interactive work.
+    animate : bool
+        False selects still figures only.
+    save_gifs : bool
+        Save each replay alongside its still image.
 
     Returns
     -------
@@ -308,98 +300,136 @@ def run(
         if results_folder is None
         else RunArchive("natural_evolution_strategy", results_folder=Path(results_folder))
     ) as archive:
+        problem = OptimizationProblem.from_bounds(_cost, [0, 1], [-5, -5], [5, 5])
+        results: dict[str, PopulationOptimizationResult] = {}
+        mode: Literal["full", "separable"]
+        for mode in ("full", "separable"):
+            options = NaturalEvolutionStrategyOptions(
+                covariance=mode,
+                max_iterations=50,
+                population_size=8,
+                initial_step_size=0.1,
+                rng=568,
+            )
+            result = natural_evolution_strategy(problem, options=options)
+            results[mode] = result
         folder = archive.path if archive else None
         if folder is not None:
             print(f"Run folder: {folder}", flush=True)
-        results = solve()
-        problem = results["full"].problem
-        factors: dict[str, FloatArray] = {}
-        first = results["full"].history[0]
-        comparison = results["separable"].history[0]
-        assert isinstance(first, NaturalEvolutionStrategyIteration)
-        assert isinstance(comparison, NaturalEvolutionStrategyIteration)
-        if not (
-            np.allclose(first.population, comparison.population)
-            and np.allclose(first.utilities, comparison.utilities)
-        ):
-            raise ArithmeticError("Both runs must share the first samples and weights.")
-        start, initial_factor = _distribution(problem, first)
-        mean = start + first.utilities @ (first.population - start)
-        for name, result in results.items():
-            second = result.history[1]
-            assert isinstance(second, NaturalEvolutionStrategyIteration)
-            recorded_mean, factors[name] = _distribution(problem, second)
-            if not np.allclose(mean, recorded_mean):
-                raise ArithmeticError("The weighted offsets must reproduce both updated means.")
-        print(f"Both sampling means move from {start} to {mean}.")
-        for name, factor in factors.items():
-            print(f"{name.capitalize()} covariance for generation 2")
-            print(factor @ factor.T)
-        result = results["full"]
-        for mode, search in results.items():
-            observed = _cost(search.point[None, :])[0]
-            if not (
-                search.feasible
-                and np.isclose(observed, search.objective_value, rtol=1e-12, atol=1e-14)
-            ):
-                raise ArithmeticError(
-                    "The returned design must be feasible and reproduce its cost."
-                )
-            print(f"{mode.capitalize()} final cost {search.objective_value:.5g}.")
-        target = np.zeros(2)
-        cost = _cost(result.point[None, :])[0]
-        print(f"Best observed design {result.point}, cost {cost:.6g}.")
-        print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
-        print("Known minimum 0. The search gives no global certificate.")
-        print(
-            f"{result.status.value}, {result.n_iterations} iterations, "
-            f"{result.counts.objective} objective evaluations."
-        )
         if folder is not None or show_figures or keep_figures:
-            from designoptpy.point import plotting as plots
-
-            existing = set(plt.get_fignums())
-            try:
-                with plt.ioff():
-                    with plt.rc_context(figure_style(font_size=12)):
-                        figure = plt.figure(figsize=(10.5, 7), layout="none")
-                        _draw(figure, first, start, initial_factor, mean, factors)
-                        if folder is not None:
-                            save_figure(figure, folder / "natural_evolution_strategy.png")
-                    views = {
-                        "summary": plots.plot_results(result),
-                        "contour": plots.plot_point_optimization_contour_2d(
-                            result.problem.objective, result.problem.bounds
-                        ),
-                        "dashboard": plots.plot_point_optimization_results(result),
-                        "progress": plots.plot_objective_value_progress_nd(
-                            result, algorithm="Natural evolution strategy"
-                        ),
-                        "population": plots.plot_population(result),
-                        "movement": plots.plot_population_progress(result, stage="none"),
-                    }
-                    for index, view in enumerate(
-                        plots.plot_point_design_variable_summaries(result), 1
-                    ):
-                        views[f"variable_{index}"] = view
-                    if folder is not None:
-                        for label, plot in views.items():
-                            save_figure(plot.figure, folder / f"{label}.png")
-                if show_figures:
-                    plt.show(block=not keep_figures)
-            except BaseException:
-                keep_figures = False
-                raise
-            finally:
-                if not keep_figures:
-                    for number in set(plt.get_fignums()) - existing:
-                        plt.close(number)
+            plot_run(
+                results,
+                folder,
+                show_figures=show_figures,
+                keep_figures=keep_figures,
+                save_gifs=save_gifs,
+                animate=animate,
+            )
+        else:
+            explain_steps(results, False)
         return results
+
+
+def explain_steps(results: dict[str, PopulationOptimizationResult], draw: bool) -> Figure | None:
+    """Trace the decisions and check the recorded result."""
+    problem = results["full"].problem
+    factors: dict[str, FloatArray] = {}
+    first = results["full"].history[0]
+    comparison = results["separable"].history[0]
+    assert isinstance(first, NaturalEvolutionStrategyIteration)
+    assert isinstance(comparison, NaturalEvolutionStrategyIteration)
+    if not (
+        np.allclose(first.population, comparison.population)
+        and np.allclose(first.utilities, comparison.utilities)
+    ):
+        raise ArithmeticError("Both runs must share the first samples and weights.")
+    start, initial_factor = _distribution(problem, first)
+    mean = start + first.utilities @ (first.population - start)
+    for name, result in results.items():
+        second = result.history[1]
+        assert isinstance(second, NaturalEvolutionStrategyIteration)
+        recorded_mean, factors[name] = _distribution(problem, second)
+        if not np.allclose(mean, recorded_mean):
+            raise ArithmeticError("The weighted offsets must reproduce both updated means.")
+    print(f"Both sampling means move from {start} to {mean}.")
+    for name, factor in factors.items():
+        print(f"{name.capitalize()} covariance for generation 2")
+        print(factor @ factor.T)
+    result = results["full"]
+    for mode, search in results.items():
+        observed = _cost(search.point[None, :])[0]
+        if not (
+            search.feasible and np.isclose(observed, search.objective_value, rtol=1e-12, atol=1e-14)
+        ):
+            raise ArithmeticError("The returned design must be feasible and reproduce its cost.")
+        print(f"{mode.capitalize()} final cost {search.objective_value:.5g}.")
+    target = np.zeros(2)
+    cost = _cost(result.point[None, :])[0]
+    print(f"Best observed design {result.point}, cost {cost:.6g}.")
+    print(f"Known minimizer {target}, distance {np.linalg.norm(target - result.point):.4g}.")
+    print("Known minimum 0. The search gives no global certificate.")
+    print(
+        f"{result.status.value}, {result.n_iterations} iterations, "
+        f"{result.counts.objective} objective evaluations."
+    )
+    if draw:
+        with plt.rc_context(figure_style(font_size=12)):
+            figure = plt.figure(figsize=(10.5, 7), layout="none")
+            _draw(figure, first, start, initial_factor, mean, factors)
+            return figure
+    return None
+
+
+def plot_run(
+    results: dict[str, PopulationOptimizationResult],
+    folder: Path | None,
+    *,
+    show_figures: bool,
+    keep_figures: bool,
+    save_gifs: bool,
+    animate: bool,
+) -> None:
+    """Draw the recorded run and its decision figures."""
+    from designoptpy.point import plotting as plots
+
+    with plots.plot_session(
+        folder, show=show_figures, keep=keep_figures, save_gifs=save_gifs
+    ) as record:
+        decision = explain_steps(results, True)
+        assert decision is not None
+        record("natural_evolution_strategy", decision)
+        result = results["full"]
+        record("summary", plots.plot_results(result))
+        record(
+            "contour",
+            plots.plot_point_optimization_contour_2d(
+                result.problem.objective, result.problem.bounds
+            ),
+        )
+        record("dashboard", plots.plot_point_optimization_results(result))
+        record("matrix", plots.plot_design_matrix(result, animate=animate))
+        record(
+            "progress",
+            plots.plot_objective_value_progress_nd(
+                result, algorithm="Natural evolution strategy", animate=animate
+            ),
+        )
+        record("population", plots.plot_population(result))
+        record("movement", plots.plot_population_progress(result, stage="none", animate=animate))
+        for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+            record(f"variable_{index}", view)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
+    parser.add_argument("--static", action="store_true", help="disable animation and sliders")
+    parser.add_argument("--no-gif", action="store_true", help="skip GIF export")
     args = parser.parse_args()
-    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
+    run(
+        results_folder=None if args.no_save else "RESULTS",
+        show_figures=not args.no_show,
+        animate=not args.static,
+        save_gifs=not args.no_gif,
+    )

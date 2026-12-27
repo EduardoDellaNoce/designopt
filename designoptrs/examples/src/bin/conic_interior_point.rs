@@ -37,7 +37,7 @@ use std::fmt::Write;
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_constraint_replay};
 use designopt_examples::progress_views::ConstraintReplay;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::style::{BLUE, FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_plotting::{ConstraintRecord, SvgPlot};
 use designopt_point::conic_interior_point::{
@@ -56,14 +56,8 @@ fn residuals(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Find the smallest circle covering three points.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Find the smallest circle covering three points.")?
     else {
         return Ok(());
     };
@@ -93,83 +87,8 @@ fn main() -> Result<()> {
     }
     say!(out, "The three multiplier blocks give radius >= {bound}.");
     let result = solve_conic_program(&program, &Default::default())?;
-    let first = result
-        .history
-        .first()
-        .ok_or_else(|| DesignOptError::Numerical("Missing first step.".into()))?;
-    let missed = residuals(first.point.view())?.violation();
-    say!(
-        out,
-        "First step length {:.5}. Largest uncovered distance {missed:.6}. Recorded residual {:.6}.",
-        first.step_length,
-        first.primal_residual
-    );
-    let (radius, x, y) = (result.point[0], result.point[1], result.point[2]);
-    let distances = POINTS.map(|(a, b)| (x - a).hypot(y - b));
-    let (Some(lower), Some(gap)) = (result.dual_lower_bound, result.duality_gap) else {
-        return Err(DesignOptError::Numerical(result.message));
-    };
-    let upper = result.objective_value;
-    if !(result.status == OptimizationStatus::Optimal
-        && result.feasible
-        && lower <= 25. / 8.
-        && 25. / 8. <= upper
-        && (0.0..1e-8).contains(&gap)
-        && (radius - 25. / 8.).abs() <= 1e-8
-        && (x - 3.).abs() <= 1e-8
-        && (y - 7. / 8.).abs() <= 1e-8
-        && distances.iter().all(|d| (d - radius).abs() <= 1e-8))
-    {
-        return Err(DesignOptError::Numerical(
-            "The solver must certify radius 25/8 at center (3, 7/8).".into(),
-        ));
-    }
-    say!(
-        out,
-        "The center is ({x:.6}, {y:.6}). The radius is {radius:.6}."
-    );
-    for (name, distance) in "ABC".chars().zip(distances) {
-        say!(out, "Distance to {name} = {distance:.6}.");
-    }
-    say!(
-        out,
-        "{} after {} steps. The solver verified both bounds.",
-        result.status.as_str(),
-        result.n_iterations
-    );
-    say!(out, "{lower:.17} <= minimum radius <= {upper:.17}.");
-    say!(
-        out,
-        "The duality gap is {gap:.2e}. The geometric check gives 25/8."
-    );
-    if out.diagnostics() {
-        let short = solve_conic_program(
-            &program,
-            &ConicInteriorPointOptions {
-                max_iterations: 1,
-                ..Default::default()
-            },
-        )?;
-        say!(
-            out,
-            "After one step the solver reports {} at {}. Feasible {}   dual lower bound {:?}.",
-            short.status.as_str(),
-            short.point,
-            short.feasible,
-            short.dual_lower_bound
-        );
-        if short.feasible
-            || short.duality_gap.is_some()
-            || short.status != OptimizationStatus::MaxIterations
-        {
-            return Err(DesignOptError::Numerical(
-                "A circle missing a point cannot certify the minimum radius.".into(),
-            ));
-        }
-    }
-    if out.folder().is_some() {
-        out.write_svg("decision.svg", &circle_svg(&result, distances, gap))?;
-    }
+    explain_steps(&out, &program, &result)?;
+
     let path = recorded_path(
         result.initial_point.view(),
         Some(result.initial_objective_value),
@@ -221,6 +140,91 @@ fn main() -> Result<()> {
         residuals,
     )?;
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    program: &ConicProgram,
+    result: &ConicProgrammingResult,
+) -> Result<()> {
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("Missing first step.".into()))?;
+    let missed = residuals(first.point.view())?.violation();
+    say!(
+        out,
+        "First step length {:.5}. Largest uncovered distance {missed:.6}. Recorded residual {:.6}.",
+        first.step_length,
+        first.primal_residual
+    );
+    let (radius, x, y) = (result.point[0], result.point[1], result.point[2]);
+    let distances = POINTS.map(|(a, b)| (x - a).hypot(y - b));
+    let (Some(lower), Some(gap)) = (result.dual_lower_bound, result.duality_gap) else {
+        return Err(DesignOptError::Numerical(result.message.clone()));
+    };
+    let upper = result.objective_value;
+    if !(result.status == OptimizationStatus::Optimal
+        && result.feasible
+        && lower <= 25. / 8.
+        && 25. / 8. <= upper
+        && (0.0..1e-8).contains(&gap)
+        && (radius - 25. / 8.).abs() <= 1e-8
+        && (x - 3.).abs() <= 1e-8
+        && (y - 7. / 8.).abs() <= 1e-8
+        && distances.iter().all(|d| (d - radius).abs() <= 1e-8))
+    {
+        return Err(DesignOptError::Numerical(
+            "The solver must certify radius 25/8 at center (3, 7/8).".into(),
+        ));
+    }
+    say!(
+        out,
+        "The center is ({x:.6}, {y:.6}). The radius is {radius:.6}."
+    );
+    for (name, distance) in "ABC".chars().zip(distances) {
+        say!(out, "Distance to {name} = {distance:.6}.");
+    }
+    say!(
+        out,
+        "{} after {} steps. The solver verified both bounds.",
+        result.status.as_str(),
+        result.n_iterations
+    );
+    say!(out, "{lower:.17} <= minimum radius <= {upper:.17}.");
+    say!(
+        out,
+        "The duality gap is {gap:.2e}. The geometric check gives 25/8."
+    );
+    if out.diagnostics() {
+        let short = solve_conic_program(
+            program,
+            &ConicInteriorPointOptions {
+                max_iterations: 1,
+                ..Default::default()
+            },
+        )?;
+        say!(
+            out,
+            "After one step the solver reports {} at {}. Feasible {}   dual lower bound {:?}.",
+            short.status.as_str(),
+            short.point,
+            short.feasible,
+            short.dual_lower_bound
+        );
+        if short.feasible
+            || short.duality_gap.is_some()
+            || short.status != OptimizationStatus::MaxIterations
+        {
+            return Err(DesignOptError::Numerical(
+                "A circle missing a point cannot certify the minimum radius.".into(),
+            ));
+        }
+    }
+    if out.folder().is_some() {
+        out.write_svg("decision.svg", &circle_svg(result, distances, gap))?;
+    }
+    Ok(())
 }
 
 /// Compare the solved circle with the maximum of the two distance curves.

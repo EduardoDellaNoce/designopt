@@ -23,7 +23,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_path};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -33,44 +33,36 @@ use ndarray::{ArrayView1, array};
 
 type Run = EquationResult<PowellHybridIteration>;
 
-/// Solve x² + c = 0 and keep the analytic slopes separately from the updated model.
-fn solve(c: f64, checks: &mut Vec<(f64, f64)>) -> Result<Run> {
-    let mut residual = |x: ArrayView1<'_, f64>| Ok(array![x[0].powi(2) + c]);
-    let mut jacobian = |x: ArrayView1<'_, f64>| {
-        let slope = 2.0 * x[0];
-        checks.push((x[0], slope));
-        Ok(array![[slope]])
-    };
-    let mut problem = EquationProblem::new(
-        &mut residual,
-        array![0.5],
-        Some(&mut jacobian),
-        None,
-        Default::default(),
-    )?;
-    let options = PowellHybridOptions {
-        initial_radius: 0.5,
-        ..Default::default()
-    };
-    powell_hybrid(&mut problem, &options, None)
-}
-
 /// Check the root, the stationary non-root and the evidence behind the slope change.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare a root and a stationary non-root with Powell's hybrid method.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare a root and a stationary non-root with Powell's hybrid method.")?
     else {
         return Ok(());
     };
     let out = run.start()?;
     let mut root_checks = Vec::new();
     let mut checks = Vec::new();
+    let solve = |c: f64, checks: &mut Vec<(f64, f64)>| -> Result<Run> {
+        let mut residual = |x: ArrayView1<'_, f64>| Ok(array![x[0].powi(2) + c]);
+        let mut jacobian = |x: ArrayView1<'_, f64>| {
+            let slope = 2.0 * x[0];
+            checks.push((x[0], slope));
+            Ok(array![[slope]])
+        };
+        let mut problem = EquationProblem::new(
+            &mut residual,
+            array![0.5],
+            Some(&mut jacobian),
+            None,
+            Default::default(),
+        )?;
+        let options = PowellHybridOptions {
+            initial_radius: 0.5,
+            ..Default::default()
+        };
+        powell_hybrid(&mut problem, &options, None)
+    };
     let root = solve(-1.0, &mut root_checks)?;
     let stationary = solve(1.0, &mut checks)?;
     if !(root.status == OptimizationStatus::Converged
@@ -90,6 +82,33 @@ fn main() -> Result<()> {
             "Expected a root at one and a checked stationary non-root at zero.".into(),
         ));
     }
+    explain_steps(&out, &checks, &root, &stationary)?;
+
+    let path = recorded_path(
+        stationary.initial_point.view(),
+        stationary.initial_objective_value,
+        stationary
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Powell hybrid, stationary residual",
+        &path,
+        &PointBounds::unbounded(1)?,
+        |x| x[0].powi(2) + 1.,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    checks: &[(f64, f64)],
+    root: &EquationResult<PowellHybridIteration>,
+    stationary: &EquationResult<PowellHybridIteration>,
+) -> Result<()> {
     let [first, second, third] = stationary.history.as_slice() else {
         return Err(DesignOptError::Numerical(
             "Expected one accepted trial followed by two rejections.".into(),
@@ -112,7 +131,7 @@ fn main() -> Result<()> {
         ));
     }
 
-    for (result, c) in [(&root, -1.0), (&stationary, 1.0)] {
+    for (result, c) in [(root, -1.0), (stationary, 1.0)] {
         let x = result.point[0];
         let value = x * x + c;
         say!(
@@ -143,26 +162,10 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg(
             "decision.svg",
-            &comparison(&root, &stationary, model_slope, fresh_slope),
+            &comparison(root, stationary, model_slope, fresh_slope),
         )?;
     }
-    let path = recorded_path(
-        stationary.initial_point.view(),
-        stationary.initial_objective_value,
-        stationary
-            .history
-            .iter()
-            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
-    );
-    show_path(
-        &out,
-        "Powell hybrid, stationary residual",
-        &path,
-        &PointBounds::unbounded(1)?,
-        |x| x[0].powi(2) + 1.,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Draw the exact parabolas. Open circles mark starts and filled circles mark returned observations.

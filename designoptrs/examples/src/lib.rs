@@ -135,6 +135,8 @@ pub struct Capabilities {
 /// The options change one default each:
 ///
 /// - `--diagnostics` retains algorithm history and prints selected diagnostic records.
+/// - For [optimization lessons](RunOptions::optimization), `--no-gif` keeps sliders without encoding GIFs.
+///   Use `--static` for still figures only.
 /// - `--no-show` saves the figures but does not open them.
 /// - `--no-save` writes no file. Without files, there is also nothing to open.
 /// - `--output DIRECTORY` uses DIRECTORY instead of `RESULTS` as the parent of the run folder.
@@ -160,6 +162,10 @@ pub struct RunOptions {
     pub results_folder: Option<PathBuf>,
     /// Open the figure index of a saved run at its end. Default true for a lesson with figures.
     pub show: bool,
+    /// Save a slider for each supported history. None for lessons without replay controls.
+    pub animate: Option<bool>,
+    /// Also encode GIFs when the gif-export feature is available.
+    pub save_gifs: bool,
     /// Lowest level of library records that the run shows and records. Default `Warn`, so INFO and DEBUG
     /// records are dropped. A lesson that shows live progress records sets `Info` in code; no command-line
     /// option sets it. The level is process-wide; the last started run sets it.
@@ -210,6 +216,8 @@ impl RunOptions {
             diagnostics: false,
             results_folder: Some(PathBuf::from("RESULTS")),
             show: capabilities.figures,
+            animate: None,
+            save_gifs: cfg!(feature = "gif-export"),
             log_level: log::LevelFilter::Warn,
             archive_files: Vec::new(),
             archive_search_folders: vec![PathBuf::from(".")],
@@ -218,6 +226,19 @@ impl RunOptions {
             save_choice_read: false,
             figure_formats_read: false,
         }
+    }
+
+    /// Configure an optimization lesson with replay controls and optional diagnostics.
+    pub fn optimization(name: &str, diagnostics: bool) -> Self {
+        let mut options = Self::new(
+            name,
+            Capabilities {
+                diagnostics,
+                figures: true,
+            },
+        );
+        options.animate = Some(true);
+        options
     }
 
     /// Read one common option, so a lesson with its own options can delegate the common ones.
@@ -249,6 +270,10 @@ impl RunOptions {
             self.diagnostics = true;
         } else if argument == "--no-show" && self.capabilities.figures {
             self.show = false;
+        } else if argument == "--static" && self.animate.is_some() {
+            self.animate = Some(false);
+        } else if argument == "--no-gif" && self.animate.is_some() {
+            self.save_gifs = false;
         } else if argument == "--embed-fonts" && self.capabilities.figures {
             self.embed_fonts = true;
         } else if argument == "--no-save" {
@@ -300,6 +325,9 @@ impl RunOptions {
         }
         if self.capabilities.figures {
             options.extend(["--no-show", "--figure-formats LIST", "--embed-fonts"]);
+        }
+        if self.animate.is_some() {
+            options.extend(["--static", "--no-gif"]);
         }
         options.extend(["--no-save", "--output DIRECTORY"]);
         let last = options.pop().unwrap_or_default();
@@ -357,6 +385,13 @@ impl RunOptions {
                 "Save the run folder and index.html, but do not open the viewer",
             ));
         }
+        if self.animate.is_some() {
+            options.push((
+                "--static",
+                "Save still figures only, without sliders or GIFs",
+            ));
+            options.push(("--no-gif", "Keep sliders and skip GIF export"));
+        }
         options.push(("--no-save", "Write no file. Without files, nothing opens"));
         options.push((
             "--output DIRECTORY",
@@ -394,7 +429,16 @@ impl RunOptions {
     ///
     /// The errors of [`RunOptions::parse`], for example for an option outside `capabilities`.
     pub fn from_env(name: &str, capabilities: Capabilities, usage: &str) -> Result<Option<Self>> {
-        let options = Self::new(name, capabilities);
+        Self::new(name, capabilities).read_env(usage)
+    }
+
+    /// Read lesson arguments or print help and return None.
+    ///
+    /// # Errors
+    ///
+    /// See [`RunOptions::parse`] for invalid options.
+    pub fn read_env(self, usage: &str) -> Result<Option<Self>> {
+        let options = self;
         let words: Vec<OsString> = std::env::args_os().skip(1).collect();
         if words.iter().any(|word| word == "--help" || word == "-h") {
             println!("{}", options.help_text(usage));
@@ -481,6 +525,9 @@ impl RunOptions {
             diagnostics: self.diagnostics,
             figures: self.capabilities.figures,
             show: self.show,
+            animate: self.animate.unwrap_or(false),
+            #[cfg(feature = "gif-export")]
+            save_gifs: self.save_gifs,
             embed_fonts: self.embed_fonts,
             folder,
             transcript,
@@ -714,6 +761,9 @@ pub struct RunOutput {
     figures: bool,
     /// Copy of [`RunOptions::show`].
     show: bool,
+    animate: bool,
+    #[cfg(feature = "gif-export")]
+    save_gifs: bool,
     /// Copy of [`RunOptions::embed_fonts`].
     embed_fonts: bool,
     /// The new run folder, or `None` with `--no-save`.
@@ -742,6 +792,77 @@ macro_rules! say {
 }
 
 impl RunOutput {
+    /// Save a still SVG and replay every recorded frame in the run index.
+    ///
+    /// The stem identifies the figure. The initial zero-based frame sets both the
+    /// still and the slider position. Static output renders only that frame.
+    /// A run without a folder skips rendering.
+    ///
+    /// # Errors
+    ///
+    /// Invalid frame index, rendering failure or output error.
+    pub fn write_replay(
+        &self,
+        stem: &str,
+        count: usize,
+        initial: usize,
+        mut render: impl FnMut(usize) -> Result<SvgPlot>,
+    ) -> Result<()> {
+        let Some(folder) = self.folder() else {
+            return Ok(());
+        };
+        if initial >= count
+            || stem.is_empty()
+            || !stem
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+        {
+            return Err(DesignOptError::InvalidInput(
+                "Invalid replay name or initial frame.".into(),
+            ));
+        }
+        let still = format!("{stem}.svg");
+        if !self.animate || count == 1 {
+            return self.write_svg(&still, &render(initial)?);
+        }
+        let options = designopt_plotting::animation::AnimationOptions {
+            initial_frame: Some(initial),
+            title: stem.replace('_', " "),
+            ..Default::default()
+        };
+        #[cfg(feature = "gif-export")]
+        let mut gif = if self.save_gifs {
+            use designopt_plotting::animation::GifWriter;
+            Some(GifWriter::create(
+                folder.join(format!("{stem}.gif")),
+                options.frames_per_second,
+                &Default::default(),
+            )?)
+        } else {
+            None
+        };
+        designopt_plotting::animation::write_frame_sequence(folder, stem, count, &options, |k| {
+            let plot = render(k)?;
+            if k == initial {
+                self.write_svg(&still, &plot)?;
+            }
+            #[cfg(feature = "gif-export")]
+            if let Some(writer) = &mut gif {
+                writer.write_frame(&plot)?;
+            }
+            if self.embed_fonts {
+                plot.with_embedded_font()
+            } else {
+                Ok(plot)
+            }
+        })?;
+        #[cfg(feature = "gif-export")]
+        if let Some(writer) = gif {
+            writer.finish()?;
+        }
+        Ok(())
+    }
+
     /// Return true when the lesson retains algorithm history and prints diagnostic records (`--diagnostics`).
     pub fn diagnostics(&self) -> bool {
         self.diagnostics

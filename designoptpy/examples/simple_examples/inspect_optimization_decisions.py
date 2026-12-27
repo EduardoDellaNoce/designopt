@@ -103,7 +103,6 @@ from designoptpy.point.methods.limited_memory_bfgs import (
 from designoptpy.point.methods.nelder_mead import NelderMeadIteration, nelder_mead
 from designoptpy.point.methods.trust_region import TrustRegionIteration, trust_region
 from designoptpy.point.plotting import (
-    PlotResult,
     plot_bayesian_progress_1d,
     plot_population_progress,
 )
@@ -332,8 +331,6 @@ def run(
                     stages = plot_population_progress(
                         evolution_stages, stage="differential_evolution"
                     )
-                    if not isinstance(stages, PlotResult):
-                        raise TypeError("a static population view must return a PlotResult")
                     figures.append(stages.figure)
                     frames = plot_bayesian_progress_1d(bayesian)
                     figures.extend(frame.figure for frame in frames)

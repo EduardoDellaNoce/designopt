@@ -30,7 +30,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{
-    Capabilities, RunOptions,
+    RunOptions,
     gradient_views::{recorded_path, show_path},
     population_views::check_best,
     say,
@@ -106,14 +106,8 @@ fn check_box<'a>(result: &StogoResult, visit: &'a StogoIteration) -> Result<Comp
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Inspect one StoGO box split.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Inspect one StoGO box split.")?
     else {
         return Ok(());
     };
@@ -130,14 +124,44 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = stogo(&mut problem, &options, Some(&mut gradient), None)?;
+    let endpoint = explain_steps(&out, &result)?;
+
+    let evaluate = |x: ArrayView1<'_, f64>| merit(x[0]);
+    check_best(
+        &out,
+        result.point.view(),
+        result.objective_value,
+        evaluate,
+        endpoint,
+    )?;
+    say!(
+        out,
+        "Stop {} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let history = recorded_path(
+        result.initial_point.view(),
+        result.initial_objective_value,
+        result
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(&out, "StoGO", &history, &problem.bounds, evaluate, &[])?;
+    out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput, result: &StogoResult) -> Result<f64> {
     let [_, left, right, child_a, child_b, ..] = result.history.as_slice() else {
         return Err(DesignOptError::Numerical(
             "Expected five box visits.".into(),
         ));
     };
     let best = child_b.objective_value;
-    let left = check_box(&result, left)?;
-    let right = check_box(&result, right)?;
+    let left = check_box(result, left)?;
+    let right = check_box(result, right)?;
     let endpoint = merit(-1.);
     if !(result.status == OptimizationStatus::MaxIterations
         && left.visit.sample[0] == -0.5
@@ -182,32 +206,7 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg("stogo.svg", &decision_svg(&left, &right, endpoint))?;
     }
-
-    let evaluate = |x: ArrayView1<'_, f64>| merit(x[0]);
-    check_best(
-        &out,
-        result.point.view(),
-        result.objective_value,
-        evaluate,
-        endpoint,
-    )?;
-    say!(
-        out,
-        "Stop {} after {} iterations and {} objective evaluations.",
-        result.status.as_str(),
-        result.n_iterations,
-        result.counts.objective
-    );
-    let history = recorded_path(
-        result.initial_point.view(),
-        result.initial_objective_value,
-        result
-            .history
-            .iter()
-            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
-    );
-    show_path(&out, "StoGO", &history, &problem.bounds, evaluate, &[])?;
-    out.finish()
+    Ok(endpoint)
 }
 
 /// Use a shared merit scale for the sampled slopes' estimates and the endpoint check.

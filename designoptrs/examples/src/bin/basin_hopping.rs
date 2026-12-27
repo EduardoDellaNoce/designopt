@@ -22,7 +22,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{
-    Capabilities, RunOptions,
+    RunOptions,
     gradient_views::{recorded_path, show_path},
     population_views::check_best,
     say,
@@ -43,14 +43,8 @@ fn cost(x: f64) -> f64 {
 
 /// Take one hop and verify the random draw against the two observed minimum costs.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Inspect one uphill hop between two wells.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Inspect one uphill hop between two wells.")?
     else {
         return Ok(());
     };
@@ -66,10 +60,51 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = basin_hopping(&mut problem, &options, None)?;
+    explain_steps(&out, &options, &result)?;
+
+    let evaluate = |x: ArrayView1<'_, f64>| cost(x[0]);
+    check_best(
+        &out,
+        result.point.view(),
+        result.objective_value,
+        evaluate,
+        0.,
+    )?;
+    say!(
+        out,
+        "Stop {} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let history = recorded_path(
+        result.initial_point.view(),
+        result.initial_objective_value,
+        result
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Basin hopping",
+        &history,
+        &problem.bounds,
+        evaluate,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    options: &BasinHoppingOptions,
+    result: &BasinHoppingResult,
+) -> Result<()> {
     let ([first, second, ..], [hop, ..]) =
         (result.local_runs.as_slice(), result.history.as_slice())
     else {
-        return Err(DesignOptError::Numerical(result.message));
+        return Err(DesignOptError::Numerical(result.message.clone()));
     };
     let SolverDetails::LimitedMemoryBfgs(local) = &second.result.details else {
         return Err(DesignOptError::Numerical(
@@ -145,42 +180,10 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg(
             "basin_hopping.svg",
-            &hop_svg(&result, &path, draw, options.temperature),
+            &hop_svg(result, &path, draw, options.temperature),
         )?;
     }
-
-    let evaluate = |x: ArrayView1<'_, f64>| cost(x[0]);
-    check_best(
-        &out,
-        result.point.view(),
-        result.objective_value,
-        evaluate,
-        0.,
-    )?;
-    say!(
-        out,
-        "Stop {} after {} iterations and {} objective evaluations.",
-        result.status.as_str(),
-        result.n_iterations,
-        result.counts.objective
-    );
-    let history = recorded_path(
-        result.initial_point.view(),
-        result.initial_objective_value,
-        result
-            .history
-            .iter()
-            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
-    );
-    show_path(
-        &out,
-        "Basin hopping",
-        &history,
-        &problem.bounds,
-        evaluate,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Draw all local steps. Mark only the first three to keep nearby endpoints distinct.

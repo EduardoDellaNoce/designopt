@@ -17,7 +17,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, population_views::show_population, say};
+use designopt_examples::{RunOptions, population_views::show_population, say};
 use designopt_point::population::{
     DifferentialEvolutionOptions, PopulationDetails, PopulationOptions, differential_evolution,
 };
@@ -31,14 +31,8 @@ fn himmelblau(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "When can a difference between two designs displace a third?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("When can a difference between two designs displace a third?")?
     else {
         return Ok(());
     };
@@ -70,6 +64,25 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
+    explain_steps(&out, &initial, &options, &result)?;
+
+    show_population(
+        &out,
+        "Differential evolution",
+        &result,
+        &bounds,
+        himmelblau,
+        0.,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    initial: &ndarray::Array2<f64>,
+    options: &DifferentialEvolutionOptions,
+    result: &designopt_point::population::PopulationResult,
+) -> Result<()> {
     let first = result
         .history
         .first()
@@ -121,13 +134,5 @@ fn main() -> Result<()> {
             "The donor and cost comparison must explain the trial.".into(),
         ));
     }
-    show_population(
-        &out,
-        "Differential evolution",
-        &result,
-        &bounds,
-        himmelblau,
-        0.,
-    )?;
-    out.finish()
+    Ok(())
 }
