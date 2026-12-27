@@ -136,6 +136,10 @@ def _show_run(result: PatternSearchResult, folder: Path | None, show: bool, keep
     try:
         with plt.ioff():
             views = {
+                "summary": plots.plot_results(result),
+                "contour": plots.plot_point_optimization_contour_2d(
+                    result.problem.objective, result.problem.bounds
+                ),
                 "dashboard": plots.plot_point_optimization_results(
                     result,
                     use_design_space_as_axis_limits=False,

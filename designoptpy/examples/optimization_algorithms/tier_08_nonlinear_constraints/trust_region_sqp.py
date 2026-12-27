@@ -131,6 +131,7 @@ def _show_run(result: TrustRegionSqpResult, folder: Path | None, show: bool, kee
     try:
         with plt.ioff():
             views = {
+                "summary": plots.plot_results(result),
                 "dashboard": plots.plot_point_optimization_results(result),
                 "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
                 "constraints": plots.plot_constraint_optimization_progress(

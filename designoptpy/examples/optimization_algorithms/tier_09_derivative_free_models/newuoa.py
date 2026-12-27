@@ -152,6 +152,7 @@ def _show_run(
     try:
         with plt.ioff():
             views = {
+                "summary": plots.plot_results(result),
                 "dashboard": plots.plot_point_optimization_results(
                     result,
                     use_design_space_as_axis_limits=False,

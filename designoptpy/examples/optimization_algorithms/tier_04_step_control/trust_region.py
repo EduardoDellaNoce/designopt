@@ -146,6 +146,10 @@ def _show_run(result: TrustRegionResult, folder: Path | None, show: bool, keep: 
     try:
         with plt.ioff():
             views = {
+                "summary": plots.plot_results(result),
+                "contour": plots.plot_point_optimization_contour_2d(
+                    result.problem.objective, result.problem.bounds
+                ),
                 "dashboard": plots.plot_point_optimization_results(result),
                 "progress": plots.plot_objective_value_progress_nd(
                     result,
