@@ -14,14 +14,14 @@ How to run a script, and what a run saves, is in the [examples README](../README
 | --- | --- |
 | [solution_space_sphere.py](solution_space_sphere.py) | The shortest complete box search, with an independent validation purity and its Wilson interval. Start here after tutorials 01 and 02. |
 | [point_optimization.py](point_optimization.py) | Local, sequential (pattern search, then SLSQP), and mixed-integer genetic searches on formula-based problems. |
-| [steepest_descent.py](steepest_descent.py) | One gradient method with a line search on a paraboloid, with its progress views. |
+| [Optimization algorithms](../optimization_algorithms/README.md) | Start with steepest descent, then compare gradient directions on the same bowl. |
 | [inspect_optimization_decisions.py](inspect_optimization_decisions.py) | The decisions inside nine methods: trust regions, curvature updates, simplex moves, population stages, and Bayesian acquisitions. |
 | [geometric_models.py](geometric_models.py) | Ellipse scores and distances that the other lessons use as requirement measures. |
 
 ## Point-optimization lessons
 
 These lessons compare methods on problems whose minima follow from a short derivation, and check every returned design again.
-Read [steepest_descent.py](steepest_descent.py) first.
+Read [steepest_descent.py](../optimization_algorithms/tier_01_first_steps/steepest_descent.py) first.
 
 | Script | What it shows |
 | --- | --- |

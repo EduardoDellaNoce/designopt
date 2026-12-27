@@ -16,6 +16,7 @@ Read that docstring first, run the script, then change one input and run it agai
 | Folder | Content | Use it to |
 | --- | --- | --- |
 | [tutorials](tutorials/README.md) | Ten numbered lessons and three starting recipes | Learn the concepts and the main functions in order. |
+| [optimization_algorithms](optimization_algorithms/README.md) | One solver per lesson | Trace one decision and check a complete run. |
 | [simple_examples](simple_examples/README.md) | Mathematical problems with known answers | Study one method without an engineering model. |
 | [application_examples](application_examples/README.md) | Trusses, beams, springs, a bead slide, car crashes, and drones | See the methods on physical models with units. |
 | [research_studies](research_studies/README.md) | Figures of single mechanisms and complete studies | Look inside the method, or reproduce one research question. |
@@ -151,7 +152,6 @@ The length class follows the measured time: short below 15 s, medium to 2 min, l
 | `simple_examples/point_gradient_search.py` | about 1.4 | none | short |
 | `simple_examples/color_gallery.py` | about 1.4 | none | short |
 | `simple_examples/ellipse_classification.py` | about 1.5 | none | short |
-| `simple_examples/steepest_descent.py` | about 1.7 | none | short |
 | `simple_examples/pareto_search_demo.py` | about 1.8 | none | short |
 | `simple_examples/product_family_clique_policies.py` | about 1.8 | none | short |
 | `simple_examples/point_constrained_search.py` | about 2.1 | none | short |

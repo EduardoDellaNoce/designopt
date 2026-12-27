@@ -23,11 +23,15 @@ TUTORIAL_SCRIPTS = sorted(
     path for path in (EXAMPLES_ROOT / "tutorials").glob("*.py") if not path.name.startswith("_")
 )
 
-# Discover the scripts in the two problem folders and the research folder
-# for the dedicated slow-test group.
+# Discover lessons in nested tiers as well as standalone examples.
 EXAMPLE_SCRIPTS = sorted(
     path
-    for category in ("application_examples", "simple_examples", "research_studies")
+    for category in (
+        "application_examples",
+        "simple_examples",
+        "research_studies",
+        "optimization_algorithms",
+    )
     for path in (EXAMPLES_ROOT / category).rglob("*.py")
     if not path.name.startswith("_")
 )
