@@ -28,6 +28,26 @@ The Newton and quasi-Newton figures follow the complete run in the Rosenbrock va
 In `directions.png`, the upper panel shows the last step. The lower panel shows the path.
 In `gradient_norm.png`, compare the gradient at each step start with the accepted step length.
 
+## Tier 03 · Searching without derivatives
+
+| Lesson | Question to investigate |
+| --- | --- |
+| [Pattern search](tier_03_direct_search/pattern_search.py) | Which neighbor wins the first poll? |
+| [Nelder–Mead](tier_03_direct_search/nelder_mead.py) | When is it worth going beyond a reflection? |
+| [Powell conjugate directions](tier_03_direct_search/powell_conjugate_directions.py) | How does a sweep give Powell a better direction? Revisit [Brent](line_searches/brent.py) for the step length. |
+| [Subplex](tier_03_direct_search/subplex.py) | How does the last displacement reorder the variables? |
+
+## Tier 04 · Controlling the step
+
+| Lesson | Question to investigate |
+| --- | --- |
+| [Limited-memory BFGS](tier_04_step_control/limited_memory_bfgs.py) | What can one saved step tell us about the next direction? |
+| [Truncated Newton](tier_04_step_control/truncated_newton.py) | What does negative curvature do to the inner solve? |
+| [Steihaug trust region](tier_04_step_control/trust_region.py) | How does the ratio of actual to predicted decrease change the radius? |
+| [Dogleg](tier_04_step_control/trust_region_dogleg.py) | Where does the path to the Newton step meet the boundary? |
+| [Symmetric rank-one update](tier_04_step_control/trust_region_sr1.py) | What can a rejected trial teach a symmetric rank-one update? |
+| [Lanczos](tier_04_step_control/trust_region_lanczos.py) | What curvature can a reduced model miss? |
+
 ## Experiment
 
 Open a Python prompt in `designoptpy`. Check the first two designs without drawing any figures.

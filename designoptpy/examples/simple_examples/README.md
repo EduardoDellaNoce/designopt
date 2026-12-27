@@ -28,19 +28,14 @@ Read [steepest_descent.py](../optimization_algorithms/tier_01_first_steps/steepe
 | [point_gradient_search.py](point_gradient_search.py) | Steepest descent, conjugate gradient, quasi-Newton, and modified Newton in the narrow Rosenbrock valley. |
 | [quasi_newton_updates.py](quasi_newton_updates.py) | How two inverse Hessian estimates can reproduce the same step and predict different steps for another gradient change. |
 | [conjugate_gradient_restarts.py](conjugate_gradient_restarts.py) | How a Powell restart changes the second conjugate-gradient direction. |
-| [trust_region_sr1.py](trust_region_sr1.py) | How a rejected step gives a symmetric rank-one model the correct curvature on a quadratic. |
 | [robust_fit.py](robust_fit.py) | How Huber loss limits the effect of one shifted observation on a fitted line. |
-| [trust_region_dogleg.py](trust_region_dogleg.py) | Where the trust radius cuts the path from the Cauchy point to the Newton point. |
-| [truncated_newton.py](truncated_newton.py) | Why negative curvature stops the inner solve and which direction the line search uses. |
 | [spectral_projected_gradient.py](spectral_projected_gradient.py) | When a longer reference window permits a temporary increase in the objective. |
-| [trust_region_lanczos.py](trust_region_lanczos.py) | Why a minimum in the Lanczos subspace can miss negative curvature in the full ball. |
 | [trust_region_reflective.py](trust_region_reflective.py) | How reflecting a direction at a bound can reduce the cost of a fit. |
 | [dogbox.py](dogbox.py) | How a step turns at a bound and continues to the edge of a rectangular trust region. |
 | [linear_least_squares.py](linear_least_squares.py) | Why fitting the free coefficient improves on clipping an unconstrained fit. |
 | [feasible_directions.py](feasible_directions.py) | Why an inactive inequality changes the Topkis–Veinott direction and shortens the Zoutendijk step. |
 | [gradient_projection.py](gradient_projection.py) | How the first constraint sets the direction and the second limits the step. |
 | [quadratic_approximation.py](quadratic_approximation.py) | Why reciprocal and quadratic models with the same initial slope lead to different steps. |
-| [powell_conjugate_directions.py](powell_conjugate_directions.py) | How a coordinate sweep gives Powell a direction along a tilted valley. |
 | [interior_point.py](interior_point.py) | How a smaller barrier weight moves the minimum toward the bound. |
 | [trust_region_sqp.py](trust_region_sqp.py) | How two perpendicular steps share one trust radius. |
 | [filter_sqp.py](filter_sqp.py) | Why a filter can reject a cheaper trial when the constraint violation is too large. |
@@ -53,7 +48,6 @@ Read [steepest_descent.py](../optimization_algorithms/tier_01_first_steps/steepe
 | [bobyqa.py](bobyqa.py) | How the search continues along a box face after a coordinate reaches its bound. |
 | [lincoa.py](lincoa.py) | Why a model can use infeasible samples while the trust step follows the constraint boundary. |
 | [mesh_adaptive_search.py](mesh_adaptive_search.py) | Why refining the mesh lets the orthogonal poll change direction. |
-| [subplex.py](subplex.py) | How movement during one cycle selects the variable groups for the next. |
 | [implicit_filtering.py](implicit_filtering.py) | How a narrower stencil finds an improving sample on a rippled objective. |
 | [proximal_gradient.py](proximal_gradient.py) | How a restart changes the next step after an overshoot. |
 | [stochastic_gradient.py](stochastic_gradient.py) | Why mean batch loss can rise as full loss falls. |
