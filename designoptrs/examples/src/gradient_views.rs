@@ -76,7 +76,7 @@ pub fn show_run(
     let first = directions.first().ok_or_else(missing)?;
     let step = &result.history[0];
     let replay = line_search_replay(step)?;
-    draw_search(out, &replay.trace(), |t| {
+    draw_search(out, "", &replay.trace(), |t| {
         cost((&step.starting_point + &(first * t)).view())
     })?;
     let search = step.line_search.as_ref().ok_or_else(missing)?;
@@ -140,10 +140,12 @@ pub fn show_wolfe(
 
 /// Plot a retained line search using the actual design step and objective at its endpoint.
 ///
+/// The title identifies the scalar that the line search minimizes. An empty title uses the default.
 /// The profile takes the line multiplier. The iteration is the solver record number.
 /// Missing trials or invalid plot inputs return an error.
 pub fn show_search(
     out: &RunOutput,
+    title: &str,
     iteration: usize,
     search: &designopt_point::LineSearchResult,
     selected_step: f64,
@@ -170,15 +172,16 @@ pub fn show_search(
         converged: search.converged,
         selected_objective_value: selected_cost,
     };
-    draw_search(out, &trace, profile)
+    draw_search(out, title, &trace, profile)
 }
 
 /// Plot a measured trial sequence and its objective profile in multiplier coordinates.
 ///
-/// The trace must retain the selected update and the ordered line evaluations.
+/// An empty title uses the default. The trace must retain the selected update and the ordered line evaluations.
 /// Incomplete traces and invalid plot inputs return an error.
 pub fn draw_search(
     out: &RunOutput,
+    title: &str,
     trace: &designopt_plotting::LineSearchTrace<'_>,
     profile: impl Fn(f64) -> f64,
 ) -> Result<()> {
@@ -197,6 +200,7 @@ pub fn draw_search(
             Some(&curve),
             None,
             &FigureOptions {
+                title: title.into(),
                 height: 396,
                 width: PANEL_SIZE[0],
                 ..Default::default()
@@ -244,7 +248,21 @@ pub fn show_path(
     cost: impl Fn(ArrayView1<'_, f64>) -> f64,
     directions: &[ArrayView1<'_, f64>],
 ) -> Result<()> {
-    draw_path(out, name, path, bounds, cost, directions, None)
+    draw_path(out, "", name, path, bounds, cost, directions, None)
+}
+
+/// Save one named path in a lesson that compares several solves.
+///
+/// Use a distinct filename prefix for each path. The inputs and errors match [`show_path`].
+pub fn show_named_path(
+    out: &RunOutput,
+    prefix: &str,
+    name: &str,
+    path: &PointTrajectory,
+    bounds: &PointBounds,
+    cost: impl Fn(ArrayView1<'_, f64>) -> f64,
+) -> Result<()> {
+    draw_path(out, prefix, name, path, bounds, cost, &[], None)
 }
 
 /// Copy the initial design and recorded (iteration, design, cost) rows without renumbering.
@@ -321,6 +339,7 @@ pub fn show_constrained(
     path.gradients = gradients;
     draw_path(
         out,
+        "",
         name,
         &path,
         bounds,
@@ -343,6 +362,7 @@ pub fn show_constraint_replay(
 ) -> Result<()> {
     draw_path(
         out,
+        "",
         name,
         &constraint_path(replay),
         bounds,
@@ -366,8 +386,10 @@ fn constraint_path(replay: &ConstraintReplay) -> PointTrajectory {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_path(
     out: &RunOutput,
+    prefix: &str,
     name: &str,
     path: &PointTrajectory,
     bounds: &PointBounds,
@@ -459,7 +481,7 @@ fn draw_path(
             slice.as_ref(),
         );
         out.write_svg(
-            "constraints.svg",
+            &format!("{prefix}constraints.svg"),
             &constraint_progress_svg(
                 &data,
                 None,
@@ -502,16 +524,19 @@ fn draw_path(
                 label: "First recorded gradient".into(),
             }),
     };
+    // Scalar runs have no separate progress panel to identify the displayed history.
+    let history_title = if dimension == 1 { name } else { "" };
     let dashboard = point_optimization_results_svg(
         &data,
         &PointResultPlotOptions::default(),
         &FigureOptions {
             width: DASHBOARD_PANEL_SIZE[0],
             height: DASHBOARD_PANEL_SIZE[1],
+            title: history_title.into(),
             ..Default::default()
         },
     )?;
-    out.write_svg("dashboard.svg", &dashboard.figure)?;
+    out.write_svg(&format!("{prefix}dashboard.svg"), &dashboard.figure)?;
     let variables = design_variable_summaries_svg(
         &DesignHistoryData {
             iterations: &path.iterations,
@@ -520,10 +545,13 @@ fn draw_path(
             upper_bounds: &upper,
         },
         &Default::default(),
-        &figure,
+        &FigureOptions {
+            title: history_title.into(),
+            ..figure.clone()
+        },
     )?;
     for (i, plot) in variables.iter().enumerate() {
-        out.write_svg(&format!("variable_{}.svg", i + 1), plot)?;
+        out.write_svg(&format!("{prefix}variable_{}.svg", i + 1), plot)?;
     }
     if dimension >= 2 {
         let iterations: Vec<_> = path.iterations.iter().map(|&k| k as usize).collect();
@@ -537,7 +565,7 @@ fn draw_path(
             contours: &contours,
         };
         out.write_svg(
-            "progress.svg",
+            &format!("{prefix}progress.svg"),
             &objective_progress_svg(
                 &progress,
                 None,
@@ -577,7 +605,7 @@ fn draw_path(
             contour: contours.first(),
         };
         out.write_svg(
-            "directions.svg",
+            &format!("{prefix}directions.svg"),
             &gradient_progress_svg(
                 &directions,
                 None,
@@ -598,7 +626,7 @@ fn draw_path(
         .map(|s| s.gradient.dot(&s.gradient).sqrt())
         .collect();
     out.write_svg(
-        "gradient_norm.svg",
+        &format!("{prefix}gradient_norm.svg"),
         &history_xy_svg(
             &starts,
             &norms,

@@ -137,6 +137,7 @@ def _show_run(
     try:
         with plt.ioff():
             views = {
+                "summary": plots.plot_results(result),
                 "dashboard": plots.plot_point_optimization_results(result),
                 "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
                 "gradient_norm": plots.plot_gradients(result, optimization_method=method),

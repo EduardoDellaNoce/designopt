@@ -69,6 +69,60 @@ In `gradient_norm.png`, compare the gradient at each step start with the accepte
 | [Gradient projection](tier_06_feasible_directions/gradient_projection.py) | Which constraint limits the step? |
 | [Feasible directions](tier_06_feasible_directions/feasible_directions.py) | How can a constraint with slack influence the direction? |
 
+## Tier 07 · Mathematical programs
+
+| Lesson | Question to investigate |
+| --- | --- |
+| [Simplex](tier_07_mathematical_programs/simplex.py) | How does the dual simplex reassign hours after a bound changes? |
+| [Active set](tier_07_mathematical_programs/active_set.py) | Which variables can still move after a step reaches a bound? |
+| [Quadratic interior point](tier_07_mathematical_programs/quadratic_interior_point.py) | What does the corrector add to the first step? |
+| [Alternating direction method of multipliers](tier_07_mathematical_programs/admm.py) | Why can polishing improve the answer while raising the cost? |
+
+## Tier 08 · Nonlinear constraints
+
+| Lesson | Question to investigate |
+| --- | --- |
+| [Penalty](tier_08_nonlinear_constraints/penalty.py) | Why can the cheapest point violate the constraint? |
+| [Log barrier](tier_08_nonlinear_constraints/barrier.py) | What keeps the solution away from an active bound? |
+| [Augmented Lagrangian](tier_08_nonlinear_constraints/augmented_lagrangian.py) | How can the next solve use the previous constraint violation? |
+| [Interior point](tier_08_nonlinear_constraints/interior_point.py) | Why do full steps stop short of the bound? |
+| [Sequential linear programming](tier_08_nonlinear_constraints/sequential_linear_programming.py) | How reliable is a linear approximation to a disk? |
+| [Method of moving asymptotes](tier_08_nonlinear_constraints/method_of_moving_asymptotes.py) | Why do the asymptotes move closer after a reversal? |
+| [Conservative moving asymptotes](tier_08_nonlinear_constraints/conservative_mma.py) | When does the model need a second try? |
+| [Generalized reduced gradient](tier_08_nonlinear_constraints/generalized_reduced_gradient.py) | How does a Newton correction restore feasibility? |
+| [Sequential quadratic programming (SQP)](tier_08_nonlinear_constraints/sequential_quadratic_programming.py) | Why does the first quadratic step stop short? |
+| [Reduced-Hessian SQP](tier_08_nonlinear_constraints/reduced_hessian_sqp.py) | How do two slopes reveal curvature along a feasible line? |
+| [Trust-region SQP](tier_08_nonlinear_constraints/trust_region_sqp.py) | Which part of the step reduces the violation? |
+| [Filter SQP](tier_08_nonlinear_constraints/filter_sqp.py) | When can the filter reject a cheaper trial? |
+
+## Tier 09 · Derivative-free models and meshes
+
+| Lesson | Question to investigate |
+| --- | --- |
+| [COBYLA](tier_09_derivative_free_models/cobyla.py) | How do linear approximations guide a trial? |
+| [UOBYQA](tier_09_derivative_free_models/uobyqa.py) | Why does mixed curvature require a sixth sample? |
+| [NEWUOA](tier_09_derivative_free_models/newuoa.py) | Which curvature survives when a sample leaves the model? |
+| [BOBYQA](tier_09_derivative_free_models/bobyqa.py) | How can a step keep moving along a bound? |
+| [LINCOA](tier_09_derivative_free_models/lincoa.py) | Why sample outside a linear constraint? |
+| [COBYQA](tier_09_derivative_free_models/cobyqa.py) | How does a quadratic model correct a tangent step? |
+| [Orthogonal mesh adaptive direct search](tier_09_derivative_free_models/mesh_adaptive_search.py) | How does a finer mesh change the poll directions? |
+| [Lower triangular mesh adaptive direct search](tier_09_derivative_free_models/ltmads.py) | Can a random basis find a valley between the axes? |
+| [Implicit filtering](tier_09_derivative_free_models/implicit_filtering.py) | When should the sample spacing shrink? |
+
+## Tier 10 · Stochastic updates and proximal steps
+
+| Lesson | Question to investigate |
+| --- | --- |
+| [Stochastic gradient](tier_10_stochastic_and_proximal/stochastic_gradient.py) | Why does the average training loss differ from the final loss? |
+| [Momentum](tier_10_stochastic_and_proximal/momentum.py) | How does a previous step carry the design past its target? |
+| [Nesterov momentum](tier_10_stochastic_and_proximal/nesterov.py) | Where does the method sample the next gradient? |
+| [AdaGrad](tier_10_stochastic_and_proximal/adagrad.py) | Why does the second update shrink? |
+| [RMSProp](tier_10_stochastic_and_proximal/rmsprop.py) | How can a step exceed the learning rate? |
+| [Adam](tier_10_stochastic_and_proximal/adam.py) | Why correct both averages for their initial zeros? |
+| [AMSGrad](tier_10_stochastic_and_proximal/amsgrad.py) | What happens after a large squared gradient? |
+| [Proximal gradient](tier_10_stochastic_and_proximal/proximal_gradient.py) | Why does one coordinate become exactly zero? |
+| [Fast iterative shrinkage-thresholding (FISTA)](tier_10_stochastic_and_proximal/fista.py) | How does a restart change the step after an overshoot? |
+
 ## Experiment
 
 Open a Python prompt in `designoptpy`. Check the first two designs without drawing any figures.

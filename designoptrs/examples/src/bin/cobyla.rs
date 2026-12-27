@@ -1,23 +1,27 @@
 //! See how constrained optimization by linear approximations (COBYLA) chooses a trial.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin cobyla`.
-//! A plain run saves `Console Output.txt` and `cobyla.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
+//! Minimize y subject to x <= 2 in a square with sides from 0 to 10.
+//! The objective and constraint are affine, so the interpolation models are exact.
+//! The initial design (5, 5) violates the constraint by 3. The other two initial
+//! samples are (10, 5) and (5, 10). Neither improves the merit.
+//! The horizontal sample raises only the constraint residual by 5.
+//! The vertical sample raises only the cost by 5. Dividing by the spacing
+//! gives slopes (1, 0) for the residual and (0, 1) for the cost.
 //!
-//! Minimize y subject to x ≤ 2 in a square with sides from 0 to 10.
-//! Both functions are affine, so the interpolation models are exact.
-//! The initial design (5, 5) violates the constraint by 3. Neither of the
-//! other initial samples, (10, 5) and (5, 10), improves the merit.
+//! The trust region is a disk of radius 5 about the initial design.
+//! The smallest possible violation in the disk is zero. Every point in its
+//! shaded cap attains this value. Among those points, COBYLA selects the one
+//! with the lowest y. Moving at least 3 units left leaves at most 4 units
+//! of downward movement. The two legs in decision.svg explain one trial.
+//! The solver evaluates only their combined displacement.
 //!
-//! Inside the disk of radius 5 about the start, every point in the striped
-//! cap attains the smallest violation, zero. COBYLA selects the lowest
-//! point in that cap. Moving at least 3 units left leaves at most 4 units
-//! of downward movement. The two arrows explain one trial. The solver
-//! evaluates only their combined displacement.
+//! The first trial minimizes y in the cap. The full square allows a lower
+//! value. All points with y = 0 and 0 <= x <= 2 are global minimizers.
 //!
-//! The example stops after that trial. The full square allows a lower cost
-//! at (2, 0). See [`designopt_point::cobyla`] for the algorithm.
+//! Inspect the updated simplex. Which sample did the trial replace?
+//! How far could the solver move down with a radius of only 3?
+//! Run `cargo run -p designopt-examples --bin cobyla` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,21 +29,33 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_constraint_replay;
+use designopt_examples::progress_views::ConstraintReplay;
 use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_plotting::ConstraintRecord;
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color};
+use designopt_point::PointBounds;
 use designopt_point::cobyla::{CobylaIteration, CobylaOptions, cobyla};
 use designopt_point::constrained::{ConstraintResiduals, NonlinearConstraints};
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::workflow::PointProblem;
-use designopt_point::{OptimizationStatus, PointBounds};
 use ndarray::{ArrayView1, array};
 
-/// Take one step and check the observations that explain the trial.
+fn residuals(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+    ConstraintResiduals::new(array![p[0] - 2.], array![])
+}
+
+fn objective(p: ArrayView1<'_, f64>) -> f64 {
+    p[1]
+}
+
+/// Predict the first feasible trial and solve over the full square.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Inspect one two-stage COBYLA step from an infeasible start.",
@@ -48,20 +64,19 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
-    let mut cost = |p: ArrayView1<'_, f64>| Ok(p[1]);
-    let mut limit = |p: ArrayView1<'_, f64>| ConstraintResiduals::new(array![p[0] - 2.0], array![]);
-    let mut constraints = NonlinearConstraints::with_optional_tolerances(&mut limit, None, None)?;
+    let mut cost = |p: ArrayView1<'_, f64>| Ok(objective(p));
+    let mut limit = residuals;
+    let mut limits = NonlinearConstraints::with_optional_tolerances(&mut limit, None, None)?;
     let bounds = PointBounds::new(array![0.0, 0.0], array![10.0, 10.0])?;
-    let mut problem = PointProblem::new(&mut cost, bounds, array![5.0, 5.0].view());
-    problem.constraints = Some(&mut constraints);
+    let mut problem = PointProblem::new(&mut cost, bounds.clone(), array![5.0, 5.0].view());
+    problem.constraints = Some(&mut limits);
     let options = CobylaOptions {
         initial_radius: 5.0,
-        max_iterations: 1,
         retain_simplex: true,
         ..Default::default()
     };
     let result = cobyla(&mut problem, &options, None)?;
-    let [step] = result.history.as_slice() else {
+    let Some(step) = result.history.first() else {
         return Err(DesignOptError::Numerical(result.message));
     };
     let start = &result.initial_point;
@@ -72,18 +87,24 @@ fn main() -> Result<()> {
         .inequality[0];
     let simplex = step.simplex.as_ref().expect("retained simplex");
     let distance = (start[0] - step.point[0]).hypot(start[1] - step.point[1]);
+    let left = start[0] - 2.;
+    let down = (options.initial_radius.powi(2) - left.powi(2)).sqrt();
+    say!(
+        out,
+        "Move {left} left. This leaves {down} units of downward reach."
+    );
     let expected = [[2.0, 1.0], [5.0, 10.0], [10.0, 5.0]];
-    if !(result.status == OptimizationStatus::MaxIterations
-        && result.n_iterations == 1
+    if !(result.success
+        && (0.0..=2.0 + 1e-8).contains(&result.point[0])
+        && result.point[1].abs() < 1e-8
         && result.feasible == Some(true)
         && step.step_type == "trust"
         && step.accepted
         && (step.point[0] - 2.0).abs() < 1e-12
-        && (step.point[1] - 1.0).abs() < 1e-12
+        && (step.point[1] - (start[1] - down)).abs() < 1e-12
         && (step.objective_value - 1.0).abs() < 1e-12
         && (distance - step.radius).abs() < 1e-12
         && residual.abs() < 1e-12
-        && result.counts.objective == 4
         && simplex.dim() == (3, 2)
         && expected.iter().all(|&[x, y]| {
             simplex
@@ -111,9 +132,62 @@ fn main() -> Result<()> {
         step.objective_value
     );
     say!(out, "Constraint residual {residual}.");
-    say!(out, "The one-step limit ends the run before convergence.");
+    say!(
+        out,
+        "Updated simplex {simplex}. Final design {}. Minimum y = 0.",
+        result.point
+    );
     if out.folder().is_some() {
-        out.write_svg("cobyla.svg", &trial_svg(start.view(), step))?;
+        out.write_svg("decision.svg", &trial_svg(start.view(), step))?;
+    }
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    if out.diagnostics() {
+        for step in &result.history {
+            say!(
+                out,
+                "Iteration {}   design {}   cost {:.6e}",
+                step.iteration,
+                step.point,
+                step.objective_value
+            );
+        }
+    }
+    if out.folder().is_some() {
+        let path = result.trajectory();
+        let initial = residuals(result.initial_point.view())?;
+        let mut records = Vec::new();
+        // The trajectory stores the designs. Residuals belong to the interpolation records.
+        for (path_row, row) in std::iter::once(Some(&initial))
+            .chain(result.history.iter().map(|s| s.constraints.as_ref()))
+            .enumerate()
+        {
+            let row = row.ok_or_else(|| {
+                DesignOptError::Numerical("Missing constraint observation.".into())
+            })?;
+            records.push(ConstraintRecord {
+                path_row,
+                violation: row.violation(),
+                feasible: row.feasible(&limits.tolerances)?,
+            });
+        }
+        let replay = ConstraintReplay {
+            path: path.points,
+            iterations: path.iterations.iter().map(|&k| k as usize).collect(),
+            objective: path
+                .objective_values
+                .iter()
+                .map(|v| v.unwrap_or(f64::NAN))
+                .collect(),
+            records,
+            tolerance: Some(limits.tolerances.inequality[0]),
+        };
+        show_constraint_replay(&out, "COBYLA", &replay, &bounds, objective, residuals)?;
     }
     out.finish()
 }

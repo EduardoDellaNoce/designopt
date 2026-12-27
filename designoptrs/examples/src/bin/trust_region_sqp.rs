@@ -1,10 +1,5 @@
 //! See how trust-region sequential quadratic programming (SQP) splits a trial step.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin trust_region_sqp`.
-//! A plain run saves `Console Output.txt` and `trust_region_sqp.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! Minimize `f(x, y) = (x - 6)^2 + y^2` subject to `y = 3`. The start (0, 0)
 //! violates the equality. The normal step (0, 3) removes this violation.
 //! Alone, it would raise the cost from 36 to 45. The tangential step keeps
@@ -14,11 +9,18 @@
 //! The next trial reaches (6, 3) with cost 9. For nonlinear constraints,
 //! the tangent preserves only linearized feasibility.
 //! See [trust-region SQP](designopt_point::trust_region_sqp) for the method.
+//!
+//! In `decision.svg`, why can the tangential step exceed the radius minus the normal length?
+//! Run `cargo run -p designopt-examples --bin trust_region_sqp` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::fmt::Write;
+
+use designopt_examples::gradient_views::show_constrained;
+use designopt_point::constrained::ConstraintTolerances;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{Capabilities, RunOptions, say};
@@ -47,14 +49,15 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    let bounds = PointBounds::unbounded(2)?;
+    let tolerances = ConstraintTolerances::uniform(0, 1, 1e-6)?;
     let mut residuals =
         |p: ArrayView1<'_, f64>| ConstraintResiduals::new(array![], array![p[1] - 3.0]);
-    let mut constraints =
-        NonlinearConstraints::with_optional_tolerances(&mut residuals, None, None)?;
+    let mut constraints = NonlinearConstraints::new(&mut residuals, tolerances.clone())?;
     let result = trust_region_sqp_with_callbacks(
         &mut |p: ArrayView1<'_, f64>| Ok((p[0] - 6.0).powi(2) + p[1].powi(2)),
         array![0.0, 0.0].view(),
-        &PointBounds::unbounded(2)?,
+        &bounds,
         &mut constraints,
         &TrustRegionSqpOptions {
             initial_radius: 5.0,
@@ -105,11 +108,16 @@ fn main() -> Result<()> {
         .expect("retained derivatives")
         .point;
     let sum = &step.normal_step + &step.tangential_step;
+    let remaining = (step.radius.powi(2) - 3_f64.powi(2)).sqrt();
+    say!(
+        out,
+        "After moving 3 units vertically the radius allows {remaining} units horizontally."
+    );
     if !(close(start - array![0.0, 0.0])
         && close(&step.scale - 1.0)
         && (step.step_fraction - 1.0).abs() < 1e-12
         && close(&step.normal_step - array![0.0, 3.0])
-        && close(&step.tangential_step - array![4.0, 0.0])
+        && close(&step.tangential_step - array![remaining, 0.0])
         && (sum.dot(&sum).sqrt() - step.radius).abs() < 1e-12
         && step.accepted
         && close(&first.point - array![4.0, 3.0])
@@ -150,10 +158,27 @@ fn main() -> Result<()> {
     );
     if out.folder().is_some() {
         out.write_svg(
-            "trust_region_sqp.svg",
+            "decision.svg",
             &trial_svg(start, step, &first.point, &result.point),
         )?;
     }
+    say!(
+        out,
+        "{} after {} objective evaluations. Final design {:.7}.",
+        result.status.as_str(),
+        result.counts.objective,
+        result.point
+    );
+    show_constrained(
+        &out,
+        "Trust-region sequential quadratic programming",
+        &result,
+        array![0., 0.].view(),
+        &bounds,
+        |p| (p[0] - 6.).powi(2) + p[1].powi(2),
+        residuals,
+        &tolerances,
+    )?;
     out.finish()
 }
 

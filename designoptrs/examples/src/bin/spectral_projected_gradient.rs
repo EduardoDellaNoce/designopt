@@ -198,6 +198,7 @@ fn main() -> Result<()> {
     let search = full.line_search.clone().expect("retained search").into();
     show_search(
         &out,
+        "",
         full.iteration,
         &search,
         full.step_size,

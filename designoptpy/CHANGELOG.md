@@ -4,6 +4,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added individual lessons on interpolation models, mesh searches, stochastic updates and proximal steps.
+
+- Added individual lessons on linear and quadratic programs and nonlinear constraint methods.
+
 - Added lessons on fitting, solving equations and choosing feasible directions, with residual and feasibility checks.
 
 - Organized direct search and step control lessons around full runs and individual solver decisions.

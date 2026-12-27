@@ -1,22 +1,22 @@
 //! See which curvature NEWUOA keeps when a sample leaves the model.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin newuoa`.
-//! A plain run saves `Console Output.txt` and `newuoa.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
-//! The cost is `2(x − 1)² + (y − 1)²`. The first five samples include three
-//! costs along y = 0. They determine the second derivative in x.
+//! Powell's NEWUOA method performs unconstrained optimization without derivatives.
+//! The cost is `2(x - 1)^2 + (y - 1)^2`. The first five samples include
+//! three costs along y = 0. They determine the second derivative in x.
 //!
 //! After one step, every current sample has x = 0 or x = 1. Adding any
-//! multiple of x² − x to the model preserves all five costs. The only
-//! Hessian entry this changes is the second derivative in x. NEWUOA
-//! minimizes the change in the Hessian, so it keeps the earlier value of 4.
-//! A fresh fit minimizes the change from a zero Hessian. It sets that
-//! entry to zero. See [`designopt_point::newuoa`] for the update rule.
+//! multiple of x^2 - x to the model leaves all five costs unchanged.
+//! This changes only one Hessian entry, the second derivative in x.
+//! NEWUOA minimizes the change in the Hessian, so it keeps the earlier
+//! value of 4. A fresh fit minimizes the change from a zero Hessian.
+//! It sets that entry to zero. See [`designopt_point::newuoa`].
 //!
-//! The figure compares both predictions at the removed point. Here the
-//! original model was exact. Retaining curvature need not improve every prediction.
+//! The view in decision.svg compares the models at the removed point. Here the original
+//! model was exact. Retaining curvature need not improve every prediction.
+//!
+//! Compare both predictions at the removed point in decision.svg. Where do they still agree?
+//! Run `cargo run -p designopt-examples --bin newuoa` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,19 +24,25 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_path;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
 use designopt_point::PointBounds;
 use designopt_point::newuoa::{NewuoaIteration, NewuoaOptions, newuoa};
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::workflow::PointProblem;
 use ndarray::{ArrayView1, array};
+
+fn objective(p: ArrayView1<'_, f64>) -> f64 {
+    2.0 * (p[0] - 1.0).powi(2) + (p[1] - 1.0).powi(2)
+}
 
 /// Check the first replacement and compare both fits to the resulting samples.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Compare two quadratic fits to the same five NEWUOA samples.",
@@ -45,7 +51,7 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
-    let mut cost = |p: ArrayView1<'_, f64>| Ok(2.0 * (p[0] - 1.0).powi(2) + (p[1] - 1.0).powi(2));
+    let mut cost = |p: ArrayView1<'_, f64>| Ok(objective(p));
     let mut problem = PointProblem::new(
         &mut cost,
         PointBounds::unbounded(2)?,
@@ -148,8 +154,37 @@ fn main() -> Result<()> {
         "NEWUOA predicts {retained:.2}. The fresh fit predicts {fresh:.2}."
     );
     if out.folder().is_some() {
-        out.write_svg("newuoa.svg", &comparison_svg(second, removed[0], observed))?;
+        out.write_svg(
+            "decision.svg",
+            &comparison_svg(second, removed[0], observed),
+        )?;
     }
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    if out.diagnostics() {
+        for step in &result.history {
+            say!(
+                out,
+                "Iteration {}   design {}   cost {:.6e}",
+                step.iteration,
+                step.point,
+                step.objective_value
+            );
+        }
+    }
+    show_path(
+        &out,
+        "NEWUOA",
+        &result.trajectory(),
+        &problem.bounds,
+        objective,
+        &[],
+    )?;
     out.finish()
 }
 

@@ -1,21 +1,20 @@
 //! See how BOBYQA continues along a bound within one trust-region step.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin bobyqa`.
-//! A plain run saves `Console Output.txt` and `bobyqa.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! Bound optimization by quadratic approximation (BOBYQA) fits a model
 //! to objective values. Here six samples determine the full quadratic
 //! `q(x, y) = (x - 2)^2 + (x + y - 2)^2`. It matches the cost exactly.
 //!
-//! The figure enlarges the first step from the best sample at (1, 1).
+//! The view in decision.svg enlarges the first step from the best sample at (1, 1).
 //! The model gradient there is (-2, 0), so the first direction increases x.
 //! The line minimum at x = 1.5 lies beyond the upper bound of 1.4.
 //! The box trust-region solver (TRSBOX) fixes x at 1.4 and restarts in y.
-//! Both moves fit inside the trust region. The intermediate contact comes
-//! from the recorded model. Only the endpoint needs a new evaluation.
-//! See [`designopt_point::bobyqa`] for the algorithm.
+//! Both moves fit inside the trust region. The solver evaluates the cost
+//! only at the endpoint of this step. The intermediate contact in the figure
+//! comes from the recorded model. See [`designopt_point::bobyqa`].
+//!
+//! Inspect the six samples. Which sample reveals that moving in x also changes the slope in y?
+//! Run `cargo run -p designopt-examples --bin bobyqa` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,20 +23,26 @@ use std::f64::consts::PI;
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_path;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_point::PointBounds;
 use designopt_point::bobyqa::{BobyqaIteration, BobyqaOptions, bobyqa};
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::workflow::PointProblem;
 use ndarray::{ArrayView1, array};
+
+fn objective(p: ArrayView1<'_, f64>) -> f64 {
+    (p[0] - 2.0).powi(2) + (p[0] + p[1] - 2.0).powi(2)
+}
 
 /// Check the first model and the improvement along the bound.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Follow a BOBYQA step along a box face.",
@@ -46,7 +51,7 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
-    let mut cost = |p: ArrayView1<'_, f64>| Ok((p[0] - 2.0).powi(2) + (p[0] + p[1] - 2.0).powi(2));
+    let mut cost = |p: ArrayView1<'_, f64>| Ok(objective(p));
     let bounds = PointBounds::new(array![-2.0, -2.0], array![1.4, 2.0])?;
     let bound = bounds.upper()[0];
     let mut problem = PointProblem::new(&mut cost, bounds, array![0.0, 0.0].view());
@@ -77,6 +82,20 @@ fn main() -> Result<()> {
     let initial = values.iter().copied().fold(f64::INFINITY, f64::min);
 
     // The negative gradient points right. At the bound only x has changed.
+    let line_minimum = 2. - center[1] / 2.;
+    let face_minimum = 2. - bound;
+    say!(
+        out,
+        "Samples {}",
+        first
+            .interpolation_points
+            .as_ref()
+            .expect("retained samples")
+    );
+    say!(
+        out,
+        "Line minimum at x = {line_minimum}. On the face, best y = {face_minimum:.1}."
+    );
     let dx = bound - center[0];
     let predicted = initial + dx * (gradient[0] + 0.5 * dx * hessian[[0, 0]]);
     let distance = (trial[0] - center[0]).hypot(trial[1] - center[1]);
@@ -93,7 +112,7 @@ fn main() -> Result<()> {
         && near(hessian[[1, 0]], 2.0)
         && near(hessian[[1, 1]], 2.0)
         && near(trial[0], bound)
-        && near(trial[1], result.point[1])
+        && near(trial[1], face_minimum)
         && distance < first.trust_radius
         && near(predicted, 0.52)
         && near(observed, 0.36))
@@ -129,8 +148,34 @@ fn main() -> Result<()> {
         result.objective_value.expect("observed minimum")
     );
     if out.folder().is_some() {
-        out.write_svg("bobyqa.svg", &trial_svg(first, initial, predicted))?;
+        out.write_svg("decision.svg", &trial_svg(first, initial, predicted))?;
     }
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    if out.diagnostics() {
+        for step in &result.history {
+            say!(
+                out,
+                "Iteration {}   design {}   cost {:.6e}",
+                step.iteration,
+                step.point,
+                step.objective_value
+            );
+        }
+    }
+    show_path(
+        &out,
+        "BOBYQA",
+        &result.trajectory(),
+        &problem.bounds,
+        objective,
+        &[],
+    )?;
     out.finish()
 }
 

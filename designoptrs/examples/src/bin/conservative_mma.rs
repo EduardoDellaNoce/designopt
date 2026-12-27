@@ -1,9 +1,5 @@
 //! See why the method of moving asymptotes (MMA) retries a trial design.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin conservative_mma`.
-//! The run saves `Console Output.txt` and `conservative_mma.svg` below `RESULTS` and opens
-//! the figure index. Add `--no-show` to keep the viewer closed or `--no-save` to skip recording.
-//!
 //! Minimize `-16 x` on [0, 1] subject to `g(x) = 16 x^4 - 1 <= 0`. The objective favors
 //! larger x. The constraint limits x to 0.5. At the start x = 0 the constraint slope is zero.
 //! With poles at -1 and 1, the reciprocal constraint model reduces to
@@ -15,11 +11,17 @@
 //! moves the model boundary to the left. The next trial passes the check.
 //! The two panels show a single outer iteration. See [`designopt_point::constrained`]
 //! for the curvature update and the limits of the feasibility guarantee.
+//!
+//! Compare both roots in `decision.svg`. Does either coincide with the final design?
+//! Run `cargo run -p designopt-examples --bin conservative_mma` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::fmt::Write;
+
+use designopt_examples::gradient_views::show_constrained;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{Capabilities, RunOptions, say};
@@ -27,8 +29,8 @@ use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, FONT_FAMILY, GOOD_COLOR, item_color};
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
-    ConstrainedCallbacks, ConstrainedOptions, ConstraintJacobians, ConstraintResiduals,
-    ConstraintTolerances, MmaGlobalization, MovingAsymptotesOptions, NonlinearConstraints,
+    ConstrainedCallbacks, ConstraintJacobians, ConstraintResiduals, ConstraintTolerances,
+    MmaGlobalization, MovingAsymptotesOptions, NonlinearConstraints,
     method_of_moving_asymptotes_with_callbacks,
 };
 use ndarray::{Array2, ArrayView1, array};
@@ -63,6 +65,8 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    let bounds = PointBounds::new(array![0.0], array![1.0])?;
+    let tolerances = ConstraintTolerances::uniform(1, 0, 1e-6)?;
     // Analytic derivatives leave only the start and the trials in this callback.
     // The outer history alone omits the rejected trial.
     let mut observed = Vec::new();
@@ -72,8 +76,7 @@ fn main() -> Result<()> {
     };
     let mut residuals =
         |x: ArrayView1<'_, f64>| ConstraintResiduals::new(array![constraint(x[0])], array![]);
-    let mut constraints =
-        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(1, 0, 1e-6)?)?;
+    let mut constraints = NonlinearConstraints::new(&mut residuals, tolerances.clone())?;
     let mut gradient = |_: ArrayView1<'_, f64>| Ok(array![-16.0]);
     let mut jacobian = |x: ArrayView1<'_, f64>| {
         Ok(ConstraintJacobians {
@@ -84,15 +87,11 @@ fn main() -> Result<()> {
     let result = method_of_moving_asymptotes_with_callbacks(
         &mut objective,
         array![0.0].view(),
-        &PointBounds::new(array![0.0], array![1.0])?,
+        &bounds,
         &mut constraints,
         &MovingAsymptotesOptions {
             globalization: MmaGlobalization::Conservative,
             raa0: 0.8,
-            common: ConstrainedOptions {
-                max_iterations: 1,
-                ..Default::default()
-            },
             ..Default::default()
         },
         &mut ConstrainedCallbacks {
@@ -112,7 +111,7 @@ fn main() -> Result<()> {
             "Missing curvature parameters.".into(),
         ));
     };
-    if step.inner_iterations != 1 || rho.dim() != (2, 2) || observed.len() != 3 {
+    if step.inner_iterations != 1 || rho.dim() != (2, 2) || observed.len() < 3 {
         return Err(DesignOptError::Numerical(
             "This example needs two subproblem solves.".into(),
         ));
@@ -129,7 +128,7 @@ fn main() -> Result<()> {
             .all(|trial| model(trial.x, trial.rho).abs() <= 1e-5)
         && model(first.x, first.rho) < constraint(first.x)
         && model(retry.x, retry.rho) > constraint(retry.x)
-        && retry.x == result.point[0]
+        && retry.x == result.history[0].point[0]
         && step.feasible)
     {
         return Err(DesignOptError::Numerical(
@@ -155,9 +154,39 @@ fn main() -> Result<()> {
         "After one outer iteration the objective changed by {:.6}.",
         step.objective_change
     );
-    if out.folder().is_some() {
-        out.write_svg("conservative_mma.svg", &trial_figure(&trials))?;
+    let x = result.point[0];
+    say!(
+        out,
+        "Final constraint residual {:.3e}. Cost minus minimum {:.3e}.",
+        constraint(x),
+        8. - 16. * x
+    );
+    if !(result.success && constraint(x) <= 1e-6 && (x - 0.5).abs() < 1e-6) {
+        return Err(DesignOptError::Numerical(format!(
+            "Expected x = 0.5 after the full run. {}",
+            result.message
+        )));
     }
+    if out.folder().is_some() {
+        out.write_svg("decision.svg", &trial_figure(&trials))?;
+    }
+    say!(
+        out,
+        "{} after {} objective evaluations. Final design {:.7}.",
+        result.status.as_str(),
+        result.counts.objective,
+        result.point
+    );
+    show_constrained(
+        &out,
+        "Conservative moving asymptotes",
+        &result,
+        array![0.].view(),
+        &bounds,
+        |p| -16. * p[0],
+        residuals,
+        &tolerances,
+    )?;
     out.finish()
 }
 

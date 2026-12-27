@@ -156,7 +156,7 @@ fn main() -> Result<()> {
         converged: first.step_accepted,
         selected_objective_value: first.objective_value,
     };
-    draw_search(&out, &trace, |t| {
+    draw_search(&out, "", &trace, |t| {
         cost((&start + t * &first.search_direction).view())
     })?;
     out.finish()

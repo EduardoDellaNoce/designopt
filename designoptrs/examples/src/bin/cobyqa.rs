@@ -1,12 +1,5 @@
 //! See how a quadratic constraint model corrects a step along a tangent.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin cobyqa`.
-//! A plain run saves `Console Output.txt` and `cobyqa.svg` below `RESULTS`
-//! and opens the figure index. For a PNG copy, add
-//! `--features figure-export -- --figure-formats svg,png` to the command.
-//! Use `--no-show` to keep the index closed. Use `--no-save` to check the
-//! calculation without writing files. Use `--help` for all options.
-//!
 //! Constrained optimization by quadratic approximations (COBYQA) minimizes
 //! `f = 2y - x` subject to `g = x² - 4y <= 0`. Five initial samples give
 //! the slopes and curvature along the axes. Along x, the second difference
@@ -26,6 +19,10 @@
 //! Every feasible point satisfies `2y - x >= x²/2 - x = (x - 1)²/2 - 1/2`.
 //! The accepted trial attains this lower bound.
 //! See [`designopt_point::cobyqa`] for the method.
+//!
+//! Compare the tangent with the trial in decision.svg. Would the tangent alone satisfy the constraint?
+//! Run `cargo run -p designopt-examples --bin cobyqa` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -33,6 +30,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_constrained;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, FONT_FAMILY, GOOD_COLOR, darker_color};
@@ -42,6 +40,14 @@ use designopt_point::constrained::{
     ConstrainedDiagnostics, ConstraintResiduals, NonlinearConstraints,
 };
 use ndarray::{ArrayView1, Axis, array};
+
+fn residuals(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+    ConstraintResiduals::new(array![constraint(p)], array![])
+}
+
+fn objective(p: ArrayView1<'_, f64>) -> f64 {
+    2. * p[1] - p[0]
+}
 
 /// Positive residuals identify samples below the parabola.
 fn constraint(point: ArrayView1<'_, f64>) -> f64 {
@@ -53,7 +59,7 @@ fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Inspect a COBYQA correction on a parabola.",
@@ -62,9 +68,8 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
-    let mut cost = |p: ArrayView1<'_, f64>| Ok(2. * p[1] - p[0]);
-    let mut rows =
-        |p: ArrayView1<'_, f64>| ConstraintResiduals::new(array![constraint(p)], array![]);
+    let mut cost = |p: ArrayView1<'_, f64>| Ok(objective(p));
+    let mut rows = residuals;
     let mut limits = NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?;
     let bounds = PointBounds::new(array![-4., -4.], array![4., 4.])?;
     let options = CobyqaOptions {
@@ -72,9 +77,10 @@ fn main() -> Result<()> {
         retain_model: true,
         ..Default::default()
     };
+    let start = array![0., 0.];
     let result = cobyqa(
         &mut cost,
-        array![0., 0.].view(),
+        start.view(),
         &bounds,
         &mut limits,
         &options,
@@ -212,8 +218,36 @@ fn main() -> Result<()> {
         result.objective_value.expect("checked cost")
     );
     if out.folder().is_some() {
-        out.write_svg("cobyqa.svg", &step_svg(step, first.objective_value))?;
+        out.write_svg("decision.svg", &step_svg(step, first.objective_value))?;
     }
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    if out.diagnostics() {
+        for step in &result.history {
+            say!(
+                out,
+                "Iteration {}   design {}   cost {:.6e}",
+                step.iteration,
+                step.point,
+                step.objective_value
+            );
+        }
+    }
+    show_constrained(
+        &out,
+        "COBYQA",
+        &result,
+        start.view(),
+        &bounds,
+        objective,
+        residuals,
+        &limits.tolerances,
+    )?;
     out.finish()
 }
 

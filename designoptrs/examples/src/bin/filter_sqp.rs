@@ -1,10 +1,5 @@
 //! See how a stored filter entry can block a cheaper trial.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin filter_sqp`.
-//! A plain run saves `Console Output.txt` and `filter_sqp.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! Filter sequential quadratic programming (SQP) minimizes `f = x^2 / 2`
 //! on [0, 2] subject to `(1 - x)^2 (1 + x) <= 0`. Only x = 1 is feasible.
 //! The left side is nonnegative here, so it equals the violation h.
@@ -21,6 +16,13 @@
 //! A requirement of 50% accepts it. These deliberately large margins make
 //! the difference visible. Both runs stop after two trials, before a
 //! convergence claim. See [`designopt_point::filter_sqp`] for the algorithm.
+//!
+//! The full run minimizes half the squared distance to (2, 0) on the unit disk.
+//! The nearest point (1, 0) has cost 0.5. At (0.5, 0.5) the linearized
+//! constraint is x + y <= 1.5. Can the filter accept an infeasible trial?
+//! Compare the constraint history with the two short runs in `decision.svg`.
+//! Run `cargo run -p designopt-examples --bin filter_sqp` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -28,18 +30,29 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_constrained;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, FONT_FAMILY, GOOD_COLOR, darker_color};
+use designopt_point::constrained::ConstraintTolerances;
 use designopt_point::constrained::{
     ConstrainedCallbacks, ConstrainedDiagnostics, ConstrainedIteration, ConstrainedOptions,
     ConstraintJacobians, ConstraintResiduals, NonlinearConstraints,
 };
+use designopt_point::filter_sqp::filter_sqp;
 use designopt_point::filter_sqp::{
     FilterEntry, FilterSqpDiagnostics, FilterSqpOptions, filter_sqp_with_callbacks,
 };
 use designopt_point::{OptimizationStatus, PointBounds};
 use ndarray::{Array2, ArrayView1, array};
+
+fn cost(p: ArrayView1<'_, f64>) -> f64 {
+    ((p[0] - 2.).powi(2) + p[1].powi(2)) / 2.
+}
+
+fn circle(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+    ConstraintResiduals::new(array![p.dot(&p) - 1.], array![])
+}
 
 /// Compare the same trial against two violation limits.
 fn main() -> Result<()> {
@@ -82,8 +95,75 @@ fn main() -> Result<()> {
         "Both runs stop at the two-trial limit without a convergence claim."
     );
     if out.folder().is_some() {
-        out.write_svg("filter_sqp.svg", &comparison_svg(&decisions))?;
+        out.write_svg("decision.svg", &comparison_svg(&decisions))?;
     }
+
+    let start = array![0.5, 0.5];
+    let bounds = PointBounds::new(array![-2., -2.], array![3., 2.])?;
+    let tolerances = ConstraintTolerances::uniform(1, 0, 1e-6)?;
+    let mut residuals = circle;
+    let mut limits = NonlinearConstraints::new(&mut residuals, tolerances.clone())?;
+    let options = FilterSqpOptions::default();
+    let result = filter_sqp(
+        &mut |p: ArrayView1<'_, f64>| Ok(cost(p)),
+        start.view(),
+        &bounds,
+        &mut limits,
+        &options,
+        None,
+    )?;
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical(result.message.clone()))?;
+
+    let trial = diagnostics(first)?;
+    let p = &trial.trial_point;
+    let linear = p.sum() - 1.5;
+    let actual = p.dot(p) - 1.;
+    say!(
+        out,
+        "First disk trial {p:.6}. Linear residual {linear:.3e}. Actual {actual:.6}. Accepted {}.",
+        trial.accepted
+    );
+    if !(linear <= 1e-6 && actual > 0. && trial.accepted) {
+        return Err(DesignOptError::Numerical(
+            "Expected the first disk trial to leave the true disk.".into(),
+        ));
+    }
+
+    let point = result.point.view();
+    let residual = point.dot(&point) - 1.;
+    let error = cost(point) - 0.5;
+    let distance = (point[0] - 1.).hypot(point[1]);
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations. Final design {:.9}.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective,
+        point
+    );
+    say!(
+        out,
+        "Circle residual {residual:.3e}. Cost minus 0.5 {error:.3e}. Distance to (1, 0) {distance:.3e}."
+    );
+    if !(result.success && residual <= 1e-6 && distance < 2e-6 && error.abs() < 2e-6) {
+        return Err(DesignOptError::Numerical(format!(
+            "Expected the closest point (1, 0) on the disk. {}",
+            result.message
+        )));
+    }
+    show_constrained(
+        &out,
+        "Filter sequential quadratic programming",
+        &result,
+        start.view(),
+        &bounds,
+        cost,
+        circle,
+        &tolerances,
+    )?;
     out.finish()
 }
 

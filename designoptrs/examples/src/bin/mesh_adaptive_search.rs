@@ -1,35 +1,39 @@
 //! See how a finer mesh lets orthogonal mesh adaptive direct search (OrthoMADS) turn.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin mesh_adaptive_search`.
-//! The run saves `Console Output.txt` and `mesh_adaptive_search.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files.
+//! The objective is `f(x, y) = |3x - 4y| + (x - 4)^2 / 4`. For each x, the
+//! valley floor is at y = 3x/4. Both terms vanish at (4, 3). The search starts
+//! at (0, 0), where any change in just one coordinate raises the objective.
 //!
-//! Minimize `f(x, y) = |3x - 4y| + (x - 4)² / 4`. For each x the valley floor
-//! lies at y = 3x/4. Both nonnegative terms vanish at (4, 3). From the origin,
-//! every change in just one coordinate raises the objective.
+//! The mesh sets the spacing between possible trial points. The frame limits how
+//! far a trial can move. After a failed poll the mesh shrinks faster than the frame.
+//! More grid points fit inside the frame, so the solver can try more angles.
+//! An integer vector q defines two orthogonal directions through the columns
+//! of (q dot q) I - 2 q q^T. Both signs of each column enter the poll.
+//! Poll 4 uses a step of four mesh intervals across and three up. The other
+//! three steps have the same length and differ by right angles.
 //!
-//! A poll tests both signs of two perpendicular directions. The mesh sets the
-//! spacing of possible trial points. The frame limits how far a trial can move.
-//! After a failed poll the mesh shrinks faster than the frame. More grid points
-//! fit inside the frame, so the solver can try more angles. The fourth poll
-//! takes a step of four mesh intervals across and three up, along the valley.
+//! The solver records both sizes as fractions of the bound width.
+//! The view in decision.svg uses design coordinates.
+//! The second panel doubles the magnification to show its finer mesh.
+//! See [pattern search](mod@designopt_point::pattern_search) for the direction construction.
 //!
-//! The solver records both sizes as fractions of the bound width. The figure
-//! uses design coordinates. The second panel doubles the magnification.
-//! See the [pattern search module](mod@designopt_point::pattern_search) for the direction construction.
+//! Express the fourth poll in mesh units. Which two directions have zero dot product?
+//! Run `cargo run -p designopt-examples --bin mesh_adaptive_search` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use std::fmt::Write;
 
-use designopt_core::{DesignBox, DesignOptError, Result};
+use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_path;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, BLUE, FONT_FAMILY, GOOD_COLOR, PURPLE, darker_color};
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::{
-    PatternSearchIteration, PatternSearchOptions, PatternSearchPoll, pattern_search,
+    PatternSearchIteration, PatternSearchOptions, PatternSearchPoll, PointBounds, pattern_search,
 };
 use ndarray::{ArrayView1, array};
 
@@ -43,7 +47,7 @@ fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Compare two consecutive OrthoMADS polls at the origin.",
@@ -52,13 +56,13 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
-    let bounds = DesignBox::new(array![-128., -128.], array![128., 128.])?;
+    let bounds = PointBounds::new(array![-128., -128.], array![128., 128.])?;
     let width = bounds.lengths()[0];
     let origin = array![0., 0.];
     let result = pattern_search(
         &mut |p: ArrayView1<'_, f64>| Ok(objective(p)),
         origin.view(),
-        &bounds,
+        &bounds.finite_box()?,
         &PatternSearchOptions {
             poll: PatternSearchPoll::Orthomads,
             initial_mesh_size: 0.25,
@@ -86,10 +90,19 @@ fn main() -> Result<()> {
             "The first three polls must keep the origin. Each axis trial in poll three must increase the objective.".into(),
         ));
     }
+    // With q = (1, 2), take the negative second column of (q dot q) I - 2 q q^T.
+    let q = array![1.0_f64, 2.];
+    let direction = 2. * q[1] * &q - q.dot(&q) * array![0., 1.];
+    let predicted = direction * (width * 0.25 / 4_f64.powi(3));
+    say!(
+        out,
+        "Predicted valley step after three refinements {predicted}."
+    );
     if !(before.frame_size == 2.0 * after.frame_size
         && before.mesh_size == 4.0 * after.mesh_size
         && width * after.mesh_size == 1.0
         && after.starting_point == origin
+        && after.point == predicted
         && after.point == array![4., 3.]
         && after.poll_evaluations.iter().any(|trial| {
             trial.accepted && trial.point == after.point && trial.objective_value == 0.0
@@ -140,9 +153,32 @@ fn main() -> Result<()> {
         result.point,
         result.n_iterations
     );
-    out.write_svg(
-        "mesh_adaptive_search.svg",
-        &comparison(before, after, width),
+    out.write_svg("decision.svg", &comparison(before, after, width))?;
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    if out.diagnostics() {
+        for step in &result.history {
+            say!(
+                out,
+                "Iteration {}   design {}   cost {:.6e}",
+                step.iteration,
+                step.point,
+                step.objective_value
+            );
+        }
+    }
+    show_path(
+        &out,
+        "OrthoMADS",
+        &result.trajectory(),
+        &bounds,
+        objective,
+        &[],
     )?;
     out.finish()
 }

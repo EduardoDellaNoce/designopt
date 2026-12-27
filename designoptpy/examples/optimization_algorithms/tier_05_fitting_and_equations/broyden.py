@@ -137,6 +137,7 @@ def _show_run(
         with plt.ioff():
             result, inverse = results
             views = {
+                "summary": plots.plot_results(result),
                 "dashboard": plots.plot_point_optimization_results(result),
                 "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
             }
