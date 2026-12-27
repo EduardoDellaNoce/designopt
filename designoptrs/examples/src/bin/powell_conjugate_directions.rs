@@ -22,7 +22,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_path, say};
+use designopt_examples::{RunOptions, gradient_views::show_path, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::powell_conjugate_directions::{
@@ -39,14 +39,8 @@ fn objective(p: ArrayView1<'_, f64>) -> f64 {
 
 /// Verify the replacement against the measured decreases and the analytic minimum.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Follow Powell's first change of search directions on a tilted quadratic.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Follow Powell's first change of search directions on a tilted quadratic.")?
     else {
         return Ok(());
     };
@@ -60,6 +54,23 @@ fn main() -> Result<()> {
         &Default::default(),
         None,
     )?;
+    explain_steps(&out, &result)?;
+
+    show_path(
+        &out,
+        "Powell conjugate directions",
+        &result.trajectory(),
+        &bounds,
+        objective,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::powell_conjugate_directions::PowellConjugateDirectionsResult,
+) -> Result<()> {
     let [first, second, ..] = result.history.as_slice() else {
         return Err(DesignOptError::Numerical(format!(
             "Expected two direction sets. {}",
@@ -168,15 +179,7 @@ fn main() -> Result<()> {
         result.n_iterations,
         result.counts.objective
     );
-    show_path(
-        &out,
-        "Powell conjugate directions",
-        &result.trajectory(),
-        &bounds,
-        objective,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Draw exact contours behind the recorded path. Both axes use 100 pixels per unit.

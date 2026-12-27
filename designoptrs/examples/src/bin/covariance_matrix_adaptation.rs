@@ -40,7 +40,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, RunOutput, say};
+use designopt_examples::{RunOptions, RunOutput, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, NEUTRAL_COLOR, item_color};
 use designopt_point::OptimizationStatus;
@@ -63,26 +63,68 @@ struct Sample {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare full and diagonal CMA-ES sampling in a tilted valley.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare full and diagonal CMA-ES sampling in a tilted valley.")?
     else {
         return Ok(());
     };
     let out = run.start()?;
     let bounds = DesignBox::new(array![-4., -3.], array![4., 3.])?;
+    explain_steps(&out, &bounds)?;
+
+    let bounds = DesignBox::new(array![-2., -2.], array![2., 2.])?;
+    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
+        Ok((x[0].powi(2) - 1.).powi(2) + (x[1].powi(2) - 1.).powi(2))
+    };
+    let mut search = |policy: CmaRestarts| -> Result<PopulationResult> {
+        let options = CovarianceMatrixAdaptationOptions {
+            restarts: policy,
+            max_evaluations: BUDGET,
+            max_iterations: 1200,
+            ..Default::default()
+        };
+        let name = policy.as_str().to_uppercase();
+        say!(
+            out,
+            "{name} has a budget of {BUDGET} objective evaluations."
+        );
+        let result = covariance_matrix_adaptation(
+            &mut objective,
+            &bounds,
+            array![0.3, 0.3].view(),
+            &mut ChaCha8Rng::seed_from_u64(1),
+            &options,
+            None,
+        )?;
+        report_restarts(&out, &name, &result)?;
+        Ok(result)
+    };
+    let ipop = search(CmaRestarts::Ipop)?;
+    let bipop = search(CmaRestarts::Bipop)?;
+    check_restarts(&ipop, &bipop)?;
+    designopt_examples::population_views::show_population(
+        &out,
+        "CMA-ES",
+        &bipop,
+        &bounds,
+        |x| (x[0].powi(2) - 1.).powi(2) + (x[1].powi(2) - 1.).powi(2),
+        0.,
+    )?;
+
+    if out.folder().is_some() {
+        out.write_svg("cma_restarts.svg", &budget_svg(&ipop, &bipop))?;
+    }
+    out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput, bounds: &DesignBox) -> Result<()> {
     let valley_angle = 0.5_f64.atan().to_degrees();
     say!(
         out,
         "The valley rises at {valley_angle:.1} degrees from the first coordinate axis."
     );
-    let full = sample(&bounds, CovarianceMode::Full, &out)?;
-    let diagonal = sample(&bounds, CovarianceMode::Diagonal, &out)?;
+    let full = sample(bounds, CovarianceMode::Full, out)?;
+    let diagonal = sample(bounds, CovarianceMode::Diagonal, out)?;
     if (full.angle - valley_angle).abs() >= valley_angle || diagonal.angle % 90. != 0. {
         return Err(DesignOptError::Numerical(
             "The full ellipse must align more closely with the valley than either coordinate axis."
@@ -95,13 +137,7 @@ fn main() -> Result<()> {
             &comparison(&full, &diagonal, valley_angle),
         )?;
     }
-    let ipop = search(&out, CmaRestarts::Ipop)?;
-    let bipop = search(&out, CmaRestarts::Bipop)?;
-    check_restarts(&ipop, &bipop)?;
-    if out.folder().is_some() {
-        out.write_svg("cma_restarts.svg", &budget_svg(&ipop, &bipop))?;
-    }
-    out.finish()
+    Ok(())
 }
 
 /// Recover the distribution that generated the last population of a seeded run.
@@ -292,31 +328,7 @@ fn comparison(full: &Sample, diagonal: &Sample, valley_angle: f64) -> SvgPlot {
 /// Both policies can evaluate this many designs across the initial run and all restarts.
 const BUDGET: usize = 4_500;
 
-/// Search the four basins and report the evidence from every run.
-fn search(out: &RunOutput, policy: CmaRestarts) -> Result<PopulationResult> {
-    let bounds = DesignBox::new(array![-2., -2.], array![2., 2.])?;
-    let mut objective = |x: ArrayView1<'_, f64>| -> Result<f64> {
-        Ok((x[0].powi(2) - 1.).powi(2) + (x[1].powi(2) - 1.).powi(2))
-    };
-    let options = CovarianceMatrixAdaptationOptions {
-        restarts: policy,
-        max_evaluations: BUDGET,
-        max_iterations: 1200,
-        ..Default::default()
-    };
-    let name = policy.as_str().to_uppercase();
-    say!(
-        out,
-        "{name} has a budget of {BUDGET} objective evaluations."
-    );
-    let result = covariance_matrix_adaptation(
-        &mut objective,
-        &bounds,
-        array![0.3, 0.3].view(),
-        &mut ChaCha8Rng::seed_from_u64(1),
-        &options,
-        None,
-    )?;
+fn report_restarts(out: &RunOutput, name: &str, result: &PopulationResult) -> Result<()> {
     say!(
         out,
         "Run  Regime   Population  Initial sigma  Generations  Evaluations  Best value  Local stop"
@@ -356,17 +368,7 @@ fn search(out: &RunOutput, policy: CmaRestarts) -> Result<PopulationResult> {
             "{name} did not account for a budget stop"
         )));
     }
-    if policy == CmaRestarts::Bipop {
-        designopt_examples::population_views::show_population(
-            out,
-            "CMA-ES",
-            &result,
-            &bounds,
-            |x| (x[0].powi(2) - 1.).powi(2) + (x[1].powi(2) - 1.).powi(2),
-            0.,
-        )?;
-    }
-    Ok(result)
+    Ok(())
 }
 
 /// Verify that the two policies diverged after the same first doubling.

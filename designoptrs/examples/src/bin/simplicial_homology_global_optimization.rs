@@ -26,7 +26,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{
-    Capabilities, RunOptions,
+    RunOptions,
     gradient_views::{recorded_path, show_path},
     population_views::check_best,
     say,
@@ -43,14 +43,8 @@ use designopt_point::{OptimizationStatus, PointBounds};
 use ndarray::{ArrayView1, array};
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare local starts on two triangulations of the same box.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare local starts on two triangulations of the same box.")?
     else {
         return Ok(());
     };
@@ -67,6 +61,47 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = solve(&mut problem, SolverSelection::Native(&solver), &options)?;
+    let search = explain_steps(&out, &result)?;
+
+    let evaluate =
+        |x: ArrayView1<'_, f64>| 2. * (x[0].powi(2) - 1.).powi(2) + (3. * x[1] - x[0]).powi(2);
+    check_best(
+        &out,
+        search.point.view(),
+        search.objective_value,
+        evaluate,
+        0.,
+    )?;
+    say!(
+        out,
+        "Stop {} after {} iterations and {} objective evaluations.",
+        search.status.as_str(),
+        search.n_iterations,
+        search.counts.objective
+    );
+    let history = recorded_path(
+        search.initial_point.view(),
+        search.initial_objective_value,
+        search
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Simplicial homology",
+        &history,
+        &problem.bounds,
+        evaluate,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps<'a>(
+    out: &designopt_examples::RunOutput,
+    result: &'a designopt_point::workflow::SolveResult,
+) -> Result<&'a SimplicialHomologyResult> {
     let (SolverDetails::SimplicialHomology(search), Some(log)) =
         (&result.details, &result.objective_log)
     else {
@@ -117,40 +152,7 @@ fn main() -> Result<()> {
             &comparison(search, &grids),
         )?;
     }
-
-    let evaluate =
-        |x: ArrayView1<'_, f64>| 2. * (x[0].powi(2) - 1.).powi(2) + (3. * x[1] - x[0]).powi(2);
-    check_best(
-        &out,
-        search.point.view(),
-        search.objective_value,
-        evaluate,
-        0.,
-    )?;
-    say!(
-        out,
-        "Stop {} after {} iterations and {} objective evaluations.",
-        search.status.as_str(),
-        search.n_iterations,
-        search.counts.objective
-    );
-    let history = recorded_path(
-        search.initial_point.view(),
-        search.initial_objective_value,
-        search
-            .history
-            .iter()
-            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
-    );
-    show_path(
-        &out,
-        "Simplicial homology",
-        &history,
-        &problem.bounds,
-        evaluate,
-        &[],
-    )?;
-    out.finish()
+    Ok(search)
 }
 
 /// Check the reported stopping rule and the endpoints named in the figure.

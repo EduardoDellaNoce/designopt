@@ -28,7 +28,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_path;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, BLUE, FONT_FAMILY, GOOD_COLOR, PURPLE, darker_color};
 use designopt_point::trajectory::RetainedTrajectory;
@@ -44,14 +44,8 @@ fn objective(p: ArrayView1<'_, f64>) -> f64 {
 
 /// Check the failed axis poll and the next step against the analytic minimum.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Compare two consecutive OrthoMADS polls at the origin.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Compare two consecutive OrthoMADS polls at the origin.")?
     else {
         return Ok(());
     };
@@ -72,6 +66,25 @@ fn main() -> Result<()> {
         None,
     )?;
 
+    explain_steps(&out, width, &origin, &result)?;
+
+    show_path(
+        &out,
+        "OrthoMADS",
+        &result.trajectory(),
+        &bounds,
+        objective,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    width: f64,
+    origin: &ndarray::Array1<f64>,
+    result: &designopt_point::pattern_search::PatternSearchResult,
+) -> Result<()> {
     let [_, _, before, after, ..] = result.history.as_slice() else {
         return Err(DesignOptError::Numerical(format!(
             "Expected at least four polls. {}",
@@ -172,15 +185,7 @@ fn main() -> Result<()> {
             );
         }
     }
-    show_path(
-        &out,
-        "OrthoMADS",
-        &result.trajectory(),
-        &bounds,
-        objective,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 fn hex([r, g, b]: [u8; 3]) -> String {

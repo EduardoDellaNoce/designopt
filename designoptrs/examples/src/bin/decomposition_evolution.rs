@@ -70,6 +70,34 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    explain_steps(&out)?;
+
+    // Let the solver sample its own initial population for the full search.
+    let domain = DesignBox::new(array![0., -0.5], array![1., 0.5])?;
+    let mut distances = |x: ArrayView1<'_, f64>| {
+        Ok(designopt_examples::pareto_search_demo::distance_objectives(
+            x,
+        ))
+    };
+    let mut search = designopt_point::population::ParetoProblem::new(&mut distances, &domain);
+    let controls = DecompositionEvolutionOptions {
+        population_size: Some(20),
+        neighborhood_size: Some(4),
+        max_iterations: 25,
+        ..Default::default()
+    };
+    let full = designopt_point::population::decomposition_evolution(
+        &mut search,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(7),
+        &controls,
+        None,
+    )?;
+    designopt_examples::pareto_search_demo::show_distance_archive(&out, &full)?;
+    out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput) -> Result<()> {
     let initial = array![[3., 1.], [2., 1.], [5., 0.], [4., 3.]];
     let bounds = DesignBox::new(array![0., 0.], array![5., 4.])?;
     let mut objective = |point: ArrayView1<'_, f64>| Ok(point.to_owned());
@@ -178,30 +206,7 @@ fn main() -> Result<()> {
         );
         out.write_svg("decomposition_evolution.svg", &figure)?;
     }
-
-    // Let the solver sample its own initial population for the full search.
-    let domain = DesignBox::new(array![0., -0.5], array![1., 0.5])?;
-    let mut distances = |x: ArrayView1<'_, f64>| {
-        Ok(designopt_examples::pareto_search_demo::distance_objectives(
-            x,
-        ))
-    };
-    let mut search = designopt_point::population::ParetoProblem::new(&mut distances, &domain);
-    let controls = DecompositionEvolutionOptions {
-        population_size: Some(20),
-        neighborhood_size: Some(4),
-        max_iterations: 25,
-        ..Default::default()
-    };
-    let full = designopt_point::population::decomposition_evolution(
-        &mut search,
-        None,
-        &mut ChaCha8Rng::seed_from_u64(7),
-        &controls,
-        None,
-    )?;
-    designopt_examples::pareto_search_demo::show_distance_archive(&out, &full)?;
-    out.finish()
+    Ok(())
 }
 
 /// Place the objective plane and the three score comparisons on separate scales.

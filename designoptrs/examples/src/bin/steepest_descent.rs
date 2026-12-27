@@ -13,7 +13,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_run, say};
+use designopt_examples::{RunOptions, gradient_views::show_run, say};
 use designopt_point::{
     PointBounds,
     gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent},
@@ -25,14 +25,8 @@ fn bowl(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Why does steepest descent zigzag?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Why does steepest descent zigzag?")?
     else {
         return Ok(());
     };
@@ -52,6 +46,32 @@ fn main() -> Result<()> {
         &local,
         GradientCallbacks::default(),
     )?;
+    explain_steps(&out, &start, &result)?;
+
+    let target = array![1.0, 2.0];
+    let error = &result.point - &target;
+    let distance = error.dot(&error).sqrt();
+    say!(
+        out,
+        "Final design {}   cost {:.5e}   distance to {} = {distance:.3e}",
+        result.point,
+        bowl(result.point.view()),
+        target
+    );
+    show_run(&out, "Steepest descent", &result, &bounds, bowl)?;
+    if !result.success || !distance.is_finite() || distance > 1e-5 {
+        return Err(DesignOptError::Numerical(
+            "The solver did not converge to the known minimum.".into(),
+        ));
+    }
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    start: &ndarray::Array1<f64>,
+    result: &designopt_point::gradient_methods::GradientOptimizationResult,
+) -> Result<()> {
     let first = result
         .history
         .first()
@@ -71,22 +91,5 @@ fn main() -> Result<()> {
     say!(out, "First design {}", first.point);
     let ys: Vec<_> = result.history.iter().take(4).map(|s| s.point[1]).collect();
     say!(out, "First accepted y values {ys:.4?}");
-
-    let target = array![1.0, 2.0];
-    let error = &result.point - &target;
-    let distance = error.dot(&error).sqrt();
-    say!(
-        out,
-        "Final design {}   cost {:.5e}   distance to {} = {distance:.3e}",
-        result.point,
-        bowl(result.point.view()),
-        target
-    );
-    show_run(&out, "Steepest descent", &result, &bounds, bowl)?;
-    if !result.success || !distance.is_finite() || distance > 1e-5 {
-        return Err(DesignOptError::Numerical(
-            "The solver did not converge to the known minimum.".into(),
-        ));
-    }
-    out.finish()
+    Ok(())
 }

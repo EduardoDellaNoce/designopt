@@ -5,11 +5,23 @@
 
 use std::path::Path;
 
+use designopt_core::DesignBox;
+use designopt_core::Result;
 use designopt_examples::pareto_search_demo::{
-    EXACT_FRONT_HYPERVOLUME, HYPERVOLUME_REFERENCE_POINT, ParetoDemoOptions, check_front,
-    pareto_search_demo,
+    EXACT_FRONT_HYPERVOLUME, HYPERVOLUME_REFERENCE_POINT, ParetoDemoOptions, ParetoDemoResult,
+    check_front,
+};
+use designopt_examples::pareto_search_demo::{
+    check_archive, distance_objectives, x1_at_least_quarter,
+};
+use designopt_point::constrained::NonlinearConstraints;
+use designopt_point::population::{
+    ParetoProblem, PopulationFeasibilityOptions, pareto_search_with_domain,
 };
 use ndarray::Array2;
+use ndarray::{Array1, ArrayView1, array};
+use rand::SeedableRng;
+use rand_chacha::ChaCha8Rng;
 use serde_json::Value;
 
 /// Read one reference-vector file of this crate as a JSON value.
@@ -36,6 +48,27 @@ fn assert_close(actual: Option<f64>, expected: Option<f64>, what: &str) {
         ),
         _ => panic!("{what}: {actual:?} differs from {expected:?}"),
     }
+}
+
+fn pareto_search_demo(options: &ParetoDemoOptions, seed: u64) -> Result<ParetoDemoResult> {
+    let search = options.search_options()?;
+    let bounds = DesignBox::new(array![-2.0, -2.0], array![2.0, 2.0])?;
+    let mut objectives =
+        |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> { Ok(distance_objectives(x)) };
+    let mut residuals = x1_at_least_quarter;
+    let mut constraints =
+        NonlinearConstraints::with_optional_tolerances(&mut residuals, None, None)?;
+    let mut problem = ParetoProblem::new(&mut objectives, &bounds);
+    problem.constraints = Some(&mut constraints);
+    let result = pareto_search_with_domain(
+        &mut problem,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(seed),
+        &search,
+        &PopulationFeasibilityOptions::default(),
+        None,
+    )?;
+    check_archive(result)
 }
 
 /// A short seeded search returns a nonempty feasible archive near the analytical front.

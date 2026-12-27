@@ -29,7 +29,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_path};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -85,12 +85,7 @@ fn solve(restart: ProximalGradientRestart) -> Result<ProximalGradientResult> {
 
 /// Check the shared overshoot and compare the two recorded model centers at step 14.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true).read_env(
         "Compare accelerated proximal gradient with and without a restart after an objective rise.",
     )?
     else {
@@ -99,6 +94,32 @@ fn main() -> Result<()> {
     let out = run.start()?;
     let ordinary = solve(ProximalGradientRestart::None)?;
     let restarted = solve(ProximalGradientRestart::Function)?;
+    explain_steps(&out, &ordinary, &restarted)?;
+
+    let path = recorded_path(
+        restarted.initial_point.view(),
+        restarted.initial_objective_value,
+        restarted
+            .history
+            .iter()
+            .map(|s| (s.iteration, s.point.view(), s.objective_value)),
+    );
+    show_path(
+        &out,
+        "FISTA with restart",
+        &path,
+        &PointBounds::unbounded(1)?,
+        |p| 0.5 * (p[0] - 2.).powi(2) + p[0].abs(),
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    ordinary: &ProximalGradientResult,
+    restarted: &ProximalGradientResult,
+) -> Result<()> {
     let before = &restarted.history[11];
     let overshoot = &restarted.history[12];
     let after = &restarted.history[13];
@@ -181,23 +202,7 @@ fn main() -> Result<()> {
             );
         }
     }
-    let path = recorded_path(
-        restarted.initial_point.view(),
-        restarted.initial_objective_value,
-        restarted
-            .history
-            .iter()
-            .map(|s| (s.iteration, s.point.view(), s.objective_value)),
-    );
-    show_path(
-        &out,
-        "FISTA with restart",
-        &path,
-        &PointBounds::unbounded(1)?,
-        |p| 0.5 * (p[0] - 2.).powi(2) + p[0].abs(),
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Compare accepted coordinates on one scale. The horizontal reference is the analytic minimizer.

@@ -31,7 +31,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_path, say};
+use designopt_examples::{RunOptions, gradient_views::show_path, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -88,66 +88,15 @@ fn bowl(x: ArrayView1<'_, f64>) -> f64 {
 
 /// Compare the two diagnostic steps and solve a positive definite quadratic.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false).read_env(
         "Compare Lanczos and dense Moré–Sorensen steps on a quadratic with negative curvature.",
     )?
     else {
         return Ok(());
     };
     let out = run.start()?;
-    let gltr = trial(TrustRegionSubproblem::Gltr)?;
-    let dense = trial(TrustRegionSubproblem::MoreSorensen)?;
-    let horizontal = &gltr.search_direction;
-    if !(gltr.step_accepted
-        && gltr.gltr_iterations == 1
-        && gltr.counts.hessian_vector_products == 1
-        && gltr.gltr_stop_reason == GltrStopReason::Breakdown
-        && gltr.subspace_converged == Some(true)
-        && gltr.ball_optimal.is_none()
-        && (horizontal[0] + 1.0).abs() < 1e-12
-        && horizontal[1].abs() < 1e-12)
-    {
-        return Err(DesignOptError::Numerical(
-            "Lanczos must stop at the horizontal minimum after one product.".into(),
-        ));
-    }
-    let step = &dense.search_direction;
-    if !(dense.step_accepted
-        && dense.hard_case == Some(true)
-        && dense.ball_optimal == Some(true)
-        && dense.lambda_ == Some(2.0)
-        && (step[0] + 1.0 / 3.0).abs() < 1e-12
-        && (step[1].abs() - 8.0_f64.sqrt() / 3.0).abs() < 1e-12)
-    {
-        return Err(DesignOptError::Numerical(
-            "Moré–Sorensen must recover one of the two minima on the ball.".into(),
-        ));
-    }
-    let mirror = array![step[0], -step[1]];
-    say!(
-        out,
-        "Lanczos stops after one vector. The horizontal minimum at {horizontal:.3} gives m = {:.3}.",
-        gltr.trial_objective_value.expect("accepted trial")
-    );
-    say!(
-        out,
-        "Moré–Sorensen takes the hard-case step {step:.3} with shift {} and m = {:.3}.",
-        dense.lambda_.expect("checked shift"),
-        dense.trial_objective_value.expect("accepted trial")
-    );
-    say!(
-        out,
-        "By symmetry, the reflected step {mirror:.3} gives the same minimum on the ball."
-    );
-    out.write_svg(
-        "trust_region_lanczos.svg",
-        &steps_svg(&gltr, &dense, &mirror),
-    )?;
+    explain_steps(&out)?;
+
     let bounds = PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?;
     let result = trust_region(
         &mut |x: ArrayView1<'_, f64>| Ok(bowl(x)),
@@ -208,6 +157,58 @@ fn main() -> Result<()> {
         &directions,
     )?;
     out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput) -> Result<()> {
+    let gltr = trial(TrustRegionSubproblem::Gltr)?;
+    let dense = trial(TrustRegionSubproblem::MoreSorensen)?;
+    let horizontal = &gltr.search_direction;
+    if !(gltr.step_accepted
+        && gltr.gltr_iterations == 1
+        && gltr.counts.hessian_vector_products == 1
+        && gltr.gltr_stop_reason == GltrStopReason::Breakdown
+        && gltr.subspace_converged == Some(true)
+        && gltr.ball_optimal.is_none()
+        && (horizontal[0] + 1.0).abs() < 1e-12
+        && horizontal[1].abs() < 1e-12)
+    {
+        return Err(DesignOptError::Numerical(
+            "Lanczos must stop at the horizontal minimum after one product.".into(),
+        ));
+    }
+    let step = &dense.search_direction;
+    if !(dense.step_accepted
+        && dense.hard_case == Some(true)
+        && dense.ball_optimal == Some(true)
+        && dense.lambda_ == Some(2.0)
+        && (step[0] + 1.0 / 3.0).abs() < 1e-12
+        && (step[1].abs() - 8.0_f64.sqrt() / 3.0).abs() < 1e-12)
+    {
+        return Err(DesignOptError::Numerical(
+            "Moré–Sorensen must recover one of the two minima on the ball.".into(),
+        ));
+    }
+    let mirror = array![step[0], -step[1]];
+    say!(
+        out,
+        "Lanczos stops after one vector. The horizontal minimum at {horizontal:.3} gives m = {:.3}.",
+        gltr.trial_objective_value.expect("accepted trial")
+    );
+    say!(
+        out,
+        "Moré–Sorensen takes the hard-case step {step:.3} with shift {} and m = {:.3}.",
+        dense.lambda_.expect("checked shift"),
+        dense.trial_objective_value.expect("accepted trial")
+    );
+    say!(
+        out,
+        "By symmetry, the reflected step {mirror:.3} gives the same minimum on the ball."
+    );
+    out.write_svg(
+        "trust_region_lanczos.svg",
+        &steps_svg(&gltr, &dense, &mirror),
+    )?;
+    Ok(())
 }
 
 /// Draw the trust circle and the model contours with equal scales on both axes.

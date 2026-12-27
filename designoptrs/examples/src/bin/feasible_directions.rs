@@ -31,7 +31,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_constrained;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -63,41 +63,6 @@ fn cost(x: ArrayView1<'_, f64>) -> f64 {
     -x[0] - x[1] / 2.0
 }
 
-fn solve(
-    variant: FeasibleDirectionsVariant,
-    start: ArrayView1<'_, f64>,
-    bounds: &PointBounds,
-    tolerances: &ConstraintTolerances,
-) -> Result<ConstrainedOptimizationResult> {
-    let mut residuals = inequalities;
-    let mut constraints = NonlinearConstraints::new(&mut residuals, tolerances.clone())?;
-    let mut gradient = |_: ArrayView1<'_, f64>| Ok(array![-1.0, -0.5]);
-    let mut jacobian = |_: ArrayView1<'_, f64>| {
-        Ok(ConstraintJacobians {
-            inequality: array![[0.0, 1.0]],
-            equality: Array2::zeros((0, 2)),
-        })
-    };
-    feasible_directions_with_callbacks(
-        &mut |x: ArrayView1<'_, f64>| Ok(cost(x)),
-        start,
-        bounds,
-        &mut constraints,
-        &FeasibleDirectionsOptions {
-            push_off_factors: (variant == FeasibleDirectionsVariant::Zoutendijk)
-                .then_some(CoordinateControl::Scalar(2.)),
-            variant,
-            ..Default::default()
-        },
-        &mut ConstrainedCallbacks {
-            gradient: Some(&mut gradient),
-            jacobian: Some(&mut jacobian),
-            ..Default::default()
-        },
-        None,
-    )
-}
-
 fn first_step(result: &ConstrainedOptimizationResult) -> Result<Step> {
     let first = result
         .history
@@ -116,14 +81,8 @@ fn first_step(result: &ConstrainedOptimizationResult) -> Result<Step> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Compare two ways to choose a direction near an inactive inequality.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Compare two ways to choose a direction near an inactive inequality.")?
     else {
         return Ok(());
     };
@@ -131,6 +90,39 @@ fn main() -> Result<()> {
     let bounds = PointBounds::new(array![-3., -3.], array![2.25, 3.])?;
     let start = array![0., 0.];
     let tolerances = ConstraintTolerances::uniform(1, 0, 1e-6)?;
+    let solve = |variant: FeasibleDirectionsVariant,
+                 start: ArrayView1<'_, f64>,
+                 bounds: &PointBounds,
+                 tolerances: &ConstraintTolerances|
+     -> Result<ConstrainedOptimizationResult> {
+        let mut residuals = inequalities;
+        let mut constraints = NonlinearConstraints::new(&mut residuals, tolerances.clone())?;
+        let mut gradient = |_: ArrayView1<'_, f64>| Ok(array![-1.0, -0.5]);
+        let mut jacobian = |_: ArrayView1<'_, f64>| {
+            Ok(ConstraintJacobians {
+                inequality: array![[0.0, 1.0]],
+                equality: Array2::zeros((0, 2)),
+            })
+        };
+        feasible_directions_with_callbacks(
+            &mut |x: ArrayView1<'_, f64>| Ok(cost(x)),
+            start,
+            bounds,
+            &mut constraints,
+            &FeasibleDirectionsOptions {
+                push_off_factors: (variant == FeasibleDirectionsVariant::Zoutendijk)
+                    .then_some(CoordinateControl::Scalar(2.)),
+                variant,
+                ..Default::default()
+            },
+            &mut ConstrainedCallbacks {
+                gradient: Some(&mut gradient),
+                jacobian: Some(&mut jacobian),
+                ..Default::default()
+            },
+            None,
+        )
+    };
     let topkis_run = solve(
         FeasibleDirectionsVariant::TopkisVeinott,
         start.view(),
@@ -177,8 +169,28 @@ fn main() -> Result<()> {
             )));
         }
     }
-    let topkis = first_step(&topkis_run)?;
-    let zoutendijk = first_step(&zoutendijk_run)?;
+    explain_steps(&out, &topkis_run, &zoutendijk_run)?;
+
+    show_constrained(
+        &out,
+        "Topkis-Veinott",
+        &topkis_run,
+        start.view(),
+        &bounds,
+        cost,
+        inequalities,
+        &tolerances,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    topkis_run: &ConstrainedOptimizationResult,
+    zoutendijk_run: &ConstrainedOptimizationResult,
+) -> Result<()> {
+    let topkis = first_step(topkis_run)?;
+    let zoutendijk = first_step(zoutendijk_run)?;
     let epsilon = zoutendijk
         .search
         .epsilon
@@ -235,17 +247,7 @@ fn main() -> Result<()> {
             &directions_svg(&topkis, &zoutendijk, epsilon),
         )?;
     }
-    show_constrained(
-        &out,
-        "Topkis-Veinott",
-        &topkis_run,
-        start.view(),
-        &bounds,
-        cost,
-        inequalities,
-        &tolerances,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Use one scale for both coordinates so the arrows preserve their slopes.

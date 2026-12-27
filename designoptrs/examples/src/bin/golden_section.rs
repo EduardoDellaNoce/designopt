@@ -23,7 +23,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_run, say};
+use designopt_examples::{RunOptions, gradient_views::show_run, say};
 use designopt_point::{
     PointBounds,
     gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent},
@@ -42,14 +42,8 @@ fn gradient(x: ArrayView1<'_, f64>) -> Array1<f64> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "How can two interior values tell us which end to discard?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("How can two interior values tell us which end to discard?")?
     else {
         return Ok(());
     };
@@ -79,40 +73,7 @@ fn main() -> Result<()> {
         out,
         "First line from {start} along {direction} up to t = {maximum}"
     );
-    say!(
-        out,
-        "Phase                     t          cost    working interval"
-    );
-    let mut previous = search.history[0].working_interval;
-    for (index, trial) in search.history.iter().enumerate() {
-        let (left, right) = trial.working_interval;
-        let decision = match trial.phase {
-            LineSearchPhase::Bracketing if index == 0 => "start",
-            LineSearchPhase::Bracketing if index == 1 => "initial trial",
-            LineSearchPhase::Bracketing => "expand",
-            LineSearchPhase::Sectioning if left > previous.0 => "trim left",
-            LineSearchPhase::Sectioning if right < previous.1 => "trim right",
-            LineSearchPhase::Sectioning => "sample interior",
-            LineSearchPhase::QuadraticInterpolation => "test fitted minimum",
-            _ => "",
-        };
-        say!(
-            out,
-            "{:23} {:9.6}  {:9.6}   [{left:.6}, {right:.6}] {decision}",
-            trial.phase.as_str(),
-            trial.step_size,
-            trial.objective_value.expect("sampled cost"),
-        );
-        previous = trial.working_interval;
-    }
-    say!(
-        out,
-        "Line minimum at t = {:.6}. Selected t = {:.8}. Step accepted {}. {} objective evaluations.",
-        -slope / curvature,
-        search.step_size,
-        search.converged,
-        search.n_evaluations
-    );
+    explain_steps(&out, slope, curvature, &search)?;
 
     let local = LocalOptions {
         objective_tolerance: 1e-12,
@@ -172,4 +133,47 @@ fn main() -> Result<()> {
         ));
     }
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    slope: f64,
+    curvature: f64,
+    search: &designopt_point::line_search::ScalarLineSearchResult,
+) -> Result<()> {
+    say!(
+        out,
+        "Phase                     t          cost    working interval"
+    );
+    let mut previous = search.history[0].working_interval;
+    for (index, trial) in search.history.iter().enumerate() {
+        let (left, right) = trial.working_interval;
+        let decision = match trial.phase {
+            LineSearchPhase::Bracketing if index == 0 => "start",
+            LineSearchPhase::Bracketing if index == 1 => "initial trial",
+            LineSearchPhase::Bracketing => "expand",
+            LineSearchPhase::Sectioning if left > previous.0 => "trim left",
+            LineSearchPhase::Sectioning if right < previous.1 => "trim right",
+            LineSearchPhase::Sectioning => "sample interior",
+            LineSearchPhase::QuadraticInterpolation => "test fitted minimum",
+            _ => "",
+        };
+        say!(
+            out,
+            "{:23} {:9.6}  {:9.6}   [{left:.6}, {right:.6}] {decision}",
+            trial.phase.as_str(),
+            trial.step_size,
+            trial.objective_value.expect("sampled cost"),
+        );
+        previous = trial.working_interval;
+    }
+    say!(
+        out,
+        "Line minimum at t = {:.6}. Selected t = {:.8}. Step accepted {}. {} objective evaluations.",
+        -slope / curvature,
+        search.step_size,
+        search.converged,
+        search.n_evaluations
+    );
+    Ok(())
 }

@@ -6,7 +6,7 @@
 
 use crate::progress_views::line_search_replay;
 use crate::progress_views::{ConstraintReplay, constraint_replay};
-use crate::{DASHBOARD_PANEL_SIZE, PANEL_SIZE, RunOutput, say};
+use crate::{PANEL_SIZE, RunOutput, say};
 use designopt_core::{DesignOptError, Result};
 use designopt_plotting::{
     AxesOptions, DesignHistoryData, FieldLimits, FigureOptions, GradientArrow,
@@ -193,19 +193,23 @@ pub fn draw_search(
         .into_iter()
         .map(profile)
         .collect();
-    out.write_svg(
-        "line_search.svg",
-        &line_search_progress_svg(
-            trace,
-            Some(&curve),
-            None,
-            &FigureOptions {
-                title: title.into(),
-                height: 396,
-                width: PANEL_SIZE[0],
-                ..Default::default()
-            },
-        )?,
+    out.write_replay(
+        "line_search",
+        trace.frame_count(),
+        trace.frame_count().saturating_sub(1),
+        |k| {
+            line_search_progress_svg(
+                trace,
+                Some(&curve),
+                Some(k),
+                &FigureOptions {
+                    title: title.into(),
+                    height: 396,
+                    width: PANEL_SIZE[0],
+                    ..Default::default()
+                },
+            )
+        },
     )?;
     say!(
         out,
@@ -498,17 +502,27 @@ fn draw_path(
             contours.first(),
             slice.as_ref(),
         );
-        out.write_svg(
-            &format!("{prefix}constraints.svg"),
-            &constraint_progress_svg(
-                &data,
-                None,
-                &ConstraintProgressOptions {
-                    optimization_method: Some(name.into()),
-                    ..Default::default()
-                },
-                &figure,
-            )?,
+        // The constraint renderer supports a moving design only on a two-variable slice.
+        let frames = if dimension == 2 {
+            data.frame_count()
+        } else {
+            1
+        };
+        out.write_replay(
+            &format!("{prefix}constraints"),
+            frames,
+            frames.saturating_sub(1),
+            |k| {
+                constraint_progress_svg(
+                    &data,
+                    (dimension == 2).then_some(k),
+                    &ConstraintProgressOptions {
+                        optimization_method: Some(name.into()),
+                        ..Default::default()
+                    },
+                    &figure,
+                )
+            },
         )?;
     }
     let data = PointResultData {
@@ -548,20 +562,37 @@ fn draw_path(
         &data,
         &PointResultPlotOptions::default(),
         &FigureOptions {
-            width: DASHBOARD_PANEL_SIZE[0],
-            height: DASHBOARD_PANEL_SIZE[1],
+            // Leave room for scientific tick labels and the contour key.
+            width: 440,
+            height: 320,
             title: history_title.into(),
             ..Default::default()
         },
     )?;
     out.write_svg(&format!("{prefix}dashboard.svg"), &dashboard.figure)?;
+    let history = DesignHistoryData {
+        iterations: &path.iterations,
+        designs: path.points.view(),
+        lower_bounds: &lower,
+        upper_bounds: &upper,
+    };
+    let cell = FigureOptions {
+        width: if dimension == 1 { 640 } else { 356 },
+        height: 314,
+        title: format!("{name} design path"),
+        axes_font_size: 15.,
+        legend_font_size: 17.,
+        label_font_size: 17.,
+        ..Default::default()
+    };
+    out.write_replay(
+        &format!("{prefix}matrix"),
+        path.points.nrows(),
+        path.points.nrows() - 1,
+        |k| designopt_plotting::design_matrix_svg(&history, None, Some(k), &cell),
+    )?;
     let variables = design_variable_summaries_svg(
-        &DesignHistoryData {
-            iterations: &path.iterations,
-            designs: path.points.view(),
-            lower_bounds: &lower,
-            upper_bounds: &upper,
-        },
+        &history,
         &Default::default(),
         &FigureOptions {
             title: history_title.into(),
@@ -582,19 +613,23 @@ fn draw_path(
             populations: None,
             contours: &contours,
         };
-        out.write_svg(
-            &format!("{prefix}progress.svg"),
-            &objective_progress_svg(
-                &progress,
-                None,
-                &ObjectiveProgressOptions {
-                    algorithm: Some(name.into()),
-                    // A step along an active face can vary by only roundoff on one axis.
-                    use_design_space_as_axis_limits: constraints.is_some(),
-                    ..Default::default()
-                },
-                &figure,
-            )?,
+        out.write_replay(
+            &format!("{prefix}progress"),
+            progress.frame_count(),
+            progress.frame_count().saturating_sub(1),
+            |k| {
+                objective_progress_svg(
+                    &progress,
+                    Some(k),
+                    &ObjectiveProgressOptions {
+                        algorithm: Some(name.into()),
+                        // A step along an active face can vary by only roundoff on one axis.
+                        use_design_space_as_axis_limits: constraints.is_some(),
+                        ..Default::default()
+                    },
+                    &figure,
+                )
+            },
         )?;
     }
     if directions.is_empty() {
@@ -622,20 +657,24 @@ fn draw_path(
             upper: bounds.upper().view(),
             contour: contours.first(),
         };
-        out.write_svg(
-            &format!("{prefix}directions.svg"),
-            &gradient_progress_svg(
-                &directions,
-                None,
-                &GradientProgressOptions {
-                    optimization_method: name.into(),
-                    ..Default::default()
-                },
-                &FigureOptions {
-                    height: 600,
-                    ..figure.clone()
-                },
-            )?,
+        out.write_replay(
+            &format!("{prefix}directions"),
+            directions.frame_count(),
+            directions.frame_count().saturating_sub(1),
+            |k| {
+                gradient_progress_svg(
+                    &directions,
+                    Some(k),
+                    &GradientProgressOptions {
+                        optimization_method: name.into(),
+                        ..Default::default()
+                    },
+                    &FigureOptions {
+                        height: 600,
+                        ..figure.clone()
+                    },
+                )
+            },
         )?;
     }
     let starts: Vec<_> = steps.iter().map(|s| s.iteration as f64).collect();

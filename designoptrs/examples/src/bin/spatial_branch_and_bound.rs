@@ -32,7 +32,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_path;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BLUE, FONT_FAMILY};
 use designopt_point::constrained::ConstrainedCallbacks;
@@ -50,14 +50,8 @@ fn cost(x: f64) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Compare the first split with the full search for a certified minimum.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Compare the first split with the full search for a certified minimum.")?
     else {
         return Ok(());
     };
@@ -80,34 +74,8 @@ fn main() -> Result<()> {
     };
     let options = SpatialBranchAndBoundOptions::default();
     let result = solve(&options)?;
-    check_bounds(&result)?;
-    say!(
-        out,
-        "The curvature is at least -4. The quadratic correction adds 4 to it."
-    );
-    for step in &result.history[..3] {
-        let width = step.bounds.lengths()[0];
-        let mid = (step.bounds.lower()[0] + step.bounds.upper()[0]) / 2.;
-        let predicted = cost(mid) - width.powi(2) / 2.;
-        say!(
-            out,
-            "Box [{}, {}] gives {predicted} at its midpoint. Checked bound {:.6}. Global bound {:.6}.",
-            step.bounds.lower()[0],
-            step.bounds.upper()[0],
-            step.node_bound.unwrap(),
-            step.lower_bound.unwrap()
-        );
-    }
-    say!(
-        out,
-        "{} after {} boxes and {} objective evaluations. Best cost {} at x = {}. Final gap {:.3e}.",
-        result.status.as_str(),
-        result.n_iterations,
-        result.counts.objective,
-        result.objective_value.unwrap(),
-        result.point[0],
-        result.absolute_gap.unwrap()
-    );
+    explain_steps(&out, &result)?;
+
     if out.diagnostics() {
         let short = solve(&SpatialBranchAndBoundOptions {
             max_iterations: 3,
@@ -145,6 +113,41 @@ fn main() -> Result<()> {
         &[],
     )?;
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &SpatialBranchAndBoundResult,
+) -> Result<()> {
+    check_bounds(result)?;
+    say!(
+        out,
+        "The curvature is at least -4. The quadratic correction adds 4 to it."
+    );
+    for step in &result.history[..3] {
+        let width = step.bounds.lengths()[0];
+        let mid = (step.bounds.lower()[0] + step.bounds.upper()[0]) / 2.;
+        let predicted = cost(mid) - width.powi(2) / 2.;
+        say!(
+            out,
+            "Box [{}, {}] gives {predicted} at its midpoint. Checked bound {:.6}. Global bound {:.6}.",
+            step.bounds.lower()[0],
+            step.bounds.upper()[0],
+            step.node_bound.unwrap(),
+            step.lower_bound.unwrap()
+        );
+    }
+    say!(
+        out,
+        "{} after {} boxes and {} objective evaluations. Best cost {} at x = {}. Final gap {:.3e}.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective,
+        result.objective_value.unwrap(),
+        result.point[0],
+        result.absolute_gap.unwrap()
+    );
+    Ok(())
 }
 
 /// Check the observed minima and the inherited bound against the two polynomial formulas.

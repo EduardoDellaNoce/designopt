@@ -24,7 +24,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_path;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -37,14 +37,8 @@ use ndarray::{Array1, ArrayView1, array};
 
 /// Reconstruct first contact and check the reflected ray against the recorded trial.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Compare stopping at the first bound with reflecting the step.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Compare stopping at the first bound with reflecting the step.")?
     else {
         return Ok(());
     };
@@ -65,6 +59,59 @@ fn main() -> Result<()> {
         Some(&mut |_: ArrayView1<'_, f64>| Ok(matrix.clone())),
         None,
     )?;
+    explain_steps(&out, &bounds, &fit)?;
+
+    let residual = matrix.dot(&fit.point) - array![1., 2.];
+    say!(
+        out,
+        "{} after {} trials and {} residual evaluations. Residuals {residual:.4}",
+        fit.status.as_str(),
+        fit.n_iterations,
+        fit.counts.objective
+    );
+    let directions: Vec<_> = fit
+        .history
+        .iter()
+        .map(|trial| {
+            trial
+                .search_direction
+                .as_ref()
+                .expect("retained direction")
+                .view()
+        })
+        .collect();
+    if out.diagnostics() {
+        for trial in &fit.history {
+            say!(
+                out,
+                "Trial {}   {:?}   point {:.6}   cost {:.5e}   accepted {}",
+                trial.iteration,
+                trial.step_kind,
+                trial.trial_point,
+                trial.trial_objective,
+                trial.step_accepted
+            );
+        }
+    }
+    show_path(
+        &out,
+        "Trust region reflective",
+        &fit.trajectory(),
+        &bounds,
+        |x| {
+            let residual = matrix.dot(&x) - array![1., 2.];
+            0.5 * residual.dot(&residual)
+        },
+        &directions,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    bounds: &PointBounds,
+    fit: &designopt_point::least_squares::LeastSquaresResult<TrustRegionReflectiveIteration>,
+) -> Result<()> {
     let first = fit.history.first().ok_or_else(|| {
         DesignOptError::Numerical(format!("No reflective trial. {}", fit.message))
     })?;
@@ -139,50 +186,7 @@ fn main() -> Result<()> {
             &reflection_svg(first, &proposal, &contact, contact_cost),
         )?;
     }
-    let residual = matrix.dot(&fit.point) - array![1., 2.];
-    say!(
-        out,
-        "{} after {} trials and {} residual evaluations. Residuals {residual:.4}",
-        fit.status.as_str(),
-        fit.n_iterations,
-        fit.counts.objective
-    );
-    let directions: Vec<_> = fit
-        .history
-        .iter()
-        .map(|trial| {
-            trial
-                .search_direction
-                .as_ref()
-                .expect("retained direction")
-                .view()
-        })
-        .collect();
-    if out.diagnostics() {
-        for trial in &fit.history {
-            say!(
-                out,
-                "Trial {}   {:?}   point {:.6}   cost {:.5e}   accepted {}",
-                trial.iteration,
-                trial.step_kind,
-                trial.trial_point,
-                trial.trial_objective,
-                trial.step_accepted
-            );
-        }
-    }
-    show_path(
-        &out,
-        "Trust region reflective",
-        &fit.trajectory(),
-        &bounds,
-        |x| {
-            let residual = matrix.dot(&x) - array![1., 2.];
-            0.5 * residual.dot(&residual)
-        },
-        &directions,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Map residual circles to cost ellipses. Both design axes use 200 pixels per unit.

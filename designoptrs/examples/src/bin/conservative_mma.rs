@@ -24,7 +24,7 @@ use std::fmt::Write;
 use designopt_examples::gradient_views::show_constrained;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, FONT_FAMILY, GOOD_COLOR, item_color};
 use designopt_point::PointBounds;
@@ -53,14 +53,8 @@ struct Trial {
 
 /// Solve once and check that the recorded models explain the two decisions.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare the first trial and the retry of one conservative MMA iteration.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare the first trial and the retry of one conservative MMA iteration.")?
     else {
         return Ok(());
     };
@@ -101,6 +95,26 @@ fn main() -> Result<()> {
         },
         None,
     )?;
+    explain_steps(&out, &observed, &result)?;
+
+    show_constrained(
+        &out,
+        "Conservative moving asymptotes",
+        &result,
+        array![0.].view(),
+        &bounds,
+        |p| -16. * p[0],
+        residuals,
+        &tolerances,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    observed: &[f64],
+    result: &designopt_point::constrained::ConstrainedOptimizationResult,
+) -> Result<()> {
     let step = result
         .history
         .first()
@@ -177,17 +191,7 @@ fn main() -> Result<()> {
         result.counts.objective,
         result.point
     );
-    show_constrained(
-        &out,
-        "Conservative moving asymptotes",
-        &result,
-        array![0.].view(),
-        &bounds,
-        |p| -16. * p[0],
-        residuals,
-        &tolerances,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Draw the signed discrepancy at each trial on identical axes.

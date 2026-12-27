@@ -31,7 +31,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
 use designopt_point::tree_parzen_estimator::{TreeParzenEstimatorOptions, tree_parzen_estimator};
 use designopt_point::workflow::PointProblem;
@@ -54,18 +54,64 @@ fn bin_probability(x: f64, center: f64, deviation: f64) -> f64 {
 
 /// Compare five recorded scores with the two mixtures for this initial design.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Inspect one Parzen probability ratio decision.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Inspect one Parzen probability ratio decision.")?
     else {
         return Ok(());
     };
     let out = run.start()?;
+    explain_steps(&out)?;
+
+    use designopt_point::trajectory::RetainedTrajectory;
+    let domain = PointBounds::new(array![0.], array![1.])?;
+    let bowl = |x: ArrayView1<'_, f64>| (2. * x[0] - 1.25).powi(2);
+    let mut measure = |x: ArrayView1<'_, f64>| Ok(bowl(x));
+    let mut search = PointProblem::new(&mut measure, domain.clone(), array![0.].view());
+    search.initial_design = array![[0.], [0.5], [1.]];
+    let controls = TreeParzenEstimatorOptions {
+        n_startup: 3,
+        seed: 19,
+        max_evaluations: 18,
+        ..Default::default()
+    };
+    let full = tree_parzen_estimator(&mut search, &controls, None)?;
+    let measured = bowl(full.point.view());
+    let best = full
+        .observed_values
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    if full.objective_value != Some(best) || measured != best || best >= 0.0625 {
+        return Err(DesignOptError::Numerical(
+            "The best observation must improve the starting cost.".into(),
+        ));
+    }
+    say!(
+        out,
+        "Full search {}   {} evaluations   {} model fits   {} scored candidates",
+        full.status.as_str(),
+        full.counts.objective,
+        full.model_fits,
+        full.acquisition_rows
+    );
+    say!(
+        out,
+        "Best observed x = {:.6} with cost {best:.6}. Distance to 0.625 = {:.5}.",
+        full.point[0],
+        (full.point[0] - 0.625).abs()
+    );
+    designopt_examples::gradient_views::show_path(
+        &out,
+        "Tree-structured Parzen estimator",
+        &full.trajectory(),
+        &domain,
+        bowl,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput) -> Result<()> {
     let mut cost = |x: ArrayView1<'_, f64>| Ok((x[0] - 4.).powi(2));
     let bounds = PointBounds::new(array![0.], array![8.])?;
     let mut problem = PointProblem::new(&mut cost, bounds, array![0.].view());
@@ -167,54 +213,7 @@ fn main() -> Result<()> {
             &comparison_svg(&draws, step.trial_index, step.trial_value),
         )?;
     }
-
-    use designopt_point::trajectory::RetainedTrajectory;
-    let domain = PointBounds::new(array![0.], array![1.])?;
-    let bowl = |x: ArrayView1<'_, f64>| (2. * x[0] - 1.25).powi(2);
-    let mut measure = |x: ArrayView1<'_, f64>| Ok(bowl(x));
-    let mut search = PointProblem::new(&mut measure, domain.clone(), array![0.].view());
-    search.initial_design = array![[0.], [0.5], [1.]];
-    let controls = TreeParzenEstimatorOptions {
-        n_startup: 3,
-        seed: 19,
-        max_evaluations: 18,
-        ..Default::default()
-    };
-    let full = tree_parzen_estimator(&mut search, &controls, None)?;
-    let measured = bowl(full.point.view());
-    let best = full
-        .observed_values
-        .iter()
-        .copied()
-        .fold(f64::INFINITY, f64::min);
-    if full.objective_value != Some(best) || measured != best || best >= 0.0625 {
-        return Err(DesignOptError::Numerical(
-            "The best observation must improve the starting cost.".into(),
-        ));
-    }
-    say!(
-        out,
-        "Full search {}   {} evaluations   {} model fits   {} scored candidates",
-        full.status.as_str(),
-        full.counts.objective,
-        full.model_fits,
-        full.acquisition_rows
-    );
-    say!(
-        out,
-        "Best observed x = {:.6} with cost {best:.6}. Distance to 0.625 = {:.5}.",
-        full.point[0],
-        (full.point[0] - 0.625).abs()
-    );
-    designopt_examples::gradient_views::show_path(
-        &out,
-        "Tree-structured Parzen estimator",
-        &full.trajectory(),
-        &domain,
-        bowl,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Keep the same candidate order in both panels and highlight the evaluated draw.

@@ -24,7 +24,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_path;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_point::PointBounds;
@@ -39,14 +39,8 @@ fn objective(p: ArrayView1<'_, f64>) -> f64 {
 
 /// Check the first model and the improvement along the bound.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Follow a BOBYQA step along a box face.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Follow a BOBYQA step along a box face.")?
     else {
         return Ok(());
     };
@@ -61,6 +55,24 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = bobyqa(&mut problem, &options, None)?;
+    explain_steps(&out, bound, &result)?;
+
+    show_path(
+        &out,
+        "BOBYQA",
+        &result.trajectory(),
+        &problem.bounds,
+        objective,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    bound: f64,
+    result: &designopt_point::interpolation::InterpolationResult<BobyqaIteration>,
+) -> Result<()> {
     let near = |a: f64, b: f64| (a - b).abs() < 1e-10;
     if !(result.success && near(result.point[0], bound) && near(result.point[1], 0.6)) {
         return Err(DesignOptError::Numerical(
@@ -68,7 +80,7 @@ fn main() -> Result<()> {
         ));
     }
     let Some(first) = result.history.first() else {
-        return Err(DesignOptError::Numerical(result.message));
+        return Err(DesignOptError::Numerical(result.message.clone()));
     };
     let (Some(trial), Some(observed)) = (&first.trial_point, first.trial_objective_value) else {
         return Err(DesignOptError::Numerical(
@@ -168,15 +180,7 @@ fn main() -> Result<()> {
             );
         }
     }
-    show_path(
-        &out,
-        "BOBYQA",
-        &result.trajectory(),
-        &problem.bounds,
-        objective,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Show the two model moves and the single new observation on equal coordinate scales.

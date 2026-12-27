@@ -27,7 +27,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
 use designopt_point::scalarized_pareto_front::{
     ScalarizationMethod, ScalarizedParetoFrontOptions, VectorProblem, scalarized_pareto_front,
@@ -43,14 +43,8 @@ fn objectives(x: f64) -> Array1<f64> {
 
 /// Solve three line problems and check the midpoint result against both archived endpoints.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Inspect a dominated intersection on a line through the payoff midpoint.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Inspect a dominated intersection on a line through the payoff midpoint.")?
     else {
         return Ok(());
     };
@@ -68,69 +62,8 @@ fn main() -> Result<()> {
         return Err(DesignOptError::Numerical(front.message));
     }
 
-    let (index, middle) = front
-        .subproblems
-        .iter()
-        .enumerate()
-        .find(|(_, row)| row.method == Some(options.method) && row.parameters == array![0.5, 0.5])
-        .ok_or_else(|| DesignOptError::Numerical("Missing midpoint solve.".into()))?;
-    let (Some(hit), Some(ideal)) = (&middle.objectives, &front.ideal) else {
-        return Err(DesignOptError::Numerical(
-            "Missing intersection or payoff data.".into(),
-        ));
-    };
-    let table = &front.payoff_table;
-    let a = table.row(0);
-    let b = table.row(1);
-    let midpoint = middle.parameters.dot(table);
-    let direction = -(table - ideal).sum_axis(Axis(0));
-    let x = middle.result.point[0];
-    let t = middle.result.point[1];
-    let on_line = &midpoint + &direction * t;
-    let close = |u: f64, v: f64| (u - v).abs() <= 1e-6;
-    let endpoints = [a, b].iter().all(|endpoint| {
-        front
-            .pareto_objectives
-            .rows()
-            .into_iter()
-            .any(|row| row == *endpoint)
-            && endpoint.iter().zip(hit).all(|(value, other)| value < other)
-    });
-    if !(endpoints
-        && front.pareto_objectives.nrows() == 2
-        && middle.dominated_by_archive
-        && !front.archive_indices.contains(&index)
-        && close(a[0], 0.)
-        && close(a[1], 1.)
-        && close(b[0], 1.)
-        && close(b[1], 0.)
-        && direction.iter().all(|&d| close(d, -1.))
-        && close(direction.dot(&(&b - &a)), 0.)
-        && close(x, 0.5)
-        && close(t, -0.75)
-        && hit.iter().zip(on_line).all(|(&f, target)| close(f, target))
-        && hit
-            .iter()
-            .zip(objectives(x))
-            .all(|(&f, value)| close(f, value)))
-    {
-        return Err(DesignOptError::Numerical(
-            "The midpoint intersection must lie on the normal and both archived endpoints must dominate it.".into()
-        ));
-    }
-    say!(out, "The payoff endpoints are A = {a:.2} and B = {b:.2}.");
-    say!(
-        out,
-        "The line through M = {midpoint:.2} meets the curve at x = {x:.2}."
-    );
-    say!(out, "The signed step t = {t:.2} gives C = {hit:.2}.");
-    say!(out, "Both endpoints dominate C. The archive keeps A and B.");
-    if out.folder().is_some() {
-        out.write_svg(
-            "normal_boundary_intersection.svg",
-            &intersection_svg([a, b, hit.view()], midpoint.view(), t),
-        )?;
-    }
+    let (index, midpoint, direction) = explain_steps(&out, &options, &front)?;
+    let middle = &front.subproblems[index];
 
     if out.folder().is_some() {
         let side = designopt_examples::PANEL_SIZE[0] / 2;
@@ -209,6 +142,77 @@ fn main() -> Result<()> {
     }
 
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    options: &ScalarizedParetoFrontOptions,
+    front: &designopt_point::scalarized_pareto_front::ScalarizedParetoFrontResult,
+) -> Result<(usize, ndarray::Array1<f64>, ndarray::Array1<f64>)> {
+    let (index, middle) = front
+        .subproblems
+        .iter()
+        .enumerate()
+        .find(|(_, row)| row.method == Some(options.method) && row.parameters == array![0.5, 0.5])
+        .ok_or_else(|| DesignOptError::Numerical("Missing midpoint solve.".into()))?;
+    let (Some(hit), Some(ideal)) = (&middle.objectives, &front.ideal) else {
+        return Err(DesignOptError::Numerical(
+            "Missing intersection or payoff data.".into(),
+        ));
+    };
+    let table = &front.payoff_table;
+    let a = table.row(0);
+    let b = table.row(1);
+    let midpoint = middle.parameters.dot(table);
+    let direction = -(table - ideal).sum_axis(Axis(0));
+    let x = middle.result.point[0];
+    let t = middle.result.point[1];
+    let on_line = &midpoint + &direction * t;
+    let close = |u: f64, v: f64| (u - v).abs() <= 1e-6;
+    let endpoints = [a, b].iter().all(|endpoint| {
+        front
+            .pareto_objectives
+            .rows()
+            .into_iter()
+            .any(|row| row == *endpoint)
+            && endpoint.iter().zip(hit).all(|(value, other)| value < other)
+    });
+    if !(endpoints
+        && front.pareto_objectives.nrows() == 2
+        && middle.dominated_by_archive
+        && !front.archive_indices.contains(&index)
+        && close(a[0], 0.)
+        && close(a[1], 1.)
+        && close(b[0], 1.)
+        && close(b[1], 0.)
+        && direction.iter().all(|&d| close(d, -1.))
+        && close(direction.dot(&(&b - &a)), 0.)
+        && close(x, 0.5)
+        && close(t, -0.75)
+        && hit.iter().zip(on_line).all(|(&f, target)| close(f, target))
+        && hit
+            .iter()
+            .zip(objectives(x))
+            .all(|(&f, value)| close(f, value)))
+    {
+        return Err(DesignOptError::Numerical(
+            "The midpoint intersection must lie on the normal and both archived endpoints must dominate it.".into()
+        ));
+    }
+    say!(out, "The payoff endpoints are A = {a:.2} and B = {b:.2}.");
+    say!(
+        out,
+        "The line through M = {midpoint:.2} meets the curve at x = {x:.2}."
+    );
+    say!(out, "The signed step t = {t:.2} gives C = {hit:.2}.");
+    say!(out, "Both endpoints dominate C. The archive keeps A and B.");
+    if out.folder().is_some() {
+        out.write_svg(
+            "normal_boundary_intersection.svg",
+            &intersection_svg([a, b, hit.view()], midpoint.view(), t),
+        )?;
+    }
+    Ok((index, midpoint, direction))
 }
 
 /// Show the line and the objective pairs on the same scale along both axes.

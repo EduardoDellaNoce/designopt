@@ -32,7 +32,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, population_views::show_domain, say};
+use designopt_examples::{RunOptions, population_views::show_domain, say};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
 use designopt_point::OptimizationStatus;
 use designopt_point::population::{
@@ -44,14 +44,8 @@ use rand_chacha::ChaCha8Rng;
 
 /// Check one child's inheritance, Cauchy replacement and final rank.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Follow a child through one ESCH generation.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Follow a child through one ESCH generation.")?
     else {
         return Ok(());
     };
@@ -77,6 +71,19 @@ fn main() -> Result<()> {
         &mut Default::default(),
         None,
     )?;
+    explain_steps(&out, &bounds, &starts, &options, &result)?;
+
+    show_domain(&out, "ESCH", &result, |x| x.dot(&x), 0., None)?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    bounds: &DesignBox,
+    starts: &ndarray::Array2<f64>,
+    options: &EschOptions,
+    result: &designopt_point::population::FeasiblePopulationResult,
+) -> Result<()> {
     if result.public_status() != OptimizationStatus::MaxIterations
         || result.success
         || result.counts.objective
@@ -172,9 +179,7 @@ fn main() -> Result<()> {
             &selection_svg(step, costs, before, draw, probability),
         )?;
     }
-
-    show_domain(&out, "ESCH", &result, |x| x.dot(&x), 0., None)?;
-    out.finish()
+    Ok(())
 }
 
 /// Compare the inherited coordinates with the replacement and its probability.

@@ -18,7 +18,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 
 use designopt_core::DesignBox;
 use designopt_point::bayesian::{
@@ -35,14 +35,8 @@ fn objective(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Which design offers the largest gain?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Which design offers the largest gain?")?
     else {
         return Ok(());
     };
@@ -83,59 +77,8 @@ fn main() -> Result<()> {
             &options,
             &mut callbacks,
         )?;
-        let first = &result.history[0];
-        let model = first
-            .previous_surrogate
-            .as_ref()
-            .expect("retained initial model");
-        let prediction = model.predict(first.candidate_points.view(), UncertaintyKind::Latent)?;
-        let mut winner = 0;
-        for (i, &recorded) in first.predicted_improvement.iter().enumerate() {
-            let margin = first.previous_best_value - first.exploration - prediction.mean()[i];
-            let spread = prediction.standard_deviation()[i];
-            let (chance, gain) = if spread > 0. {
-                let z = margin / spread;
-                let chance = designopt_surrogate::normal_cdf(z);
-                let density = (-0.5 * z * z).exp() / std::f64::consts::TAU.sqrt();
-                (chance, margin * chance + spread * density)
-            } else {
-                (f64::from(margin > 0.), margin.max(0.))
-            };
-            let score = if matches!(
-                callbacks.acquisition_function,
-                AcquisitionFunction::ExpectedImprovement
-            ) {
-                gain
-            } else {
-                chance
-            };
-            if (score - recorded).abs() > 1e-9 {
-                return Err(DesignOptError::Numerical(
-                    "The first acquisition score disagrees with the normal prediction.".into(),
-                ));
-            }
-            if recorded > first.predicted_improvement[winner] {
-                winner = i;
-            }
-        }
-        if first.candidate_points.row(winner) != first.evaluated_points.row(0) {
-            return Err(DesignOptError::Numerical(
-                "The first measurement must maximize the candidate score.".into(),
-            ));
-        }
-        say!(
-            out,
-            "{name}   largest score {:.6} at x = {:.6}",
-            first.predicted_improvement[winner],
-            first.candidate_points[[winner, 0]]
-        );
-        say!(
-            out,
-            "Predicted cost {:.6}   deviation {:.6}   measured {:.6}",
-            prediction.mean()[winner],
-            prediction.standard_deviation()[winner],
-            first.evaluated_objectives[0]
-        );
+        explain_steps(&out, &result, &callbacks, name)?;
+
         let measured = objective(result.point.view());
         say!(
             out,
@@ -164,50 +107,130 @@ fn main() -> Result<()> {
         }
 
         if out.folder().is_some() {
-            use designopt_examples::bayesian_progress::{
-                BayesianProgressOptions, ObjectiveCurve, bayesian_history, bayesian_progress_1d,
-            };
-            let path = designopt_examples::gradient_views::recorded_path(
-                result.initial_point.view(),
-                result.initial_objective_value,
-                result
-                    .history
-                    .iter()
-                    .map(|r| (r.iteration, r.point.view(), r.objective_value)),
-            );
-            let limits = designopt_point::PointBounds::new(array![0.], array![1.])?;
-            designopt_examples::gradient_views::show_named_path(
-                &out, prefix, name, &path, &limits, objective,
-            )?;
-            let figure = designopt_plotting::FigureOptions {
-                width: 640,
-                height: 389,
-                ..Default::default()
-            };
-            let history = designopt_plotting::bayesian_history_svg(
-                &bayesian_history(&result),
-                &Default::default(),
-                &figure,
-            )?;
-            let stem = prefix;
-            out.write_svg(&format!("{stem}history.svg"), &history)?;
-            // Read the saved models. Drawing these curves requires no new objective measurement.
-            let frames = bayesian_progress_1d(
+            show_search(
+                &out,
                 &result,
                 &bounds,
-                None,
                 &mut callbacks.acquisition_function,
-                &BayesianProgressOptions {
-                    objective_curve: ObjectiveCurve::Omit,
-                    frame_stride: 4,
-                    ..Default::default()
-                },
-                &figure,
+                prefix,
+                name,
             )?;
-            for frame in frames {
-                out.write_svg(&format!("{stem}{}.svg", frame.name), &frame.plot)?;
-            }
         }
     }
     out.finish()
+}
+
+fn show_search(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::bayesian::BayesianOptimizationResult,
+    bounds: &DesignBox,
+    acquisition: &mut AcquisitionFunction<'_>,
+    prefix: &str,
+    name: &str,
+) -> Result<()> {
+    use designopt_examples::bayesian_progress::{
+        BayesianProgressOptions, ObjectiveCurve, bayesian_history, bayesian_progress_1d,
+    };
+    let path = designopt_examples::gradient_views::recorded_path(
+        result.initial_point.view(),
+        result.initial_objective_value,
+        result
+            .history
+            .iter()
+            .map(|r| (r.iteration, r.point.view(), r.objective_value)),
+    );
+    let limits = designopt_point::PointBounds::new(array![0.], array![1.])?;
+    designopt_examples::gradient_views::show_named_path(
+        out, prefix, name, &path, &limits, objective,
+    )?;
+    let figure = designopt_plotting::FigureOptions {
+        width: 640,
+        height: 389,
+        ..Default::default()
+    };
+    let history = designopt_plotting::bayesian_history_svg(
+        &bayesian_history(result),
+        &Default::default(),
+        &figure,
+    )?;
+    let stem = prefix;
+    out.write_svg(&format!("{stem}history.svg"), &history)?;
+    // Read the saved models. Drawing these curves requires no new objective measurement.
+    let frames = bayesian_progress_1d(
+        result,
+        bounds,
+        None,
+        acquisition,
+        &BayesianProgressOptions {
+            objective_curve: ObjectiveCurve::Omit,
+            ..Default::default()
+        },
+        &figure,
+    )?;
+    out.write_replay(&format!("{prefix}model"), frames.len(), 0, |k| {
+        Ok(frames[k].plot.clone())
+    })?;
+    Ok(())
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::bayesian::BayesianOptimizationResult,
+    callbacks: &BayesianCallbacks<'_>,
+    name: &str,
+) -> Result<()> {
+    let first = &result.history[0];
+    let model = first
+        .previous_surrogate
+        .as_ref()
+        .expect("retained initial model");
+    let prediction = model.predict(first.candidate_points.view(), UncertaintyKind::Latent)?;
+    let mut winner = 0;
+    for (i, &recorded) in first.predicted_improvement.iter().enumerate() {
+        let margin = first.previous_best_value - first.exploration - prediction.mean()[i];
+        let spread = prediction.standard_deviation()[i];
+        let (chance, gain) = if spread > 0. {
+            let z = margin / spread;
+            let chance = designopt_surrogate::normal_cdf(z);
+            let density = (-0.5 * z * z).exp() / std::f64::consts::TAU.sqrt();
+            (chance, margin * chance + spread * density)
+        } else {
+            (f64::from(margin > 0.), margin.max(0.))
+        };
+        let score = if matches!(
+            callbacks.acquisition_function,
+            AcquisitionFunction::ExpectedImprovement
+        ) {
+            gain
+        } else {
+            chance
+        };
+        if (score - recorded).abs() > 1e-9 {
+            return Err(DesignOptError::Numerical(
+                "The first acquisition score disagrees with the normal prediction.".into(),
+            ));
+        }
+        if recorded > first.predicted_improvement[winner] {
+            winner = i;
+        }
+    }
+    if first.candidate_points.row(winner) != first.evaluated_points.row(0) {
+        return Err(DesignOptError::Numerical(
+            "The first measurement must maximize the candidate score.".into(),
+        ));
+    }
+    say!(
+        out,
+        "{name}   largest score {:.6} at x = {:.6}",
+        first.predicted_improvement[winner],
+        first.candidate_points[[winner, 0]]
+    );
+    say!(
+        out,
+        "Predicted cost {:.6}   deviation {:.6}   measured {:.6}",
+        prediction.mean()[winner],
+        prediction.standard_deviation()[winner],
+        first.evaluated_objectives[0]
+    );
+    Ok(())
 }

@@ -23,7 +23,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, population_views::show_domain, say};
+use designopt_examples::{RunOptions, population_views::show_domain, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, INFEASIBLE_RING_COLOR};
 use designopt_point::OptimizationStatus;
@@ -40,12 +40,7 @@ use rand_chacha::ChaCha8Rng;
 
 /// Inspect the first generation and compare parent selection with the best feasible observation.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false).read_env(
         "Compare parent selection with the best feasible observation in stochastic ranking.",
     )?
     else {
@@ -79,6 +74,25 @@ fn main() -> Result<()> {
         &mut Default::default(),
         None,
     )?;
+    explain_steps(&out, &initial, &options, &result)?;
+
+    show_domain(
+        &out,
+        "Stochastic ranking",
+        &result,
+        |x| x[0].powi(2),
+        9.,
+        Some(|x| ConstraintResiduals::new(array![3. - x[0]], array![])),
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    initial: &ndarray::Array2<f64>,
+    options: &StochasticRankingEvolutionStrategyOptions,
+    result: &designopt_point::population::FeasiblePopulationResult,
+) -> Result<()> {
     let Some([a, b, c]) = result.initial_population.as_deref() else {
         return Err(DesignOptError::Numerical(
             "Expected three initial observations.".into(),
@@ -124,16 +138,7 @@ fn main() -> Result<()> {
         let figure = ranking_svg([a, b, c], options.objective_probability);
         out.write_svg("stochastic_ranking_evolution_strategy.svg", &figure)?;
     }
-
-    show_domain(
-        &out,
-        "Stochastic ranking",
-        &result,
-        |x| x[0].powi(2),
-        9.,
-        Some(|x| ConstraintResiduals::new(array![3. - x[0]], array![])),
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Show the initial observations on the quadratic and the rule for one comparison.

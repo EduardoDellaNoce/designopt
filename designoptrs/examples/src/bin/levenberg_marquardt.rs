@@ -20,7 +20,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_path;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_point::{
     PointBounds,
     least_squares::{LevenbergMarquardtOptions, levenberg_marquardt},
@@ -42,14 +42,8 @@ fn cost(p: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "How does damping rescue an overambitious linear prediction?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("How does damping rescue an overambitious linear prediction?")?
     else {
         return Ok(());
     };
@@ -67,36 +61,8 @@ fn main() -> Result<()> {
         Some(&mut |p: ArrayView1<'_, f64>| Ok(jacobian(p))),
         None,
     )?;
-    let first = result
-        .history
-        .first()
-        .ok_or_else(|| DesignOptError::Numerical("No first trial.".into()))?;
-    let first_trial = first
-        .trials
-        .first()
-        .ok_or_else(|| DesignOptError::Numerical("No damped trial.".into()))?;
-    let step = &first_trial.point - &start;
-    let model = residuals(start.view()) + jacobian(start.view()).dot(&step);
-    let predicted = cost(start.view()) - 0.5 * model.dot(&model);
-    let actual = cost(start.view()) - cost(first_trial.point.view());
-    say!(
-        out,
-        "First trial {:.5}. Predicted decrease {predicted:.4}. Actual {actual:.4}.",
-        first_trial.point
-    );
-    say!(
-        out,
-        "Agreement ratio {:.5}. Recorded {:.5}. Accepted {}.",
-        actual / predicted,
-        first.agreement_ratio.expect("damped trial ratio"),
-        first.step_accepted
-    );
-    say!(
-        out,
-        "Damping {}. Next damping {}.",
-        first.damping.expect("initial damping"),
-        first.next_damping.expect("updated damping")
-    );
+    explain_steps(&out, &start, &result)?;
+
     let target = array![2., 1.];
     let gap = &result.point - &target;
     let distance = gap.dot(&gap).sqrt();
@@ -148,4 +114,42 @@ fn main() -> Result<()> {
     )?;
 
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    start: &Array1<f64>,
+    result: &designopt_point::least_squares::LeastSquaresResult,
+) -> Result<()> {
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("No first trial.".into()))?;
+    let first_trial = first
+        .trials
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("No damped trial.".into()))?;
+    let step = &first_trial.point - start;
+    let model = residuals(start.view()) + jacobian(start.view()).dot(&step);
+    let predicted = cost(start.view()) - 0.5 * model.dot(&model);
+    let actual = cost(start.view()) - cost(first_trial.point.view());
+    say!(
+        out,
+        "First trial {:.5}. Predicted decrease {predicted:.4}. Actual {actual:.4}.",
+        first_trial.point
+    );
+    say!(
+        out,
+        "Agreement ratio {:.5}. Recorded {:.5}. Accepted {}.",
+        actual / predicted,
+        first.agreement_ratio.expect("damped trial ratio"),
+        first.step_accepted
+    );
+    say!(
+        out,
+        "Damping {}. Next damping {}.",
+        first.damping.expect("initial damping"),
+        first.next_damping.expect("updated damping")
+    );
+    Ok(())
 }

@@ -29,7 +29,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_path};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_point::PointBounds;
@@ -46,14 +46,8 @@ fn product(x: f64) -> f64 {
 
 /// Check the first predictor-corrector pair and the certificate at the minimum.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Inspect one interior-point correction.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Inspect one interior-point correction.")?
     else {
         return Ok(());
     };
@@ -66,6 +60,26 @@ fn main() -> Result<()> {
         array![0.].view(),
         &QuadraticInteriorPointOptions::default(),
     )?;
+    explain_steps(&out, &result)?;
+
+    let cost = |p: ArrayView1<'_, f64>| (p[0] - 2.).powi(2);
+    let path = recorded_path(
+        result.initial_point.view(),
+        Some(cost(result.initial_point.view())),
+        result
+            .history
+            .iter()
+            .map(|step| (step.iteration, step.point.view(), cost(step.point.view()))),
+    );
+    let bounds = PointBounds::new(model.bounds.lower.clone(), model.bounds.upper.clone())?;
+    show_path(&out, "Quadratic interior point", &path, &bounds, cost, &[])?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::programming::ProgramResult,
+) -> Result<()> {
     let near = |a: f64, b: f64| (a - b).abs() < 1e-8;
     if !(result.success
         && result
@@ -143,18 +157,7 @@ fn main() -> Result<()> {
         result.n_iterations,
         result.point
     );
-    let cost = |p: ArrayView1<'_, f64>| (p[0] - 2.).powi(2);
-    let path = recorded_path(
-        result.initial_point.view(),
-        Some(cost(result.initial_point.view())),
-        result
-            .history
-            .iter()
-            .map(|step| (step.iteration, step.point.view(), cost(step.point.view()))),
-    );
-    let bounds = PointBounds::new(model.bounds.lower.clone(), model.bounds.upper.clone())?;
-    show_path(&out, "Quadratic interior point", &path, &bounds, cost, &[])?;
-    out.finish()
+    Ok(())
 }
 
 /// Compare the tangent prediction and the accepted step on the same product curve.

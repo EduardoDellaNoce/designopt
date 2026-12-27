@@ -22,7 +22,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_path, say};
+use designopt_examples::{RunOptions, gradient_views::show_path, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -39,14 +39,8 @@ fn objective(p: ArrayView1<'_, f64>) -> f64 {
 
 /// Check the first trial against the dogleg geometry and the solution against the model minimum.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Follow the dogleg path on a quadratic model with a trust radius of 1.5.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Follow the dogleg path on a quadratic model with a trust radius of 1.5.")?
     else {
         return Ok(());
     };
@@ -67,6 +61,28 @@ fn main() -> Result<()> {
         None,
     )?;
 
+    explain_steps(&out, &result)?;
+
+    let directions: Vec<_> = result
+        .history
+        .iter()
+        .map(|step| step.search_direction.view())
+        .collect();
+    show_path(
+        &out,
+        "Dogleg trust region",
+        &result.trajectory(),
+        &bounds,
+        objective,
+        &directions,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::trust_region::TrustRegionResult,
+) -> Result<()> {
     let first = result
         .history
         .first()
@@ -145,20 +161,7 @@ fn main() -> Result<()> {
         result.n_iterations,
         result.counts.objective
     );
-    let directions: Vec<_> = result
-        .history
-        .iter()
-        .map(|step| step.search_direction.view())
-        .collect();
-    show_path(
-        &out,
-        "Dogleg trust region",
-        &result.trajectory(),
-        &bounds,
-        objective,
-        &directions,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Draw the exact level ellipses and the trust circle with the same scale in both directions.

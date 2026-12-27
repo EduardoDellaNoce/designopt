@@ -26,7 +26,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_path;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
 use designopt_point::PointBounds;
 use designopt_point::trajectory::RetainedTrajectory;
@@ -40,14 +40,8 @@ fn objective(p: ArrayView1<'_, f64>) -> f64 {
 
 /// Compare the mixed differences for two different unit squares.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "See how the sixth UOBYQA sample determines mixed curvature.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("See how the sixth UOBYQA sample determines mixed curvature.")?
     else {
         return Ok(());
     };
@@ -63,8 +57,27 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = uobyqa(&mut problem, &options, None)?;
+    explain_steps(&out, &result)?;
+
+    show_path(
+        &out,
+        "UOBYQA",
+        &result.trajectory(),
+        &problem.bounds,
+        objective,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::interpolation::InterpolationResult<
+        designopt_point::uobyqa::UobyqaIteration,
+    >,
+) -> Result<()> {
     let Some(first) = result.history.first() else {
-        return Err(DesignOptError::Numerical(result.message));
+        return Err(DesignOptError::Numerical(result.message.clone()));
     };
     let hessian = first.model_hessian.as_ref().expect("retained Hessian");
     // Difference the two horizontal slopes on the unit square at the start.
@@ -122,15 +135,7 @@ fn main() -> Result<()> {
             );
         }
     }
-    show_path(
-        &out,
-        "UOBYQA",
-        &result.trajectory(),
-        &problem.bounds,
-        objective,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Compare the unit contours with and without the fitted mixed term.

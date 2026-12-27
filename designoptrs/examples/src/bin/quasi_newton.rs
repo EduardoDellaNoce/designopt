@@ -14,7 +14,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_run, say};
+use designopt_examples::{RunOptions, gradient_views::show_run, say};
 use designopt_point::{
     PointBounds,
     gradient_methods::{GradientCallbacks, LocalOptions, QuasiNewtonOptions, quasi_newton},
@@ -30,14 +30,8 @@ fn valley(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "What can two gradients tell us about curvature?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("What can two gradients tell us about curvature?")?
     else {
         return Ok(());
     };
@@ -61,35 +55,8 @@ fn main() -> Result<()> {
         &options,
         GradientCallbacks::default(),
     )?;
-    let [first, second, ..] = example.history.as_slice() else {
-        return Err(DesignOptError::Numerical(
-            "The secant check needs two gradients.".into(),
-        ));
-    };
-    let change = second.gradient.as_ref().expect("retained gradient")
-        - first.gradient.as_ref().expect("retained gradient");
-    let inverse = second
-        .inverse_hessian
-        .as_ref()
-        .expect("retained inverse Hessian");
-    say!(
-        out,
-        "Learned inverse Hessian {inverse}   exact diagonal [0.5, 0.125]"
-    );
-    say!(
-        out,
-        "Predicted displacement {}   actual {}",
-        inverse.dot(&change),
-        &first.point - &start
-    );
-    say!(
-        out,
-        "Second direction {}",
-        second
-            .search_direction
-            .as_ref()
-            .expect("retained direction")
-    );
+    explain_steps(&out, &start, &example)?;
+
     let bounds = PointBounds::new(array![0.0, 0.0], array![1.5, 1.5])?;
     let mut options = options;
     options.local.line_search =
@@ -119,4 +86,41 @@ fn main() -> Result<()> {
         ));
     }
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    start: &ndarray::Array1<f64>,
+    example: &designopt_point::gradient_methods::GradientOptimizationResult,
+) -> Result<()> {
+    let [first, second, ..] = example.history.as_slice() else {
+        return Err(DesignOptError::Numerical(
+            "The secant check needs two gradients.".into(),
+        ));
+    };
+    let change = second.gradient.as_ref().expect("retained gradient")
+        - first.gradient.as_ref().expect("retained gradient");
+    let inverse = second
+        .inverse_hessian
+        .as_ref()
+        .expect("retained inverse Hessian");
+    say!(
+        out,
+        "Learned inverse Hessian {inverse}   exact diagonal [0.5, 0.125]"
+    );
+    say!(
+        out,
+        "Predicted displacement {}   actual {}",
+        inverse.dot(&change),
+        &first.point - start
+    );
+    say!(
+        out,
+        "Second direction {}",
+        second
+            .search_direction
+            .as_ref()
+            .expect("retained direction")
+    );
+    Ok(())
 }

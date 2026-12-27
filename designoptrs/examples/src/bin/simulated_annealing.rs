@@ -26,7 +26,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{
-    Capabilities, RunOptions,
+    RunOptions,
     gradient_views::{recorded_path, show_path},
     population_views::check_best,
     say,
@@ -42,14 +42,8 @@ use ndarray::{ArrayView1, array};
 
 /// Compare the chances of accepting the same increase before and after the reset.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Inspect an uphill move after reannealing.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Inspect an uphill move after reannealing.")?
     else {
         return Ok(());
     };
@@ -69,6 +63,46 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = simulated_annealing(&mut problem, &options, None)?;
+    explain_steps(&out, &result)?;
+
+    let evaluate = |x: ArrayView1<'_, f64>| (x[0].powi(2) - 1.).powi(2) + (x[0] + 1.).powi(2) / 4.;
+    check_best(
+        &out,
+        result.point.view(),
+        result.objective_value,
+        evaluate,
+        0.,
+    )?;
+    say!(
+        out,
+        "Stop {} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let history = recorded_path(
+        result.initial_point.view(),
+        result.initial_objective_value,
+        result
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Simulated annealing",
+        &history,
+        &problem.bounds,
+        evaluate,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::simulated_annealing::SimulatedAnnealingResult,
+) -> Result<()> {
     let trials = &result.history;
     if result.status != OptimizationStatus::EvaluationsCompleted
         || trials.len() != 24
@@ -123,39 +157,7 @@ fn main() -> Result<()> {
             &annealing_svg(trials, increase, cold, warm),
         )?;
     }
-
-    let evaluate = |x: ArrayView1<'_, f64>| (x[0].powi(2) - 1.).powi(2) + (x[0] + 1.).powi(2) / 4.;
-    check_best(
-        &out,
-        result.point.view(),
-        result.objective_value,
-        evaluate,
-        0.,
-    )?;
-    say!(
-        out,
-        "Stop {} after {} iterations and {} objective evaluations.",
-        result.status.as_str(),
-        result.n_iterations,
-        result.counts.objective
-    );
-    let history = recorded_path(
-        result.initial_point.view(),
-        result.initial_objective_value,
-        result
-            .history
-            .iter()
-            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
-    );
-    show_path(
-        &out,
-        "Simulated annealing",
-        &history,
-        &problem.bounds,
-        evaluate,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Align the temperature reset and the accepted move on the same trial axis.

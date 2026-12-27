@@ -25,7 +25,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{
-    Capabilities, RunOptions,
+    RunOptions,
     gradient_views::{recorded_path, show_path},
     population_views::check_best,
     say,
@@ -42,14 +42,8 @@ const SLOPES: [f64; 3] = [0.1, 0.6, 1.2];
 
 /// Run three updates and inspect the decision before the third set of cuts.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "See why DIRECT divides three rectangles in one update.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("See why DIRECT divides three rectangles in one update.")?
     else {
         return Ok(());
     };
@@ -69,29 +63,7 @@ fn main() -> Result<()> {
     if result.status != OptimizationStatus::MaxIterations || result.history.len() < 3 {
         return Err(DesignOptError::Numerical(result.message));
     }
-    let cells = partition(&result)?;
-    let selected = selection(&cells, &result, options.epsilon)?;
-    for (i, &index) in selected.iter().enumerate() {
-        let c = cells[index];
-        say!(
-            out,
-            "Rectangle {} at ({:.3}, {:.3}) has f = {:.3} and d = {:.3}. It minimizes f - K d for K = {}.",
-            i + 1,
-            c.x,
-            c.y,
-            c.value,
-            c.size(),
-            SLOPES[i]
-        );
-    }
-    say!(
-        out,
-        "The iteration limit stops the search. The best sampled distance is {:.4e}.",
-        result.objective_value.expect("three complete updates")
-    );
-    if out.folder().is_some() {
-        out.write_svg("dividing_rectangles.svg", &selection_svg(&cells, selected))?;
-    }
+    explain_steps(&out, &options, &result)?;
 
     let evaluate = |x: ArrayView1<'_, f64>| (x[0] - 0.54).hypot(x[1] - 0.48);
     check_best(
@@ -125,6 +97,37 @@ fn main() -> Result<()> {
         &[],
     )?;
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    options: &DividingRectanglesOptions,
+    result: &DividingRectanglesResult,
+) -> Result<()> {
+    let cells = partition(result)?;
+    let selected = selection(&cells, result, options.epsilon)?;
+    for (i, &index) in selected.iter().enumerate() {
+        let c = cells[index];
+        say!(
+            out,
+            "Rectangle {} at ({:.3}, {:.3}) has f = {:.3} and d = {:.3}. It minimizes f - K d for K = {}.",
+            i + 1,
+            c.x,
+            c.y,
+            c.value,
+            c.size(),
+            SLOPES[i]
+        );
+    }
+    say!(
+        out,
+        "The iteration limit stops the search. The best sampled distance is {:.4e}.",
+        result.objective_value.expect("three complete updates")
+    );
+    if out.folder().is_some() {
+        out.write_svg("dividing_rectangles.svg", &selection_svg(&cells, selected))?;
+    }
+    Ok(())
 }
 
 /// A rectangle with its measured center value.

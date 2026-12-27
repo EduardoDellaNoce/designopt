@@ -54,6 +54,34 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    explain_steps(&out)?;
+
+    // Let the solver sample its own initial population for the full search.
+    let domain = DesignBox::new(array![0., -0.5], array![1., 0.5])?;
+    let mut distances = |x: ArrayView1<'_, f64>| {
+        Ok(designopt_examples::pareto_search_demo::distance_objectives(
+            x,
+        ))
+    };
+    let mut search = designopt_point::population::ParetoProblem::new(&mut distances, &domain);
+    let controls = HypervolumeEvolutionOptions {
+        population_size: 16,
+        hypervolume_reference_point: Some(array![1.3, 1.3]),
+        max_iterations: 150,
+        ..Default::default()
+    };
+    let full = designopt_point::population::hypervolume_evolution(
+        &mut search,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(7),
+        &controls,
+        None,
+    )?;
+    designopt_examples::pareto_search_demo::show_distance_archive(&out, &full)?;
+    out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput) -> Result<()> {
     let table = array![[0., 0.], [2., 6.], [3., 3.], [6., 1.]];
     let mut costs = |x: ArrayView1<'_, f64>| Ok(table.row(x[0] as usize).to_owned());
     let bounds = DesignBox::new(array![0.], array![3.])?;
@@ -158,30 +186,7 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg("hypervolume_evolution.svg", &selection_svg(&rectangles))?;
     }
-
-    // Let the solver sample its own initial population for the full search.
-    let domain = DesignBox::new(array![0., -0.5], array![1., 0.5])?;
-    let mut distances = |x: ArrayView1<'_, f64>| {
-        Ok(designopt_examples::pareto_search_demo::distance_objectives(
-            x,
-        ))
-    };
-    let mut search = designopt_point::population::ParetoProblem::new(&mut distances, &domain);
-    let controls = HypervolumeEvolutionOptions {
-        population_size: 16,
-        hypervolume_reference_point: Some(array![1.3, 1.3]),
-        max_iterations: 150,
-        ..Default::default()
-    };
-    let full = designopt_point::population::hypervolume_evolution(
-        &mut search,
-        None,
-        &mut ChaCha8Rng::seed_from_u64(7),
-        &controls,
-        None,
-    )?;
-    designopt_examples::pareto_search_demo::show_distance_archive(&out, &full)?;
-    out.finish()
+    Ok(())
 }
 
 /// One exclusive rectangle in objective units, with its recorded area and decision.

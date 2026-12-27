@@ -36,7 +36,7 @@ use std::fmt::Write;
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_constraint_replay};
 use designopt_examples::progress_views::ConstraintReplay;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::style::{BLUE, FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_plotting::{ConstraintRecord, SvgPlot};
 use designopt_point::OptimizationStatus;
@@ -53,14 +53,8 @@ fn hours(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare simplex starts after a bound changes.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare simplex starts after a bound changes.")?
     else {
         return Ok(());
     };
@@ -93,6 +87,48 @@ fn main() -> Result<()> {
     let cold = solve_linear_program(&program, &SimplexOptions::default())?;
 
     // Since x + y <= 6 and x <= 3, no plan costs less than 12 - 6 - 3.
+    explain_steps(&out, &program, &old, &warm, &cold)?;
+
+    let cost = |p: ArrayView1<'_, f64>| 12. - 2. * p[0] - p[1];
+    let path = recorded_path(
+        cold.initial_point.view(),
+        Some(cost(cold.initial_point.view())),
+        cold.history
+            .iter()
+            .map(|step| (step.iteration, step.point.view(), cost(step.point.view()))),
+    );
+    // x >= 0 and x + y <= 6 imply y <= 6. Show the entire feasible polygon.
+    let bounds = PointBounds::new(
+        program.bounds.lower.clone(),
+        array![program.bounds.upper[0], 6.],
+    )?;
+    let mut records = Vec::new();
+    for (path_row, p) in path.points.rows().into_iter().enumerate() {
+        let violation = hours(p)?.violation();
+        records.push(ConstraintRecord {
+            path_row,
+            violation,
+            feasible: violation == 0.,
+        });
+    }
+    let replay = ConstraintReplay {
+        iterations: path.iterations.iter().map(|&k| k as usize).collect(),
+        objective: path.points.rows().into_iter().map(cost).collect(),
+        path: path.points,
+        records,
+        tolerance: Some(0.),
+    };
+    show_constraint_replay(&out, "Simplex", &replay, &bounds, cost, hours)?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    program: &LinearProgram,
+    old: &ProgramResult,
+    warm: &ProgramResult,
+    cold: &ProgramResult,
+) -> Result<()> {
     let bound = 12. - 6. - program.bounds.upper[0];
     let first_x = program.bounds.upper[0].min(6.);
     let idle = array![first_x, 0.];
@@ -101,7 +137,7 @@ fn main() -> Result<()> {
         "A fresh solve can spend {first_x} hours on x before the new bound blocks it."
     );
     let idle_cost = 12. - 2. * idle[0];
-    for result in [&warm, &cold] {
+    for result in [warm, cold] {
         if result.status != OptimizationStatus::Optimal
             || result.feasible != Some(true)
             || result.point != array![3., 3.]
@@ -145,7 +181,7 @@ fn main() -> Result<()> {
         out,
         "Leaving 3 hours idle costs {idle_cost}. Moving them to y costs {bound}."
     );
-    for (name, result) in [("Warm", &warm), ("Cold", &cold)] {
+    for (name, result) in [("Warm", warm), ("Cold", cold)] {
         let count = result.n_iterations;
         let unit = if count == 1 { "pivot" } else { "pivots" };
         say!(
@@ -171,7 +207,7 @@ fn main() -> Result<()> {
         );
     }
     if out.folder().is_some() {
-        out.write_svg("decision.svg", &paths_svg(&old, &warm, &cold, idle_cost))?;
+        out.write_svg("decision.svg", &paths_svg(old, warm, cold, idle_cost))?;
     }
 
     say!(
@@ -181,37 +217,7 @@ fn main() -> Result<()> {
         cold.n_iterations,
         cold.point
     );
-    let cost = |p: ArrayView1<'_, f64>| 12. - 2. * p[0] - p[1];
-    let path = recorded_path(
-        cold.initial_point.view(),
-        Some(cost(cold.initial_point.view())),
-        cold.history
-            .iter()
-            .map(|step| (step.iteration, step.point.view(), cost(step.point.view()))),
-    );
-    // x >= 0 and x + y <= 6 imply y <= 6. Show the entire feasible polygon.
-    let bounds = PointBounds::new(
-        program.bounds.lower.clone(),
-        array![program.bounds.upper[0], 6.],
-    )?;
-    let mut records = Vec::new();
-    for (path_row, p) in path.points.rows().into_iter().enumerate() {
-        let violation = hours(p)?.violation();
-        records.push(ConstraintRecord {
-            path_row,
-            violation,
-            feasible: violation == 0.,
-        });
-    }
-    let replay = ConstraintReplay {
-        iterations: path.iterations.iter().map(|&k| k as usize).collect(),
-        objective: path.points.rows().into_iter().map(cost).collect(),
-        path: path.points,
-        records,
-        tolerance: Some(0.),
-    };
-    show_constraint_replay(&out, "Simplex", &replay, &bounds, cost, hours)?;
-    out.finish()
+    Ok(())
 }
 
 /// Show the retained pivots with the same coordinate scales in both panels.

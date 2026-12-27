@@ -35,7 +35,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
 use designopt_point::successive_halving::{
     SuccessiveHalvingOptions, SuccessiveHalvingResult, successive_halving,
@@ -45,14 +45,8 @@ use ndarray::{ArrayView2, array};
 
 /// Check the rank reversal before using it to explain the final selection.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Follow the promotions and full resource charges in Hyperband.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Follow the promotions and full resource charges in Hyperband.")?
     else {
         return Ok(());
     };
@@ -68,6 +62,54 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = successive_halving(&mut problem, &options, None)?;
+    explain_steps(&out, &problem, &result)?;
+
+    let full: Vec<_> = result
+        .rungs
+        .iter()
+        .filter(|r| r.resource == problem.max_resource())
+        .collect();
+    let mut best = full[0];
+    let path = designopt_examples::gradient_views::recorded_path(
+        best.point.view(),
+        Some(best.objective_value),
+        full.iter().skip(1).enumerate().map(|(i, &r)| {
+            if r.objective_value < best.objective_value {
+                best = r;
+            }
+            (i + 1, best.point.view(), best.objective_value)
+        }),
+    );
+    if result.objective_value != Some(best.objective_value)
+        || (best.point[0] - 1.).powi(2) != best.objective_value
+    {
+        return Err(DesignOptError::Numerical(
+            "The selected design must win at full resource.".into(),
+        ));
+    }
+    say!(
+        out,
+        "{}   Full-resource cost {:.6}   minimum 0 at x = 1",
+        result.status.as_str(),
+        best.objective_value
+    );
+    designopt_examples::gradient_views::show_path(
+        &out,
+        "Successive halving",
+        &path,
+        &PointBounds::new(array![0.], array![1.])?,
+        |x| (x[0] - 1.).powi(2),
+        &[],
+    )?;
+
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    problem: &MultiFidelityProblem<'_>,
+    result: &SuccessiveHalvingResult,
+) -> Result<()> {
     let [first, second, _, _, _, last] = result.rungs.as_slice() else {
         return Err(DesignOptError::Numerical(
             "Expected six Hyperband rungs.".into(),
@@ -160,48 +202,9 @@ fn main() -> Result<()> {
         result.counts.resource
     );
     if out.folder().is_some() {
-        out.write_svg("successive_halving.svg", &schedule_svg(&result, dropped))?;
+        out.write_svg("successive_halving.svg", &schedule_svg(result, dropped))?;
     }
-
-    let full: Vec<_> = result
-        .rungs
-        .iter()
-        .filter(|r| r.resource == problem.max_resource())
-        .collect();
-    let mut best = full[0];
-    let path = designopt_examples::gradient_views::recorded_path(
-        best.point.view(),
-        Some(best.objective_value),
-        full.iter().skip(1).enumerate().map(|(i, &r)| {
-            if r.objective_value < best.objective_value {
-                best = r;
-            }
-            (i + 1, best.point.view(), best.objective_value)
-        }),
-    );
-    if result.objective_value != Some(best.objective_value)
-        || (best.point[0] - 1.).powi(2) != best.objective_value
-    {
-        return Err(DesignOptError::Numerical(
-            "The selected design must win at full resource.".into(),
-        ));
-    }
-    say!(
-        out,
-        "{}   Full-resource cost {:.6}   minimum 0 at x = 1",
-        result.status.as_str(),
-        best.objective_value
-    );
-    designopt_examples::gradient_views::show_path(
-        &out,
-        "Successive halving",
-        &path,
-        &PointBounds::new(array![0.], array![1.])?,
-        |x| (x[0] - 1.).powi(2),
-        &[],
-    )?;
-
-    out.finish()
+    Ok(())
 }
 
 /// Connect repeated designs on a common scale. Each horizontal row shows one rung.

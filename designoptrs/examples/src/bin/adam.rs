@@ -21,7 +21,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_path};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_point::PointBounds;
 use designopt_point::stochastic::StochasticProblem;
 use designopt_point::stochastic_gradient::LearningRateSchedule;
@@ -39,14 +39,8 @@ fn full_loss(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "How does Adam undo the effect of starting both averages at zero?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("How does Adam undo the effect of starting both averages at zero?")?
     else {
         return Ok(());
     };
@@ -82,28 +76,8 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let mut rng = ChaCha8Rng::seed_from_u64(12);
-    // A copy of the generator gives the same first two pairs without consuming the solver's draws.
-    let mut weights = WEIGHTS;
-    weights.shuffle(&mut rng.clone());
-    let mut x = 0.0;
-    let mut first_moment = 0.;
-    let mut second_moment = 0.;
-    for (k, pair) in (1..).zip(weights.chunks_exact(options.batch_size)) {
-        let slope = 0.5 * (pair[0] + pair[1]) * (x - 2.);
-        first_moment = options.beta1 * first_moment + (1. - options.beta1) * slope;
-        second_moment = options.beta2 * second_moment + (1. - options.beta2) * slope.powi(2);
-        let corrected_mean = first_moment / (1. - options.beta1.powi(k));
-        let corrected_square = second_moment / (1. - options.beta2.powi(k));
-        say!(
-            out,
-            "Corrected moments {corrected_mean:.6} and {corrected_square:.6}."
-        );
-        x -= options.learning_rate * corrected_mean / (corrected_square.sqrt() + options.epsilon);
-        say!(
-            out,
-            "Pair weights {pair:?}   gradient {slope:.6}   predicted x {x:.8}"
-        );
-    }
+    let x = explain_steps(&out, &options, &rng)?;
+
     let result = stochastic_gradient(&mut problem, &mut rng, &options, None)?;
     let first = result
         .history
@@ -160,4 +134,34 @@ fn main() -> Result<()> {
         &[],
     )?;
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    options: &StochasticGradientOptions,
+    rng: &ChaCha8Rng,
+) -> Result<f64> {
+    // A copy of the generator gives the same first two pairs without consuming the solver's draws.
+    let mut weights = WEIGHTS;
+    weights.shuffle(&mut rng.clone());
+    let mut x = 0.0;
+    let mut first_moment = 0.;
+    let mut second_moment = 0.;
+    for (k, pair) in (1..).zip(weights.chunks_exact(options.batch_size)) {
+        let slope = 0.5 * (pair[0] + pair[1]) * (x - 2.);
+        first_moment = options.beta1 * first_moment + (1. - options.beta1) * slope;
+        second_moment = options.beta2 * second_moment + (1. - options.beta2) * slope.powi(2);
+        let corrected_mean = first_moment / (1. - options.beta1.powi(k));
+        let corrected_square = second_moment / (1. - options.beta2.powi(k));
+        say!(
+            out,
+            "Corrected moments {corrected_mean:.6} and {corrected_square:.6}."
+        );
+        x -= options.learning_rate * corrected_mean / (corrected_square.sqrt() + options.epsilon);
+        say!(
+            out,
+            "Pair weights {pair:?}   gradient {slope:.6}   predicted x {x:.8}"
+        );
+    }
+    Ok(x)
 }

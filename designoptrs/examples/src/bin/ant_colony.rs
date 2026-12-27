@@ -26,7 +26,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, population_views::show_domain, say};
+use designopt_examples::{RunOptions, population_views::show_domain, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::population::{
@@ -39,14 +39,8 @@ use rand_chacha::ChaCha8Rng;
 
 /// Compare one draw from each kernel and check which trial enters the archive.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare fixed and rotated sampling directions in ant colony optimization.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare fixed and rotated sampling directions in ant colony optimization.")?
     else {
         return Ok(());
     };
@@ -88,8 +82,28 @@ fn main() -> Result<()> {
     };
     let fixed = solve(false)?;
     let rotated = solve(true)?;
-    let a = draw(&fixed)?;
-    let b = draw(&rotated)?;
+    explain_steps(&out, &bounds, &options, &fixed, &rotated)?;
+
+    show_domain(
+        &out,
+        "Ant colony",
+        &rotated,
+        |x| (x[0] + x[1] / 2.).powi(2) + 15. * (x[1] - x[0] / 2.).powi(2),
+        0.,
+        None,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    bounds: &DesignBox,
+    options: &AntColonyOptions,
+    fixed: &FeasiblePopulationResult,
+    rotated: &FeasiblePopulationResult,
+) -> Result<()> {
+    let a = draw(fixed)?;
+    let b = draw(rotated)?;
     let costs: Vec<_> = fixed
         .initial_population
         .as_ref()
@@ -162,16 +176,7 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg("ant_colony.svg", &sampling_svg(a, b, &costs, ellipses))?;
     }
-
-    show_domain(
-        &out,
-        "Ant colony",
-        &rotated,
-        |x| (x[0] + x[1] / 2.).powi(2) + 15. * (x[1] - x[0] / 2.).powi(2),
-        0.,
-        None,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Read the center, directions and trial from the single generation.

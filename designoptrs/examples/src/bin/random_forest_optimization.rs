@@ -35,7 +35,7 @@ use std::f64::consts::TAU;
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
 use designopt_point::random_forest_optimization::{
     RandomForestOptions, random_forest_optimization,
@@ -46,18 +46,64 @@ use ndarray::{ArrayView1, array};
 
 /// Fit four trees and compare the expected and observed gains of one trial.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Inspect a random forest's expected improvement.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Inspect a random forest's expected improvement.")?
     else {
         return Ok(());
     };
     let out = run.start()?;
+    explain_steps(&out)?;
+
+    use designopt_point::trajectory::RetainedTrajectory;
+    let domain = PointBounds::new(array![0.], array![1.])?;
+    let bowl = |x: ArrayView1<'_, f64>| (2. * x[0] - 1.25).powi(2);
+    let mut measure = |x: ArrayView1<'_, f64>| Ok(bowl(x));
+    let mut search = PointProblem::new(&mut measure, domain.clone(), array![0.].view());
+    search.initial_design = array![[0.], [0.5], [1.]];
+    let controls = RandomForestOptions {
+        initial_evaluations: 3,
+        seed: 18,
+        max_evaluations: 18,
+        ..Default::default()
+    };
+    let full = random_forest_optimization(&mut search, &controls, None)?;
+    let measured = bowl(full.point.view());
+    let best = full
+        .observed_values
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    if full.objective_value != Some(best) || measured != best || best >= 0.0625 {
+        return Err(DesignOptError::Numerical(
+            "The best observation must improve the starting cost.".into(),
+        ));
+    }
+    say!(
+        out,
+        "Full search {}   {} evaluations   {} model fits   {} scored candidates",
+        full.status.as_str(),
+        full.counts.objective,
+        full.model_fits,
+        full.acquisition_rows
+    );
+    say!(
+        out,
+        "Best observed x = {:.6} with cost {best:.6}. Distance to 0.625 = {:.5}.",
+        full.point[0],
+        (full.point[0] - 0.625).abs()
+    );
+    designopt_examples::gradient_views::show_path(
+        &out,
+        "Random forest search",
+        &full.trajectory(),
+        &domain,
+        bowl,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput) -> Result<()> {
     let mut cost = |x: ArrayView1<'_, f64>| Ok(3.5 + (x[0] - 1.).powi(2) / 2.);
     let bounds = PointBounds::new(array![0.], array![4.])?;
     let mut problem = PointProblem::new(&mut cost, bounds, array![0.].view());
@@ -157,54 +203,7 @@ fn main() -> Result<()> {
         let figure = improvement_svg(&density, best, chance, expected, observed);
         out.write_svg("random_forest_optimization.svg", &figure)?;
     }
-
-    use designopt_point::trajectory::RetainedTrajectory;
-    let domain = PointBounds::new(array![0.], array![1.])?;
-    let bowl = |x: ArrayView1<'_, f64>| (2. * x[0] - 1.25).powi(2);
-    let mut measure = |x: ArrayView1<'_, f64>| Ok(bowl(x));
-    let mut search = PointProblem::new(&mut measure, domain.clone(), array![0.].view());
-    search.initial_design = array![[0.], [0.5], [1.]];
-    let controls = RandomForestOptions {
-        initial_evaluations: 3,
-        seed: 18,
-        max_evaluations: 18,
-        ..Default::default()
-    };
-    let full = random_forest_optimization(&mut search, &controls, None)?;
-    let measured = bowl(full.point.view());
-    let best = full
-        .observed_values
-        .iter()
-        .copied()
-        .fold(f64::INFINITY, f64::min);
-    if full.objective_value != Some(best) || measured != best || best >= 0.0625 {
-        return Err(DesignOptError::Numerical(
-            "The best observation must improve the starting cost.".into(),
-        ));
-    }
-    say!(
-        out,
-        "Full search {}   {} evaluations   {} model fits   {} scored candidates",
-        full.status.as_str(),
-        full.counts.objective,
-        full.model_fits,
-        full.acquisition_rows
-    );
-    say!(
-        out,
-        "Best observed x = {:.6} with cost {best:.6}. Distance to 0.625 = {:.5}.",
-        full.point[0],
-        (full.point[0] - 0.625).abs()
-    );
-    designopt_examples::gradient_views::show_path(
-        &out,
-        "Random forest search",
-        &full.trajectory(),
-        &domain,
-        bowl,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Use the same cost scale to show how weighting the density changes the area.

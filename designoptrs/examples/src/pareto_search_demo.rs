@@ -1,10 +1,10 @@
 //! Search a constrained two-objective problem whose Pareto front and hypervolume are known.
 //!
-//! [`pareto_search_demo`] runs `designopt_point::population::pareto_search_with_domain`
+//! The lesson runs `designopt_point::population::pareto_search_with_domain`
 //! on the demo problem and checks its archive against the analytical front with [`check_front`]:
 //! the largest `|x2|` of the archive designs, the largest `|sqrt(f1) + sqrt(f2) - 1|`, and the
 //! archive hypervolume. [`front_check_svg`] draws the archive against the analytical front. The
-//! binary `pareto_search_demo` runs the default search and two target experiments and prints
+//! binary `pareto_search` runs the default search and two target experiments and prints
 //! [`archive_line`] and [`target_line`] for each.
 //!
 //! Problem: minimize the squared distances to two points, `f1 = x1^2 + x2^2` and
@@ -37,22 +37,17 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use designopt_core::{DesignBox, DesignOptError, Result, format_general};
+use designopt_core::{DesignOptError, Result, format_general};
 use designopt_plotting::style::{
     FigureColumn, FigureShape, NEUTRAL_COLOR, PHASE_COLOR, item_color,
 };
 use designopt_plotting::{
     AxesOptions, CoordinateOrder, FigureOptions, Series2d, SeriesStyle, SvgPlot, diagnostic_svg,
 };
-use designopt_point::constrained::{ConstraintResiduals, NonlinearConstraints};
+use designopt_point::constrained::ConstraintResiduals;
 use designopt_point::hypervolume::{HypervolumeTarget, pareto_hypervolume};
-use designopt_point::population::{
-    FeasibleParetoResult, ParetoProblem, ParetoSearchOptions, PopulationFeasibilityOptions,
-    pareto_search_with_domain,
-};
+use designopt_point::population::{FeasibleParetoResult, ParetoSearchOptions};
 use ndarray::{Array1, Array2, ArrayView1, ArrayView2, array};
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
 
 /// Hypervolume of the constrained front up to `[1, 1]`: `1251/1536 = 0.814453125`.
 pub const EXACT_FRONT_HYPERVOLUME: f64 = 1251.0 / 1536.0;
@@ -152,7 +147,7 @@ pub fn check_front(
     })
 }
 
-/// Settings of [`pareto_search_demo`].
+/// Settings for the three Pareto searches.
 #[derive(Debug, Clone)]
 pub struct ParetoDemoOptions {
     /// Generation limit (`ParetoSearchOptions::max_iterations`); zero is valid. Default 100.
@@ -180,6 +175,24 @@ impl Default for ParetoDemoOptions {
 }
 
 impl ParetoDemoOptions {
+    /// Set the target against the same reference point as the analytical front.
+    ///
+    /// # Errors
+    ///
+    /// The settings fail [Self::validate].
+    pub fn search_options(&self) -> Result<ParetoSearchOptions> {
+        self.validate()?;
+        Ok(ParetoSearchOptions {
+            max_iterations: self.max_iterations,
+            population_size: self.population_size,
+            hypervolume_target: self.hypervolume_target.map(|target| HypervolumeTarget {
+                reference_point: Array1::from(HYPERVOLUME_REFERENCE_POINT.to_vec()),
+                target,
+            }),
+            ..ParetoSearchOptions::default()
+        })
+    }
+
     /// Check the settings before any model call.
     ///
     /// # Errors
@@ -233,42 +246,12 @@ pub struct ParetoDemoResult {
     pub result: FeasibleParetoResult,
 }
 
-/// Run the Pareto search on the demo problem and check the archive against the front.
-///
-/// `seed` starts a new `ChaCha8Rng` (the lesson default is 1), so equal seeds give equal archives. The
-/// function prints nothing and writes no file.
+/// Compare the measured archive with the analytical front.
 ///
 /// # Errors
 ///
-/// `InvalidInput` for invalid settings, before any model call; solver errors propagate;
-/// `Numerical` when an archive row holds no objective vector.
-pub fn pareto_search_demo(options: &ParetoDemoOptions, seed: u64) -> Result<ParetoDemoResult> {
-    options.validate()?;
-    let search = ParetoSearchOptions {
-        max_iterations: options.max_iterations,
-        population_size: options.population_size,
-        hypervolume_target: options.hypervolume_target.map(|target| HypervolumeTarget {
-            reference_point: Array1::from(HYPERVOLUME_REFERENCE_POINT.to_vec()),
-            target,
-        }),
-        ..ParetoSearchOptions::default()
-    };
-    let bounds = DesignBox::new(array![-2.0, -2.0], array![2.0, 2.0])?;
-    let mut objectives =
-        |x: ArrayView1<'_, f64>| -> Result<Array1<f64>> { Ok(distance_objectives(x)) };
-    let mut residuals = x1_at_least_quarter;
-    let mut constraints =
-        NonlinearConstraints::with_optional_tolerances(&mut residuals, None, None)?;
-    let mut problem = ParetoProblem::new(&mut objectives, &bounds);
-    problem.constraints = Some(&mut constraints);
-    let result = pareto_search_with_domain(
-        &mut problem,
-        None,
-        &mut ChaCha8Rng::seed_from_u64(seed),
-        &search,
-        &PopulationFeasibilityOptions::default(),
-        None,
-    )?;
+/// An archive member has no objective vector or the front check fails.
+pub fn check_archive(result: FeasibleParetoResult) -> Result<ParetoDemoResult> {
     let rows = result.archive.len();
     let mut pareto_designs = Array2::zeros((rows, 2));
     let mut pareto_objectives = Array2::zeros((rows, 2));

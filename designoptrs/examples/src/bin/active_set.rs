@@ -19,7 +19,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_path};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_point::PointBounds;
 use designopt_point::programming::{
     ActiveSetOptions, ProgramBounds, QuadraticProgram, solve_quadratic_program,
@@ -27,14 +27,8 @@ use designopt_point::programming::{
 use ndarray::{ArrayView1, array};
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Follow two active bounds to the nearest point in a box.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Follow two active bounds to the nearest point in a box.")?
     else {
         return Ok(());
     };
@@ -49,7 +43,30 @@ fn main() -> Result<()> {
     let result = solve_quadratic_program(&program, start.view(), &ActiveSetOptions::default())?;
 
     // A coordinate already on its upper bound stays fixed for this target.
-    let mut direction = &target - &start;
+    explain_steps(&out, &target, &start, &upper, &result)?;
+
+    let cost = |p: ArrayView1<'_, f64>| ((p[0] - 4.).powi(2) + (p[1] - 3.).powi(2)) / 2.;
+    let path = recorded_path(
+        result.initial_point.view(),
+        Some(cost(result.initial_point.view())),
+        result
+            .history
+            .iter()
+            .map(|step| (step.iteration, step.point.view(), cost(step.point.view()))),
+    );
+    let bounds = PointBounds::new(program.bounds.lower.clone(), program.bounds.upper.clone())?;
+    show_path(&out, "Active set", &path, &bounds, cost, &[])?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    target: &ndarray::Array1<f64>,
+    start: &ndarray::Array1<f64>,
+    upper: &ndarray::Array1<f64>,
+    result: &designopt_point::programming::ProgramResult,
+) -> Result<()> {
+    let mut direction = target - start;
     let mut fraction: f64 = 1.;
     for i in 0..2 {
         if start[i] == upper[i] {
@@ -58,7 +75,7 @@ fn main() -> Result<()> {
             fraction = fraction.min((upper[i] - start[i]) / direction[i]);
         }
     }
-    let predicted = &start + fraction * &direction;
+    let predicted = start + fraction * &direction;
     let first = result
         .history
         .first()
@@ -76,8 +93,8 @@ fn main() -> Result<()> {
             step.active_inequalities
         );
     }
-    let balance = &result.point - &target + &result.upper_bound_multipliers;
-    let error = &result.point - &upper;
+    let balance = &result.point - target + &result.upper_bound_multipliers;
+    let error = &result.point - upper;
     say!(
         out,
         "Upper bound residuals {error}. Stationarity residual {balance:.3e}."
@@ -102,16 +119,5 @@ fn main() -> Result<()> {
         result.n_iterations,
         result.point
     );
-    let cost = |p: ArrayView1<'_, f64>| ((p[0] - 4.).powi(2) + (p[1] - 3.).powi(2)) / 2.;
-    let path = recorded_path(
-        result.initial_point.view(),
-        Some(cost(result.initial_point.view())),
-        result
-            .history
-            .iter()
-            .map(|step| (step.iteration, step.point.view(), cost(step.point.view()))),
-    );
-    let bounds = PointBounds::new(program.bounds.lower.clone(), program.bounds.upper.clone())?;
-    show_path(&out, "Active set", &path, &bounds, cost, &[])?;
-    out.finish()
+    Ok(())
 }

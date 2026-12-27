@@ -23,7 +23,7 @@ use designopt_examples::gradient_views::show_constrained;
 use designopt_point::constrained::ConstraintTolerances;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
@@ -37,14 +37,8 @@ use ndarray::{Array1, Array2, ArrayView1, array};
 
 /// Check the first trial and the constrained minimum against the right triangle.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Inspect the normal and tangential steps of one trust-region SQP trial.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Inspect the normal and tangential steps of one trust-region SQP trial.")?
     else {
         return Ok(());
     };
@@ -83,6 +77,25 @@ fn main() -> Result<()> {
         None,
     )?;
 
+    explain_steps(&out, &result)?;
+
+    show_constrained(
+        &out,
+        "Trust-region sequential quadratic programming",
+        &result,
+        array![0., 0.].view(),
+        &bounds,
+        |p| (p[0] - 6.).powi(2) + p[1].powi(2),
+        residuals,
+        &tolerances,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::constrained::ConstrainedOptimizationResult,
+) -> Result<()> {
     let close = |v: Array1<f64>| v.iter().all(|d| d.abs() < 1e-12);
     if !(result.success
         && result.history.len() == 2
@@ -169,17 +182,7 @@ fn main() -> Result<()> {
         result.counts.objective,
         result.point
     );
-    show_constrained(
-        &out,
-        "Trust-region sequential quadratic programming",
-        &result,
-        array![0., 0.].view(),
-        &bounds,
-        |p| (p[0] - 6.).powi(2) + p[1].powi(2),
-        residuals,
-        &tolerances,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Display checked integer coordinates without signed zeros from roundoff.

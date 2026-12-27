@@ -13,7 +13,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_run, say};
+use designopt_examples::{RunOptions, gradient_views::show_run, say};
 use designopt_point::{
     PointBounds,
     gradient_methods::{
@@ -27,14 +27,8 @@ fn bowl(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "How does remembering one direction avoid a zigzag?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("How does remembering one direction avoid a zigzag?")?
     else {
         return Ok(());
     };
@@ -59,6 +53,31 @@ fn main() -> Result<()> {
         GradientCallbacks::default(),
         None,
     )?;
+    explain_steps(&out, &result)?;
+
+    let target = array![1.0, 2.0];
+    let error = &result.point - &target;
+    let distance = error.dot(&error).sqrt();
+    say!(
+        out,
+        "Final design {}   cost {:.5e}   distance to {} = {distance:.3e}",
+        result.point,
+        bowl(result.point.view()),
+        target
+    );
+    show_run(&out, "Conjugate gradient", &result, &bounds, bowl)?;
+    if !result.success || !distance.is_finite() || distance > 1e-5 {
+        return Err(DesignOptError::Numerical(
+            "The solver did not converge to the known minimum.".into(),
+        ));
+    }
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::gradient_methods::GradientOptimizationResult,
+) -> Result<()> {
     let [first, second, ..] = result.history.as_slice() else {
         return Err(DesignOptError::Numerical(
             "Choose a start that needs at least two directions.".into(),
@@ -89,22 +108,5 @@ fn main() -> Result<()> {
         "Hessian-weighted inner product {:.4e}",
         2.0 * d0[0] * d1[0] + 8.0 * d0[1] * d1[1]
     );
-
-    let target = array![1.0, 2.0];
-    let error = &result.point - &target;
-    let distance = error.dot(&error).sqrt();
-    say!(
-        out,
-        "Final design {}   cost {:.5e}   distance to {} = {distance:.3e}",
-        result.point,
-        bowl(result.point.view()),
-        target
-    );
-    show_run(&out, "Conjugate gradient", &result, &bounds, bowl)?;
-    if !result.success || !distance.is_finite() || distance > 1e-5 {
-        return Err(DesignOptError::Numerical(
-            "The solver did not converge to the known minimum.".into(),
-        ));
-    }
-    out.finish()
+    Ok(())
 }

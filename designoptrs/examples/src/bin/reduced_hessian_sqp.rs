@@ -30,7 +30,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_constrained;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_point::PointBounds;
@@ -71,14 +71,8 @@ impl Model {
 
 /// Recover each reduced model from the gradients before the two accepted steps.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Learn the curvature along a feasible line from two slopes.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Learn the curvature along a feasible line from two slopes.")?
     else {
         return Ok(());
     };
@@ -103,8 +97,27 @@ fn main() -> Result<()> {
         None,
     )?;
 
+    explain_steps(&out, &result)?;
+
+    show_constrained(
+        &out,
+        "Reduced-Hessian sequential quadratic programming",
+        &result,
+        array![0., 0.].view(),
+        &bounds,
+        |p| cost(p[0], p[1]),
+        |p| ConstraintResiduals::new(array![], array![p[0] - 2. * p[1]]),
+        &tolerances,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::constrained::ConstrainedOptimizationResult,
+) -> Result<()> {
     let [first, second, ..] = result.history.as_slice() else {
-        return Err(DesignOptError::Numerical(result.message));
+        return Err(DesignOptError::Numerical(result.message.clone()));
     };
     let near = |a: f64, b: f64| (a - b).abs() < 1e-10;
     let full_step = |step: &ConstrainedIteration| {
@@ -206,17 +219,7 @@ fn main() -> Result<()> {
         result.counts.objective,
         result.point
     );
-    show_constrained(
-        &out,
-        "Reduced-Hessian sequential quadratic programming",
-        &result,
-        array![0., 0.].view(),
-        &bounds,
-        |p| cost(p[0], p[1]),
-        |p| ConstraintResiduals::new(array![], array![p[0] - 2. * p[1]]),
-        &tolerances,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Compare the accepted designs with the two quadratic models along the line.

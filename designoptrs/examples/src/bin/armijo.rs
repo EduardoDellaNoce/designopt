@@ -21,7 +21,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, gradient_views::show_run, say};
+use designopt_examples::{RunOptions, gradient_views::show_run, say};
 use designopt_point::{
     PointBounds,
     gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent},
@@ -38,14 +38,8 @@ fn gradient(x: ArrayView1<'_, f64>) -> Array1<f64> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Why reject a step that lowers the cost?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Why reject a step that lowers the cost?")?
     else {
         return Ok(());
     };
@@ -76,35 +70,7 @@ fn main() -> Result<()> {
         out,
         "First line from {start} along {direction} up to t = {maximum}"
     );
-    let initial = search.history[0].objective_value.expect("start cost");
-    say!(out, "Start cost {initial}, slope {slope}");
-    say!(
-        out,
-        "         t      cost     actual decrease    required decrease"
-    );
-    for trial in &search.history[1..] {
-        let cost = trial.objective_value.expect("sampled cost");
-        let actual = initial - cost;
-        let required = -options.sufficient_decrease_fraction * trial.step_size * slope;
-        let decision = if cost <= initial - required {
-            "accept"
-        } else {
-            "reject"
-        };
-        say!(
-            out,
-            "{:10.6} {cost:9.5} {actual:15.5} {required:20.5}   {decision}",
-            trial.step_size,
-        );
-    }
-    say!(
-        out,
-        "Line minimum at t = {:.6}. Selected t = {:.8}. Step accepted {}. {} objective evaluations.",
-        -slope / curvature,
-        search.step_size,
-        search.converged,
-        search.n_evaluations
-    );
+    explain_steps(&out, slope, curvature, &options, &search)?;
 
     let local = LocalOptions {
         objective_tolerance: 1e-12,
@@ -158,4 +124,43 @@ fn main() -> Result<()> {
         ));
     }
     out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    slope: f64,
+    curvature: f64,
+    options: &BacktrackingOptions,
+    search: &designopt_point::line_search::ScalarLineSearchResult,
+) -> Result<()> {
+    let initial = search.history[0].objective_value.expect("start cost");
+    say!(out, "Start cost {initial}, slope {slope}");
+    say!(
+        out,
+        "         t      cost     actual decrease    required decrease"
+    );
+    for trial in &search.history[1..] {
+        let cost = trial.objective_value.expect("sampled cost");
+        let actual = initial - cost;
+        let required = -options.sufficient_decrease_fraction * trial.step_size * slope;
+        let decision = if cost <= initial - required {
+            "accept"
+        } else {
+            "reject"
+        };
+        say!(
+            out,
+            "{:10.6} {cost:9.5} {actual:15.5} {required:20.5}   {decision}",
+            trial.step_size,
+        );
+    }
+    say!(
+        out,
+        "Line minimum at t = {:.6}. Selected t = {:.8}. Step accepted {}. {} objective evaluations.",
+        -slope / curvature,
+        search.step_size,
+        search.converged,
+        search.n_evaluations
+    );
+    Ok(())
 }

@@ -17,7 +17,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, population_views::show_population, say};
+use designopt_examples::{RunOptions, population_views::show_population, say};
 use designopt_point::population::{BruteForceOptions, brute_force_sampling};
 use ndarray::{ArrayView1, array};
 use rand::SeedableRng;
@@ -31,14 +31,8 @@ fn himmelblau(x: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "How much does one batch of random samples tell us?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("How much does one batch of random samples tell us?")?
     else {
         return Ok(());
     };
@@ -60,6 +54,16 @@ fn main() -> Result<()> {
         None,
     )?;
 
+    explain_steps(&out, &result)?;
+
+    show_population(&out, "Direct sampling", &result, &bounds, himmelblau, 0.)?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::population::PopulationResult,
+) -> Result<()> {
     let population = result
         .final_population
         .as_ref()
@@ -106,6 +110,5 @@ fn main() -> Result<()> {
             "Exhausting the budget gives no success signal.".into(),
         ));
     }
-    show_population(&out, "Direct sampling", &result, &bounds, himmelblau, 0.)?;
-    out.finish()
+    Ok(())
 }

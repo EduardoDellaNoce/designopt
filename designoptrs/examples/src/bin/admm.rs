@@ -29,7 +29,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_path};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, BLUE, FONT_FAMILY, GOOD_COLOR, PURPLE, darker_color};
 use designopt_point::PointBounds;
@@ -41,14 +41,8 @@ use ndarray::array;
 
 /// Compare the last recorded splitting step with the certified solution.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Compare ADMM residuals with a polished solution.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Compare ADMM residuals with a polished solution.")?
     else {
         return Ok(());
     };
@@ -65,8 +59,54 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = solve_quadratic_program(&program, array![0.].view(), &options)?;
+    explain_steps(&out, &options, &result)?;
+
+    let cost = |p: ArrayView1<'_, f64>| (p[0] - 2.).powi(2);
+    // Polishing changes the returned design after the last recorded split.
+    let last = result.history.last().expect("checked splitting history");
+    let polished = last.iteration + 1;
+    say!(
+        out,
+        "Plot position {polished} shows polishing after {} splitting iterations.",
+        last.iteration
+    );
+    let mut path = recorded_path(
+        result.initial_point.view(),
+        Some(cost(result.initial_point.view())),
+        result
+            .history
+            .iter()
+            .map(|step| (step.iteration, step.point.view(), cost(step.point.view())))
+            .chain([(polished, result.point.view(), cost(result.point.view()))]),
+    );
+    path.feasible = path
+        .points
+        .column(0)
+        .iter()
+        .map(|&x| Some(x <= 1.))
+        .collect();
+    let bounds = PointBounds::new(program.bounds.lower.clone(), program.bounds.upper.clone())?;
+    show_path(
+        &out,
+        &format!(
+            "ADMM · {} splits, then polishing at {polished}",
+            last.iteration
+        ),
+        &path,
+        &bounds,
+        cost,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    options: &AdmmOptions,
+    result: &ProgramResult,
+) -> Result<()> {
     let Some(last) = result.history.last() else {
-        return Err(DesignOptError::Numerical(result.message));
+        return Err(DesignOptError::Numerical(result.message.clone()));
     };
     // At zero the two quadratic regularizers add rho and sigma to curvature 2.
     let relaxed = options.relaxation * 4. / (2. + options.rho + options.sigma);
@@ -137,7 +177,7 @@ fn main() -> Result<()> {
     say!(out, "Polishing sets x = 1. The cost is 1.");
     say!(out, "The lower bound is 1. The duality gap is zero.");
     if out.folder().is_some() {
-        out.write_svg("decision.svg", &polishing_svg(&result))?;
+        out.write_svg("decision.svg", &polishing_svg(result))?;
     }
 
     say!(
@@ -147,42 +187,7 @@ fn main() -> Result<()> {
         result.n_iterations,
         result.point
     );
-    let cost = |p: ArrayView1<'_, f64>| (p[0] - 2.).powi(2);
-    // Polishing changes the returned design after the last recorded split.
-    let polished = last.iteration + 1;
-    say!(
-        out,
-        "Plot position {polished} shows polishing after {} splitting iterations.",
-        last.iteration
-    );
-    let mut path = recorded_path(
-        result.initial_point.view(),
-        Some(cost(result.initial_point.view())),
-        result
-            .history
-            .iter()
-            .map(|step| (step.iteration, step.point.view(), cost(step.point.view())))
-            .chain([(polished, result.point.view(), cost(result.point.view()))]),
-    );
-    path.feasible = path
-        .points
-        .column(0)
-        .iter()
-        .map(|&x| Some(x <= 1.))
-        .collect();
-    let bounds = PointBounds::new(program.bounds.lower.clone(), program.bounds.upper.clone())?;
-    show_path(
-        &out,
-        &format!(
-            "ADMM · {} splits, then polishing at {polished}",
-            last.iteration
-        ),
-        &path,
-        &bounds,
-        cost,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Show when both residuals pass and how far the design still lies outside the bound.

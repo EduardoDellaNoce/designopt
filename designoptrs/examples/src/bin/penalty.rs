@@ -20,7 +20,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_constrained;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_point::CoordinateControl;
 use designopt_point::PointBounds;
 use designopt_point::constrained::{
@@ -39,14 +39,8 @@ fn circle(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Inspect the excess that a quadratic penalty permits.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Inspect the excess that a quadratic penalty permits.")?
     else {
         return Ok(());
     };
@@ -79,6 +73,48 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
+    explain_steps(&out, &options, &result)?;
+
+    let point = result.point.view();
+    let residual = point.dot(&point) - 1.;
+    let error = cost(point) - 0.5;
+    let distance = (point[0] - 1.).hypot(point[1]);
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations. Final design {:.9}.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective,
+        point
+    );
+    say!(
+        out,
+        "Circle residual {residual:.3e}. Cost minus 0.5 {error:.3e}. Distance to (1, 0) {distance:.3e}."
+    );
+    if !(result.success && residual <= 1e-6 && distance < 2e-6 && error.abs() < 2e-6) {
+        return Err(DesignOptError::Numerical(format!(
+            "Expected the closest point (1, 0) on the disk. {}",
+            result.message
+        )));
+    }
+    show_constrained(
+        &out,
+        "Quadratic penalty",
+        &result,
+        start.view(),
+        &bounds,
+        cost,
+        circle,
+        &tolerances,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    options: &PenaltyOptions,
+    result: &designopt_point::constrained::ConstrainedOptimizationResult,
+) -> Result<()> {
     let first = result
         .history
         .first()
@@ -119,38 +155,5 @@ fn main() -> Result<()> {
                 .into(),
         ));
     }
-
-    let point = result.point.view();
-    let residual = point.dot(&point) - 1.;
-    let error = cost(point) - 0.5;
-    let distance = (point[0] - 1.).hypot(point[1]);
-    say!(
-        out,
-        "{} after {} iterations and {} objective evaluations. Final design {:.9}.",
-        result.status.as_str(),
-        result.n_iterations,
-        result.counts.objective,
-        point
-    );
-    say!(
-        out,
-        "Circle residual {residual:.3e}. Cost minus 0.5 {error:.3e}. Distance to (1, 0) {distance:.3e}."
-    );
-    if !(result.success && residual <= 1e-6 && distance < 2e-6 && error.abs() < 2e-6) {
-        return Err(DesignOptError::Numerical(format!(
-            "Expected the closest point (1, 0) on the disk. {}",
-            result.message
-        )));
-    }
-    show_constrained(
-        &out,
-        "Quadratic penalty",
-        &result,
-        start.view(),
-        &bounds,
-        cost,
-        circle,
-        &tolerances,
-    )?;
-    out.finish()
+    Ok(())
 }

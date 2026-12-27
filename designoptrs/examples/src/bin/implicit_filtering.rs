@@ -28,7 +28,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_path;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -46,14 +46,8 @@ fn objective(x: f64) -> f64 {
 
 /// Solve the problem and check the first two stencils and the final stopping decision.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Compare two implicit filtering stencils on a rippled quadratic.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Compare two implicit filtering stencils on a rippled quadratic.")?
     else {
         return Ok(());
     };
@@ -72,8 +66,26 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
+    explain_steps(&out, &options, &result)?;
+
+    show_path(
+        &out,
+        "Implicit filtering",
+        &result.trajectory(),
+        &bounds,
+        |p| objective(p[0]),
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    options: &ImplicitFilteringOptions,
+    result: &designopt_point::implicit_filtering::ImplicitFilteringResult,
+) -> Result<()> {
     let [wide, narrow, .., last] = result.history.as_slice() else {
-        return Err(DesignOptError::Numerical(result.message));
+        return Err(DesignOptError::Numerical(result.message.clone()));
     };
     if !(result.success && last.stencil_failure && last.scale == options.minimum_scale) {
         return Err(DesignOptError::Numerical(
@@ -176,15 +188,7 @@ fn main() -> Result<()> {
             );
         }
     }
-    show_path(
-        &out,
-        "Implicit filtering",
-        &result.trajectory(),
-        &bounds,
-        |p| objective(p[0]),
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Draw the objective separately from the sample pairs that determine the slopes.

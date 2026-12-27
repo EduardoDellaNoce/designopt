@@ -22,7 +22,7 @@
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::{recorded_path, show_path};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_point::PointBounds;
 use designopt_point::composite::{CompositeProblem, prox_l1};
 use designopt_point::proximal_gradient::{
@@ -39,14 +39,8 @@ fn penalty(p: ArrayView1<'_, f64>) -> f64 {
 }
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Why does a proximal step set one coordinate exactly to zero?",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Why does a proximal step set one coordinate exactly to zero?")?
     else {
         return Ok(());
     };
@@ -72,13 +66,39 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = proximal_gradient(&mut problem, &options, None)?;
+    explain_steps(&out, &target, &result)?;
+
+    let path = recorded_path(
+        result.initial_point.view(),
+        result.initial_objective_value,
+        result
+            .history
+            .iter()
+            .map(|s| (s.iteration, s.point.view(), s.objective_value)),
+    );
+    show_path(
+        &out,
+        "Proximal gradient",
+        &path,
+        &PointBounds::unbounded(2)?,
+        |p| smooth_cost(p) + penalty(p),
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    target: &ndarray::Array1<f64>,
+    result: &designopt_point::proximal_gradient::ProximalGradientResult,
+) -> Result<()> {
     let first = result
         .history
         .first()
         .ok_or_else(|| DesignOptError::Numerical(result.message.clone()))?;
     let step = first.lipschitz.recip();
     let start = &result.initial_point;
-    let forward = start - step * (start - &target);
+    let forward = start - step * (start - target);
     let predicted = forward.mapv(|v| v.signum() * (v.abs() - step).max(0.));
     let distance = (result.point[0] - 2.).hypot(result.point[1]);
     say!(out, "Smooth step reaches {forward}. Threshold {step}.");
@@ -90,7 +110,7 @@ fn main() -> Result<()> {
     say!(
         out,
         "Final smooth gradient {}. Mapping norm {:?}.",
-        &result.point - &target,
+        &result.point - target,
         result.mapping_norm
     );
     say!(
@@ -124,21 +144,5 @@ fn main() -> Result<()> {
             );
         }
     }
-    let path = recorded_path(
-        result.initial_point.view(),
-        result.initial_objective_value,
-        result
-            .history
-            .iter()
-            .map(|s| (s.iteration, s.point.view(), s.objective_value)),
-    );
-    show_path(
-        &out,
-        "Proximal gradient",
-        &path,
-        &PointBounds::unbounded(2)?,
-        |p| smooth_cost(p) + penalty(p),
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }

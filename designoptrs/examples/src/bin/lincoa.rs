@@ -30,7 +30,7 @@ use std::fmt::Write;
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_constraint_replay;
 use designopt_examples::progress_views::ConstraintReplay;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::ConstraintRecord;
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, FONT_FAMILY, GOOD_COLOR, darker_color};
@@ -54,14 +54,8 @@ fn objective(p: ArrayView1<'_, f64>) -> f64 {
 
 /// Check the model, the active constraint and the accepted first trial.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Inspect one LINCOA step on a linear boundary.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Inspect one LINCOA step on a linear boundary.")?
     else {
         return Ok(());
     };
@@ -79,8 +73,48 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     let result = lincoa(&mut problem, &options, None)?;
+    explain_steps(&out, &result)?;
+
+    if out.folder().is_some() {
+        let path = result.trajectory();
+        let initial = residuals(result.initial_point.view())?;
+        let mut records = Vec::new();
+        // The trajectory stores the designs. Residuals belong to the interpolation records.
+        for (path_row, row) in std::iter::once(Some(&initial))
+            .chain(result.history.iter().map(|s| s.constraints.as_ref()))
+            .enumerate()
+        {
+            let row = row.ok_or_else(|| {
+                DesignOptError::Numerical("Missing constraint observation.".into())
+            })?;
+            records.push(ConstraintRecord {
+                path_row,
+                violation: row.violation(),
+                feasible: row.feasible(&limits.tolerances)?,
+            });
+        }
+        let replay = ConstraintReplay {
+            path: path.points,
+            iterations: path.iterations.iter().map(|&k| k as usize).collect(),
+            objective: path
+                .objective_values
+                .iter()
+                .map(|v| v.unwrap_or(f64::NAN))
+                .collect(),
+            records,
+            tolerance: Some(limits.tolerances.inequality[0]),
+        };
+        show_constraint_replay(&out, "LINCOA", &replay, &bounds, objective, residuals)?;
+    }
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::interpolation::InterpolationResult<LincoaIteration>,
+) -> Result<()> {
     let Some(first) = result.history.first() else {
-        return Err(DesignOptError::Numerical(result.message));
+        return Err(DesignOptError::Numerical(result.message.clone()));
     };
     let near = |a: f64, b: f64| (a - b).abs() < 1e-10;
     let at_minimum = |point: ArrayView1<'_, f64>| near(point[0], 0.5) && near(point[1], -0.5);
@@ -203,38 +237,7 @@ fn main() -> Result<()> {
             );
         }
     }
-    if out.folder().is_some() {
-        let path = result.trajectory();
-        let initial = residuals(result.initial_point.view())?;
-        let mut records = Vec::new();
-        // The trajectory stores the designs. Residuals belong to the interpolation records.
-        for (path_row, row) in std::iter::once(Some(&initial))
-            .chain(result.history.iter().map(|s| s.constraints.as_ref()))
-            .enumerate()
-        {
-            let row = row.ok_or_else(|| {
-                DesignOptError::Numerical("Missing constraint observation.".into())
-            })?;
-            records.push(ConstraintRecord {
-                path_row,
-                violation: row.violation(),
-                feasible: row.feasible(&limits.tolerances)?,
-            });
-        }
-        let replay = ConstraintReplay {
-            path: path.points,
-            iterations: path.iterations.iter().map(|&k| k as usize).collect(),
-            objective: path
-                .objective_values
-                .iter()
-                .map(|v| v.unwrap_or(f64::NAN))
-                .collect(),
-            records,
-            tolerance: Some(limits.tolerances.inequality[0]),
-        };
-        show_constraint_replay(&out, "LINCOA", &replay, &bounds, objective, residuals)?;
-    }
-    out.finish()
+    Ok(())
 }
 
 /// Compare the five recorded samples with an enlarged view of the first trust step.

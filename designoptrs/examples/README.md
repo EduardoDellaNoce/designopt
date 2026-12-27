@@ -27,11 +27,27 @@ It then opens `index.html`, the figure index of the run folder, in the default v
 The run folder time is UTC. [`RunOptions`](src/lib.rs) documents the run, and
 [`run_results`](src/run_results.rs) documents the format of `Results.json`, which DesignOptPy writes too.
 
+In an optimization lesson, start with `main` for the problem, solver and plots.
+Open `explain_steps` to study a decision in detail.
+For example, the [genetic algorithm](src/bin/genetic_algorithm.rs) shows how a random draw selects a parent.
+
+For a recorded design path, open the matrix in the run index.
+Each row keeps one variable on the vertical axis.
+The shaded diagonal shows its value against iteration.
+Use the slider to follow the path. Close points can overlap near convergence.
+Population methods show the best design on the path and the population in separate plots.
+A Pareto archive represents several tradeoffs, so it has no single best path.
+
+Saving each frame and encoding GIFs can take longer than solving the problem.
+Use a release build for long runs.
+
 Every lesson accepts the common options that it uses:
 
 | Option | Effect |
 | --- | --- |
 | `--diagnostics` | Retain optional algorithm evidence and print selected records. Retention increases memory use. |
+| `--no-gif` | Keep sliders in lessons with replay and skip GIF encoding. |
+| `--static` | Save still figures only in lessons with replay. |
 | `--no-show` | Save the run folder and `index.html`, but do not open the viewer. |
 | `--no-save` | Write no file. Without files, nothing opens. |
 | `--output DIRECTORY` | Create the run folder below `DIRECTORY` instead of `RESULTS`. |

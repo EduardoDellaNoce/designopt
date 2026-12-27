@@ -31,7 +31,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_constrained;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BAD_COLOR, FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_point::constrained::ConstraintTolerances;
@@ -56,47 +56,13 @@ fn circle(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
 
 /// Compare the same trial against two violation limits.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "See how the filter can reject a cheaper trial.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("See how the filter can reject a cheaper trial.")?
     else {
         return Ok(());
     };
     let out = run.start()?;
-    let decisions = [solve(0.75)?, solve(0.50)?];
-    let start = decisions[0].start;
-    say!(
-        out,
-        "The first step reaches x = {:.0}. The filter stores the start with violation {:.0} and cost {:.0}.",
-        decisions[0].first.trial_point[0],
-        start.violation,
-        start.objective
-    );
-    for d in &decisions {
-        let trial = &d.trial;
-        let verdict = if trial.accepted { "accepts" } else { "rejects" };
-        say!(
-            out,
-            "A {:.0}% decrease requires violation at most {:.2}. The filter {verdict} x = {:.1} with cost {:.3} and violation {:.3}.",
-            100. * d.reduction,
-            d.limit,
-            trial.trial_point[0],
-            trial.trial_objective,
-            trial.trial_violation
-        );
-    }
-    say!(
-        out,
-        "Both runs stop at the two-trial limit without a convergence claim."
-    );
-    if out.folder().is_some() {
-        out.write_svg("decision.svg", &comparison_svg(&decisions))?;
-    }
+    explain_steps(&out)?;
 
     let start = array![0.5, 0.5];
     let bounds = PointBounds::new(array![-2., -2.], array![3., 2.])?;
@@ -165,6 +131,39 @@ fn main() -> Result<()> {
         &tolerances,
     )?;
     out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput) -> Result<()> {
+    let decisions = [solve(0.75)?, solve(0.50)?];
+    let start = decisions[0].start;
+    say!(
+        out,
+        "The first step reaches x = {:.0}. The filter stores the start with violation {:.0} and cost {:.0}.",
+        decisions[0].first.trial_point[0],
+        start.violation,
+        start.objective
+    );
+    for d in &decisions {
+        let trial = &d.trial;
+        let verdict = if trial.accepted { "accepts" } else { "rejects" };
+        say!(
+            out,
+            "A {:.0}% decrease requires violation at most {:.2}. The filter {verdict} x = {:.1} with cost {:.3} and violation {:.3}.",
+            100. * d.reduction,
+            d.limit,
+            trial.trial_point[0],
+            trial.trial_objective,
+            trial.trial_violation
+        );
+    }
+    say!(
+        out,
+        "Both runs stop at the two-trial limit without a convergence claim."
+    );
+    if out.folder().is_some() {
+        out.write_svg("decision.svg", &comparison_svg(&decisions))?;
+    }
+    Ok(())
 }
 
 struct Decision {

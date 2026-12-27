@@ -35,7 +35,7 @@ use std::f64::consts::TAU;
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BLUE, FONT_FAMILY, GOOD_COLOR, darker_color};
 use designopt_point::radial_basis_optimization::{
@@ -48,18 +48,65 @@ use ndarray::{ArrayView1, array};
 use rand::Rng;
 
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Inspect one radial basis search decision.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Inspect one radial basis search decision.")?
     else {
         return Ok(());
     };
     let out = run.start()?;
+    explain_steps(&out)?;
+
+    use designopt_point::trajectory::RetainedTrajectory;
+    let domain = PointBounds::new(array![0.], array![1.])?;
+    let bowl = |x: ArrayView1<'_, f64>| (2. * x[0] - 1.25).powi(2);
+    let mut measure = |x: ArrayView1<'_, f64>| Ok(bowl(x));
+    let mut search = PointProblem::new(&mut measure, domain.clone(), array![0.].view());
+    search.initial_design = array![[0.], [0.5], [1.]];
+    let controls = RadialBasisOptions {
+        initial_evaluations: 3,
+        candidate_count: 64,
+        seed: 18,
+        max_evaluations: 18,
+        ..Default::default()
+    };
+    let full = radial_basis_optimization(&mut search, &controls, None)?;
+    let measured = bowl(full.point.view());
+    let best = full
+        .observed_values
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    if full.objective_value != Some(best) || measured != best || best >= 0.0625 {
+        return Err(DesignOptError::Numerical(
+            "The best observation must improve the starting cost.".into(),
+        ));
+    }
+    say!(
+        out,
+        "Full search {}   {} evaluations   {} model fits   {} scored candidates",
+        full.status.as_str(),
+        full.counts.objective,
+        full.model_fits,
+        full.acquisition_rows
+    );
+    say!(
+        out,
+        "Best observed x = {:.6} with cost {best:.6}. Distance to 0.625 = {:.5}.",
+        full.point[0],
+        (full.point[0] - 0.625).abs()
+    );
+    designopt_examples::gradient_views::show_path(
+        &out,
+        "Radial basis search",
+        &full.trajectory(),
+        &domain,
+        bowl,
+        &[],
+    )?;
+    out.finish()
+}
+
+fn explain_steps(out: &designopt_examples::RunOutput) -> Result<()> {
     let mut objective = |x: ArrayView1<'_, f64>| Ok((2. * x[0] - 1.25).powi(2));
     let bounds = PointBounds::new(array![0.], array![1.])?;
     let starts = array![[0.], [0.5], [1.]];
@@ -118,55 +165,7 @@ fn main() -> Result<()> {
             &decision_svg(&result, &rows),
         )?;
     }
-
-    use designopt_point::trajectory::RetainedTrajectory;
-    let domain = PointBounds::new(array![0.], array![1.])?;
-    let bowl = |x: ArrayView1<'_, f64>| (2. * x[0] - 1.25).powi(2);
-    let mut measure = |x: ArrayView1<'_, f64>| Ok(bowl(x));
-    let mut search = PointProblem::new(&mut measure, domain.clone(), array![0.].view());
-    search.initial_design = array![[0.], [0.5], [1.]];
-    let controls = RadialBasisOptions {
-        initial_evaluations: 3,
-        candidate_count: 64,
-        seed: 18,
-        max_evaluations: 18,
-        ..Default::default()
-    };
-    let full = radial_basis_optimization(&mut search, &controls, None)?;
-    let measured = bowl(full.point.view());
-    let best = full
-        .observed_values
-        .iter()
-        .copied()
-        .fold(f64::INFINITY, f64::min);
-    if full.objective_value != Some(best) || measured != best || best >= 0.0625 {
-        return Err(DesignOptError::Numerical(
-            "The best observation must improve the starting cost.".into(),
-        ));
-    }
-    say!(
-        out,
-        "Full search {}   {} evaluations   {} model fits   {} scored candidates",
-        full.status.as_str(),
-        full.counts.objective,
-        full.model_fits,
-        full.acquisition_rows
-    );
-    say!(
-        out,
-        "Best observed x = {:.6} with cost {best:.6}. Distance to 0.625 = {:.5}.",
-        full.point[0],
-        (full.point[0] - 0.625).abs()
-    );
-    designopt_examples::gradient_views::show_path(
-        &out,
-        "Radial basis search",
-        &full.trajectory(),
-        &domain,
-        bowl,
-        &[],
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Evaluate the cubic interpolant through the initial samples on the unit interval.

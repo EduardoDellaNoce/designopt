@@ -24,7 +24,7 @@ use designopt_examples::gradient_views::show_constrained;
 use designopt_point::constrained::ConstraintTolerances;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::FONT_FAMILY;
 use designopt_point::PointBounds;
@@ -43,14 +43,8 @@ fn residual(p: ArrayView1<'_, f64>) -> f64 {
 
 /// Reconstruct the tangent prediction and check the recorded Newton correction.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: false,
-            figures: true,
-        },
-        "Inspect one Newton correction at fixed x.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), false)
+        .read_env("Inspect one Newton correction at fixed x.")?
     else {
         return Ok(());
     };
@@ -80,8 +74,27 @@ fn main() -> Result<()> {
         },
         None,
     )?;
+    explain_steps(&out, &result)?;
+
+    show_constrained(
+        &out,
+        "Generalized reduced gradient",
+        &result,
+        array![0., 0.].view(),
+        &bounds,
+        cost,
+        rows,
+        &tolerances,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    result: &designopt_point::constrained::ConstrainedOptimizationResult,
+) -> Result<()> {
     let Some(first) = result.history.first() else {
-        return Err(DesignOptError::Numerical(result.message));
+        return Err(DesignOptError::Numerical(result.message.clone()));
     };
     let near = |a: f64, b: f64| (a - b).abs() < 1e-10;
     if !(result.success
@@ -174,17 +187,7 @@ fn main() -> Result<()> {
         result.counts.objective,
         result.point
     );
-    show_constrained(
-        &out,
-        "Generalized reduced gradient",
-        &result,
-        array![0., 0.].view(),
-        &bounds,
-        cost,
-        rows,
-        &tolerances,
-    )?;
-    out.finish()
+    Ok(())
 }
 
 /// Show the tangent prediction and the Newton correction on the same axes.

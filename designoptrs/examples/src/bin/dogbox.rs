@@ -21,7 +21,7 @@ use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::gradient_views::show_path;
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::PointBounds;
@@ -31,14 +31,8 @@ use ndarray::{Array1, ArrayView1, array};
 
 /// Check the first dogleg against the two faces and the solution against the model minimum.
 fn main() -> Result<()> {
-    let Some(run) = RunOptions::from_env(
-        env!("CARGO_BIN_NAME"),
-        Capabilities {
-            diagnostics: true,
-            figures: true,
-        },
-        "Follow the first dogbox step between a design bound and a trust limit.",
-    )?
+    let Some(run) = RunOptions::optimization(env!("CARGO_BIN_NAME"), true)
+        .read_env("Follow the first dogbox step between a design bound and a trust limit.")?
     else {
         return Ok(());
     };
@@ -56,6 +50,59 @@ fn main() -> Result<()> {
         Some(&mut |_: ArrayView1<'_, f64>| Ok(matrix.clone())),
         None,
     )?;
+    explain_steps(&out, &bounds, &result)?;
+
+    let residual = matrix.dot(&result.point) - array![2., 4.];
+    say!(
+        out,
+        "{} after {} trials and {} residual evaluations. Residuals {residual:.4}",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let directions: Vec<_> = result
+        .history
+        .iter()
+        .map(|trial| {
+            trial
+                .search_direction
+                .as_ref()
+                .expect("retained direction")
+                .view()
+        })
+        .collect();
+    if out.diagnostics() {
+        for trial in &result.history {
+            say!(
+                out,
+                "Trial {}   radius {:.5}   point {:.6}   cost {:.5e}   accepted {}",
+                trial.iteration,
+                trial.trust_radius,
+                trial.trial_point,
+                trial.trial_objective,
+                trial.step_accepted
+            );
+        }
+    }
+    show_path(
+        &out,
+        "Dogbox",
+        &result.trajectory(),
+        &bounds,
+        |x| {
+            let residual = matrix.dot(&x) - array![2., 4.];
+            0.5 * residual.dot(&residual)
+        },
+        &directions,
+    )?;
+    out.finish()
+}
+
+fn explain_steps(
+    out: &designopt_examples::RunOutput,
+    bounds: &PointBounds,
+    result: &designopt_point::least_squares::LeastSquaresResult<DogboxIteration>,
+) -> Result<()> {
     let first = result
         .history
         .first()
@@ -117,51 +164,8 @@ fn main() -> Result<()> {
         "After {} trials the distance to the minimum is {error:.2e}.",
         result.n_iterations
     );
-    out.write_svg("decision.svg", &dogbox_svg(first, &bounds, &bend, &target))?;
-    let residual = matrix.dot(&result.point) - array![2., 4.];
-    say!(
-        out,
-        "{} after {} trials and {} residual evaluations. Residuals {residual:.4}",
-        result.status.as_str(),
-        result.n_iterations,
-        result.counts.objective
-    );
-    let directions: Vec<_> = result
-        .history
-        .iter()
-        .map(|trial| {
-            trial
-                .search_direction
-                .as_ref()
-                .expect("retained direction")
-                .view()
-        })
-        .collect();
-    if out.diagnostics() {
-        for trial in &result.history {
-            say!(
-                out,
-                "Trial {}   radius {:.5}   point {:.6}   cost {:.5e}   accepted {}",
-                trial.iteration,
-                trial.trust_radius,
-                trial.trial_point,
-                trial.trial_objective,
-                trial.step_accepted
-            );
-        }
-    }
-    show_path(
-        &out,
-        "Dogbox",
-        &result.trajectory(),
-        &bounds,
-        |x| {
-            let residual = matrix.dot(&x) - array![2., 4.];
-            0.5 * residual.dot(&residual)
-        },
-        &directions,
-    )?;
-    out.finish()
+    out.write_svg("decision.svg", &dogbox_svg(first, bounds, &bend, &target))?;
+    Ok(())
 }
 
 /// Draw the intersection in design coordinates with equal scales on both axes.
