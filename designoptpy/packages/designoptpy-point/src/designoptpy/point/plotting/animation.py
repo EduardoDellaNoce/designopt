@@ -211,9 +211,9 @@ class AnimationOptions(ImmutableArrayRecord):
 class AnimationController:
     """Matplotlib animation with an optional frame slider and exports.
 
-    Closing the controller stops its timer and closes its figure. A ``with`` block closes it on
-    exit, also after an error. The module docstring explains why playback and exports skip the
-    redraw request of :meth:`set_frame`.
+    The figure keeps its controller alive. Moving the slider pauses playback.
+    Closing the controller stops the timer and closes the figure. A ``with`` block
+    closes it on exit, also after an error.
 
     Attributes
     ----------
@@ -627,7 +627,23 @@ def plot_create_gif_video_slider(
         configuration=configuration,
     )
     if slider is not None:
-        slider.on_changed(lambda value: controller.set_frame(round(value)))
+
+        def select_frame(value: float) -> None:
+            """Stop playback so the timer cannot undo the selected frame."""
+            if animation.event_source is not None:
+                animation.pause()
+            controller.set_frame(round(value))
+
+        slider.on_changed(select_frame)
+
+    # Matplotlib keeps weak references to widget methods. Keep the controller alive
+    # while the window is open, even if the caller only keeps the figure.
+    def stop_playback(_event: object) -> None:
+        """Stop the timer when the figure closes."""
+        if controller.animation.event_source is not None:
+            controller.animation.pause()
+
+    figure.canvas.mpl_connect("close_event", stop_playback)
     # Request one draw of the initial frame, without the interactive pause. On a noninteractive
     # canvas this draw also starts the Matplotlib animation.
     controller._show_frame(initial_frame)

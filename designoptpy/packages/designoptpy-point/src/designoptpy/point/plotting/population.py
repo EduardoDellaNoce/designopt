@@ -471,7 +471,7 @@ def plot_population_progress(
     result: PopulationOptimizationResult,
     *,
     stage: PopulationStage = "none",
-    animate: bool = False,
+    animate: bool | None = None,
     animation_options: AnimationOptions | None = None,
     show_contour: bool = True,
     contour_resolution: int = 100,
@@ -517,7 +517,9 @@ def plot_population_progress(
           positions, and the velocity arrows, in one panel per pair. It requires
           ``ParticleSwarmIteration`` records.
         - ``"auto"``: the algorithm stage of the record type, or ``"none"``.
-    animate : bool
+    animate : bool or None
+        None animates unless you supply only ``plot_options``. False gives a static plot.
+        One variable or no recorded generations gives a static view by default.
         True returns an animation; False draws the last retained generation.
     animation_options : AnimationOptions | None
         Frame rate, slider, export, and pause controls of an animation.
@@ -612,6 +614,12 @@ def plot_population_progress(
         raise ValueError("landscape_grid requires a two-variable problem.")
     selection = _selected_variables(selected_variables, result.problem.bounds.dimension)
     frames = _population_iterations(result)
+    if animate is None:
+        animate = (
+            result.problem.bounds.dimension >= 2
+            and bool(frames)
+            and (plot_options is None or animation_options is not None)
+        )
     if animate and not frames:
         raise ValueError("animated population progress requires retained generation records.")
     if result.problem.bounds.dimension < 2 or not frames:

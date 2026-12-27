@@ -226,7 +226,7 @@ def plot_objective_value_progress_nd(
     show_grid: bool | str = True,
     variable_names: tuple[str, ...] | None = None,
     style_options: ProgressStyleOptions | None = None,
-    animate: bool = False,
+    animate: bool | None = None,
     animation_options: AnimationOptions | None = None,
     plot_options: PlotOptions | None = None,
     selected_pairs: Sequence[tuple[int, int]] | None = None,
@@ -286,7 +286,8 @@ def plot_objective_value_progress_nd(
     style_options : ProgressStyleOptions | None
         Overrides of the contour, path, recorded-design, population, arrow, and objective-line
         artists.
-    animate : bool
+    animate : bool or None
+        None animates unless you supply only ``plot_options``. False gives a static plot.
         True returns an animation that reveals the path, the history, and the retained
         populations of a population result, one recorded design per frame.
     animation_options : AnimationOptions | None
@@ -322,6 +323,9 @@ def plot_objective_value_progress_nd(
         ``max_landscape_evaluations``; or a landscape value is NaN or ``-inf``, or no value is
         finite.
     """
+
+    if animate is None:
+        animate = plot_options is None or animation_options is not None
 
     dimension = result.problem.bounds.dimension
     names = _variable_names(dimension, variable_names)
@@ -1175,7 +1179,7 @@ def plot_constraint_optimization_progress(
     include_legend: bool = True,
     evaluate_start_constraints: bool = True,
     style_options: ProgressStyleOptions | None = None,
-    animate: bool = False,
+    animate: bool | None = None,
     animation_options: AnimationOptions | None = None,
     plot_options: PlotOptions | None = None,
 ) -> PlotResult | AnimationController:
@@ -1235,7 +1239,9 @@ def plot_constraint_optimization_progress(
         the first record.
     style_options : ProgressStyleOptions | None
         Overrides of the contour, path, point, and constraint artists.
-    animate : bool
+    animate : bool or None
+        None animates unless you supply only ``plot_options``. False gives a static plot.
+        Only two-variable problems animate by default.
         True returns an animation that reveals the path one recorded design per frame. It
         requires two variables.
     animation_options : AnimationOptions | None
@@ -1273,6 +1279,11 @@ def plot_constraint_optimization_progress(
     spans can change its direction in design units. A zero ``d`` or an ``arrow_scale`` below 0.03
     draws no arrow, because a shorter arrow reads as a stray dash.
     """
+
+    if animate is None:
+        animate = result.problem.bounds.dimension == 2 and (
+            plot_options is None or animation_options is not None
+        )
 
     landscape = _landscape_settings(
         contour_resolution, max_landscape_evaluations, landscape_batch_size, landscape_grid

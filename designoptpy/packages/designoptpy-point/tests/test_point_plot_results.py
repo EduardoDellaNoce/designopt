@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import NoReturn
 
@@ -523,7 +524,7 @@ def test_contour_keys_name_quantiles_only_when_the_quantile_rule_set_the_levels(
     # gives the levels [0.25, 0.341, 0.5, 0.864, 1.0, 1.25].
     # The key is the y label of the inset colorbar axes of each contour axes. The dashboard
     # breaks the label into two lines.
-    for contour_axis in (dashboard.axes[2], standalone.axes[0]):
+    for contour_axis in (dashboard.axes[-1], standalone.axes[0]):
         (colorbar_axis,) = contour_axis.child_axes
         assert colorbar_axis.get_ylabel().replace("\n", ", ") == expected
 
@@ -575,7 +576,11 @@ def test_contour_reuses_axes_and_controls_colorbar_aspect_and_limits() -> None:
     ("plotter", "result_factory", "expected"),
     [
         (plot_line_search, gradient_trace_result, [[0.0, 1.28], [0.5, 0.5]]),
-        (plot_point_line_search_progress, gradient_trace_result, [[0.0, 1.28], [0.5, 0.5]]),
+        (
+            partial(plot_point_line_search_progress, animate=False),
+            gradient_trace_result,
+            [[0.0, 1.28], [0.5, 0.5]],
+        ),
         (
             plot_bayesian,
             bayesian_stage_result,
@@ -656,11 +661,7 @@ def test_unbounded_normalization_uses_history_range_per_coordinate() -> None:
         [np.inf, 4.0, 7.0, np.inf],
     )
     with np.errstate(invalid="raise", divide="raise"):
-        plotted = plot_point_optimization_results(
-            result,
-            make_normalized_design_variable_plots=True,
-            make_individual_design_variable_plots=True,
-        )
+        plotted = plot_point_optimization_results(result)
         plotted.figure.canvas.draw()
     normalized_axis = plotted.axes[2]
     # Column 0 uses its history range [10, 20] and column 1 its bounds [0, 4].
@@ -678,11 +679,15 @@ def test_history_only_dashboard_does_not_evaluate_unbounded_normalization() -> N
     with np.errstate(invalid="raise", divide="raise"):
         plotted = plot_point_optimization_results(
             result,
+            make_normalized_design_variable_plots=False,
+            make_individual_design_variable_plots=False,
+            pairwise_projections=False,
             show_contour=False,
             show_surface=False,
             show_constraints=False,
         )
         plotted.figure.canvas.draw()
+    assert len(plotted.axes) == 2
     np.testing.assert_allclose(plotted.axes[0].lines[0].get_ydata(), [0.0, 2.0], atol=1e-12)
 
 
@@ -1236,7 +1241,7 @@ def test_pairwise_projections_draw_selected_pairs_colored_by_recorded_objective(
     assert_allclose(np.asarray(markers.get_array()), result.objective_history, atol=1e-12)
 
     # Without a selection, the panels follow the unordered pairs in combination order.
-    every_pair = plot_point_optimization_results(result, pairwise_projections=True)
+    every_pair = plot_point_optimization_results(result)
     assert [
         axis.get_gid() for axis in every_pair.axes if str(axis.get_gid()).startswith("pairwise-")
     ] == ["pairwise-0-1", "pairwise-0-2", "pairwise-1-2"]
@@ -1261,7 +1266,7 @@ def test_history_tick_cap_keeps_both_end_coordinates() -> None:
 @pytest.mark.parametrize(
     "keywords",
     [
-        {"selected_pairs": [(0, 1)]},
+        {"pairwise_projections": False, "selected_pairs": [(0, 1)]},
         {"pairwise_projections": True, "selected_pairs": [(0, 0)]},
         {"maximum_history_ticks": 1},
     ],

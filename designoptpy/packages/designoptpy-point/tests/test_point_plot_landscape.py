@@ -122,7 +122,7 @@ def test_prepared_landscape_is_reused_without_objective_calls() -> None:
         result, landscape_grid=grid, gradient_arrow_scale=0.0
     )
     contour = plot_point_optimization_contour_2d(None, result.problem.bounds, landscape_grid=grid)
-    progress = plot_point_gradient_progress(result, landscape_grid=grid)
+    progress = plot_point_gradient_progress(result, landscape_grid=grid, animate=False)
     for plotted in (dashboard, contour, progress):
         assert isinstance(plotted, PlotResult)
         assert any(

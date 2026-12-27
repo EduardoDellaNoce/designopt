@@ -106,7 +106,7 @@ def test_default_stage_keeps_the_generic_current_next_projection() -> None:
     result = population_stage_result("genetic_algorithm")
     names = ("length", "width")
     plotted = plot_population_progress(
-        result, show_contour=False, variable_names=names, style_options=_styles()
+        result, show_contour=False, variable_names=names, style_options=_styles(), animate=False
     )
     assert not isinstance(plotted, AnimationController)
     for identifier, expected in (
@@ -136,6 +136,7 @@ def test_population_progress_shows_each_pair_once_with_style_overrides() -> None
             current_population={"marker": "o", "color": "magenta", "gid": "current"},
             next_population={"marker": "x", "color": "cyan", "gid": "next"},
         ),
+        animate=False,
     )
     assert not isinstance(plotted, AnimationController)
     shown = [(axis.get_xlabel(), axis.get_ylabel()) for axis in plotted.axes]
@@ -179,6 +180,7 @@ def test_population_progress_selected_variables_show_every_selected_pair() -> No
             current_population={"marker": "o", "color": "magenta", "gid": "current"},
             next_population={"marker": "x", "color": "cyan", "gid": "next"},
         ),
+        animate=False,
     )
     assert isinstance(plotted, PlotResult)
     shown = [(axis.get_xlabel(), axis.get_ylabel()) for axis in plotted.axes]
@@ -194,7 +196,7 @@ def test_population_progress_shows_more_variables_than_the_default_cap_on_reques
     """Selecting all nine variables shows all 36 pairs without a subset note."""
 
     plotted = plot_population_progress(
-        population_trace_result(9), show_contour=False, selected_variables=range(9)
+        population_trace_result(9), show_contour=False, selected_variables=range(9), animate=False
     )
     assert isinstance(plotted, PlotResult)
     # Nine variables have 9 * 8 / 2 = 36 unordered pairs.
@@ -243,7 +245,9 @@ def test_population_progress_swapped_selection_keeps_its_contour() -> None:
     result = replace(
         fixture, problem=replace(fixture.problem, objective=lambda points: points[:, 0])
     )
-    plotted = plot_population_progress(result, selected_variables=(1, 0), contour_resolution=5)
+    plotted = plot_population_progress(
+        result, selected_variables=(1, 0), contour_resolution=5, animate=False
+    )
     assert isinstance(plotted, PlotResult)
     assert len(plotted.axes) == 1
     axis = plotted.axes[0]
@@ -303,6 +307,7 @@ def test_population_observed_limits_enclose_shifted_samples() -> None:
         style_options=ProgressStyleOptions(
             current_population={"gid": "current"}, next_population={"gid": "next"}
         ),
+        animate=False,
     )
     assert_xy_data(plotted.axes, "current", result.initial_population)
     assert_xy_data(plotted.axes, "next", result.final_population)
@@ -342,6 +347,7 @@ def test_sparse_population_uses_explicit_pre_step_population() -> None:
         stage="none",
         show_contour=False,
         style_options=ProgressStyleOptions(current_population={"gid": "controlled-start"}),
+        animate=False,
     )
     assert_xy_data((plotted.axes[0],), "controlled-start", [[1.0, 2.0], [3.0, 4.0]])
     empty = replace(result, history=(), n_iterations=0)
@@ -352,6 +358,7 @@ def test_sparse_population_uses_explicit_pre_step_population() -> None:
             current_population={"gid": "controlled-initial"},
             final_population={"gid": "controlled-final"},
         ),
+        animate=False,
     )
     assert isinstance(initial, PlotResult)
     assert_xy_data((initial.axes[0],), "controlled-initial", [[2.0, 1.0], [1.0, 2.0]])
@@ -396,6 +403,7 @@ def test_population_fallback_styles_identify_both_populations_and_history(dimens
             final_population={"gid": "final-members", "label": "selected members"},
             objective_line={"gid": "best-values"},
         ),
+        animate=False,
     )
     assert isinstance(plotted, PlotResult)
     # One variable puts the initial population on row 0 and the final one on row 1.
@@ -487,7 +495,7 @@ def test_auto_stage_selects_the_renderer_of_each_recorded_algorithm() -> None:
         (population_stage_result("particle_swarm"), "next_population", "population", 0),
     ):
         plotted = plot_population_progress(
-            result, stage="auto", show_contour=False, style_options=_styles()
+            result, stage="auto", show_contour=False, style_options=_styles(), animate=False
         )
         assert not isinstance(plotted, AnimationController)
         expected = np.asarray(getattr(result.history[-1], attribute))
@@ -514,7 +522,9 @@ def test_single_column_stage_figure_has_print_width_and_text_size() -> None:
     """A one-column stage figure is 3.4 inches wide with 8-point text; bad layouts raise."""
 
     result = population_stage_result("differential_evolution")
-    plotted = plot_population_progress(result, stage="differential_evolution", column="single")
+    plotted = plot_population_progress(
+        result, stage="differential_evolution", column="single", animate=False
+    )
     assert not isinstance(plotted, AnimationController)
     assert plotted.figure.get_figwidth() == pytest.approx(3.4)
     # The upper row of a pair hides its x tick labels; the lower row shows them.
@@ -554,7 +564,11 @@ def test_stage_artists_show_the_recorded_donor_and_trial_data() -> None:
 
     result = population_stage_result("differential_evolution")
     plotted = plot_population_progress(
-        result, stage="differential_evolution", show_contour=False, style_options=_styles()
+        result,
+        stage="differential_evolution",
+        show_contour=False,
+        style_options=_styles(),
+        animate=False,
     )
     assert not isinstance(plotted, AnimationController)
     record = result.history[-1]
@@ -601,6 +615,7 @@ def test_differential_evolution_faded_donor_keeps_the_caller_donor_hue() -> None
         stage="differential_evolution",
         show_contour=False,
         style_options=_styles(donor_vector={"c": "red"}),
+        animate=False,
     )
     assert not isinstance(plotted, AnimationController)
     faded = _scatter_by_id(plotted.axes[2], "recombination_donor").get_facecolor()[0]
@@ -625,6 +640,7 @@ def test_differential_evolution_style_options_override_every_stage_marker() -> N
             population_not_maintained={"color": "teal"},
             trial_vector_not_maintained={"color": "gold"},
         ),
+        animate=False,
     )
     assert not isinstance(plotted, AnimationController)
     assert float(
@@ -672,7 +688,6 @@ def test_animation_and_multiple_pairs_use_a_row_per_variable_pair() -> None:
         result,
         stage="auto",
         show_contour=False,
-        animate=True,
         include_legend=False,
         variable_names=("length", "width", "height"),
         style_options=_styles(),
@@ -707,7 +722,11 @@ def test_stage_artists_show_the_recorded_offspring_and_survivors() -> None:
 
     result = population_stage_result("genetic_algorithm")
     plotted = plot_population_progress(
-        result, stage="genetic_algorithm", show_contour=False, style_options=_styles()
+        result,
+        stage="genetic_algorithm",
+        show_contour=False,
+        style_options=_styles(),
+        animate=False,
     )
     assert not isinstance(plotted, AnimationController)
     record = result.history[-1]
@@ -743,7 +762,11 @@ def test_genetic_stage_plot_without_parent_couples_draws_no_parent_lines() -> No
     # One member cannot form a couple, so the parent indices have shape (0, 2).
     assert np.asarray(record.parent_indices).shape == (0, 2)
     plotted = plot_population_progress(
-        result, stage="genetic_algorithm", show_contour=False, style_options=_styles()
+        result,
+        stage="genetic_algorithm",
+        show_contour=False,
+        style_options=_styles(),
+        animate=False,
     )
     assert not isinstance(plotted, AnimationController)
     assert len(plotted.axes) == 4
@@ -832,6 +855,7 @@ def test_genetic_algorithm_style_options_override_every_stage_marker() -> None:
             selection_population_not_maintained={"color": "teal"},
             selection_mutated_not_maintained={"color": "gold"},
         ),
+        animate=False,
     )
     assert not isinstance(plotted, AnimationController)
     np.testing.assert_allclose(
@@ -865,7 +889,7 @@ def test_panel_carries_positions_best_positions_and_velocity_arrows() -> None:
 
     result = population_stage_result("particle_swarm")
     plotted = plot_population_progress(
-        result, stage="particle_swarm", show_contour=False, style_options=_styles()
+        result, stage="particle_swarm", show_contour=False, style_options=_styles(), animate=False
     )
     assert not isinstance(plotted, AnimationController)
     quivers = [
@@ -902,19 +926,24 @@ def test_subplot_grid_honors_the_requested_rows_and_columns() -> None:
 
     result = population_stage_result("particle_swarm", 4)
     plotted = plot_population_progress(
-        result, stage="particle_swarm", show_contour=False, number_of_rows=2, number_of_columns=3
+        result,
+        stage="particle_swarm",
+        show_contour=False,
+        number_of_rows=2,
+        number_of_columns=3,
+        animate=False,
     )
     assert not isinstance(plotted, AnimationController)
     requested_grid = plotted.axes[0].get_subplotspec().get_gridspec()
     assert (requested_grid.nrows, requested_grid.ncols) == (2, 3)
     default_layout = plot_population_progress(
-        result, stage="particle_swarm", show_contour=False, style_options=_styles()
+        result, stage="particle_swarm", show_contour=False, style_options=_styles(), animate=False
     )
     assert not isinstance(default_layout, AnimationController)
     default_grid = default_layout.axes[0].get_subplotspec().get_gridspec()
     assert (default_grid.nrows, default_grid.ncols) == (3, 2)
     single_row = plot_population_progress(
-        result, stage="particle_swarm", show_contour=False, number_of_rows=1
+        result, stage="particle_swarm", show_contour=False, number_of_rows=1, animate=False
     )
     assert not isinstance(single_row, AnimationController)
     row_grid = single_row.axes[0].get_subplotspec().get_gridspec()
@@ -975,6 +1004,7 @@ def test_stage_selected_pair_uses_two_by_two_stage_grid() -> None:
         show_contour=False,
         variable_names=("a", "b", "c"),
         selected_pairs=[(0, 2)],
+        animate=False,
     )
     assert not isinstance(plotted, AnimationController)
     assert len(plotted.axes) == 4

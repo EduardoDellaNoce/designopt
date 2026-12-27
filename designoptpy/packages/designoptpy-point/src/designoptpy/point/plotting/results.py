@@ -81,7 +81,6 @@ from designoptpy.core.plotting.style import (
     ISO_RATIO,
     NEUTRAL_COLOR,
     PHASE_COLOR,
-    PORTRAIT_HEIGHT_LIMIT,
     FigureColumn,
     darker_color,
     figure_size,
@@ -191,8 +190,8 @@ SURFACE_ZOOM = 0.95
 SPATIAL_ROW_HEIGHT = 1.6
 """Height of a dashboard grid row with a spatial panel, relative to a row of histories."""
 
-SINGLE_ROW_HEIGHT = 1.6
-"""Height in inches of a history row of the single-column dashboard."""
+HISTORY_ROW_HEIGHT = 1.9
+"""Height in inches of a history row in a dashboard."""
 
 SURFACE_BOX_COLOR = "#BBBBBB"
 """Color of the wire box around the three-dimensional surface."""
@@ -375,7 +374,7 @@ def plot_results(
         if panel_count == 3:
             axis = axes[2]
             # The equal-aspect slice sits on the common baseline of the history panels.
-            axis.set_anchor("S")
+            axis.set_anchor((0.5, 0.35))
             landscape = _landscape_settings(100, DEFAULT_MAX_LANDSCAPE_EVALUATIONS, None)
             _check_landscape_budget(landscape, 1)
             x_grid, y_grid, values, grid_constraints = _objective_grid(
@@ -460,9 +459,9 @@ def plot_point_optimization_results(
     gradient_arrow_scale: float = 0.25,
     gradient_policy: Literal["retained", "reference", "none"] = "reference",
     gradient_options: ReferenceGradientOptions | None = None,
-    make_individual_design_variable_plots: bool = False,
-    make_normalized_design_variable_plots: bool = False,
-    pairwise_projections: bool = False,
+    make_individual_design_variable_plots: bool = True,
+    make_normalized_design_variable_plots: bool = True,
+    pairwise_projections: bool | None = None,
     selected_pairs: Sequence[tuple[int, int]] | None = None,
     maximum_history_ticks: int | None = None,
     style_options: ProgressStyleOptions | None = None,
@@ -472,7 +471,7 @@ def plot_point_optimization_results(
 
     The first two panels show the design-variable and objective histories. The objective panel
     adds a dotted line at the final value and uses a logarithmic axis when its positive values
-    span more than two decades. Options add normalized, per-variable, and pairwise panels. A
+    span more than two decades. The default includes normalized, per-variable and pairwise panels. A
     two-variable result can add a contour panel and a three-dimensional surface. The contour panel
     shows the objective landscape with a colorbar, the constraint boundaries, the recorded path,
     and the schematic gradient arrow. The module docstring explains the change histories, the
@@ -556,14 +555,15 @@ def plot_point_optimization_results(
     gradient_options : ReferenceGradientOptions | None
         Finite-difference controls of the reference arrow; None uses the defaults. Only the
         reference policy accepts them.
-    make_individual_design_variable_plots : bool
+    make_individual_design_variable_plots : bool, default=True
         True adds a value panel and a final-minus-current panel for each design variable. The
         difference panels share one y scale.
-    make_normalized_design_variable_plots : bool
+    make_normalized_design_variable_plots : bool, default=True
         True adds panels of the normalized values and of their final-minus-current differences.
         A variable with an infinite bound uses its observed range, and the legend says so. A
         fixed bound or a constant unbounded history maps to zero.
-    pairwise_projections : bool
+    pairwise_projections : bool or None
+        By default, show projections for two or more variables. False omits them.
         True adds one projection panel per coordinate pair, after the per-variable panels and
         before the contour panel. A panel draws the recorded path with its start and final
         markers, and every recorded design colored by its recorded value, with a colorbar named
@@ -574,7 +574,7 @@ def plot_point_optimization_results(
     selected_pairs : Sequence[tuple[int, int]] | None
         Zero-based ``(x_index, y_index)`` pairs of the pairwise panels, drawn in the given order
         and orientation; a repeated pair draws a repeated panel. None draws every pair ``(i, j)``
-        with ``i < j``. It requires ``pairwise_projections=True``.
+        with ``i < j``. It requires pairwise projections.
     maximum_history_ticks : int | None
         None keeps at most six automatic whole-number ticks on every iteration axis. An integer
         ``m >= 2`` places the ticks at retained iteration numbers: all of them when there are at
@@ -635,6 +635,8 @@ def plot_point_optimization_results(
         raise TypeError("gradient_options must be a ReferenceGradientOptions record.")
     if gradient_options is not None and gradient_policy != "reference":
         raise ValueError("gradient_options requires gradient_policy='reference'.")
+    if pairwise_projections is None:
+        pairwise_projections = dimension >= 2
     pairs = _projection_pairs(dimension, pairwise_projections, selected_pairs)
     _check_history_tick_cap(maximum_history_ticks)
     landscape = _landscape_settings(
@@ -745,33 +747,45 @@ def plot_point_optimization_results(
         else 1.0
         for row in range(rows)
     ]
+    paired_maps = (
+        columns == 2
+        and len(pairs) == 1
+        and panels[-2][0] == "contour"
+        and panels[-1][0] == "surface"
+    )
+    if paired_maps:
+        # Constraint boundaries add legend rows above the contour.
+        row_heights[-2] = 3.2 if has_constraints else 2.25
     with _figure_context(True, column):
-        if column == "single":
-            # A history row of SINGLE_ROW_HEIGHT holds its legend, axis, and labels at the
-            # single-column text size. The height follows the rows, up to the page height, and
-            # takes the tall-figure shape of nearest_shape_size. With a surface panel the rows
-            # need about 2.4 widths, clearly more than the golden portrait, so the figure keeps
-            # the height of its rows.
-            width = COLUMN_LAYOUTS["single"].width
-            natural = min(SINGLE_ROW_HEIGHT * sum(row_heights), PORTRAIT_HEIGHT_LIMIT)
-            size = nearest_shape_size(width, natural, minimum_height=natural)
-        else:
-            # The columns share the full print width. A history row has ISO 216 (sqrt 2)
-            # cells, and a row of spatial panels is taller. The height takes the nearest figure
-            # shape, at most the ISO portrait, and the rows share it.
-            width = COLUMN_LAYOUTS["full"].width
-            natural = width / columns / ISO_RATIO * sum(row_heights)
-            size = nearest_shape_size(width, min(natural, ISO_RATIO * width))
+        # Give each history enough height for its labels. A dashboard can exceed
+        # a printed page when it includes all variables and coordinate pairs.
+        width = COLUMN_LAYOUTS[column].width
+        natural = HISTORY_ROW_HEIGHT * sum(row_heights)
+        size = nearest_shape_size(width, min(natural, ISO_RATIO * width))
+        if natural > size[1]:
+            size = (width, natural)
         figure = plt.figure(figsize=size)
+        # Matplotlib excludes 3D axis labels from the layout calculation.
+        engine = figure.get_layout_engine()
+        if paired_maps and isinstance(engine, ConstrainedLayoutEngine):
+            bottom = 0.22 / size[1]
+            engine.set(rect=(0.0, bottom, 1.0, 1.0 - bottom))
         grid = figure.add_gridspec(rows, columns, height_ratios=row_heights)
         axes_list: list[Axes] = []
         error_axis: Axes | None = None
-        for panel_index, (panel, variable) in enumerate(panels, start=1):
+        # Keep the projection and contour side by side. Give their colorbars
+        # a separate grid so they do not widen the gutter between histories.
+        maps = grid[-2, :].subgridspec(1, 2) if paired_maps else None
+        for cell, (panel, variable) in enumerate(panels):
             projection = "3d" if panel == "surface" else None
-            axis = figure.add_subplot(
-                grid[(panel_index - 1) // columns, (panel_index - 1) % columns],
-                projection=projection,
-            )
+            row, col = divmod(cell, columns)
+            slot = grid[row, col]
+            if maps is not None:
+                if row == rows - 2:
+                    slot = maps[0, col]
+                elif panel == "surface":
+                    slot = grid[row, :]
+            axis = figure.add_subplot(slot, projection=projection)
             axes_list.append(axis)
             if panel == "design_history":
                 _plot_variable_histories(
@@ -804,7 +818,7 @@ def plot_point_optimization_results(
                 )
                 # A margin below zero keeps the markers at zero whole.
                 axis.set_ylim(-0.05, 1.05)
-                axis.set_ylabel("normalized design variable")
+                axis.set_ylabel("normalized\ndesign variable")
                 normalized_axes.append(axis)
             elif panel == "normalized_error":
                 _plot_variable_histories(
@@ -829,7 +843,7 @@ def plot_point_optimization_results(
                     else:
                         axis.sharey(error_axis)
                     axis.axhline(0.0, color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0, zorder=1.0)
-                    axis.set_ylabel(f"final minus current {names[variable]}")
+                    axis.set_ylabel(f"final minus current\n{names[variable]}")
                 else:
                     axis.set_ylabel(names[variable])
                     if use_design_space_as_axis_limits:
@@ -878,7 +892,7 @@ def plot_point_optimization_results(
                     ),
                 )
                 pairwise_axes.append(axis)
-                pairwise_rows.setdefault((panel_index - 1) // columns, []).append(axis)
+                pairwise_rows.setdefault(row, []).append(axis)
                 pairwise_mappable = recorded_designs
                 axis.set_xlabel(names[first])
                 axis.set_ylabel(names[second])
@@ -1025,8 +1039,8 @@ def plot_point_optimization_results(
                 # The legend stays out of the layout and takes the width of its grid column, so
                 # several legend columns neither widen the column nor shrink the slice. Two
                 # columns list the path symbols, then the constraint symbols.
-                _place_legend_in_column(axis, ((panel_index - 1) % columns) / columns)
-                _legend_above(
+                _place_legend_in_column(axis, col / columns)
+                contour_legend = _legend_above(
                     axis,
                     [*path_artists, *arrow_symbols, *symbols, *_unavailable_symbols((axis,))],
                     title=_background_note(scalar) if show_contour else None,
@@ -1034,6 +1048,9 @@ def plot_point_optimization_results(
                     heading=False,
                     width_factor=2.0,
                 )
+                if contour_legend is not None:
+                    for entry in contour_legend.get_texts():
+                        entry.set_linespacing(1.4)
             else:
                 assert contour_data is not None and isinstance(axis, Axes3D)
                 x_grid, y_grid, objective_grid, _ = contour_data
@@ -1140,6 +1157,8 @@ def plot_point_optimization_results(
                         f"azimuth ${SURFACE_VIEW[0]:g}^\\circ$, "
                         f"elevation ${SURFACE_VIEW[1]:g}^\\circ$;\n"
                         "each axis normalized separately",
+                        linespacing=1.4,
+                        pad=0.0 if paired_maps else 6.0,
                         loc="center",
                     )
                 )
@@ -1150,7 +1169,10 @@ def plot_point_optimization_results(
                 if maximum_history_ticks is None:
                     axis.xaxis.set_major_locator(_whole_iteration_ticks())
             if panel != "surface":
+                axis.yaxis.label.set_linespacing(1.4)
                 _set_grid(axis, show_grid)
+            if paired_maps and panel in {"pairwise", "contour"}:
+                axis.set_anchor((0.5, 0.35))
         # The normalized panels share their variables, so one legend names the curves of both:
         # the design-variable legend above them, one legend centered over their grid row, or
         # one above each panel in another structure.
@@ -1169,7 +1191,14 @@ def plot_point_optimization_results(
                 legend = _row_legend(figure, first_row, pairwise_handles, max_columns=4)
                 row_legend_axes.append(first_row[0])
             else:
-                legend = _legend_above(first_row[0], pairwise_handles, max_columns=4)
+                if maps is not None:
+                    _place_legend_in_column(first_row[0], 0.0)
+                legend = _legend_above(
+                    first_row[0],
+                    pairwise_handles,
+                    max_columns=2 if maps is not None else 4,
+                    width_factor=2.0 if maps is not None else 1.0,
+                )
             if legend is not None:
                 _mid_ramp_swatch(legend, "recorded design")
         # One colorbar explains the colors of all pairwise panels.
@@ -1181,6 +1210,9 @@ def plot_point_optimization_results(
                 f"recorded {scalar}",
                 recorded_scale,
                 rows_spanned=len(pairwise_rows),
+                cax=pairwise_axes[0].inset_axes((1.04, 0.0, 0.045, 1.0))
+                if maps is not None
+                else None,
             )
 
         axes = tuple(axes_list)
@@ -2206,7 +2238,7 @@ def plot_point_design_variable_summaries(
                 0.0, color=NEUTRAL_COLOR, linestyle=":", linewidth=1.0, zorder=1.0
             )
             value_axis.set_ylabel(names[variable])
-            difference_axis.set_ylabel(f"final minus current {names[variable]}")
+            difference_axis.set_ylabel(f"final minus current\n{names[variable]}")
             normalized_axis.set_ylabel(f"normalized {names[variable]}{suffix}")
             normalized_axis.set_ylim(0.0, 1.05)
             set_omission_note(figure, [ItemCount.of("records", missing, unplaced, shared=True)])

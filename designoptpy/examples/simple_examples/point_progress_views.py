@@ -116,7 +116,7 @@ class PointProgressViews(ImmutableArrayRecord):
         Steepest descent on the sum of two objective columns.
     views : tuple[PlotResult | AnimationController, ...]
         The four drawn views when ``keep_figures`` is True, else empty. A view with a slider is
-        an ``AnimationController``; keep it referenced so that the slider keeps working.
+        an ``AnimationController``.
     """
 
     steepest_descent: GradientOptimizationResult = field(metadata={"immutable": "opaque"})
@@ -309,8 +309,6 @@ def run(
         from designoptpy.point.plotting import AnimationController
 
         if show_figures:
-            # A blocking show returns when the user closes the windows. The local list keeps
-            # the controllers referenced, so their sliders work while the windows are open.
             plt.show(block=not keep_figures)
         if not keep_figures:
             for view in views:

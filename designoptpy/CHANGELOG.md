@@ -4,6 +4,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Point progress plots now animate by default where supported. Pass `animate=False` for a still figure.
+- The point dashboard now includes normalized histories, individual variables and coordinate pairs by default.
+- The genetic algorithm lesson now saves full-run GIFs. Use `--no-gif` to skip export or `--static` for still figures.
+
 - Added integer and conic lessons on branching, cuts and optimality certificates.
 
 - Added Pareto selection and model-based search lessons with separate predictions and measurements.
