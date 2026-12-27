@@ -12,7 +12,7 @@ uv run python examples/optimization_algorithms/tier_01_first_steps/steepest_desc
 
 [Steepest descent](tier_01_first_steps/steepest_descent.py) follows the negative gradient.
 Look at the first turn in `progress.png`. Then open `line_search.png` to see why the solver stopped there.
-The [line search guide](../../packages/designoptpy-point/src/designoptpy/point/line_search.py) explains how the step length is chosen.
+Explore [five line searches](line_searches/README.md) to see how each chooses a step along this same direction.
 
 ## Tier 02 · Gradient methods
 
