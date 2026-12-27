@@ -3,7 +3,6 @@
 
 """See how trust-region sequential quadratic programming (SQP) splits a step.
 
-Run ``python examples/simple_examples/trust_region_sqp.py`` from ``designoptpy``.
 Minimize ``f(x, y) = (x - 6)^2 + y^2`` subject to ``y = 3``. The start
 (0, 0) violates the equality. The first trust radius is 5.
 
@@ -15,16 +14,12 @@ It accepts (4, 3) with cost 13. The next trial reaches (6, 3) with cost 9.
 For nonlinear constraints the tangent preserves only linearized feasibility.
 See :mod:`designoptpy.point.methods.trust_region_sqp` for the method.
 
-The script saves console output and a figure in ``RESULTS/trust_region_sqp/<timestamp>``.
-Use ``--no-save`` to skip recording. Use ``--no-show`` to suppress the window.
+In solve().history[0], compare the length of normal_step with radius.
+Why can tangential_step use more than the difference? See decision.png.
 
-Inspect the first trial in Python from ``designoptpy``::
-
-    from examples.simple_examples.trust_region_sqp import run
-    result = run(results_folder=None, keep_figures=True)
-    first = result.history[0]
-    print(first.normal_step, first.tangential_step, first.radius)
-    print(first.point, first.objective_value, first.reduction_ratio)
+Run this file directly. Use --no-show to save the figures without windows.
+Use --no-save to skip the run folder. After import, run(keep_figures=True)
+leaves the views open for inspection.
 """
 
 from __future__ import annotations
@@ -33,15 +28,12 @@ import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patches import Circle
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
-from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     LinearConstraints,
     OptimizationProblem,
@@ -56,6 +48,115 @@ def _cost(points: FloatArray) -> FloatArray:
     """Return the squared distance to (6, 0) for each row."""
     values: FloatArray = (points[:, 0] - 6) ** 2 + points[:, 1] ** 2
     return values
+
+
+def solve() -> TrustRegionSqpResult:
+    """Check how much of the first radius remains for descent along the line."""
+    equality = np.array([[0.0, 1.0]])
+    problem = OptimizationProblem.from_bounds(
+        _cost,
+        [0, 0],
+        [-np.inf, -np.inf],
+        [np.inf, np.inf],
+        linear_constraints=LinearConstraints(
+            2, equality_matrix=equality, equality_rhs=np.array([3.0])
+        ),
+    )
+    result = trust_region_sqp(
+        problem,
+        options=TrustRegionSqpOptions(initial_radius=5),
+        gradient_function=lambda scalar, x: 2 * (x - [6, 0]),
+        jacobian_function=lambda problem, x: (np.empty((0, 2)), equality),
+        hessian_function=lambda x, inequality, equality: 2 * np.eye(2),
+    )
+    first = result.history[0]
+    assert isinstance(first, TrustRegionSqpIteration)
+    remaining = np.sqrt(first.radius**2 - 3**2)
+    print("Predicted horizontal step", remaining, "Recorded", first.tangential_step)
+    print("Normal step", first.normal_step, "Trial", first.point)
+    point = result.point[None, :]
+    print("Equality residual", result.point[1] - 3, "Cost minus 9", _cost(point)[0] - 9)
+    print("Distance to (6, 3)", np.linalg.norm(result.point - [6.0, 3.0]))
+    return result
+
+
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> TrustRegionSqpResult:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+
+    Returns
+    -------
+    TrustRegionSqpResult
+        Complete run with normal and tangential step components.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("trust_region_sqp", results_folder=Path(results_folder))
+    ) as archive:
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        result = solve()
+        print(result.status.value, result.point, "Cost", result.objective_value)
+        print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
+        if folder is not None or show_figures or keep_figures:
+            _show_run(result, folder, show_figures, keep_figures)
+        return result
+
+
+def _show_run(result: TrustRegionSqpResult, folder: Path | None, show: bool, keep: bool) -> None:
+    """Draw the recorded run and close only the figures created here."""
+    import matplotlib.pyplot as plt
+
+    from designoptpy.core.plotting import figure_style
+    from designoptpy.core.plotting.figures import save_figure
+    from designoptpy.point import plotting as plots
+
+    method = "Trust-region sequential quadratic programming"
+    existing = set(plt.get_fignums())
+    try:
+        with plt.ioff():
+            views = {
+                "dashboard": plots.plot_point_optimization_results(result),
+                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
+                "constraints": plots.plot_constraint_optimization_progress(
+                    result, optimization_method=method
+                ),
+            }
+            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+                views[f"variable_{index}"] = view
+            with plt.rc_context(figure_style(font_size=14)):
+                figure = plt.figure(figsize=(12, 7), layout="none")
+                first = result.history[0]
+                assert isinstance(first, TrustRegionSqpIteration)
+                _draw(figure, first, result)
+            if folder is not None:
+                save_figure(figure, folder / "decision.png")
+                for label, plot in views.items():
+                    save_figure(plot.figure, folder / f"{label}.png")
+        if show:
+            plt.show(block=not keep)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)
 
 
 def _draw(figure: Figure, first: TrustRegionSqpIteration, result: TrustRegionSqpResult) -> None:
@@ -167,113 +268,9 @@ def _draw(figure: Figure, first: TrustRegionSqpIteration, result: TrustRegionSqp
         )
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> TrustRegionSqpResult:
-    """Solve the constrained quadratic and illustrate its first trust-region trial.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figure after recording the run.
-    keep_figures : bool, default=False
-        Leave the figure open for inspection and return without waiting.
-
-    Returns
-    -------
-    TrustRegionSqpResult
-        The constrained minimum with both steps and the stationarity evidence.
-
-    Raises
-    ------
-    ArithmeticError
-        The trial components or the final minimum differ from the illustration.
-    """
-    equality = np.array([[0.0, 1.0]])
-    problem = OptimizationProblem.from_bounds(
-        _cost,
-        [0, 0],
-        [-np.inf, -np.inf],
-        [np.inf, np.inf],
-        linear_constraints=LinearConstraints(
-            2, equality_matrix=equality, equality_rhs=np.array([3.0])
-        ),
-    )
-    result = trust_region_sqp(
-        problem,
-        options=TrustRegionSqpOptions(initial_radius=5),
-        gradient_function=lambda scalar, x: 2 * (x - [6, 0]),
-        jacobian_function=lambda problem, x: (np.empty((0, 2)), equality),
-        hessian_function=lambda x, inequality, equality: 2 * np.eye(2),
-    )
-    if not (
-        result.success
-        and len(result.history) == 2
-        and np.allclose(result.point, [6, 3])
-        and np.isclose(result.objective_value, 9)
-    ):
-        raise ArithmeticError("The second trial must reach the minimum at (6, 3).")
-    first = result.history[0]
-    if not (
-        isinstance(first, TrustRegionSqpIteration)
-        and first.linearization is not None
-        and np.allclose(first.linearization.point, [0, 0])
-        and np.allclose(first.scale, 1)
-        and np.isclose(first.step_fraction, 1)
-        and np.allclose(first.normal_step, [0, 3])
-        and np.allclose(first.tangential_step, [4, 0])
-        and np.isclose(np.linalg.norm(first.normal_step + first.tangential_step), first.radius)
-        and first.accepted
-        and np.allclose(first.point, [4, 3])
-        and np.isclose(first.objective_value, 13)
-    ):
-        raise ArithmeticError("The first trial must form a 3-4-5 triangle and reach (4, 3).")
-
-    figure: Figure | None = None
-    completed = False
-    try:
-        with (
-            nullcontext()
-            if results_folder is None
-            else RunArchive("trust_region_sqp", results_folder=Path(results_folder))
-        ) as archive:
-            if archive is not None:
-                print(f"Run folder: {archive.path}", flush=True)
-            print(f"Start {first.linearization.point} has cost {result.initial_objective_value:g}.")
-            print(f"The normal step {first.normal_step} reaches the line y = 3.")
-            print(f"The tangential step {first.tangential_step} keeps y fixed.")
-            print(f"Their sum uses the full radius of {first.radius:g}.")
-            print(f"The first trial {first.point} has cost {first.objective_value:g}.")
-            print(
-                f"The next trial reaches the minimum at {result.point} "
-                f"with cost {result.objective_value:g}."
-            )
-            if archive is not None or show_figures or keep_figures:
-                style = figure_style(font_size=14)
-                style["figure.constrained_layout.use"] = False
-                with plt.ioff(), plt.rc_context(style):
-                    figure = plt.figure(figsize=(12, 7), layout="none")
-                    _draw(figure, first, result)
-                    if archive is not None:
-                        assert archive.path is not None
-                        save_figure(figure, archive.path / "trust_region_sqp.png")
-        if show_figures:
-            plt.show(block=not keep_figures)
-        completed = True
-    finally:
-        if figure is not None and (not completed or not keep_figures):
-            plt.close(figure)
-    return result
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Inspect one trust-region SQP trial.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
-    parser.add_argument("--no-show", action="store_true", help="show no figure window")
-    arguments = parser.parse_args()
-    run(results_folder=None if arguments.no_save else "RESULTS", show_figures=not arguments.no_show)
+    args = parser.parse_args()
+    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)

@@ -3,7 +3,6 @@
 
 """See the product term that Mehrotra's corrector adds to the first step.
 
-Run ``python examples/simple_examples/quadratic_interior_point.py`` from ``designoptpy``.
 The cost ``(x - 2)^2`` decreases up to the bound x = 1. The minimum cost is 1.
 The slack s = 1 - x measures the remaining distance to that bound.
 The multiplier z balances the slope of the cost. The solver divides the
@@ -21,16 +20,12 @@ the predictor reduces it to zero. The mean product therefore falls from
 solves 1 - 3x/2 + 2/9 = sigma. The solver takes 99.6% of this step to keep a
 margin from kappa = 0. See :mod:`designoptpy.point.methods.quadratic_interior_point`.
 
-The script saves console output and a figure in ``RESULTS/quadratic_interior_point/<timestamp>``.
-Use ``--no-save`` to skip recording. Use ``--no-show`` to suppress the window.
+Read decision.png from left to right. In solve().history[0], compare
+centering with the value obtained by omitting the product term.
 
-Inspect the first step in Python from ``designoptpy``::
-
-    from examples.simple_examples.quadratic_interior_point import run
-    result = run(results_folder=None, keep_figures=True)
-    first = result.history[0]
-    print(first.centering, first.step_length, first.point)
-    print(first.complementarity, result.optimality_certificate)
+Run this file directly. Use --no-show to save the figures without windows.
+Use --no-save to skip the run folder. After import, run(keep_figures=True)
+leaves the views open for inspection.
 """
 
 from __future__ import annotations
@@ -39,14 +34,11 @@ import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patheffects import withStroke
 
 from designoptpy.core.io import RunArchive
-from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import GOOD_COLOR, darker_color
 from designoptpy.point import (
     Bounds,
@@ -55,6 +47,113 @@ from designoptpy.point import (
     QuadraticProgrammingResult,
     solve_quadratic_program,
 )
+
+
+def solve() -> QuadraticProgrammingResult:
+    """Reconstruct the first correction and check the final bound."""
+    program = QuadraticProgram(
+        np.eye(1), np.array([-4.0]), 4.0, Bounds(np.array([-np.inf]), np.ones(1))
+    )
+    result = solve_quadratic_program(program, [0], method="interior-point")
+    first = result.history[0]
+    assert isinstance(first, QuadraticInteriorPointIteration)
+    predictor = 1 / 1.5
+    missing = (-predictor) * (-predictor / 2)
+    centering = (missing / 2) ** 3
+    corrected = (1 + missing - centering) / 1.5
+    print("Affine predictor", predictor, "Omitted product", missing)
+    print("Predicted centering", centering, "Recorded", first.centering)
+    print(
+        "Corrected step",
+        corrected,
+        "After limiting",
+        corrected * first.step_length,
+        "Recorded",
+        first.point,
+    )
+    x = result.point[0]
+    print("Bound residual", x - 1, "Cost above 1", (x - 2) ** 2 - 1)
+    if result.optimality_certificate is not None:
+        print("Certified", result.optimality_certificate.certified)
+    return result
+
+
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> QuadraticProgrammingResult:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+
+    Returns
+    -------
+    QuadraticProgrammingResult
+        Complete predictor-corrector run with the optimality certificate.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("quadratic_interior_point", results_folder=Path(results_folder))
+    ) as archive:
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        result = solve()
+        print(result.status.value, result.point, "Cost", result.objective_value)
+        print("Iterations", result.n_iterations)
+        if folder is not None or show_figures or keep_figures:
+            _show_run(result, folder, show_figures, keep_figures)
+        return result
+
+
+def _show_run(
+    result: QuadraticProgrammingResult, folder: Path | None, show: bool, keep: bool
+) -> None:
+    """Draw the recorded run and close only the figures created here."""
+    import matplotlib.pyplot as plt
+
+    from designoptpy.core.plotting import figure_style
+    from designoptpy.core.plotting.figures import save_figure
+    from designoptpy.point import plotting as plots
+
+    method = "Quadratic interior point"
+    existing = set(plt.get_fignums())
+    try:
+        with plt.ioff():
+            views = {
+                "dashboard": plots.plot_point_optimization_results(result),
+                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
+            }
+            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+                views[f"variable_{index}"] = view
+            with plt.rc_context(figure_style(font_size=14)):
+                figure = plt.figure(figsize=(12, 7.5), layout="none")
+                first = result.history[0]
+                assert isinstance(first, QuadraticInteriorPointIteration)
+                _draw(figure, 1 / 1.5, first)
+            if folder is not None:
+                save_figure(figure, folder / "decision.png")
+                for label, plot in views.items():
+                    save_figure(plot.figure, folder / f"{label}.png")
+        if show:
+            plt.show(block=not keep)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)
 
 
 def _draw(figure: Figure, predictor: float, first: QuadraticInteriorPointIteration) -> None:
@@ -201,103 +300,9 @@ def _draw(figure: Figure, predictor: float, first: QuadraticInteriorPointIterati
     )
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> QuadraticProgrammingResult:
-    """Solve the bounded quadratic and explain the first predictor-corrector pair.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figure after recording the run.
-    keep_figures : bool, default=False
-        Leave the figure open for inspection and return without waiting.
-
-    Returns
-    -------
-    QuadraticProgrammingResult
-        Certified solution and recorded predictor-corrector steps.
-
-    Raises
-    ------
-    ArithmeticError
-        The first step differs from the calculation or the minimum is uncertified.
-    """
-    program = QuadraticProgram(
-        np.eye(1), np.array([-4.0]), 4.0, Bounds(np.array([-np.inf]), np.ones(1))
-    )
-    result = solve_quadratic_program(program, [0], method="interior-point")
-    if not (
-        result.history
-        and result.success
-        and result.optimality_certificate is not None
-        and result.optimality_certificate.certified
-        and np.allclose(result.point, [1])
-        and np.isclose(result.objective_value, 1)
-    ):
-        raise ArithmeticError("The method must certify x = 1 with cost 1.")
-
-    first = result.history[0]
-    assert isinstance(first, QuadraticInteriorPointIteration)
-    predictor = 1 / 1.5
-    missing = (-predictor) * (-predictor / 2)
-    centering = (missing / 2) ** 3
-    corrected = (1 + missing - centering) / 1.5
-    accepted = float(first.point[0])
-    product = (1 - accepted) * (1 - accepted / 2)
-    if not (
-        np.isclose(first.tau, 1)
-        and np.isclose(first.centering, centering)
-        and np.isclose(accepted, corrected * first.step_length)
-        and np.isclose(2 * first.complementarity, product + first.tau * first.kappa)
-    ):
-        raise ArithmeticError("The first step must include the predictor's product term.")
-
-    figure: Figure | None = None
-    completed = False
-    try:
-        with (
-            nullcontext()
-            if results_folder is None
-            else RunArchive("quadratic_interior_point", results_folder=Path(results_folder))
-        ) as archive:
-            if archive is not None:
-                print(f"Run folder: {archive.path}", flush=True)
-            print(f"The affine predictor gives x = {predictor:.3f} and leaves sz = {missing:.3f}.")
-            print(
-                f"The cubed mean product ratio sets the centering weight to {first.centering:.6f}."
-            )
-            print(f"The corrector gives x = {corrected:.6f} before step limiting.")
-            print(f"The solver takes {first.step_length:.3%} of that step.")
-            print(f"Step 1 reaches x = {accepted:.6f} with sz = {product:.6f}.")
-            print(f"Certified x = {result.point[0]:.6f} with cost {result.objective_value:.6f}.")
-            if archive is not None or show_figures or keep_figures:
-                style = figure_style(font_size=14)
-                # The two panels have fixed positions, including on redraw after export.
-                style["figure.constrained_layout.use"] = False
-                with plt.ioff(), plt.rc_context(style):
-                    figure = plt.figure(figsize=(12, 7.5))
-                    _draw(figure, predictor, first)
-                    if archive is not None:
-                        assert archive.path is not None
-                        save_figure(figure, archive.path / "quadratic_interior_point.png")
-        if show_figures:
-            plt.show(block=not keep_figures)
-        completed = True
-    finally:
-        if figure is not None and (not completed or not keep_figures):
-            plt.close(figure)
-    return result
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Inspect one interior-point correction.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
-    parser.add_argument("--no-show", action="store_true", help="show no figure window")
-    arguments = parser.parse_args()
-    run(results_folder=None if arguments.no_save else "RESULTS", show_figures=not arguments.no_show)
+    args = parser.parse_args()
+    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)

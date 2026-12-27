@@ -3,7 +3,6 @@
 
 """See how a stored filter entry can block a cheaper trial.
 
-Run ``python examples/simple_examples/filter_sqp.py`` from ``designoptpy``.
 Filter sequential quadratic programming (SQP) minimizes the cost
 ``f = x^2 / 2`` on [0, 2] subject to ``(1 - x)^2 (1 + x) <= 0``.
 Only x = 1 is feasible. The left side is always nonnegative on this
@@ -22,17 +21,15 @@ rejects this trial. A requirement of 50% accepts it. These deliberately
 large margins make the difference visible. Both runs stop after two
 trials, before a convergence claim. See :mod:`designoptpy.point.methods.filter_sqp`.
 
-The script saves console output and a figure in ``RESULTS/filter_sqp/<timestamp>``.
-Use ``--no-save`` to skip recording. Use ``--no-show`` to suppress the window.
+The full search minimizes half the squared distance to (2, 0) on
+the unit disk. The closest point (1, 0) has cost 0.5. At (0.5, 0.5)
+the linearized constraint is x + y <= 1.5. Check the first trial
+of solve().history against this line and the circle. Can the filter
+accept an infeasible trial? See decision.png for the two short runs.
 
-Inspect the same trial under both settings from ``designoptpy``::
-
-    from examples.simple_examples.filter_sqp import run
-    strict, relaxed = run(results_folder=None, keep_figures=True)
-    for result in (strict, relaxed):
-        trial = result.history[1]
-        print(result.filter_entries, trial.trial_violation, trial.accepted)
-        print(trial.trial_point, result.point)
+Run this file directly. Use --no-show to save the figures without windows.
+Use --no-save to skip the run folder. After import, run(keep_figures=True)
+leaves the views open for inspection.
 """
 
 from __future__ import annotations
@@ -41,14 +38,12 @@ import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patheffects import withStroke
 
+from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
-from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, darker_color
 from designoptpy.point import (
     FilterSqpIteration,
@@ -56,9 +51,160 @@ from designoptpy.point import (
     FilterSqpResult,
     NonlinearConstraints,
     OptimizationProblem,
-    OptimizationStatus,
     filter_sqp,
 )
+
+
+def _cost(points: FloatArray) -> FloatArray:
+    """Return half the squared distance to (2, 0) per row."""
+    return ((points[:, 0] - 2.0) ** 2 + points[:, 1] ** 2) / 2
+
+
+def _circle(points: FloatArray) -> FloatArray:
+    """Return one signed residual per row. Positive values are outside the disk."""
+    return points[:, 0] ** 2 + points[:, 1] ** 2 - 1
+
+
+def _compare() -> tuple[FilterSqpResult, FilterSqpResult]:
+    """Apply two filter margins to the same pair of trial designs."""
+    problem = OptimizationProblem.from_bounds(
+        lambda points: points[:, 0] ** 2 / 2,
+        [0],
+        [0],
+        [2],
+        constraints=NonlinearConstraints(
+            inequality=lambda points: (1 - points[:, 0]) ** 2 * (1 + points[:, 0])
+        ),
+    )
+    results: list[FilterSqpResult] = []
+    for reduction in (0.75, 0.5):
+        result = filter_sqp(
+            problem,
+            options=FilterSqpOptions(max_iterations=2, violation_reduction=reduction),
+            gradient_function=lambda _, x: x,
+            jacobian_function=lambda _, x: (np.array([(x - 1) * (3 * x + 1)]), np.empty((0, 1))),
+        )
+        trial = result.history[1]
+        assert isinstance(trial, FilterSqpIteration)
+        x = trial.trial_point[0]
+        violation = (1 - x) ** 2 * (1 + x)
+        limit = (1 - reduction) * result.filter_entries[0][0]
+        print(
+            "Violation",
+            violation,
+            "Allowed",
+            limit,
+            "Accepted",
+            trial.accepted,
+            result.status.value,
+        )
+        results.append(result)
+    return results[0], results[1]
+
+
+def solve() -> FilterSqpResult:
+    """Compare the first linearized residual with the true violation on the disk."""
+    problem = OptimizationProblem.from_bounds(
+        _cost,
+        [0.5, 0.5],
+        [-2.0, -2.0],
+        [3.0, 2.0],
+        constraints=NonlinearConstraints(inequality=_circle),
+    )
+    result = filter_sqp(problem)
+    first = result.history[0]
+    assert isinstance(first, FilterSqpIteration)
+    trial = first.trial_point
+    print("Linear residual", trial.sum() - 1.5, "Actual", _circle(trial[None, :])[0])
+    print("First trial", trial, "Accepted", first.accepted)
+    point = result.point[None, :]
+    print("Circle residual", _circle(point)[0], "Cost minus 0.5", _cost(point)[0] - 0.5)
+    print("Distance to (1, 0)", np.linalg.norm(result.point - [1.0, 0.0]))
+    return result
+
+
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> FilterSqpResult:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+
+    Returns
+    -------
+    FilterSqpResult
+        Full run on the disk, including all trial decisions.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("filter_sqp", results_folder=Path(results_folder))
+    ) as archive:
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        comparison = _compare()
+        result = solve()
+        print(result.status.value, result.point, "Cost", result.objective_value)
+        print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
+        if folder is not None or show_figures or keep_figures:
+            _show_run(result, comparison, folder, show_figures, keep_figures)
+        return result
+
+
+def _show_run(
+    result: FilterSqpResult,
+    comparison: tuple[FilterSqpResult, FilterSqpResult],
+    folder: Path | None,
+    show: bool,
+    keep: bool,
+) -> None:
+    """Draw the recorded run and close only the figures created here."""
+    import matplotlib.pyplot as plt
+
+    from designoptpy.core.plotting import figure_style
+    from designoptpy.core.plotting.figures import save_figure
+    from designoptpy.point import plotting as plots
+
+    method = "Filter sequential quadratic programming"
+    existing = set(plt.get_fignums())
+    try:
+        with plt.ioff():
+            views = {
+                "dashboard": plots.plot_point_optimization_results(result),
+                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
+                "constraints": plots.plot_constraint_optimization_progress(
+                    result, optimization_method=method
+                ),
+            }
+            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+                views[f"variable_{index}"] = view
+            with plt.rc_context(figure_style(font_size=14)):
+                figure = plt.figure(figsize=(12, 7.5), layout="none")
+                _draw(figure, comparison, (0.75, 0.5))
+            if folder is not None:
+                save_figure(figure, folder / "decision.png")
+                for label, plot in views.items():
+                    save_figure(plot.figure, folder / f"{label}.png")
+        if show:
+            plt.show(block=not keep)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)
 
 
 def _draw(
@@ -175,117 +321,9 @@ def _draw(
     )
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> tuple[FilterSqpResult, FilterSqpResult]:
-    """Compare two filter decisions for the same cost and constraint.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figure after recording the run.
-    keep_figures : bool, default=False
-        Leave the figure open for inspection and return without waiting.
-
-    Returns
-    -------
-    tuple[FilterSqpResult, FilterSqpResult]
-        Two-trial runs with required violation decreases of 75% and 50%, respectively.
-
-    Raises
-    ------
-    ArithmeticError
-        The trials, stored pair or decisions differ from the illustration.
-    """
-    problem = OptimizationProblem.from_bounds(
-        lambda points: points[:, 0] ** 2 / 2,
-        [0],
-        [0],
-        [2],
-        constraints=NonlinearConstraints(
-            inequality=lambda points: (1 - points[:, 0]) ** 2 * (1 + points[:, 0])
-        ),
-    )
-    reductions = (0.75, 0.5)
-
-    def solve(reduction: float) -> FilterSqpResult:
-        """Use exact derivatives so the gradient of the constraint vanishes at one."""
-        result = filter_sqp(
-            problem,
-            options=FilterSqpOptions(max_iterations=2, violation_reduction=reduction),
-            gradient_function=lambda _, x: x,
-            jacobian_function=lambda _, x: (np.array([(x - 1) * (3 * x + 1)]), np.empty((0, 1))),
-        )
-        if result.status is not OptimizationStatus.MAX_ITERATIONS or len(result.history) != 2:
-            raise ArithmeticError("Each run must reach its two-trial limit.")
-        first, trial = result.history
-        if not (
-            isinstance(first, FilterSqpIteration)
-            and isinstance(trial, FilterSqpIteration)
-            and first.accepted
-            and first.step_type == "h"
-            and np.allclose(first.point, [1])
-            and np.isclose(first.trial_violation, 0)
-            and np.isclose(first.trial_objective, 0.5)
-            and result.filter_entries == ((1.0, 0.0),)
-            and trial.step_type == "f"
-            and trial.reduction_ratio is not None
-            and trial.reduction_ratio > 1
-            and np.allclose(trial.trial_point, [0.5])
-            and np.isclose(trial.trial_violation, 0.375)
-            and np.isclose(trial.trial_objective, 0.125)
-            and trial.accepted == (reduction <= 0.625)
-        ):
-            raise ArithmeticError("Only the 50% requirement must admit the cheaper trial.")
-        return result
-
-    results = (solve(reductions[0]), solve(reductions[1]))
-    figure: Figure | None = None
-    completed = False
-    try:
-        with (
-            nullcontext()
-            if results_folder is None
-            else RunArchive("filter_sqp", results_folder=Path(results_folder))
-        ) as archive:
-            if archive is not None:
-                print(f"Run folder: {archive.path}", flush=True)
-            print("The first step reaches x = 1 and stores the start (violation 1, cost 0).")
-            for result, reduction in zip(results, reductions, strict=True):
-                trial = result.history[1]
-                assert isinstance(trial, FilterSqpIteration)
-                limit = (1 - reduction) * result.filter_entries[0][0]
-                decision = "accepted" if trial.accepted else "rejected"
-                print(
-                    f"Required decrease {reduction:.0%} gives a violation limit of {limit:g}. "
-                    f"Trial x = {trial.trial_point[0]:g} has cost {trial.trial_objective:g} "
-                    f"and violation {trial.trial_violation:g}. The filter {decision} it."
-                )
-            print("Both runs stop at the two-trial limit without a convergence claim.")
-            if archive is not None or show_figures or keep_figures:
-                with plt.ioff(), plt.rc_context(figure_style(font_size=14)):
-                    figure = plt.figure(figsize=(12, 7.5), layout="none")
-                    _draw(figure, results, reductions)
-                    if archive is not None:
-                        assert archive.path is not None
-                        save_figure(figure, archive.path / "filter_sqp.png")
-        if show_figures:
-            plt.show(block=not keep_figures)
-        completed = True
-    finally:
-        if figure is not None and (not completed or not keep_figures):
-            plt.close(figure)
-    return results
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Compare two filter decisions.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
-    parser.add_argument("--no-show", action="store_true", help="show no figure window")
-    arguments = parser.parse_args()
-    run(results_folder=None if arguments.no_save else "RESULTS", show_figures=not arguments.no_show)
+    args = parser.parse_args()
+    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)

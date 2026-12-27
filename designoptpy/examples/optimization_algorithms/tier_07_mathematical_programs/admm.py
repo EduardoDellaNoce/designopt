@@ -3,7 +3,6 @@
 
 """See why polishing can increase the cost and still improve the answer.
 
-Run ``python examples/simple_examples/admm.py`` from ``designoptpy``.
 The alternating direction method of multipliers (ADMM) minimizes
 ``f(x) = (x - 2)^2`` subject to ``x <= 1``. The nearest feasible point to 2
 is 1, so the minimum cost is 1.
@@ -20,16 +19,12 @@ This expression never exceeds the cost for feasible x and has minimum 1.
 The lower bound equals the feasible cost, so the duality gap is zero.
 See :mod:`designoptpy.point.methods.admm` for the method.
 
-The script saves console output and a figure in ``RESULTS/admm/<timestamp>``.
-Use ``--no-save`` to skip recording. Use ``--no-show`` to suppress the window.
+In decision.png find the first step where both residuals pass.
+Compare solve().history[-1].point with the polished design in solve().point.
 
-Compare the last splitting step with the polished design in Python from ``designoptpy``::
-
-    from examples.simple_examples.admm import run
-    result = run(results_folder=None, keep_figures=True)
-    last = result.history[-1]
-    print(last.point, last.primal_residual, last.dual_residual)
-    print(result.point, result.optimality_certificate)
+Run this file directly. Use --no-show to save the figures without windows.
+Use --no-save to skip the run folder. After import, run(keep_figures=True)
+leaves the views open for inspection.
 """
 
 from __future__ import annotations
@@ -38,13 +33,10 @@ import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
 from designoptpy.core.io import RunArchive
-from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, TOL_BRIGHT, darker_color
 from designoptpy.point import (
     AdmmIteration,
@@ -54,6 +46,109 @@ from designoptpy.point import (
     QuadraticProgrammingResult,
     solve_quadratic_program,
 )
+
+
+def solve() -> QuadraticProgrammingResult:
+    """Compare the first split and the last projection with the polished design."""
+    program = QuadraticProgram(
+        quadratic=np.eye(1),
+        linear=np.array([-4.0]),
+        constant=4.0,
+        bounds=Bounds(np.array([-np.inf]), np.array([1.0])),
+    )
+    options = AdmmOptions(
+        rho=1.0, sigma=0.25, relaxation=1.25, absolute_tolerance=0.1, relative_tolerance=0.0
+    )
+    result = solve_quadratic_program(program, [0], method="admm", options=options)
+    steps = [s for s in result.history if isinstance(s, AdmmIteration)]
+    # At zero the two quadratic regularizers add rho and sigma to curvature 2.
+    trial = 4 / (2 + options.rho + options.sigma)
+    relaxed = options.relaxation * trial
+    projected = min(1.0, relaxed)
+    print("Relaxed step", relaxed, "Projected copy", projected)
+    print("Predicted disagreement", abs(relaxed - projected), "Recorded", steps[0].primal_residual)
+    print("Last split", steps[-1].point, "Cost", steps[-1].objective_value)
+    x = result.point[0]
+    print("Polished bound residual", x - 1, "Cost above 1", (x - 2) ** 2 - 1)
+    print("Stationarity residual", 2 * (x - 2) + result.inequality_multipliers[0])
+    return result
+
+
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> QuadraticProgrammingResult:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+
+    Returns
+    -------
+    QuadraticProgrammingResult
+        Full run with the splitting steps and polished design.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("admm", results_folder=Path(results_folder))
+    ) as archive:
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        result = solve()
+        print(result.status.value, result.point, "Cost", result.objective_value)
+        print("Iterations", result.n_iterations)
+        if folder is not None or show_figures or keep_figures:
+            _show_run(result, folder, show_figures, keep_figures)
+        return result
+
+
+def _show_run(
+    result: QuadraticProgrammingResult, folder: Path | None, show: bool, keep: bool
+) -> None:
+    """Draw the recorded run and close only the figures created here."""
+    import matplotlib.pyplot as plt
+
+    from designoptpy.core.plotting import figure_style
+    from designoptpy.core.plotting.figures import save_figure
+    from designoptpy.point import plotting as plots
+
+    method = "Alternating direction method of multipliers"
+    existing = set(plt.get_fignums())
+    try:
+        with plt.ioff():
+            views = {
+                "dashboard": plots.plot_point_optimization_results(result),
+                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
+            }
+            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+                views[f"variable_{index}"] = view
+            with plt.rc_context(figure_style(font_size=14)):
+                figure = plt.figure(figsize=(11.5, 7.5), layout="none")
+                steps = [step for step in result.history if isinstance(step, AdmmIteration)]
+                _draw(figure, steps, result)
+            if folder is not None:
+                save_figure(figure, folder / "decision.png")
+                for label, plot in views.items():
+                    save_figure(plot.figure, folder / f"{label}.png")
+        if show:
+            plt.show(block=not keep)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)
 
 
 def _draw(figure: Figure, steps: list[AdmmIteration], result: QuadraticProgrammingResult) -> None:
@@ -193,106 +288,9 @@ def _draw(figure: Figure, steps: list[AdmmIteration], result: QuadraticProgrammi
     )
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> QuadraticProgrammingResult:
-    """Solve a scalar quadratic and illustrate the polishing decision.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figure after recording the run.
-    keep_figures : bool, default=False
-        Leave the figure open for inspection and return without waiting.
-
-    Returns
-    -------
-    QuadraticProgrammingResult
-        Polished design, splitting history and optimality certificate.
-
-    Raises
-    ------
-    ArithmeticError
-        The residual tests, bound violation or certificate differ from the illustration.
-    """
-    program = QuadraticProgram(
-        quadratic=np.eye(1),
-        linear=np.array([-4.0]),
-        constant=4.0,
-        bounds=Bounds(np.array([-np.inf]), np.array([1.0])),
-    )
-    options = AdmmOptions(
-        rho=1.0, sigma=0.25, relaxation=1.25, absolute_tolerance=0.1, relative_tolerance=0.0
-    )
-    result = solve_quadratic_program(program, [0], method="admm", options=options)
-    steps = [s for s in result.history if isinstance(s, AdmmIteration)]
-    if not steps or not all(
-        s.point[0] > 1 and np.isclose(s.primal_residual, s.point[0] - 1) for s in steps
-    ):
-        raise ArithmeticError("Each split design must lie above the projected copy at 1.")
-    last = steps[-1]
-    if not (last.primal_residual <= last.primal_limit and last.dual_residual <= last.dual_limit):
-        raise ArithmeticError("The last split design must pass both residual tests.")
-    proof = result.optimality_certificate
-    if not (
-        result.success
-        and result.feasible
-        and proof is not None
-        and proof.certified
-        and proof.duality_gap == 0
-        and proof.dual_lower_bound == result.objective_value == 1
-        and result.point[0] == 1
-        and result.inequality_multipliers[0] == 2
-    ):
-        raise ArithmeticError("Polishing must certify the minimum at x = 1.")
-
-    figure: Figure | None = None
-    completed = False
-    try:
-        with (
-            nullcontext()
-            if results_folder is None
-            else RunArchive("admm", results_folder=Path(results_folder))
-        ) as archive:
-            if archive is not None:
-                print(f"Run folder: {archive.path}", flush=True)
-            print(f"Both residuals must be at most {last.primal_limit:g}.")
-            for step in steps:
-                print(
-                    f"Step {step.iteration}   x = {step.point[0]:.4f}   "
-                    f"primal = {step.primal_residual:.4f}   dual = {step.dual_residual:.4f}"
-                )
-            print(f"The lower cost {last.objective_value:.4f} requires an infeasible design.")
-            print(
-                f"Polishing sets x = {result.point[0]:g}. The cost is {result.objective_value:g}."
-            )
-            print(f"The lower bound is {proof.dual_lower_bound:g}. The duality gap is zero.")
-            if archive is not None or show_figures or keep_figures:
-                style = figure_style(font_size=14)
-                style["figure.constrained_layout.use"] = False
-                with plt.ioff(), plt.rc_context(style):
-                    figure = plt.figure(figsize=(11.5, 7.5), layout="none")
-                    _draw(figure, steps, result)
-                    if archive is not None:
-                        assert archive.path is not None
-                        save_figure(figure, archive.path / "admm.png")
-        if show_figures:
-            plt.show(block=not keep_figures)
-        completed = True
-    finally:
-        if figure is not None and (not completed or not keep_figures):
-            plt.close(figure)
-    return result
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Compare ADMM residuals with a polished solution.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
-    parser.add_argument("--no-show", action="store_true", help="show no figure window")
-    arguments = parser.parse_args()
-    run(results_folder=None if arguments.no_save else "RESULTS", show_figures=not arguments.no_show)
+    args = parser.parse_args()
+    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)

@@ -3,7 +3,6 @@
 
 """See how one Newton correction restores a curved constraint.
 
-Run ``python examples/simple_examples/generalized_reduced_gradient.py`` from ``designoptpy``.
 The generalized reduced gradient (GRG) method minimizes ``f = y - 1.5x + 0.5``
 on the parabola ``c = 2y - x² - x = 0``. At the origin, GRG chooses y as
 the basic variable. It can change y to restore the constraint after moving x.
@@ -15,17 +14,12 @@ the Newton correction ``-c / (dc/dy) = 0.5``. It is exact because c is linear in
 The accepted point (1, 1) minimizes the cost on the curve. Substitution gives
 ``f = (x - 1)² / 2``. See :mod:`designoptpy.point.methods.generalized_reduced_gradient`.
 
-The script saves console output and a figure in
-``RESULTS/generalized_reduced_gradient/<timestamp>``. Use ``--no-save`` to skip recording.
-Use ``--no-show`` to suppress the window.
+In solve().history[0] inspect basic and superbasic. Which coordinate
+moves in the correction shown in decision.png?
 
-Inspect the first step in Python from ``designoptpy``::
-
-    from examples.simple_examples.generalized_reduced_gradient import run
-    result = run(results_folder=None, keep_figures=True)
-    first = result.history[0]
-    print(first.linearization.equality_jacobian, first.basic, first.superbasic)
-    print(first.step_length, first.newton_iterations, first.point)
+Run this file directly. Use --no-show to save the figures without windows.
+Use --no-save to skip the run folder. After import, run(keep_figures=True)
+leaves the views open for inspection.
 """
 
 from __future__ import annotations
@@ -34,15 +28,12 @@ import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 from matplotlib.patheffects import withStroke
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
-from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.point import (
     ConstrainedOptimizationResult,
     GeneralizedReducedGradientIteration,
@@ -65,34 +56,120 @@ def _constraint(points: FloatArray) -> FloatArray:
 def _prediction(first: GeneralizedReducedGradientIteration) -> FloatArray:
     """Reconstruct the initial tangent prediction from the recorded linearization."""
     model = first.linearization
-    if not (
-        model is not None
-        and np.array_equal(first.basic, [1])
-        and np.array_equal(first.superbasic, [0])
-        and np.allclose(model.point, [0, 0])
-        and np.allclose(model.equality_jacobian, [[-1, 2]])
-    ):
-        raise ArithmeticError("The first step must use x as the independent variable at (0, 0).")
-
+    assert model is not None
     # The tangent satisfies c_x dx + c_y dy = 0. The first inverse Hessian is one.
     cx, cy = model.equality_jacobian[0]
     tangent = np.array([1.0, -cx / cy])
     reduced = float(model.objective_gradient @ tangent)
     prediction = model.point - first.step_length * reduced * tangent
-    residual = float(_constraint(prediction[None, :])[0])
-    if not (
-        np.isclose(reduced, -1.0)
-        and first.reduced_gradient_norm is not None
-        and np.isclose(first.reduced_gradient_norm, abs(reduced))
-        and np.allclose(prediction, [1, 0.5])
-        and np.isclose(residual, -1)
-        and first.newton_iterations == 1
-        and first.basis_changes == 0
-        and np.allclose(first.point - prediction, [0, -residual / cy])
-        and np.allclose(first.constraints.equality, 0)
-    ):
-        raise ArithmeticError("One Newton correction must restore feasibility at fixed x = 1.")
     return prediction
+
+
+def solve() -> ConstrainedOptimizationResult:
+    """Rebuild the tangent step and check the correction against the parabola."""
+    problem = OptimizationProblem.from_bounds(
+        _cost,
+        [0, 0],
+        [-np.inf, -np.inf],
+        [np.inf, np.inf],
+        constraints=NonlinearConstraints(equality=_constraint),
+    )
+    result = generalized_reduced_gradient(
+        problem,
+        gradient_function=lambda scalar, x: np.array([-1.5, 1.0]),
+        jacobian_function=lambda problem, x: (np.empty((0, 2)), np.array([[-2 * x[0] - 1, 2.0]])),
+    )
+    first = result.history[0]
+    assert isinstance(first, GeneralizedReducedGradientIteration)
+    prediction = _prediction(first)
+    residual = _constraint(prediction[None, :])[0]
+    print("First prediction", prediction, "Residual", residual)
+    print("Predicted change in y", -residual / 2, "Recorded", first.point[1] - prediction[1])
+    point = result.point[None, :]
+    print("Equality residual", _constraint(point)[0], "Cost minus zero", _cost(point)[0])
+    print("Distance to (1, 1)", np.linalg.norm(result.point - [1.0, 1.0]))
+    return result
+
+
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> ConstrainedOptimizationResult:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+
+    Returns
+    -------
+    ConstrainedOptimizationResult
+        Complete run with the tangent model and correction count.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("generalized_reduced_gradient", results_folder=Path(results_folder))
+    ) as archive:
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        result = solve()
+        print(result.status.value, result.point, "Cost", result.objective_value)
+        print("Iterations", result.n_iterations, "Objective evaluations", result.counts.objective)
+        if folder is not None or show_figures or keep_figures:
+            _show_run(result, folder, show_figures, keep_figures)
+        return result
+
+
+def _show_run(
+    result: ConstrainedOptimizationResult, folder: Path | None, show: bool, keep: bool
+) -> None:
+    """Draw the recorded run and close only the figures created here."""
+    import matplotlib.pyplot as plt
+
+    from designoptpy.core.plotting import figure_style
+    from designoptpy.core.plotting.figures import save_figure
+    from designoptpy.point import plotting as plots
+
+    method = "Generalized reduced gradient"
+    existing = set(plt.get_fignums())
+    try:
+        with plt.ioff():
+            views = {
+                "dashboard": plots.plot_point_optimization_results(result),
+                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
+                "constraints": plots.plot_constraint_optimization_progress(
+                    result, optimization_method=method
+                ),
+            }
+            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+                views[f"variable_{index}"] = view
+            with plt.rc_context(figure_style(font_size=14)):
+                figure = plt.figure(figsize=(12.5, 7.5), layout="none")
+                first = result.history[0]
+                assert isinstance(first, GeneralizedReducedGradientIteration)
+                _draw(figure, first, _prediction(first))
+            if folder is not None:
+                save_figure(figure, folder / "decision.png")
+                for label, plot in views.items():
+                    save_figure(plot.figure, folder / f"{label}.png")
+        if show:
+            plt.show(block=not keep)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)
 
 
 def _draw(
@@ -222,88 +299,9 @@ def _draw(
         )
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> ConstrainedOptimizationResult:
-    """Solve the constrained problem and illustrate its first Newton correction.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figure after recording the run.
-    keep_figures : bool, default=False
-        Leave the figure open for inspection and return without waiting.
-
-    Returns
-    -------
-    ConstrainedOptimizationResult
-        The constrained minimum, step history and stationarity evidence.
-
-    Raises
-    ------
-    ArithmeticError
-        The recorded first step or the result differs from the illustration.
-    """
-    problem = OptimizationProblem.from_bounds(
-        _cost,
-        [0, 0],
-        [-np.inf, -np.inf],
-        [np.inf, np.inf],
-        constraints=NonlinearConstraints(equality=_constraint),
-    )
-    result = generalized_reduced_gradient(
-        problem,
-        gradient_function=lambda scalar, x: np.array([-1.5, 1.0]),
-        jacobian_function=lambda problem, x: (np.empty((0, 2)), np.array([[-2 * x[0] - 1, 2.0]])),
-    )
-    if not (
-        result.success
-        and result.history
-        and np.allclose(result.point, [1, 1])
-        and np.isclose(result.objective_value, 0)
-        and isinstance(result.history[0], GeneralizedReducedGradientIteration)
-    ):
-        raise ArithmeticError("The solver must reach the minimum at (1, 1).")
-    first = result.history[0]
-    prediction = _prediction(first)
-    figure: Figure | None = None
-    completed = False
-    try:
-        with (
-            nullcontext()
-            if results_folder is None
-            else RunArchive("generalized_reduced_gradient", results_folder=Path(results_folder))
-        ) as archive:
-            if archive is not None:
-                print(f"Run folder: {archive.path}", flush=True)
-            print("At (0, 0) the reduced gradient is -1 along the tangent y = 0.5x.")
-            print(f"The tangent predicts {prediction}, with residual -1.")
-            print(f"One Newton correction {first.point - prediction} restores the equation.")
-            print(f"The minimum at {result.point} has cost {result.objective_value:g}.")
-            if archive is not None or show_figures or keep_figures:
-                with plt.ioff(), plt.rc_context(figure_style(font_size=14)):
-                    figure = plt.figure(figsize=(12.5, 7.5), layout="none")
-                    _draw(figure, first, prediction)
-                    if archive is not None:
-                        assert archive.path is not None
-                        save_figure(figure, archive.path / "generalized_reduced_gradient.png")
-        if show_figures:
-            plt.show(block=not keep_figures)
-        completed = True
-    finally:
-        if figure is not None and (not completed or not keep_figures):
-            plt.close(figure)
-    return result
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Inspect one Newton correction at fixed x.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
-    parser.add_argument("--no-show", action="store_true", help="show no figure window")
-    arguments = parser.parse_args()
-    run(results_folder=None if arguments.no_save else "RESULTS", show_figures=not arguments.no_show)
+    args = parser.parse_args()
+    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)

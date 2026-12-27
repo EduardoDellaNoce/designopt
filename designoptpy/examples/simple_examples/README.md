@@ -30,11 +30,6 @@ Read [steepest_descent.py](../optimization_algorithms/tier_01_first_steps/steepe
 | [conjugate_gradient_restarts.py](conjugate_gradient_restarts.py) | How a Powell restart changes the second conjugate-gradient direction. |
 | [robust_fit.py](robust_fit.py) | How Huber loss limits the effect of one shifted observation on a fitted line. |
 | [quadratic_approximation.py](quadratic_approximation.py) | Why reciprocal and quadratic models with the same initial slope lead to different steps. |
-| [interior_point.py](interior_point.py) | How a smaller barrier weight moves the minimum toward the bound. |
-| [trust_region_sqp.py](trust_region_sqp.py) | How two perpendicular steps share one trust radius. |
-| [filter_sqp.py](filter_sqp.py) | Why a filter can reject a cheaper trial when the constraint violation is too large. |
-| [generalized_reduced_gradient.py](generalized_reduced_gradient.py) | How a Newton correction returns a tangent step to a curved constraint. |
-| [reduced_hessian_sqp.py](reduced_hessian_sqp.py) | How two slopes reveal the curvature along a feasible line. |
 | [cobyqa.py](cobyqa.py) | How five samples determine a quadratic model and a correction before the first trial. |
 | [cobyla.py](cobyla.py) | How reducing the constraint violation leaves room to lower the cost in one step. |
 | [uobyqa.py](uobyqa.py) | Why a sixth sample away from both axes determines the mixed curvature. |
@@ -67,11 +62,7 @@ Read [steepest_descent.py](../optimization_algorithms/tier_01_first_steps/steepe
 | [mixed_integer_operators.py](mixed_integer_operators.py) | How Laplace crossover and power mutation keep fractional coordinates until the last integer choice. |
 | [cma_restarts.py](cma_restarts.py) | How population sizes and evaluation counts change after each CMA-ES restart. |
 | [cma_covariance.py](cma_covariance.py) | Why diagonal covariance cannot rotate a sampling ellipse along a tilted valley. |
-| [conservative_mma.py](conservative_mma.py) | Why a constraint model needs more curvature before the solver accepts a trial. |
-| [quadratic_interior_point.py](quadratic_interior_point.py) | Why a tangent prediction misses part of the slack and multiplier product. |
-| [admm.py](admm.py) | Why polishing can raise the cost and still give a better solution. |
 | [conic_interior_point.py](conic_interior_point.py) | How three cone constraints determine the smallest enclosing circle. |
-| [simplex_warm_start.py](simplex_warm_start.py) | How a tighter limit changes the pivot path with and without the old basis. |
 | [branch_and_bound.py](branch_and_bound.py) | Why one Gomory cut can replace ten branches in a linear program. |
 | [nonlinear_branch_and_bound.py](nonlinear_branch_and_bound.py) | Why rounding a fractional optimum leaves room to improve the continuous variables. |
 | [outer_approximation.py](outer_approximation.py) | How a new tangent changes the next integer choice. |

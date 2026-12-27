@@ -3,10 +3,14 @@
 
 """See how the dual simplex reassigns three hours after a bound changes.
 
-Run ``python examples/simple_examples/simplex_warm_start.py`` from ``designoptpy``.
 A workshop can spend six hours on two jobs. Each hour on job x saves two
 cost units. Each hour on job y saves one. The workshop minimizes the remaining
 cost ``12 - 2x - y`` with nonnegative hours and ``x + y <= 6``.
+
+The cold run starts at the origin, a feasible vertex. A pivot exchanges
+a basic variable with another variable and can move to an adjacent vertex.
+On the revised problem the first pivot spends three hours on x, the
+better saving per hour. The next pivot assigns the remaining hours to y.
 
 The original optimum assigns all six hours to x. The simplex basis identifies
 the variable determined by the constraint row. Here the row gives
@@ -24,16 +28,12 @@ The comparison counts pivots on the revised problem only. It excludes the
 original solve and the work to reconstruct the basis. A warm start can take
 more pivots on other programs. See :mod:`designoptpy.point.methods.simplex`.
 
-The script saves console output and a figure in ``RESULTS/simplex_warm_start/<timestamp>``.
-Use ``--no-save`` to skip recording. Use ``--no-show`` to suppress the window.
+Compare solve().history[0].point with solve().point. Why is the first
+plan feasible but still too expensive? In decision.png compare both starts.
 
-Inspect the saved rows and bound choices from ``designoptpy``::
-
-    from examples.simple_examples.simplex_warm_start import run
-    old, warm, cold = run(results_folder=None, keep_figures=True)
-    print(old.basis, old.tableau)
-    print(warm.basis, warm.dual_lower_bound)
-    print(warm.n_iterations, cold.n_iterations)
+Run this file directly. Use --no-show to save the figures without windows.
+Use --no-save to skip the run folder. After import, run(keep_figures=True)
+leaves the views open for inspection.
 """
 
 from __future__ import annotations
@@ -43,16 +43,122 @@ from contextlib import nullcontext
 from itertools import pairwise
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
-from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import GOOD_COLOR, ITEM_COLORS, darker_color
-from designoptpy.point import LinearProgrammingResult, OptimizationStatus, simplex
+from designoptpy.point import LinearProgrammingResult, simplex
+
+
+def solve() -> LinearProgrammingResult:
+    """Follow both simplex pivots from the origin on the revised problem."""
+    result = simplex([-2.0, -1.0], 12.0, [[1.0, 1.0]], [6.0], None, None, [0.0, 0.0], [3.0, np.inf])
+    # Job x saves more per hour. The first limit reached ends this pivot.
+    first_x = min(3.0, 6.0)
+    print("Predicted first vertex", [first_x, 0.0], "Recorded", result.history[0].point)
+    print("Hours left for y", 6 - first_x, "Final plan", result.point)
+    x, y = result.point
+    print("Largest violation", max(0.0, -x, -y, x - 3, x + y - 6))
+    print(
+        "Cost above 12 - 6 - 3", (12 - 2 * x - y) - 3, "Solver lower bound", result.dual_lower_bound
+    )
+    return result
+
+
+def _warm_start() -> tuple[LinearProgrammingResult, LinearProgrammingResult]:
+    """Reuse the original basis after reducing the hours available on x."""
+    rows = ([-2.0, -1.0], 12.0, [[1.0, 1.0]], [6.0], None, None, [0.0, 0.0])
+    old = simplex(*rows, None)
+    assert old.basis is not None
+    warm = simplex(*rows, [3.0, np.inf], warm_start=old.basis)
+    excess = old.point[0] - 3
+    print("Reassign", excess, "hours. Cost if idle", 2 * excess, "Cost on y", excess)
+    print("Warm start", warm.status.value, warm.point, "Pivots", warm.n_iterations)
+    return old, warm
+
+
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> LinearProgrammingResult:
+    """Run the lesson and optionally draw the recorded steps.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+
+    Returns
+    -------
+    LinearProgrammingResult
+        Full solve of the revised problem from the origin.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("simplex", results_folder=Path(results_folder))
+    ) as archive:
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        result = solve()
+        print(result.status.value, result.point, "Cost", result.objective_value)
+        print("Iterations", result.n_iterations)
+        old, warm = _warm_start()
+        if folder is not None or show_figures or keep_figures:
+            _show_run(result, old, warm, folder, show_figures, keep_figures)
+        return result
+
+
+def _show_run(
+    result: LinearProgrammingResult,
+    old: LinearProgrammingResult,
+    warm: LinearProgrammingResult,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
+) -> None:
+    """Draw the recorded run and close only the figures created here."""
+    import matplotlib.pyplot as plt
+
+    from designoptpy.core.plotting import figure_style
+    from designoptpy.core.plotting.figures import save_figure
+    from designoptpy.point import plotting as plots
+
+    method = "Simplex"
+    existing = set(plt.get_fignums())
+    try:
+        with plt.ioff():
+            views = {
+                "dashboard": plots.plot_point_optimization_results(result),
+                "progress": plots.plot_objective_value_progress_nd(result, algorithm=method),
+            }
+            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+                views[f"variable_{index}"] = view
+            with plt.rc_context(figure_style(font_size=14)):
+                figure = plt.figure(figsize=(13.2, 7.8), layout="none")
+                _draw(figure, old, warm, result, np.array([3.0, 0.0]), 6.0)
+            if folder is not None:
+                save_figure(figure, folder / "decision.png")
+                for label, plot in views.items():
+                    save_figure(plot.figure, folder / f"{label}.png")
+        if show:
+            plt.show(block=not keep)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)
 
 
 def _draw(
@@ -211,116 +317,9 @@ def _draw(
     )
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> tuple[LinearProgrammingResult, LinearProgrammingResult, LinearProgrammingResult]:
-    """Tighten one bound and compare a dual pivot with a fresh solve.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figure after recording the run.
-    keep_figures : bool, default=False
-        Leave the figure open for inspection and return without waiting.
-
-    Returns
-    -------
-    old, warm, cold : LinearProgrammingResult
-        Original result and both solutions of the revised problem, in that order.
-
-    Raises
-    ------
-    ArithmeticError
-        The saved basis, pivot paths or certified costs disagree with the illustration.
-    """
-    rows = ([-2.0, -1.0], 12.0, [[1.0, 1.0]], [6.0], None, None, [0.0, 0.0])
-    old = simplex(*rows, None)
-    if not (
-        old.status is OptimizationStatus.OPTIMAL
-        and old.basis is not None
-        and old.basis.columns.tolist() == [0]
-        and old.tableau is not None
-        and np.allclose(old.tableau, [[1, 1, 1, 6]])
-        and np.allclose(old.point, [6, 0])
-    ):
-        raise ArithmeticError("The original basis must give x = 6 - y - s.")
-
-    upper = [3.0, np.inf]
-    warm = simplex(*rows, upper, warm_start=old.basis)
-    cold = simplex(*rows, upper)
-    idle = np.array([upper[0], 0.0])
-    idle_cost = 12 - 2 * idle[0]
-    # Since x + y <= 6 and x <= 3, no plan costs less than 12 - 6 - 3.
-    bound = 12 - 6 - upper[0]
-    for result in (warm, cold):
-        if not (
-            result.status is OptimizationStatus.OPTIMAL
-            and result.feasible
-            and np.allclose(result.point, [3, 3])
-            and np.isclose(result.objective_value, bound)
-            and result.dual_lower_bound is not None
-            and np.isclose(result.dual_lower_bound, bound)
-        ):
-            raise ArithmeticError("Both final plans must attain the independent cost bound.")
-    if not (
-        warm.n_iterations == len(warm.history) == 1
-        and warm.basis is not None
-        and warm.basis.columns.tolist() == [1]
-        and warm.basis.at_upper[0]
-        and np.allclose(warm.history[0].point, warm.point)
-        and cold.n_iterations == len(cold.history) == 2
-        and np.allclose(cold.initial_point, [0, 0])
-        and np.allclose(cold.history[0].point, idle)
-        and np.isclose(cold.history[0].objective_value, idle_cost)
-        and np.allclose(cold.history[1].point, cold.point)
-    ):
-        raise ArithmeticError("The recorded pivots must follow the illustrated paths.")
-
-    figure: Figure | None = None
-    completed = False
-    try:
-        with (
-            nullcontext()
-            if results_folder is None
-            else RunArchive("simplex_warm_start", results_folder=Path(results_folder))
-        ) as archive:
-            if archive is not None:
-                print(f"Run folder: {archive.path}", flush=True)
-            print(f"The old plan {old.point} exceeds the new limit on x by 3 hours.")
-            print(f"Leaving 3 hours idle costs {idle_cost:g}. Moving them to y costs {bound:g}.")
-            for name, result in (("Warm", warm), ("Cold", cold)):
-                unit = "pivot" if result.n_iterations == 1 else "pivots"
-                print(f"{name} start used {result.n_iterations} {unit} on the revised problem.")
-                for step in result.history:
-                    print(
-                        f"  Pivot {step.iteration} reached {step.point} at cost "
-                        f"{step.objective_value:g}."
-                    )
-                print(f"The verified lower bound is {result.dual_lower_bound}.")
-            if archive is not None or show_figures or keep_figures:
-                with plt.ioff(), plt.rc_context(figure_style(font_size=14)):
-                    figure = plt.figure(figsize=(13.2, 7.8), layout="none")
-                    _draw(figure, old, warm, cold, idle, idle_cost)
-                    if archive is not None:
-                        assert archive.path is not None
-                        save_figure(figure, archive.path / "simplex_warm_start.png")
-        if show_figures:
-            plt.show(block=not keep_figures)
-        completed = True
-    finally:
-        if figure is not None and (not completed or not keep_figures):
-            plt.close(figure)
-    return old, warm, cold
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Compare simplex starts after a bound changes.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
-    parser.add_argument("--no-show", action="store_true", help="show no figure window")
-    arguments = parser.parse_args()
-    run(results_folder=None if arguments.no_save else "RESULTS", show_figures=not arguments.no_show)
+    args = parser.parse_args()
+    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)
