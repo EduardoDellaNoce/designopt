@@ -56,7 +56,8 @@ Limits: a finite iteration limit can stop a search before the minimum. One start
 each mechanism; it does not rank the methods in general. "Feasible" in this lesson refers to the
 bounds of the optimization problem only.
 
-Read steepest_descent.py first; it runs one gradient method on a bowl. Interactive path, from a
+Start with the bowl in optimization_algorithms/tier_01_first_steps/steepest_descent.py.
+Interactive path, from a
 Python session started in ``designoptpy``::
 
     from examples.simple_examples.point_gradient_search import run

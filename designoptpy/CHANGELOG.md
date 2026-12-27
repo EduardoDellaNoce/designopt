@@ -4,6 +4,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added five line-search lessons that compare trial steps and run steepest descent to completion.
+
+- Moved steepest descent into an ordered optimization course with conjugate gradient, modified Newton and BFGS lessons.
+
 - StoGO and ESCH are also available in DesignOptRs.
 
 - Added illustrated examples of StoGO box selection and ESCH mutation.

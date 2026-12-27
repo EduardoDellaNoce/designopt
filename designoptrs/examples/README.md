@@ -71,6 +71,34 @@ Start with `--fast-first-run`, or add `--release` after `cargo run`:
 cargo run --manifest-path designoptrs/Cargo.toml -p designopt-examples --features gui --bin application_crash_workbook -- --gui
 ```
 
+## Optimization algorithms
+
+Start with `cargo run -p designopt-examples --bin steepest_descent` from `designoptrs`.
+Open `progress.svg` to see the zigzag. Then check the first trial steps in `line_search.svg`.
+
+| Tier | Lesson | Question |
+| --- | --- | --- |
+| 01 | [Steepest descent](src/bin/steepest_descent.rs) | Why does the path cross the valley repeatedly? |
+| 02 | [Conjugate gradient](src/bin/conjugate_gradient.rs) | How does the previous direction change the second move? |
+| 02 | [Modified Newton](src/bin/modified_newton.rs) | When does a local quadratic need a shift? |
+| 02 | [Quasi-Newton](src/bin/quasi_newton.rs) | What does the first curvature update learn? |
+
+The four lessons start on the same bowl. The two Newton methods also solve the Rosenbrock problem.
+Compare their full paths in `directions.svg` and the final costs in `dashboard.svg`.
+
+### Line searches
+
+After steepest descent, explore how each search selects a step along the same direction.
+Compare the first trials in `trial_order.svg` with the minimum at 0.2 in `line_search.svg`.
+
+| Search | Question |
+| --- | --- |
+| [Golden section](src/bin/golden_section.rs) | Which part of the interval can we discard? |
+| [Brent](src/bin/brent.rs) | When is a parabolic step useful? |
+| [Armijo](src/bin/armijo.rs) | Why reject a step that lowers the cost? |
+| [Moré and Thuente](src/bin/more_thuente.rs) | When does the slope permit acceptance? |
+| [Hager and Zhang](src/bin/hager_zhang.rs) | What happens when rounding hides a decrease? |
+
 ## Learning path
 
 SSO is solution space optimization: the search for a region of good designs instead of one design.
@@ -80,7 +108,6 @@ It states the problem, the reference, the checks, and the limits of the lesson.
 | Order | Binary | What it teaches |
 | --- | --- | --- |
 | 01 | [tutorial_01_system_mapping](src/bin/tutorial_01_system_mapping.rs) | Map beam dimensions to responses and convert them to signed requirement deficits. |
-| 01a | [steepest_descent](src/bin/steepest_descent.rs) | Minimize a quadratic with steepest descent and a line search; inspect a budget-limited search. |
 | 02 | [tutorial_02_box_solution_space](src/bin/tutorial_02_box_solution_space.rs) | Grow and trim a box solution space in a disk and in a sphere, and compare it with the analytic box. |
 | 02a | [surrogate_regression](src/bin/surrogate_regression.rs) | Fit polynomial and Gaussian-process models and validate them at held-out points. |
 | 03 | [tutorial_03_surrogate_model](src/bin/tutorial_03_surrogate_model.rs) | Learn a surrogate in two active-learning stages and validate its labels. |

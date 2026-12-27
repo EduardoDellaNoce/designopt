@@ -4,6 +4,10 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added a four-lesson gradient course and five line-search lessons with full solver runs.
+
+- Fixed missing trials and clipped curves on logarithmic axes in line-search progress plots.
+
 - Added illustrated Rust examples for StoGO box selection and ESCH mutation.
 
 - Added `stogo` for smooth box objectives. Sampled gradients rank boxes without certifying a global minimum.

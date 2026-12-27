@@ -343,7 +343,7 @@ pub fn line_search_progress_svg(
     let maximum = trace.maximum_step();
     let scale = trace.step_scale();
     let curve_steps = curve.map(|values| step_samples(maximum, scale, values.len()));
-    // Scaled position of a finite step on the step axis.
+    // Canvas::screen takes scaled coordinates. Canvas::point would scale them again.
     let at = |step: f64| {
         scale
             .scaled(step)
@@ -540,7 +540,7 @@ pub fn line_search_progress_svg(
     let mut canvas = Canvas::new(&panel, &panel_axes, x, y, &decor)?;
     if let AxisScale::SymmetricLog { linear_threshold } = scale {
         // A long tick below the step axis marks where it turns from linear to logarithmic.
-        let (px, _) = canvas.point(at(linear_threshold), y.low);
+        let (px, _) = canvas.screen(at(linear_threshold), y.low);
         let bottom = canvas.top + canvas.height;
         // The tick lies outside the clipped data group, which closes and opens again around it.
         write!(
@@ -558,7 +558,7 @@ pub fn line_search_progress_svg(
         if !trial.step_size.is_finite() {
             continue;
         }
-        let (px, _) = canvas.point(at(trial.step_size), y.low);
+        let (px, _) = canvas.screen(at(trial.step_size), y.low);
         write!(
             guides,
             "<path d=\"M{px:.2},{:.2}v{:.2}\" stroke=\"{}\" stroke-width=\"0.9\" stroke-dasharray=\"1.5 3\" fill=\"none\"/>",
@@ -579,7 +579,7 @@ pub fn line_search_progress_svg(
                 continue;
             }
             plotted += 1;
-            let (px, py) = canvas.point(at(step), y_at(value));
+            let (px, py) = canvas.screen(at(step), y_at(value));
             write!(path, "{}{px:.2},{py:.2}", if active { "L" } else { "M" }).unwrap();
             active = true;
         }
@@ -593,7 +593,7 @@ pub fn line_search_progress_svg(
         .unwrap();
         group(&mut canvas.svg, "line-curve", &line);
     }
-    let (rx, _) = canvas.point(at(selected_step), y.low);
+    let (rx, _) = canvas.screen(at(selected_step), y.low);
     let mut reference = String::new();
     write!(
         reference,
@@ -621,7 +621,7 @@ pub fn line_search_progress_svg(
                 continue;
             }
             if let (true, Some(value)) = (trial.step_size.is_finite(), objective(trial)) {
-                let (px, py) = canvas.point(at(trial.step_size), y_at(value));
+                let (px, py) = canvas.screen(at(trial.step_size), y_at(value));
                 marker_svg(&mut marks, shape, px, py, TRIAL_RADIUS, color, 1.0);
             }
         }
@@ -653,7 +653,7 @@ pub fn line_search_progress_svg(
     };
     let mut marks = String::new();
     if let Some((step, value)) = marker {
-        let (px, py) = canvas.point(at(step), y_at(value));
+        let (px, py) = canvas.screen(at(step), y_at(value));
         match selection {
             // Open rings: the trial markers under and beside the selected trial stay visible.
             LineSearchSelection::Accepted => selection_ring(&mut marks, px, py, false),
@@ -667,7 +667,7 @@ pub fn line_search_progress_svg(
     if animated {
         let newest = &trace.trials[j];
         if let (true, Some(value)) = (newest.step_size.is_finite(), objective(newest)) {
-            let (px, py) = canvas.point(at(newest.step_size), y_at(value));
+            let (px, py) = canvas.screen(at(newest.step_size), y_at(value));
             let mut ring = String::new();
             ring_svg(&mut ring, px, py);
             group(&mut canvas.svg, "current-trial", &ring);

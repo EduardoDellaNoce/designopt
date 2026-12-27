@@ -600,6 +600,48 @@ fn line_search_objective_axis_labels_every_tick_of_the_automatic_step() {
     assert_eq!(labels, ["0", "5", "10", "15", "20", "25", "30"]);
 }
 
+/// The selected trial stays inside the data rectangle when both axes use logarithmic scaling.
+#[test]
+fn line_search_scales_each_coordinate_once() {
+    let trials =
+        [(0.0, 20.0), (0.001, 19.0), (0.2, 0.001)].map(|(step_size, value)| LineSearchTrial {
+            step_size,
+            objective_value: Some(value),
+            phase: "bracketing",
+        });
+    let trace = LineSearchTrace {
+        iteration: 1,
+        trials: &trials,
+        search_step_size: 0.2,
+        design_step_size: 0.2,
+        converged: true,
+        selected_objective_value: 0.001,
+    };
+    let plot = line_search_progress_svg(&trace, None, None, &FigureOptions::default()).unwrap();
+    let root = parse(&plot);
+    let mut groups = Vec::new();
+    root.groups("selected-step", &mut groups);
+    let mut rings = Vec::new();
+    groups[0].elements("circle", &mut rings);
+    assert!(!rings.is_empty(), "the accepted step must remain visible");
+    let mut clips = Vec::new();
+    root.elements("clipPath", &mut clips);
+    let clip = clips
+        .iter()
+        .find(|c| c.attribute("id") == Some("data"))
+        .unwrap();
+    let rect = &clip.children[0];
+    let read = |node: &Node, key| node.attribute(key).unwrap().parse::<f64>().unwrap();
+    for (center, origin, size) in [("cx", "x", "width"), ("cy", "y", "height")] {
+        let start = read(rect, origin);
+        let coordinate = read(rings[0], center);
+        assert!(
+            (start..=start + read(rect, size)).contains(&coordinate),
+            "{center} = {coordinate}"
+        );
+    }
+}
+
 /// Line search frame `j` reveals the first `j + 1` trials and one selected-step line.
 #[test]
 fn line_search_frames_reveal_trials_in_order() {

@@ -4,7 +4,7 @@
 """Solve known point-optimization problems and print selected decisions from nine methods.
 
 Run from designoptpy with ``python examples/simple_examples/inspect_optimization_decisions.py``.
-Read tutorial 06 and ``steepest_descent.py`` first.
+Read tutorial 06 and ``optimization_algorithms/tier_01_first_steps/steepest_descent.py`` first.
 
 Problems. Each has a known answer, so the histories can illustrate the decisions of each method:
 

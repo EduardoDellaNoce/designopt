@@ -48,6 +48,7 @@ pub mod crash_xray;
 pub mod data_to_model;
 pub mod ellipses;
 pub mod global_compensation;
+pub mod gradient_views;
 pub mod lesson_records;
 pub mod pareto_search_demo;
 pub mod point_lessons;
