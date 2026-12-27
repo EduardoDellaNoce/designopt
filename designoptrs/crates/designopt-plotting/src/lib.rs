@@ -148,8 +148,9 @@ pub use point_results::{
     ContourLevels, DesignHistoryData, DesignVariableSummaryPlotOptions, GradientArrow,
     LandscapeData, ParetoArchiveData, ParetoArchivePlotOptions, PointHistoryData, PointResultData,
     PointResultFigure, PointResultPlotOptions, ResultPanel, ScalarizedObjectiveData,
-    ScalarizedObjectivePlotOptions, SubplotStructure, design_variable_summaries_svg,
-    pareto_archive_svg, point_optimization_results_svg, scalarized_objectives_svg,
+    ScalarizedObjectivePlotOptions, SubplotStructure, design_matrix_svg,
+    design_variable_summaries_svg, pareto_archive_svg, point_optimization_results_svg,
+    scalarized_objectives_svg,
 };
 pub use population_stages::{
     DifferentialStageAdaptation, HighlightRing, MAX_CONNECTED_GROUPS, MAX_STAGE_PAIR_ROWS,

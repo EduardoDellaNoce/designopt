@@ -210,12 +210,12 @@ pub struct PointResultPlotOptions {
     /// Finite, nonnegative length of the gradient arrow as a fraction of each grid side (default
     /// 0.25). Zero draws no arrow.
     pub gradient_arrow_scale: f64,
-    /// Add a value panel and a "final minus current" panel per design variable (default false).
+    /// Add a value panel and a "final minus current" panel per design variable (default true).
     pub make_individual_design_variable_plots: bool,
-    /// Add a normalized history panel and its "final minus current" panel (default false).
+    /// Add a normalized history panel and its "final minus current" panel (default true).
     pub make_normalized_design_variable_plots: bool,
     /// Add one pairwise projection panel per coordinate pair after the per-variable panels and
-    /// before the contour panel (default false). It needs at least two design variables.
+    /// before the contour panel (default true). Scalar histories have no pairs.
     pub pairwise_projections: bool,
     /// Zero-based `[x_index, y_index]` pairs of the pairwise panels, drawn in the given order and
     /// orientation; a repeated pair draws a repeated panel. `None` (default) draws every pair
@@ -235,7 +235,7 @@ pub struct PointResultPlotOptions {
 
 impl Default for PointResultPlotOptions {
     /// Return the contour on, the surface of a full-width figure, ten quantile levels, bounds as design limits, the `line`
-    /// renderer, a two-column grid, an arrow scale of 0.25, no pairwise panels, automatic
+    /// renderer, a two-column grid, an arrow scale of 0.25, all history and pairwise panels, automatic
     /// history ticks, and the equal-scale rule of each panel.
     fn default() -> Self {
         Self {
@@ -250,9 +250,9 @@ impl Default for PointResultPlotOptions {
             line_type: HistoryRenderer::Line,
             subplot_structure: SubplotStructure::Grid,
             gradient_arrow_scale: 0.25,
-            make_individual_design_variable_plots: false,
-            make_normalized_design_variable_plots: false,
-            pairwise_projections: false,
+            make_individual_design_variable_plots: true,
+            make_normalized_design_variable_plots: true,
+            pairwise_projections: true,
             selected_pairs: None,
             maximum_history_ticks: None,
             equal_aspect: None,
@@ -1032,7 +1032,7 @@ fn projection_pairs(
     if selected.is_some() && !switch {
         return Err(invalid("selected_pairs requires pairwise_projections"));
     }
-    if !switch {
+    if !switch || (n == 1 && selected.is_none()) {
         return Ok(Vec::new());
     }
     if n < 2 {
@@ -4902,6 +4902,180 @@ pub struct DesignHistoryData<'a> {
     pub lower_bounds: &'a [f64],
     /// Upper bound of each design column; `+inf` allowed, NaN and `-inf` rejected; `lower <= upper`.
     pub upper_bounds: &'a [f64],
+}
+
+/// Draw every ordered pair of selected design variables and a timeline on the diagonal.
+///
+/// Each row shares a vertical variable and scale. The full history fixes the axes
+/// during playback. Arrows mark up to four large early moves.
+///
+/// Input: a finite design history, distinct zero-based variable indices in display order
+/// (one to eight, or None for all), and a zero-based retained row (None for the last).
+/// The figure size applies to one cell. The output counts each visible design once per cell.
+///
+/// # Errors
+///
+/// Invalid history, selection, frame, figure options or panel layout.
+pub fn design_matrix_svg(
+    history: &DesignHistoryData<'_>,
+    selected: Option<&[usize]>,
+    frame: Option<usize>,
+    figure: &FigureOptions,
+) -> Result<SvgPlot> {
+    figure.validate()?;
+    let points = history.designs;
+    let times = history.iterations;
+    check_design_rows(times, points, history.lower_bounds, history.upper_bounds)?;
+    if times.len() != points.nrows() {
+        return Err(invalid("one iteration number per design required"));
+    }
+    let n = selected.map_or(points.ncols(), <[usize]>::len);
+    if !(1..=8).contains(&n) || times.len() > figure.max_points / n {
+        return Err(invalid(
+            "select one to eight variables within figure.max_points",
+        ));
+    }
+    let all: Vec<_> = (0..n).collect();
+    let indices = selected.unwrap_or(&all);
+    for (i, &j) in indices.iter().enumerate() {
+        if j >= points.ncols() || indices[..i].contains(&j) {
+            return Err(invalid("matrix columns must be distinct design indices"));
+        }
+    }
+    let last = crate::progress::shown_frame(frame, times.len())?;
+    let axes: Vec<_> = indices
+        .iter()
+        .map(|&i| Axis::from_values(points.column(i).iter().copied(), None).padded(0.10))
+        .collect();
+    let time = Axis::from_values(times.iter().copied(), None).padded(0.10);
+    // Select the same moves in every projection, independent of the physical units.
+    let moves: Vec<_> = (1..times.len())
+        .filter(|&k| {
+            let length = indices.iter().zip(&axes).fold(0.0_f64, |norm, (&j, axis)| {
+                norm.hypot(axis.fraction(points[[k, j]]) - axis.fraction(points[[k - 1, j]]))
+            });
+            length > 0.10
+        })
+        .take(4)
+        .collect();
+    let mut panels = Vec::new();
+    let mut has_arrow = false;
+    let cell = FigureOptions {
+        title: String::new(),
+        ..figure.clone()
+    };
+    for (row, &i) in indices.iter().enumerate() {
+        for (column, &j) in indices.iter().enumerate() {
+            let diagonal = i == j;
+            let labels = AxesOptions {
+                x_label: if diagonal {
+                    "iteration".into()
+                } else {
+                    crate::default_name("x", j + 1)
+                },
+                y_label: crate::default_name("x", i + 1),
+                ..Default::default()
+            };
+            let decor = Decor {
+                integer_x: diagonal && times.iter().all(|t| t.fract() == 0.0),
+                tick_count: Some(5),
+                left_margin: Some(80.),
+                pad: false,
+                count_note: crate::frame::CountNote::InFigure,
+                ..Default::default()
+            };
+            let horizontal = if diagonal { time } else { axes[column] };
+            let mut canvas = Canvas::new(&cell, &labels, horizontal, axes[row], &decor)?;
+            if diagonal {
+                write!(canvas.svg,r##"<rect x="{}" y="{}" width="{}" height="{}" fill="#438ACA" opacity=".09"/>"##,canvas.left,canvas.top,canvas.width,canvas.height).unwrap();
+            }
+            let trace: Vec<_> = (0..=last)
+                .map(|k| {
+                    canvas.point(
+                        if diagonal { times[k] } else { points[[k, j]] },
+                        points[[k, i]],
+                    )
+                })
+                .collect();
+            let blue = "#2069A6";
+            write!(
+                canvas.svg,
+                r#"<polyline fill="none" stroke="{blue}" stroke-width="2" points=""#
+            )
+            .unwrap();
+            for &(x, y) in &trace {
+                write!(canvas.svg, "{x:.2},{y:.2} ").unwrap();
+            }
+            canvas.svg.push_str("\"/>");
+            for &(x, y) in &trace {
+                write!(
+                    canvas.svg,
+                    r#"<circle cx="{x:.2}" cy="{y:.2}" r="2.9" fill="{blue}"/>"#
+                )
+                .unwrap();
+            }
+            if !diagonal {
+                for &k in moves.iter().take_while(|&&k| k <= last) {
+                    let (x, y) = trace[k - 1];
+                    let (dx, dy) = (trace[k].0 - x, trace[k].1 - y);
+                    if dx.hypot(dy) > 28. {
+                        has_arrow = true;
+                        let at = |t: f64| (x + t * dx, y + t * dy);
+                        crate::frame::arrow_svg(
+                            &mut canvas.svg,
+                            at(0.26),
+                            at(0.59),
+                            [9, 29, 48],
+                            2.6,
+                        );
+                    }
+                }
+            }
+            let (x, y) = trace[0];
+            write!(canvas.svg,r#"<circle cx="{x:.2}" cy="{y:.2}" r="8" stroke="{blue}" stroke-width="2" fill="white"/>"#).unwrap();
+            let (x, y) = trace[last];
+            write!(canvas.svg,r##"<path d="M{x:.2},{y:.2}m0,-5 5,5 -5,5 -5,-5Z" fill="#903700" stroke="white" stroke-width=".75"/>"##).unwrap();
+            panels.push(canvas.finish(trace.len(), 0));
+        }
+    }
+    let title = if figure.title.is_empty() {
+        "Design path"
+    } else {
+        &figure.title
+    };
+    let label = format!("{title} through iteration {}", times[last]);
+    let grid = crate::svg_grid_with_title(&panels, n, &label, figure.title_font_size)?;
+    let mut keys = vec![
+        LegendEntry {text:"start".into(),handle:Handle::OpenMarker{color:[32,105,166],shape:Shape::Circle,width:2.,radius:Some(8.)}},
+        LegendEntry {text:"recorded path".into(),handle:Handle::Line{color:[32,105,166],width:2.,dash:None,marker:Some(Shape::Circle),open:false}},
+        LegendEntry {text:"path endpoint".into(),handle:Handle::Mark {markup:r##"<path d="M0,-5 5,0 0,5 -5,0Z" fill="#903700" stroke="white" stroke-width=".75"/>"##.into(),half_height:5.4}},
+    ];
+    let size = figure.legend_font_size;
+    let [width, _] = grid.size()?;
+    // Reserve room for the direction key even on frames before the first move.
+    if n > 1 {
+        keys.push(LegendEntry {
+            text: "large step direction".into(),
+            handle: Handle::Arrow { color: [9, 29, 48] },
+        });
+    }
+    let layout =
+        |items: &[LegendEntry]| crate::frame::legend_rows(items, f64::from(width) - 20., size);
+    let extra = crate::frame::legend_height(&keys, &layout(&keys).rows, size) + 30.;
+    let rows = layout(&keys);
+    if !has_arrow && n > 1 {
+        // Keep the other keys fixed before the first large move.
+        keys[3] = LegendEntry {
+            text: String::new(),
+            handle: Handle::Mark {
+                markup: String::new(),
+                half_height: 0.,
+            },
+        };
+    }
+    crate::panels::with_footer(grid, extra, |svg, w, h| {
+        crate::frame::draw_legend(svg, &keys, &rows, w, h - extra + 14., Some((2.9, 1.)), size)
+    })
 }
 
 /// Drawing choices of [`design_variable_summaries_svg`].
