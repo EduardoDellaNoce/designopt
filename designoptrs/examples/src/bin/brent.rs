@@ -22,11 +22,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{
-    Capabilities, RunOptions,
-    gradient_views::{show_run, show_trials},
-    say,
-};
+use designopt_examples::{Capabilities, RunOptions, gradient_views::show_run, say};
 use designopt_point::{
     PointBounds,
     gradient_methods::{GradientCallbacks, LocalOptions, steepest_descent_with_line_search},
@@ -153,7 +149,6 @@ fn main() -> Result<()> {
         target
     );
     show_run(&out, "Steepest descent (Brent)", &result, &bounds, bowl)?;
-    show_trials(&out, &result)?;
     if !search.converged
         || !first.step_accepted
         || !difference.is_finite()

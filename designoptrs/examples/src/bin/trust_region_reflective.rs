@@ -1,10 +1,5 @@
 //! See why a reflected least-squares step can beat stopping at a bound.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin trust_region_reflective`.
-//! A plain run saves `Console Output.txt` and `trust_region_reflective.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep the viewer closed.
-//! Use `--no-save` to check the calculation without writing files.
-//!
 //! The residuals are `x1 + x2 - 1` and `x2 - 2`. Increasing x2 reduces the
 //! second error at the start. Keeping the first error small then pushes x1
 //! below its lower bound.
@@ -17,6 +12,10 @@
 //! a larger decrease than shortening the step or following the negative gradient.
 //! Only the chosen endpoint goes to the residual callback as a trial.
 //! See [`designopt_point::trust_region_reflective`] for the general model.
+//!
+//! Inspect the first two trials with `--diagnostics`. Does the reflection repeat?
+//! Run `cargo run -p designopt-examples --bin trust_region_reflective` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -24,10 +23,12 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_path;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::PointBounds;
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::trust_region_reflective::{
     ReflectiveStepKind, TrustRegionReflectiveIteration, TrustRegionReflectiveOptions,
     trust_region_reflective,
@@ -39,7 +40,7 @@ fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Compare stopping at the first bound with reflecting the step.",
@@ -134,10 +135,53 @@ fn main() -> Result<()> {
     );
     if out.folder().is_some() {
         out.write_svg(
-            "trust_region_reflective.svg",
+            "decision.svg",
             &reflection_svg(first, &proposal, &contact, contact_cost),
         )?;
     }
+    let residual = matrix.dot(&fit.point) - array![1., 2.];
+    say!(
+        out,
+        "{} after {} trials and {} residual evaluations. Residuals {residual:.4}",
+        fit.status.as_str(),
+        fit.n_iterations,
+        fit.counts.objective
+    );
+    let directions: Vec<_> = fit
+        .history
+        .iter()
+        .map(|trial| {
+            trial
+                .search_direction
+                .as_ref()
+                .expect("retained direction")
+                .view()
+        })
+        .collect();
+    if out.diagnostics() {
+        for trial in &fit.history {
+            say!(
+                out,
+                "Trial {}   {:?}   point {:.6}   cost {:.5e}   accepted {}",
+                trial.iteration,
+                trial.step_kind,
+                trial.trial_point,
+                trial.trial_objective,
+                trial.step_accepted
+            );
+        }
+    }
+    show_path(
+        &out,
+        "Trust region reflective",
+        &fit.trajectory(),
+        &bounds,
+        |x| {
+            let residual = matrix.dot(&x) - array![1., 2.];
+            0.5 * residual.dot(&residual)
+        },
+        &directions,
+    )?;
     out.finish()
 }
 

@@ -1,9 +1,7 @@
 //! See why truncated Newton stops the inner solve at negative curvature.
 //!
 //! From `designoptrs`, run `cargo run -p designopt-examples --bin truncated_newton`.
-//! A plain run saves `Console Output.txt` and `truncated_newton.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files.
+//! Add `-- --no-show` to save the views without opening them. Use `-- --no-save` to skip recording.
 //!
 //! The objective `f(x, y) = x² − y²` has minima at (0, ±2) on the box [−2, 2]².
 //! An exact Newton step solves for a zero gradient and reaches the saddle at (0, 0).
@@ -24,10 +22,15 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{
+    Capabilities, RunOptions,
+    gradient_views::{show_path, show_search},
+    say,
+};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::PointBounds;
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::truncated_newton::{
     TruncatedNewtonInnerExit, TruncatedNewtonIteration, truncated_newton,
 };
@@ -63,10 +66,11 @@ fn main() -> Result<()> {
         }
         Ok(image)
     };
+    let bounds = PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?;
     let result = truncated_newton(
         &mut |point: ArrayView1<'_, f64>| Ok(objective(point)),
         array![1.0, 0.5].view(),
-        &PointBounds::new(array![-2.0, -2.0], array![2.0, 2.0])?,
+        &bounds,
         &Default::default(),
         Some(&mut |point: ArrayView1<'_, f64>| Ok(&point * &diagonal)),
         Some(&mut product),
@@ -147,6 +151,45 @@ fn main() -> Result<()> {
         result.n_iterations
     );
     out.write_svg("truncated_newton.svg", &step_svg(first, &newton, p2, *c2))?;
+    say!(
+        out,
+        "Final cost {:.5e}   minimum -4 at (0, ±2)",
+        objective(result.point.view())
+    );
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let directions: Vec<_> = result
+        .history
+        .iter()
+        .map(|step| {
+            step.search_direction
+                .as_ref()
+                .expect("retained direction")
+                .view()
+        })
+        .collect();
+    show_path(
+        &out,
+        "Truncated Newton",
+        &result.trajectory(),
+        &bounds,
+        objective,
+        &directions,
+    )?;
+    let search = first.line_search.as_ref().expect("retained line search");
+    show_search(
+        &out,
+        first.iteration,
+        &search.clone().into(),
+        first.step_size,
+        first.objective_value,
+        |t| objective((&first.starting_point + t * &directions[0]).view()),
+    )?;
     out.finish()
 }
 

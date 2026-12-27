@@ -151,6 +151,7 @@ def _show_run(
                     result, optimization_method=method
                 ),
                 "line_search": plots.plot_point_line_search_progress(result, 0),
+                "trial_order": plots.plot_line_search(result, 0, optimization_method=method),
             }
             for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
                 views[f"variable_{index}"] = view

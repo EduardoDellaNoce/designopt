@@ -1,10 +1,5 @@
 //! See why a dogbox step can turn at a bound and keep going.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin dogbox`.
-//! A plain run saves `Console Output.txt` and `dogbox.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use
-//! `--no-save` to check the calculation without writing files.
-//!
 //! The residuals are `x1 - 2` and `2 x1 + 4 x2 - 4`. Their half sum of
 //! squares is a coupled quadratic. The linear residual model is exact.
 //!
@@ -14,6 +9,10 @@
 //! feasible box. The trust radius then limits x1. The bend comes from the
 //! model. Only the endpoint needs a new residual evaluation.
 //! See [`designopt_point::dogbox`] for the acceptance and radius rules.
+//!
+//! Which coordinate stops each leg? Compare `decision.svg` with `progress.svg`.
+//! Run `cargo run -p designopt-examples --bin dogbox` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,11 +20,13 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_path;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::PointBounds;
 use designopt_point::dogbox::{DogboxIteration, DogboxOptions, dogbox};
+use designopt_point::trajectory::RetainedTrajectory;
 use ndarray::{Array1, ArrayView1, array};
 
 /// Check the first dogleg against the two faces and the solution against the model minimum.
@@ -33,7 +34,7 @@ fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Follow the first dogbox step between a design bound and a trust limit.",
@@ -116,7 +117,50 @@ fn main() -> Result<()> {
         "After {} trials the distance to the minimum is {error:.2e}.",
         result.n_iterations
     );
-    out.write_svg("dogbox.svg", &dogbox_svg(first, &bounds, &bend, &target))?;
+    out.write_svg("decision.svg", &dogbox_svg(first, &bounds, &bend, &target))?;
+    let residual = matrix.dot(&result.point) - array![2., 4.];
+    say!(
+        out,
+        "{} after {} trials and {} residual evaluations. Residuals {residual:.4}",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let directions: Vec<_> = result
+        .history
+        .iter()
+        .map(|trial| {
+            trial
+                .search_direction
+                .as_ref()
+                .expect("retained direction")
+                .view()
+        })
+        .collect();
+    if out.diagnostics() {
+        for trial in &result.history {
+            say!(
+                out,
+                "Trial {}   radius {:.5}   point {:.6}   cost {:.5e}   accepted {}",
+                trial.iteration,
+                trial.trust_radius,
+                trial.trial_point,
+                trial.trial_objective,
+                trial.step_accepted
+            );
+        }
+    }
+    show_path(
+        &out,
+        "Dogbox",
+        &result.trajectory(),
+        &bounds,
+        |x| {
+            let residual = matrix.dot(&x) - array![2., 4.];
+            0.5 * residual.dot(&residual)
+        },
+        &directions,
+    )?;
     out.finish()
 }
 

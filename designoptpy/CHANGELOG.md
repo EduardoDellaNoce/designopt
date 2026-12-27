@@ -4,6 +4,10 @@ This file covers every DesignOptPy distribution: `designoptpy`, its component pa
 
 ## Unreleased
 
+- Added lessons on fitting, solving equations and choosing feasible directions, with residual and feasibility checks.
+
+- Organized direct search and step control lessons around full runs and individual solver decisions.
+
 - Added five line-search lessons that compare trial steps and run steepest descent to completion.
 
 - Moved steepest descent into an ordered optimization course with conjugate gradient, modified Newton and BFGS lessons.

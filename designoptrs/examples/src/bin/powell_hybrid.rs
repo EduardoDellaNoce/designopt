@@ -1,10 +1,5 @@
 //! Compare a root and a stationary non-root with Powell's hybrid method.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin powell_hybrid`.
-//! A plain run saves `Console Output.txt` and `powell_hybrid.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files.
-//!
 //! Both equations start at x = 0.5 with derivative one. The initial scaled
 //! radius of 0.5 lets the first trial reach x = 1 for x² − 1 and x = 0 for
 //! x² + 1. Only the first equation reaches zero.
@@ -16,6 +11,10 @@
 //! vanishes while F stays positive. The result reports `residual_stationary`
 //! with `success = false`. See [`designopt_point::powell_hybrid`] for the
 //! model update and the limits of this check.
+//!
+//! Use `decision.svg` to identify the start, the secant and the fresh derivative.
+//! Run `cargo run -p designopt-examples --bin powell_hybrid` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -23,9 +22,11 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::{recorded_path, show_path};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
+use designopt_point::PointBounds;
 use designopt_point::powell_hybrid::{PowellHybridIteration, PowellHybridOptions, powell_hybrid};
 use designopt_point::{EquationProblem, EquationResult, OptimizationStatus};
 use ndarray::{ArrayView1, array};
@@ -111,7 +112,16 @@ fn main() -> Result<()> {
         ));
     }
 
-    for result in [&root, &stationary] {
+    for (result, c) in [(&root, -1.0), (&stationary, 1.0)] {
+        let x = result.point[0];
+        let value = x * x + c;
+        say!(
+            out,
+            "Residual {value}. Derivative of F²/2 {}. Trials {}. Residual evaluations {}.",
+            2.0 * x * value,
+            result.n_iterations,
+            result.counts.objective
+        );
         say!(
             out,
             "{} at x = {}, |F| = {}, success = {}.",
@@ -132,10 +142,26 @@ fn main() -> Result<()> {
     );
     if out.folder().is_some() {
         out.write_svg(
-            "powell_hybrid.svg",
+            "decision.svg",
             &comparison(&root, &stationary, model_slope, fresh_slope),
         )?;
     }
+    let path = recorded_path(
+        stationary.initial_point.view(),
+        stationary.initial_objective_value,
+        stationary
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Powell hybrid, stationary residual",
+        &path,
+        &PointBounds::unbounded(1)?,
+        |x| x[0].powi(2) + 1.,
+        &[],
+    )?;
     out.finish()
 }
 

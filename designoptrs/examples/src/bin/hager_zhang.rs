@@ -26,7 +26,7 @@
 use designopt_core::{DesignOptError, Result};
 use designopt_examples::{
     Capabilities, RunOptions, RunOutput,
-    gradient_views::{show_run, show_trials, show_wolfe},
+    gradient_views::{show_run, show_wolfe},
     say,
 };
 use designopt_point::{
@@ -194,7 +194,6 @@ fn main() -> Result<()> {
         &bounds,
         bowl,
     )?;
-    show_trials(&out, &result)?;
     if !search.converged
         || !first.step_accepted
         || !difference.is_finite()

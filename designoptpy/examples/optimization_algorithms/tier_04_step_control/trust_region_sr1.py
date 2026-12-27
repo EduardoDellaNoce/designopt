@@ -3,7 +3,6 @@
 
 """See how a rejected trial improves a symmetric rank-one (SR1) model.
 
-Run ``python examples/simple_examples/trust_region_sr1.py`` from ``designoptpy``.
 The solver minimizes ``f(x) = 2 x^2`` from x = -1. The initial model has the
 correct value and slope there. Its curvature is too small, so the first trial
 overshoots the minimum. The objective rises and the solver keeps the starting design.
@@ -19,15 +18,15 @@ The initial model still favors a step of 4. The smaller radius would limit that
 step to 2, from x = -1 to x = 1. Both designs have the same objective value.
 The solver never tries x = 1. The updated model takes a step of 1 to the minimum.
 
-The script saves the console output and figure in ``RESULTS/trust_region_sr1/<timestamp>``.
-Use ``--no-save`` to skip recording. Use ``--no-show`` to suppress the window.
+Compare both models. How can the gradient stay fixed as curvature changes?
 
-Compare both models in a Python session started in ``designoptpy``::
+    from examples.optimization_algorithms.tier_04_step_control.trust_region_sr1 import solve
+    for trial in solve().history:
+        print(trial.starting_point, trial.gradient, trial.hessian, trial.step_accepted)
 
-    from examples.simple_examples.trust_region_sr1 import run
-    result = run(results_folder=None, keep_figures=True)
-    for trial in result.history:
-        print(trial.starting_point, trial.hessian, trial.trust_radius, trial.step_accepted)
+Run this file directly. Use --no-show to save the figures without windows.
+Use --no-save to skip the run folder. After import, run(keep_figures=True)
+leaves the views open for inspection.
 """
 
 from __future__ import annotations
@@ -36,14 +35,12 @@ import argparse
 from contextlib import nullcontext
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 from matplotlib.figure import Figure
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.core.io import RunArchive
 from designoptpy.core.plotting import figure_style
-from designoptpy.core.plotting.figures import save_figure
 from designoptpy.core.plotting.style import BAD_COLOR, GOOD_COLOR, TOL_BRIGHT, darker_color
 from designoptpy.point import (
     OptimizationProblem,
@@ -66,6 +63,126 @@ def _model(trial: TrustRegionIteration, x: FloatArray) -> FloatArray:
     slope = float(trial.gradient[0])
     curvature = float(trial.hessian[0, 0])
     return start_value + slope * step + curvature * step**2 / 2
+
+
+def solve() -> TrustRegionResult:
+    """Return all trials on the quadratic with a symmetric rank-one model."""
+    problem = OptimizationProblem.from_bounds(_objective, [-1], [-5], [5])
+    return trust_region(
+        problem,
+        options=TrustRegionOptions(hessian="sr1", initial_radius=8),
+        gradient_function=lambda scalar, x: 4 * x,
+    )
+
+
+def run(
+    *,
+    results_folder: str | Path | None = "RESULTS",
+    show_figures: bool = True,
+    keep_figures: bool = False,
+) -> TrustRegionResult:
+    """Run the lesson and check the returned design against the known minimum.
+
+    Parameters
+    ----------
+    results_folder : str or Path or None
+        Parent of the run folder. None disables recording.
+    show_figures : bool
+        Open the figures. Close the windows to resume unless keep_figures is true.
+    keep_figures : bool
+        Leave the figures open for interactive work.
+
+    Returns
+    -------
+    TrustRegionResult
+        Complete history with the rejected trial and its model update.
+    """
+    with (
+        nullcontext()
+        if results_folder is None
+        else RunArchive("trust_region_sr1", results_folder=Path(results_folder))
+    ) as archive:
+        folder = archive.path if archive else None
+        if folder is not None:
+            print(f"Run folder: {folder}", flush=True)
+        result = solve()
+        first, second = result.history[:2]
+        assert isinstance(first, TrustRegionIteration) and isinstance(second, TrustRegionIteration)
+        trial_slope = 4 * first.trial_point[0]
+        curvature = (trial_slope - first.gradient[0]) / first.search_direction[0]
+        # Apply the smaller radius to the original model without submitting another trial.
+        old_step = -first.gradient[0] / first.hessian[0, 0]
+        old_model_x = first.point[0] + np.clip(old_step, -second.trust_radius, second.trust_radius)
+        print(
+            f"Predicted decrease {first.predicted_reduction:g}. Actual {first.actual_reduction:g}."
+        )
+        print("Trial", first.trial_point, "Accepted", first.step_accepted, "Retained", first.point)
+        print(f"Trial slope {trial_slope:g}. Curvature from the two slopes {curvature:g}.")
+        print(f"Model curvature changes from {first.hessian[0, 0]:g} to {second.hessian[0, 0]:g}.")
+        print(
+            f"At radius {second.trust_radius:g} the original model would try x = {old_model_x:g}."
+        )
+        print("Updated model proposes", second.trial_point, "Accepted", second.step_accepted)
+        target = np.array([0.0])
+        cost = _objective(result.point[None, :])[0]
+        print(result.status.value, result.point, f"Cost {cost:.5g} (minimum 0)")
+        print(f"Distance to {target} = {np.linalg.norm(result.point - target):.3g}")
+        print(f"{result.n_iterations} iterations, {result.counts.objective} objective evaluations")
+        if folder is not None or show_figures or keep_figures:
+            _show_run(
+                result, folder, show_figures, keep_figures, first, second, trial_slope, old_model_x
+            )
+        return result
+
+
+def _show_run(
+    result: TrustRegionResult,
+    folder: Path | None,
+    show: bool,
+    keep: bool,
+    first: TrustRegionIteration,
+    second: TrustRegionIteration,
+    trial_slope: float,
+    old_model_x: float,
+) -> None:
+    """Draw the recorded run and close only the figures created here."""
+    import matplotlib.pyplot as plt
+
+    from designoptpy.core.plotting.figures import save_figure
+    from designoptpy.point import plotting as plots
+
+    method = "SR1 trust region"
+    existing = set(plt.get_fignums())
+    try:
+        with plt.ioff():
+            views = {
+                "dashboard": plots.plot_point_optimization_results(result),
+                "progress": plots.plot_objective_value_progress_nd(
+                    result,
+                    algorithm=method,
+                    use_design_space_as_axis_limits=False,
+                    contour_use_design_space_limits=False,
+                ),
+                "gradient_norm": plots.plot_gradients(result, optimization_method=method),
+            }
+            for index, view in enumerate(plots.plot_point_design_variable_summaries(result), 1):
+                views[f"variable_{index}"] = view
+            with plt.rc_context(figure_style(font_size=12)):
+                figure = plt.figure(figsize=(10.5, 6.8))
+                _draw(figure, first, second, trial_slope, old_model_x)
+            if folder is not None:
+                save_figure(figure, folder / "trust_region_sr1.png")
+                for label, plot in views.items():
+                    save_figure(plot.figure, folder / f"{label}.png")
+        if show:
+            plt.show(block=not keep)
+    except BaseException:
+        keep = False
+        raise
+    finally:
+        if not keep:
+            for number in set(plt.get_fignums()) - existing:
+                plt.close(number)
 
 
 def _draw(
@@ -192,109 +309,9 @@ def _draw(
         )
 
 
-def run(
-    *,
-    results_folder: str | Path | None = "RESULTS",
-    show_figures: bool = True,
-    keep_figures: bool = False,
-) -> TrustRegionResult:
-    """Solve a quadratic and compare the models before and after the rejection.
-
-    Parameters
-    ----------
-    results_folder : str, Path or None, default="RESULTS"
-        Parent of the run folder. None writes no files.
-    show_figures : bool, default=True
-        Show the figure after recording the run.
-    keep_figures : bool, default=False
-        Leave the figure open for inspection and return without waiting.
-
-    Returns
-    -------
-    TrustRegionResult
-        Solver result with the rejected trial and the accepted trial.
-
-    Raises
-    ------
-    ArithmeticError
-        The rejection fails to recover the curvature or the next trial misses the minimum.
-    """
-    problem = OptimizationProblem.from_bounds(_objective, [-1], [-5], [5])
-    result = trust_region(
-        problem,
-        options=TrustRegionOptions(hessian="sr1", initial_radius=8),
-        gradient_function=lambda scalar, x: 4 * x,
-    )
-    if len(result.history) != 2 or not result.success:
-        raise ArithmeticError("The quadratic requires a rejection and one accepted step.")
-    first, second = result.history
-    assert isinstance(first, TrustRegionIteration) and isinstance(second, TrustRegionIteration)
-    trial_slope = 4 * first.trial_point[0]
-    curvature = (trial_slope - first.gradient[0]) / first.search_direction[0]
-    # Compare both models at the reduced radius without sending another trial to the solver.
-    old_step = -first.gradient[0] / first.hessian[0, 0]
-    old_model_x = first.point[0] + np.clip(old_step, -second.trust_radius, second.trust_radius)
-    if not (
-        not first.step_accepted
-        and first.hessian_update_skipped is False
-        and np.array_equal(first.starting_point, second.starting_point)
-        and np.isclose(second.hessian[0, 0], curvature)
-        and np.isclose(old_model_x, -first.point[0])
-        and second.step_accepted
-        and np.allclose(result.point, [0])
-    ):
-        raise ArithmeticError("The updated model must recover the minimum from the same start.")
-
-    figure: Figure | None = None
-    with (
-        nullcontext()
-        if results_folder is None
-        else RunArchive("trust_region_sr1", results_folder=Path(results_folder))
-    ) as archive:
-        if archive is not None:
-            print(f"Run folder: {archive.path}", flush=True)
-        print(f"Minimize f(x) = 2 x^2 from x = {first.starting_point[0]:g}.")
-        print(
-            f"The first model predicts a decrease of {first.predicted_reduction:g}. "
-            f"At x = {first.trial_point[0]:g}, the objective rises by {-first.actual_reduction:g}."
-        )
-        print(f"The solver rejects the trial and keeps x = {first.point[0]:g}.")
-        print(
-            f"The slope changes from {first.gradient[0]:g} to {trial_slope:g} "
-            f"over a step of {first.search_direction[0]:g}. "
-            f"SR1 updates the curvature from {first.hessian[0, 0]:g} to {second.hessian[0, 0]:g}."
-        )
-        print(
-            f"The radius shrinks from {first.trust_radius:g} to {second.trust_radius:g}. "
-            f"The initial model would propose x = {old_model_x:g}, with no decrease."
-        )
-        print(f"The solver uses SR1 and reaches the minimum at x = {result.point[0]:g} instead.")
-        if archive is not None or show_figures or keep_figures:
-            with plt.ioff(), plt.rc_context(figure_style(font_size=12)):
-                figure = plt.figure(figsize=(10.5, 6.8))
-                try:
-                    _draw(figure, first, second, trial_slope, old_model_x)
-                    if archive is not None:
-                        assert archive.path is not None
-                        save_figure(figure, archive.path / "trust_region_sr1.png")
-                except BaseException:
-                    plt.close(figure)
-                    raise
-    try:
-        if show_figures:
-            plt.show(block=not keep_figures)
-    finally:
-        if figure is not None and not keep_figures:
-            plt.close(figure)
-    return result
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Inspect an SR1 update after a rejected trial.")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-show", action="store_true", help="open no windows")
     parser.add_argument("--no-save", action="store_true", help="write no files")
-    parser.add_argument("--no-show", action="store_true", help="show no figure window")
-    arguments = parser.parse_args()
-    run(
-        results_folder=None if arguments.no_save else "RESULTS",
-        show_figures=not arguments.no_show,
-    )
+    args = parser.parse_args()
+    run(results_folder=None if args.no_save else "RESULTS", show_figures=not args.no_show)

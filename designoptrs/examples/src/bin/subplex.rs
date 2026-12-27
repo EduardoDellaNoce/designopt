@@ -1,9 +1,14 @@
 //! See how Subplex uses the first cycle to group variables for the next search.
 //!
 //! From `designoptrs`, run `cargo run -p designopt-examples --bin subplex`.
-//! A plain run saves `Console Output.txt` and `subplex.svg` below `RESULTS` and opens
-//! the figure index. Use `--no-show` to keep it closed. Use `--no-save` to skip recording.
+//! Add `-- --no-show` to save the views without opening them. Use `-- --no-save` to skip recording.
 //!
+//! First, add z² to the elliptical bowl. Three variables fit in one group.
+//! A split would leave a single variable, which the partition rule excludes here.
+//! The next simplex starts with offsets one quarter as large, pointing along
+//! the last movement of each variable. Try z = 0.2. Which variable moves last?
+//!
+//! A separate check illustrates the partition rule in `subplex.svg`.
 //! The sum of six squares has its minimum at the origin. Each variable starts a different
 //! distance from zero. Which variables will Subplex search together?
 //!
@@ -22,11 +27,12 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, RunOptions, gradient_views::show_path, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, item_color};
 use designopt_point::PointBounds;
 use designopt_point::subplex::{SubplexIteration, SubplexOptions, subplex};
+use designopt_point::trajectory::RetainedTrajectory;
 use ndarray::{Array1, ArrayView1, array};
 
 /// Compute the difference between group means before rounding any change.
@@ -35,7 +41,10 @@ fn mean_gap(ranked: &[f64], size: usize) -> f64 {
     first.iter().sum::<f64>() / first.len() as f64 - rest.iter().sum::<f64>() / rest.len() as f64
 }
 
-/// Compare every admissible first split with the next recorded search groups.
+fn bowl(x: ArrayView1<'_, f64>) -> f64 {
+    (x[0] - 1.0).powi(2) + 4.0 * (x[1] - 2.0).powi(2) + x[2].powi(2)
+}
+
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -43,12 +52,84 @@ fn main() -> Result<()> {
             diagnostics: false,
             figures: true,
         },
-        "Inspect the first two Subplex cycles on a sum of six squares.",
+        "Predict the next simplex on the bowl and compare possible splits on six squares.",
     )?
     else {
         return Ok(());
     };
     let out = run.start()?;
+    let bounds = PointBounds::new(array![-5.0, -5.0, -5.0], array![5.0, 5.0, 5.0])?;
+    let initial = array![-3.0, 1.0, 1.7];
+    let options = SubplexOptions {
+        simplex_reduction: 0.25,
+        ..Default::default()
+    };
+    let result = subplex(
+        &mut |x: ArrayView1<'_, f64>| Ok(bowl(x)),
+        initial.view(),
+        &bounds,
+        None,
+        &options,
+        None,
+    )?;
+    let [first, second, ..] = result.history.as_slice() else {
+        return Err(DesignOptError::Numerical(
+            "The bowl comparison needs two cycles.".into(),
+        ));
+    };
+    let change = (&first.point - &initial) / bounds.lengths();
+    let mut order = [0, 1, 2];
+    order.sort_by(|&a, &b| change[b].abs().total_cmp(&change[a].abs()));
+    let mut offsets = first.steps.clone();
+    for (offset, &movement) in offsets.iter_mut().zip(change.iter()) {
+        // A stationary coordinate reverses direction.
+        let sign = if movement == 0.0 { -*offset } else { movement };
+        *offset = options.simplex_reduction * offset.copysign(sign);
+    }
+    say!(out, "Bowl cycle 1 relative movement {change:.5}.");
+    say!(
+        out,
+        "Predicted order {order:?}   cycle 2 groups {:?}",
+        second.subspaces
+    );
+    say!(
+        out,
+        "Predicted offsets {offsets:.5}   recorded {:.5}",
+        second.steps
+    );
+    let target = array![1.0, 2.0, 0.0];
+    let error = &result.point - &target;
+    let distance = error.dot(&error).sqrt();
+    say!(
+        out,
+        "Final design {:.6}   cost {:.5e}   distance to {target} = {distance:.3e}",
+        result.point,
+        bowl(result.point.view())
+    );
+    if !result.success
+        || !distance.is_finite()
+        || distance > 1e-6
+        || second.subspaces != [order]
+        || offsets != second.steps
+    {
+        return Err(DesignOptError::Numerical(
+            "Subplex missed the predicted cycle or the bowl minimum.".into(),
+        ));
+    }
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    show_path(&out, "Subplex", &result.trajectory(), &bounds, bowl, &[])?;
+    compare_partitions(&out)?;
+    out.finish()
+}
+
+/// Compare every admissible first split with the next recorded search groups.
+fn compare_partitions(out: &designopt_examples::RunOutput) -> Result<()> {
     let initial = array![0.30, -0.74, 0.17, -0.22, 0.84, -0.68];
     let bounds = PointBounds::new(Array1::from_elem(6, -1.0), Array1::ones(6))?;
     let result = subplex(
@@ -109,7 +190,7 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg("subplex.svg", &groups_svg(&movement, second, &gaps))?;
     }
-    out.finish()
+    Ok(())
 }
 
 /// Draw measured changes in the solver's search order. The footer compares all candidate splits.

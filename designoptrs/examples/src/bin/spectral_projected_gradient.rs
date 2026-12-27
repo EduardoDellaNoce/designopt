@@ -1,9 +1,5 @@
 //! See why spectral projected gradient can accept a higher objective.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin spectral_projected_gradient`.
-//! A plain run saves `Console Output.txt` and `spectral_projected_gradient.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save` to skip recording.
-//!
 //! Both runs minimize `f(x) = x1² / 2 + 3 x2²` from (10, 1). The first step lowers
 //! the objective from 53 to 24.5. How much of the second step can each run take?
 //!
@@ -18,6 +14,10 @@
 //! Here both runs use c = 0.1 to make the slopes visible. The curve shows the exact
 //! quadratic along d. The markers show solver observations.
 //! See [`designopt_point::spectral_projected_gradient`] for the stationarity test.
+//!
+//! Compare `decision.svg` with the two-value run in `progress.svg`. How long does the rise last?
+//! Run `cargo run -p designopt-examples --bin spectral_projected_gradient` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -25,6 +25,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::{show_path, show_search};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
@@ -33,6 +34,7 @@ use designopt_point::spectral_projected_gradient::{
     SpectralProjectedGradientIteration, SpectralProjectedGradientOptions,
     SpectralProjectedGradientResult, spectral_projected_gradient,
 };
+use designopt_point::trajectory::RetainedTrajectory;
 use ndarray::{ArrayView1, array};
 
 const DECREASE_FRACTION: f64 = 0.1;
@@ -155,11 +157,53 @@ fn main() -> Result<()> {
         following.objective_value
     );
     if out.folder().is_some() {
-        out.write_svg(
-            "spectral_projected_gradient.svg",
-            &search_svg(half, full, slope, unbounded[1]),
-        )?;
+        out.write_svg("decision.svg", &search_svg(half, full, slope, unbounded[1]))?;
     }
+    for (memory, result) in [(1, &one), (2, &two)] {
+        let feasible = result
+            .history
+            .iter()
+            .all(|row| bounds.contains(row.point.view()));
+        say!(
+            out,
+            "Window {memory}   {} after {} iterations and {} evaluations. Entire path feasible {feasible}.",
+            result.status.as_str(),
+            result.n_iterations,
+            result.counts.objective
+        );
+        if !feasible {
+            return Err(DesignOptError::Numerical(
+                "The projected path left its bounds.".into(),
+            ));
+        }
+    }
+    let directions: Vec<_> = two
+        .history
+        .iter()
+        .map(|row| {
+            row.search_direction
+                .as_ref()
+                .expect("retained direction")
+                .view()
+        })
+        .collect();
+    show_path(
+        &out,
+        "Spectral projected gradient, two values",
+        &two.trajectory(),
+        &bounds,
+        objective,
+        &directions,
+    )?;
+    let search = full.line_search.clone().expect("retained search").into();
+    show_search(
+        &out,
+        full.iteration,
+        &search,
+        full.step_size,
+        full.objective_value,
+        |t| objective((&full.starting_point + t * d).view()),
+    )?;
     out.finish()
 }
 

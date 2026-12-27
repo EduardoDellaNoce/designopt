@@ -1,9 +1,7 @@
 //! Follow the first dogleg step from the origin to the trust boundary.
 //!
 //! From `designoptrs`, run `cargo run -p designopt-examples --bin trust_region_dogleg`.
-//! A plain run saves `Console Output.txt` and `trust_region_dogleg.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
+//! Add `-- --no-show` to save the views without opening them. Use `-- --no-save` to skip recording.
 //!
 //! The quadratic objective is its own model. Its minimum, the Newton point, lies
 //! outside the first trust region. How far can the solver go on this trial?
@@ -15,6 +13,8 @@
 //! objective at this endpoint. The bend only enters the model calculation.
 //! The exact prediction lets the solver expand the radius for the next trial.
 //! See [`designopt_point::trust_region`] for the acceptance and radius rules.
+//!
+//! Inspect the next trial. Does the Newton step fit inside the larger radius?
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,10 +22,11 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, RunOptions, gradient_views::show_path, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
 use designopt_point::PointBounds;
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::trust_region::{
     TrustRegionIteration, TrustRegionOptions, TrustRegionSubproblem, trust_region,
 };
@@ -50,10 +51,11 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    let bounds = PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?;
     let result = trust_region(
         &mut |x: ArrayView1<'_, f64>| Ok(objective(x)),
         array![0.0, 0.0].view(),
-        &PointBounds::new(array![-5.0, -5.0], array![5.0, 5.0])?,
+        &bounds,
         &TrustRegionOptions {
             subproblem: TrustRegionSubproblem::Dogleg,
             initial_radius: 1.5,
@@ -75,8 +77,13 @@ fn main() -> Result<()> {
     let cauchy = -g * (g.dot(g) / g.dot(&h.dot(g)));
     let newton = -g / h.diag();
     let step = &first.search_direction;
-    let fraction = (step[0] - cauchy[0]) / (newton[0] - cauchy[0]);
-    let expected = &cauchy + fraction * (&newton - &cauchy);
+    // Solve ||cauchy + t (newton - cauchy)||² = radius² for the positive root.
+    let segment = &newton - &cauchy;
+    let a = segment.dot(&segment);
+    let b = cauchy.dot(&segment);
+    let c = cauchy.dot(&cauchy) - first.trust_radius.powi(2);
+    let fraction = ((b * b - a * c).sqrt() - b) / a;
+    let expected = &cauchy + fraction * segment;
     if !(first.step_accepted
         && fraction > 0.0
         && fraction < 1.0
@@ -126,6 +133,31 @@ fn main() -> Result<()> {
             &dogleg_svg(first, &cauchy, &newton),
         )?;
     }
+    say!(
+        out,
+        "Final cost {:.5e}   minimum 0 at (2, 0.5)",
+        objective(result.point.view())
+    );
+    say!(
+        out,
+        "{} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let directions: Vec<_> = result
+        .history
+        .iter()
+        .map(|step| step.search_direction.view())
+        .collect();
+    show_path(
+        &out,
+        "Dogleg trust region",
+        &result.trajectory(),
+        &bounds,
+        objective,
+        &directions,
+    )?;
     out.finish()
 }
 

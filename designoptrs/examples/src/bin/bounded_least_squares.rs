@@ -1,10 +1,5 @@
 //! See why a limit on one coefficient changes the best value of another.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin linear_least_squares`.
-//! The run saves `Console Output.txt` and `linear_least_squares.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep the viewer closed.
-//! Use `--no-save` to check the calculation without writing files.
-//!
 //! Two measurements suggest that the coefficients sum to 5 and the first coefficient is 4.
 //! Nonnegative least squares fits both measurements exactly. What if the first coefficient
 //! cannot exceed 2? Clipping the first coefficient leaves both predictions too low.
@@ -15,6 +10,10 @@
 //! At the bounded fit, positive w1 calls for an increase that the upper bound blocks.
 //! The free coefficient has zero slope. These signs certify a minimum for this convex cost.
 //! See [`designopt_point::linear_least_squares`] for the sign test at each type of bound.
+//!
+//! Compare the first recorded step with the hollow square in `decision.svg`.
+//! Run `cargo run -p designopt-examples --bin bounded_least_squares` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -22,12 +21,12 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::{recorded_path, show_path};
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::linear_least_squares::{
     LinearLeastSquaresOptions, LinearLeastSquaresResult, bounded_least_squares,
-    nonnegative_least_squares,
 };
 use ndarray::{Array1, Axis, array};
 
@@ -48,7 +47,8 @@ fn main() -> Result<()> {
     let a = array![[1., 1.], [1., 0.]];
     let b = array![5., 4.];
     let options = LinearLeastSquaresOptions::default();
-    let original = nonnegative_least_squares(a.view(), b.view(), &options, None)?;
+    // Substitution gives the exact fit before imposing the upper bound.
+    let original = array![b[1], b[0] - b[1]];
     let bounded = bounded_least_squares(
         a.view(),
         b.view(),
@@ -57,14 +57,14 @@ fn main() -> Result<()> {
         &options,
         None,
     )?;
-    if !(original.success && bounded.success) {
+    if !bounded.success {
         return Err(DesignOptError::Numerical(
-            "Both fits must pass their optimality checks.".into(),
+            "The bounded fit failed its optimality check.".into(),
         ));
     }
 
     // Clip only for comparison. The bounded solver starts at zero.
-    let clipped = bounded.model.bounds().clip(original.point.view())?;
+    let clipped = bounded.model.bounds().clip(original.view())?;
     let clipped_cost = bounded
         .model
         .objective(clipped.view().insert_axis(Axis(0)))?[0];
@@ -76,7 +76,7 @@ fn main() -> Result<()> {
     let close = |x: &Array1<f64>, expected: [f64; 2]| {
         (x[0] - expected[0]).abs() < 1e-12 && (x[1] - expected[1]).abs() < 1e-12
     };
-    if !(close(&original.point, [4., 1.])
+    if !(close(&original, [4., 1.])
         && first.blocking_variable == Some(0)
         && close(&first.point, [2., 0.])
         && bounded.history.len() == 2
@@ -94,8 +94,8 @@ fn main() -> Result<()> {
     say!(
         out,
         "The nonnegative fit {:.2} has cost {:.2}.",
-        original.point,
-        original.objective_value
+        original,
+        0.0
     );
     say!(
         out,
@@ -124,16 +124,42 @@ fn main() -> Result<()> {
     );
     if out.folder().is_some() {
         out.write_svg(
-            "linear_least_squares.svg",
+            "decision.svg",
             &fit_svg(&original, &bounded, &clipped, clipped_cost, &w),
         )?;
     }
+    let residual = a.dot(&bounded.point) - &b;
+    say!(
+        out,
+        "{} after {} free-set solves. Residuals {residual:.3}",
+        bounded.status.as_str(),
+        bounded.counts.subproblems
+    );
+    let path = recorded_path(
+        bounded.initial_point.view(),
+        Some(bounded.initial_objective_value),
+        bounded
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Bounded least squares",
+        &path,
+        bounded.model.bounds(),
+        |x| {
+            let residual = a.dot(&x) - &b;
+            0.5 * residual.dot(&residual)
+        },
+        &[],
+    )?;
     out.finish()
 }
 
 /// Draw the cost contours, bounded step and negative gradient on equal coordinate scales.
 fn fit_svg(
-    original: &LinearLeastSquaresResult,
+    original: &Array1<f64>,
     bounded: &LinearLeastSquaresResult,
     clipped: &Array1<f64>,
     clipped_cost: f64,
@@ -145,7 +171,7 @@ fn fit_svg(
     let point = |p: &Array1<f64>| (x(p[0]), y(p[1]));
     let first = &bounded.history[0];
     let (fx, fy) = point(&first.point);
-    let (ox, oy) = point(&original.point);
+    let (ox, oy) = point(original);
     let (cx, cy) = point(clipped);
     let (bx, by) = point(&bounded.point);
     let (tx, ty) = point(&(&bounded.point + w));
@@ -172,7 +198,7 @@ fn fit_svg(
 <rect x="77" y="90" width="{width}" height="528" fill="#eaf3fb"/>
 <g clip-path="url(#plot)">
 <g transform="matrix(1 1 0 1 {ox} {oy})" fill="none" stroke="#b5bfcc" stroke-width="1.25">"##,
-        original.point[1], bounded.point[1]
+        original[1], bounded.point[1]
     );
     // A residual circle maps to an ellipse about the exact fit.
     // For u = r2 and v = -r1 the screen offsets are (u, u + v), before scaling.
@@ -223,14 +249,7 @@ fn fit_svg(
         first.objective_value, w[0], w[1]
     ).unwrap();
     for (p, label, cost, color, anchor, offset) in [
-        (
-            &original.point,
-            "Fit before the limit",
-            original.objective_value,
-            ink,
-            "start",
-            19.,
-        ),
+        (original, "Fit before the limit", 0.0, ink, "start", 19.),
         (
             clipped,
             "Clipping for comparison",

@@ -1,10 +1,5 @@
 //! See why a second constraint cuts the projected step in half.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin gradient_projection`.
-//! A plain run saves `Console Output.txt` and `gradient_projection.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! Minimize half the squared distance to (4, 3) with `x <= 2` and `y <= 1`.
 //! At (0, 1) the negative gradient points outside the feasible region.
 //! For this quadratic a unit step along it would reach the unconstrained minimum.
@@ -12,6 +7,10 @@
 //! The projected direction d is horizontal, but the constraint `x <= 2`
 //! blocks the step halfway along d. Both constraints are active at the corner.
 //! See [Rosen gradient projection](designopt_point::gradient_projection) for the stationarity checks.
+//!
+//! Compare the projected direction with the accepted step in `decision.svg`.
+//! Run `cargo run -p designopt-examples --bin gradient_projection` from DesignOptRs.
+//! Add `-- --no-show` to save the views without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -19,6 +18,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_constrained;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, GOOD_COLOR, darker_color, item_color};
@@ -31,6 +31,14 @@ use designopt_point::gradient_projection::{
     GradientProjectionOptions, gradient_projection_with_callbacks,
 };
 use ndarray::{Array1, Array2, ArrayView1, array};
+
+fn inequalities(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+    ConstraintResiduals::new(array![p[0] - 2., p[1] - 1.], array![])
+}
+
+fn cost(p: ArrayView1<'_, f64>) -> f64 {
+    ((p[0] - 4.).powi(2) + (p[1] - 3.).powi(2)) / 2.
+}
 
 /// Check the first projection, the step to the blocking face and stationarity at the corner.
 fn main() -> Result<()> {
@@ -48,16 +56,14 @@ fn main() -> Result<()> {
     let out = run.start()?;
     let target = array![4.0, 3.0];
     let limits = array![2.0, 1.0];
-    let mut residuals = |p: ArrayView1<'_, f64>| ConstraintResiduals::new(&p - &limits, array![]);
-    let mut constraints =
-        NonlinearConstraints::new(&mut residuals, ConstraintTolerances::uniform(2, 0, 1e-6)?)?;
+    let bounds = PointBounds::new(array![-1., -1.], array![5., 4.])?;
+    let tolerances = ConstraintTolerances::uniform(2, 0, 1e-6)?;
+    let mut residuals = inequalities;
+    let mut constraints = NonlinearConstraints::new(&mut residuals, tolerances.clone())?;
     let result = gradient_projection_with_callbacks(
-        &mut |p: ArrayView1<'_, f64>| {
-            let delta = &p - &target;
-            Ok(delta.dot(&delta) / 2.0)
-        },
-        array![0.0, 1.0].view(),
-        &PointBounds::unbounded(2)?,
+        &mut |p: ArrayView1<'_, f64>| Ok(cost(p)),
+        array![0., 1.].view(),
+        &bounds,
         &mut constraints,
         &GradientProjectionOptions::default(),
         &mut ConstrainedCallbacks {
@@ -84,10 +90,17 @@ fn main() -> Result<()> {
     let direction = step.direction.as_ref().expect("feasible start");
     let start = &model.point;
     let descent = -&model.objective_gradient;
+    let normal = array![0., 1.];
+    let tangent = &descent - descent.dot(&normal) * &normal;
+    let fraction = (limits[0] - start[0]) / tangent[0];
+    say!(
+        out,
+        "Predicted projection {tangent}. Fraction to the next face {fraction}."
+    );
     let close = |v: Array1<f64>| v.iter().all(|d| d.abs() < 1e-12);
     if !(close(start + &descent - &target)
-        && close(direction - array![4.0, 0.0])
-        && (step.step_length - 0.5).abs() < 1e-12
+        && close(direction - &tangent)
+        && (step.step_length - fraction).abs() < 1e-12
         && close(&step.step - step.step_length * direction)
         && close(&first.point - &limits)
         && close(&result.point - &limits)
@@ -128,10 +141,28 @@ fn main() -> Result<()> {
     );
     if out.folder().is_some() {
         out.write_svg(
-            "gradient_projection.svg",
+            "decision.svg",
             &projection_svg(start, &descent, direction, &first.point),
         )?;
     }
+    let residual = inequalities(result.point.view())?;
+    say!(
+        out,
+        "{} after {} objective evaluations. Inequality residuals {:.3e}",
+        result.status.as_str(),
+        result.counts.objective,
+        residual.inequality
+    );
+    show_constrained(
+        &out,
+        "Gradient projection",
+        &result,
+        start.view(),
+        &bounds,
+        cost,
+        inequalities,
+        &tolerances,
+    )?;
     out.finish()
 }
 
