@@ -29,7 +29,8 @@ def _model_performance(study: MovableNodeTrussStudy, design: np.ndarray) -> np.n
         young_moduli=study.young_modulus,
         density=study.density,
     )
-    return np.asarray(result.performance)[0]
+    assert result.performance is not None
+    return np.asarray(result.performance[0])
 
 
 @contextmanager

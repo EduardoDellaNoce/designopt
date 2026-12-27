@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal, cast
+from typing import Literal
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -16,15 +16,14 @@ import pytest
 from matplotlib.colors import to_hex
 from numpy.typing import ArrayLike
 from PIL import Image
-from point_bayesian_feasibility_fixtures import modeled_feasibility_run
-from point_plot_fixtures import bayesian_stage_result
+from point_bayesian_feasibility_fixtures import NearestNeighborModel, modeled_feasibility_run
+from point_plot_fixtures import ControlledSurrogate, bayesian_stage_result
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point.methods.bayesian_optimization import (
     BayesianIteration,
     BayesianOptions,
     GaussianProcessPrediction,
-    SurrogateModel,
     bayesian_optimization,
     expected_improvement,
     probability_of_improvement,
@@ -37,6 +36,15 @@ from designoptpy.point.plotting import (
 )
 from designoptpy.point.problem import OptimizationProblem
 from designoptpy.point.results import BayesianOptimizationResult
+
+
+def _bayesian_history(result: BayesianOptimizationResult) -> tuple[BayesianIteration, ...]:
+    """Require a Bayesian record for every retained iteration."""
+    records: list[BayesianIteration] = []
+    for record in result.history:
+        assert isinstance(record, BayesianIteration)
+        records.append(record)
+    return tuple(records)
 
 
 def test_acquisition_uses_an_independent_nonnegative_scale() -> None:
@@ -60,8 +68,9 @@ def test_frames_split_previous_and_newly_evaluated_points() -> None:
     result = bayesian_stage_result()
     plots = plot_bayesian_progress_1d(result, number_evaluation_points=32)
     # Rows that no record evaluated are the initial samples.
+    history = _bayesian_history(result)
     initial_count = result.evaluated_points.shape[0] - sum(
-        item.evaluated_points.shape[0] for item in result.history
+        item.evaluated_points.shape[0] for item in history
     )
     for plot, expected_points, expected_values in (
         (
@@ -69,7 +78,7 @@ def test_frames_split_previous_and_newly_evaluated_points() -> None:
             result.evaluated_points[:initial_count],
             result.evaluated_objectives[:initial_count],
         ),
-        (plots[1], result.history[0].evaluated_points, result.history[0].evaluated_objectives),
+        (plots[1], history[0].evaluated_points, history[0].evaluated_objectives),
         (
             plots[1],
             result.evaluated_points[:initial_count],
@@ -185,7 +194,7 @@ def test_bayesian_history_draws_retained_scalars_without_models() -> None:
     history = tuple(
         replace(record, iteration=iteration, surrogate=None, previous_surrogate=None)
         # Renumber the two records to iterations 1 and 3 of 3, and remove every model.
-        for record, iteration in zip(result.history, (1, 3), strict=True)
+        for record, iteration in zip(_bayesian_history(result), (1, 3), strict=True)
     )
     result = replace(
         result,
@@ -267,20 +276,21 @@ def test_supplied_acquisition_function_draws_its_scores() -> None:
         result, number_evaluation_points=9, acquisition_function=probability_of_improvement
     )
     grid = np.linspace(-1.0, 1.0, 9).reshape(-1, 1)
-    for plotted, record in zip(plots[1:], result.history, strict=True):
+    for plotted, record in zip(plots[1:], _bayesian_history(result), strict=True):
         acquisition_axis = plotted.axes[-1]
         (line,) = [
             line for line in acquisition_axis.lines if not str(line.get_label()).startswith("_")
         ]
         assert line.get_label() == "probability of improvement (previous model)"
         assert record.previous_best_value is not None
+        assert isinstance(record.previous_surrogate, ControlledSurrogate)
         expected = probability_of_improvement(
             grid,
-            cast(SurrogateModel, record.previous_surrogate),
+            record.previous_surrogate,
             record.previous_best_value,
             record.exploration,
         )
-        np.testing.assert_allclose(line.get_ydata(), expected, rtol=0.0, atol=1e-12)
+        np.testing.assert_allclose(np.asarray(line.get_ydata()), expected, rtol=0.0, atol=1e-12)
         assert acquisition_axis.get_title(loc="left").startswith(
             "acquisition: probability of improvement (PI) of the previous model"
         )
@@ -342,8 +352,8 @@ def test_an_overflowing_band_is_an_input_error() -> None:
         model = _ConstantDeviationSurrogate(deviation)
         result = bayesian_stage_result()
         history = tuple(
-            replace(cast(BayesianIteration, record), surrogate=model, previous_surrogate=model)
-            for record in result.history
+            replace(record, surrogate=model, previous_surrogate=model)
+            for record in _bayesian_history(result)
         )
         results[deviation] = replace(
             result, surrogate=model, initial_surrogate=model, history=history
@@ -376,7 +386,7 @@ def test_progress_views_label_the_feasibility_score_of_each_iteration() -> None:
     result = modeled_feasibility_run()
     frames = plot_bayesian_progress_1d(result, number_evaluation_points=16, objective_curve="omit")
     grid = np.linspace(0.0, 1.0, 16).reshape(-1, 1)
-    first, second = (cast(BayesianIteration, record) for record in result.history)
+    first, second = _bayesian_history(result)
     # The multiplication sign is math text, because the text font has no such glyph.
     times = r"$\times$"
     expected_lines = {
@@ -394,11 +404,12 @@ def test_progress_views_label_the_feasibility_score_of_each_iteration() -> None:
     assert first.previous_feasibility_model is not None
     assert second.previous_feasibility_model is not None
     assert second.previous_best_value is not None
+    assert isinstance(second.previous_surrogate, NearestNeighborModel)
     expected_scores = {
         1: first.previous_feasibility_model.probability(grid),
         2: expected_improvement(
             grid,
-            cast(SurrogateModel, second.previous_surrogate),
+            second.previous_surrogate,
             second.previous_best_value,
             second.exploration,
         )
@@ -411,7 +422,7 @@ def test_progress_views_label_the_feasibility_score_of_each_iteration() -> None:
         assert acquisition_axis.get_title(loc="left").startswith(title)
         (score_line,) = (line for line in acquisition_axis.lines if line.get_label() == line_label)
         np.testing.assert_allclose(
-            score_line.get_ydata(), expected_scores[iteration], rtol=0.0, atol=1e-12
+            np.asarray(score_line.get_ydata()), expected_scores[iteration], rtol=0.0, atol=1e-12
         )
     history = plot_bayesian_history(result)
     # A PF-alone record proves an infeasible start: the legend must not claim feasibility.

@@ -9,6 +9,7 @@ Rejected designs and numeric range failures keep separate signals.
 from __future__ import annotations
 
 import pickle
+from collections.abc import Callable
 from dataclasses import replace
 
 import numpy as np
@@ -21,6 +22,7 @@ from designoptpy.core import (
     deficit_to_label_score,
     measure_to_deficit,
 )
+from designoptpy.core.arrays import FloatArray
 from designoptpy.truss import (
     TrussApplicationDefinition,
     TrussDesignRejectedError,
@@ -31,6 +33,7 @@ from designoptpy.truss import (
     truss_performance_names,
     two_bar_definition,
 )
+from designoptpy.truss.analysis import ConditionMethod
 
 
 @pytest.fixture
@@ -44,16 +47,27 @@ def orthogonal_application() -> TrussApplicationDefinition:
     )
 
 
+def _definition_from_lists(
+    positions: list[list[float]],
+    supports: list[list[bool]],
+    forces: list[list[float]] | FloatArray,
+    connectivity: list[list[int]],
+) -> TrussApplicationDefinition:
+    """Exercise the constructor's conversion of nested lists to read-only arrays."""
+    # The dataclass annotates the stored arrays. Pass lists through unchanged here.
+    return TrussApplicationDefinition(positions, supports, forces, connectivity)  # type: ignore[arg-type]
+
+
 def _definition() -> TrussApplicationDefinition:
     """Return a unit bar carrying tensile force ten with one free coordinate."""
-    return TrussApplicationDefinition(
+    return _definition_from_lists(
         [[0.0, 0.0], [1.0, 0.0]], [[True, True], [False, True]], [[0.0, 0.0], [10.0, 0.0]], [[0, 1]]
     )
 
 
 def _two_independent_bars() -> TrussApplicationDefinition:
     """Return two unit bars, each with one free axial coordinate and zero load."""
-    return TrussApplicationDefinition(
+    return _definition_from_lists(
         [[0.0, 0.0], [1.0, 0.0], [0.0, 2.0], [1.0, 2.0]],
         [[True, True], [False, True], [True, True], [False, True]],
         np.zeros((4, 2)),
@@ -63,7 +77,7 @@ def _two_independent_bars() -> TrussApplicationDefinition:
 
 def _movable_bar() -> TrussApplicationDefinition:
     """Return one movable axial bar with its transverse coordinate supported."""
-    return TrussApplicationDefinition(
+    return _definition_from_lists(
         [[0.0, 0.0], [np.nan, np.nan]],
         [[True, True], [False, True]],
         [[0.0, 0.0], [10.0, 0.0]],
@@ -90,6 +104,8 @@ def test_solid_bars_give_analytic_mass_stress_and_load_displacement(
     result = evaluate_truss_bar_properties_fixed_material(
         [[1.0, 1.0, 10.0] * 2], orthogonal_application, density=2.0, yield_strength=10.0
     )
+    assert result.performance is not None
+    assert result.physical_feasibility is not None
     # Each unit-radius bar has area pi and stiffness 10*pi: extension 1/pi, mass 2*pi,
     # and stress ratio 1/pi. The load-direction projection is sqrt(2)/pi. Both bars are
     # in tension, so the buckling demand is zero.
@@ -123,6 +139,7 @@ def test_application_load_projection_has_one_stable_column(
         np.array([[0, 2], [1, 2]]),
     )
     result = evaluate_truss_bar_properties([[1.0, 1.0, 10.0, 1.0, 10.0] * 2], definition)
+    assert result.performance is not None
     assert_allclose(result.performance[0, 0], expected, atol=1e-12)
     assert_allclose(result.performance[0, 1], 2.0 * np.pi, atol=1e-12)
     assert result.metadata == truss_performance_names(definition, normalized_stress=True)
@@ -132,6 +149,7 @@ def test_application_load_projection_has_one_stable_column(
         cross_section_areas=np.pi,
         young_moduli=10.0,
     )
+    assert movable.performance is not None
     assert_allclose(movable.performance[0, 0], expected, atol=1e-12)
     assert movable.metadata == ("displacement_in_load_direction", "stress[0]", "stress[1]")
 
@@ -146,6 +164,8 @@ def test_load_direction_displacement_is_correct_at_extreme_load_scales(scale: fl
     movable = evaluate_movable_node_truss(
         np.empty((1, 0)), definition, cross_section_areas=np.pi, young_moduli=scale
     )
+    assert tube.performance is not None
+    assert movable.performance is not None
     assert_allclose(tube.performance[0, 0], 1.0, rtol=1e-12)
     assert_allclose(movable.performance[0, 0], 1.0, rtol=1e-12)
 
@@ -162,6 +182,7 @@ def test_buckling_measures_compression_and_has_zero_tension_demand(
         np.array([[0, 1]]),
     )
     result = evaluate_truss_bar_properties([[1.0, 1.0, 10.0, 1.0, 10.0]], definition)
+    assert result.performance is not None
     assert_allclose(result.performance[0, 3], expected, atol=1e-12)
 
 
@@ -177,6 +198,8 @@ def test_hollow_tubes_give_the_readme_stress_and_buckling_ratios() -> None:
         [[0.03, 0.003, 210e9] * 2], two_bar_definition(), density=7800.0, yield_strength=250e6
     )
     stress_ratio = force / area / 250e6
+    assert result.performance is not None
+    assert result.physical_feasibility is not None
     assert_allclose(
         result.performance[0, 2:],
         [stress_ratio, stress_ratio, force / euler_load, 0.0],
@@ -199,6 +222,8 @@ def test_tubes_without_a_response_are_rejected_row_by_row() -> None:
     result = evaluate_truss_bar_properties_fixed_material(
         designs, two_bar_definition(), density=7800.0, yield_strength=250e6
     )
+    assert result.performance is not None
+    assert result.physical_feasibility is not None
     assert np.isfinite(result.performance[0]).all()
     assert np.isposinf(result.performance[1:]).all()
     # Every rejected row has +inf in the last, structural-rejection column.
@@ -229,6 +254,8 @@ def test_nonpositive_primitive_values_reject_only_their_rows(
         ],
         orthogonal_application,
     )
+    assert result.performance is not None
+    assert result.physical_feasibility is not None
     assert_allclose(result.performance[0, :2], [0.4501581580785531, 12.566370614359172], rtol=1e-12)
     assert np.isposinf(result.performance[1:]).all()
     np.testing.assert_array_equal(
@@ -251,7 +278,9 @@ def test_thin_tube_cancellation_does_not_erase_mass() -> None:
     """Very thin tubes keep their nonzero analytic mass despite radius cancellation."""
     definition = replace(_definition(), node_forces=np.zeros((2, 2)))
     result = evaluate_truss_bar_properties([[1.0, 1e-20, 1.0, 1.0, 1.0]], definition)
+    assert result.performance is not None
     assert_allclose(result.performance[0, 1], 2e-20 * np.pi, rtol=1e-12, atol=0.0)
+    assert isinstance(result.metadata, tuple)
     assert "stress_to_yield_ratio[0]" in result.metadata
 
 
@@ -263,6 +292,7 @@ def test_supplied_falsy_material_has_its_own_retained_deficit(rows: int) -> None
         _definition(),
         material_feasibility_estimator=_FalsyMaterial(),
     )
+    assert result.physical_feasibility is not None
     assert result.physical_feasibility.shape == (rows, 3)
     assert_allclose(result.physical_feasibility[:, 1], np.ones(rows), atol=1e-12)
 
@@ -282,6 +312,8 @@ def test_fixed_material_wrapper_forwards_material_feasibility() -> None:
         yield_strength=10.0,
         material_feasibility_estimator=_FalsyMaterial(),
     )
+    assert expected.performance is not None and fixed.performance is not None
+    assert expected.physical_feasibility is not None and fixed.physical_feasibility is not None
     assert_allclose(fixed.performance, expected.performance, rtol=1e-12, atol=1e-12)
     assert_allclose(fixed.physical_feasibility, expected.physical_feasibility, atol=1e-12)
 
@@ -292,7 +324,7 @@ def test_batch_material_estimator_gives_the_per_design_scores_in_one_call() -> N
     designs = [[1.0, 1.0, 10.0, 1.0, 10.0], [2.0, 1.0, 20.0, 2.0, 10.0]]
     calls: list[int] = []
 
-    def batch(modulus: np.ndarray, density: np.ndarray) -> np.ndarray:
+    def batch(modulus: FloatArray, density: FloatArray) -> FloatArray:
         """Return ``modulus / density - 5`` per sample and element and count the calls."""
         calls.append(len(modulus))
         return modulus / density - 5.0
@@ -369,7 +401,7 @@ def test_evaluators_forward_and_validate_the_condition_method() -> None:
     """Each evaluator applies the condition-method option and rejects unknown names."""
     definition = _singular_joint_definition()
     bars = len(definition.connectivity)
-    evaluators = {
+    evaluators: dict[str, Callable[[ConditionMethod], MappingResult]] = {
         "fixed material": lambda method: evaluate_truss_bar_properties_fixed_material(
             np.ones((1, 3 * bars)),
             definition,
@@ -394,6 +426,8 @@ def test_evaluators_forward_and_validate_the_condition_method() -> None:
         exact = evaluate("exact")
         with pytest.warns(RuntimeWarning, match="truss conditioning"):
             estimate = evaluate("hager-higham-estimate")
+        assert exact.performance is not None, name
+        assert estimate.performance is not None, name
         assert exact.physical_feasibility is not None, name
         assert estimate.physical_feasibility is not None, name
         assert exact.physical_feasibility[0, -1] == np.inf, name
@@ -442,6 +476,7 @@ def test_stacked_solve_keeps_the_per_design_responses_and_signals() -> None:
             )
         assert sum("conditioning" in str(warning.message) for warning in record) == 1
     default, stacked_result = results[False], results[True]
+    assert default.performance is not None and stacked_result.performance is not None
     np.testing.assert_array_equal(stacked_result.physical_feasibility, default.physical_feasibility)
     np.testing.assert_array_equal(
         np.isinf(stacked_result.performance), np.isinf(default.performance)
@@ -469,6 +504,8 @@ def test_restored_definition_evaluates_new_design() -> None:
     )
     # Area pi, force ten, and modulus ten give extension 1/pi; unit density gives mass pi.
     # Tension gives zero buckling demand; thickness equal to radius gives zero deficit.
+    assert result.performance is not None
+    assert result.physical_feasibility is not None
     assert_allclose(
         result.performance,
         [[0.3183098861837907, 3.141592653589793, 0.3183098861837907, 0.0]],
@@ -493,7 +530,8 @@ def test_application_source_validation_precedes_any_empty_batch(
 ) -> None:
     """Invalid source definitions fail at construction, before any empty batch."""
     with pytest.raises(ValueError, match=parameter):
-        replace(_definition(), **{parameter: value})
+        # Exercise the constructor with the malformed list before any array conversion.
+        replace(_definition(), **{parameter: value})  # type: ignore[arg-type]
 
 
 @pytest.mark.parametrize(
@@ -516,7 +554,11 @@ def test_application_connectivity_is_validated_before_length_indexing(
 ) -> None:
     """Fractional or out-of-range node indices raise a connectivity error."""
     with pytest.raises(ValueError, match="connectivity"):
-        definition = replace(orthogonal_application, connectivity=np.asarray(connectivity))
+        # Integer conversion here would hide the fractional index from the validator.
+        definition = replace(
+            orthogonal_application,
+            connectivity=np.asarray(connectivity),  # type: ignore[arg-type]
+        )
         evaluate_truss_bar_properties([[1.0, 1.0, 10.0, 2.0, 10.0] * 2], definition)
 
 
@@ -549,13 +591,12 @@ def test_fixed_material_definition_is_validated_before_empty_expansion(
     invalid: float | list[float],
 ) -> None:
     """Invalid fixed-material properties raise for empty and populated batches."""
-    properties: dict[str, float | list[float]] = {"density": 1.0, "yield_strength": 20.0}
-    properties[name] = invalid
     with pytest.raises(ValueError, match=name):
         evaluate_truss_bar_properties_fixed_material(
             np.tile([1.0, 0.1, 10.0, 1.0, 0.1, 10.0], (rows, 1)),
             _two_independent_bars(),
-            **properties,
+            density=invalid if name == "density" else 1.0,
+            yield_strength=invalid if name == "yield_strength" else 20.0,
         )
 
 
@@ -567,6 +608,8 @@ def test_shaped_empty_material_matrices_retain_empty_response_widths() -> None:
         density=np.empty((0, 2)),
         yield_strength=np.empty((0, 2)),
     )
+    assert result.performance is not None
+    assert result.physical_feasibility is not None
     assert result.performance.shape == (0, 6)
     assert result.physical_feasibility.shape == (0, 3)
 
@@ -583,6 +626,8 @@ def test_movable_coordinates_fill_nan_and_omit_absent_measures(
         cross_section_areas=1.0,
         young_moduli=10.0,
     )
+    assert result.performance is not None
+    assert result.physical_feasibility is not None
     assert_allclose(result.performance, [[1.4142135623730951, 10.0, 10.0]], atol=1e-12)
     assert result.metadata == ("displacement_in_load_direction", "stress[0]", "stress[1]")
     np.testing.assert_array_equal(result.physical_feasibility, [[-np.inf]])
@@ -590,7 +635,7 @@ def test_movable_coordinates_fill_nan_and_omit_absent_measures(
 
 def test_movable_node_positions_fill_nan_coordinates_in_row_order() -> None:
     """Each design fills the NaN coordinates in row-major order."""
-    definition = TrussApplicationDefinition(
+    definition = _definition_from_lists(
         # Case A of the reference vector file G284-movable-node-positions.json.
         [[0.0, np.nan], [np.nan, 2.0], [np.nan, np.nan]],
         [[True, True], [False, False], [False, False]],
@@ -635,7 +680,12 @@ def test_mixed_movable_truss_batch_rejects_only_bad_geometry() -> None:
             designs, definition, cross_section_areas=2.0, young_moduli=100.0, density=3.0
         )
 
-    mapped = CallableMapping(responses).response([[2.0, 0.0], [0.0, 0.0], [0.0, 2.0]])
+    # Check that the mapping accepts a nested list of designs before truss evaluation.
+    mapped = CallableMapping(responses).response(
+        [[2.0, 0.0], [0.0, 0.0], [0.0, 2.0]]  # type: ignore[arg-type]
+    )
+    assert mapped.performance is not None
+    assert mapped.physical_feasibility is not None
     assert_allclose(mapped.performance[0], [0.1, 12.0, 5.0], atol=1e-12)
     assert np.isposinf(mapped.performance[1:]).all()
     # A lower-only limit counts +inf performance as satisfied. The +inf rejection
@@ -655,6 +705,8 @@ def test_empty_movable_truss_declares_the_supplied_measure_columns() -> None:
     responses = evaluate_movable_node_truss(
         np.empty((0, 2)), _movable_bar(), cross_section_areas=2.0, young_moduli=100.0
     )
+    assert responses.performance is not None
+    assert responses.physical_feasibility is not None
     assert responses.performance.shape == (0, 2)
     assert responses.physical_feasibility.shape == (0, 1)
     assert responses.metadata == ("displacement_in_load_direction", "stress[0]")
@@ -675,7 +727,7 @@ def test_unrepresentable_mass_is_not_a_structural_rejection() -> None:
 
 def test_unrepresentable_displacement_is_not_a_structural_rejection() -> None:
     """An unrepresentable displacement raises a range error, not a structural rejection."""
-    definition = TrussApplicationDefinition(
+    definition = _definition_from_lists(
         [[0.0, 0.0], [np.nan, np.nan]],
         [[True, True], [False, True]],
         [[0.0, 0.0], [1e308, 0.0]],

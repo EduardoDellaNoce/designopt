@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import FrozenInstanceError
+from typing import TypedDict
 
 import numpy as np
 import pytest
@@ -34,6 +35,21 @@ from designoptpy.sso.regions.corner import corner_cut_candidates
 from designoptpy.sso.regions.planar import planar_cut_candidates
 
 
+class _PlanarSettings(TypedDict, total=False):
+    """Planar options tested outside their allowed ranges."""
+
+    reference_designs: str
+    trimming_slack: float
+    tolerance: float
+
+
+class _CornerSettings(TypedDict, total=False):
+    """Corner options tested outside their allowed ranges."""
+
+    corners_to_test: str
+    trimming_slack: float
+
+
 @pytest.mark.parametrize(
     ("settings", "parameter"),
     [
@@ -44,7 +60,7 @@ from designoptpy.sso.regions.planar import planar_cut_candidates
     ],
 )
 def test_planar_settings_reject_invalid_proposal_values(
-    settings: dict[str, str | float | int], parameter: str
+    settings: _PlanarSettings, parameter: str
 ) -> None:
     """Invalid planar fractions, tolerances, and reference selectors fail at construction."""
     with pytest.raises(ValueError, match=parameter):
@@ -59,7 +75,7 @@ def test_planar_settings_reject_invalid_proposal_values(
     ],
 )
 def test_corner_settings_reject_invalid_proposal_values(
-    settings: dict[str, str | float | int], parameter: str
+    settings: _CornerSettings, parameter: str
 ) -> None:
     """Invalid corner selectors and slack values fail before enumeration."""
     with pytest.raises(ValueError, match=parameter):
@@ -91,10 +107,12 @@ def test_settings_are_immutable_and_independent_between_regions() -> None:
     samples = np.array([[0.1], [0.9]])
     _, first_payload = first.propose_trimming(samples, 0, [False, True])
     _, second_payload = second.propose_trimming(samples, 0, [False, True])
-    np.testing.assert_allclose(first_payload[0].anchor, [0.7], atol=1e-12)
-    np.testing.assert_allclose(second_payload[0].anchor, [0.3], atol=1e-12)
+    assert isinstance(first_payload[0], PlanarCut)
+    np.testing.assert_allclose(first_payload[0].anchor, np.array([0.7]), atol=1e-12)
+    assert isinstance(second_payload[0], PlanarCut)
+    np.testing.assert_allclose(second_payload[0].anchor, np.array([0.3]), atol=1e-12)
     with pytest.raises(FrozenInstanceError):
-        first.trimming_options.trimming_slack = 0.8
+        first.trimming_options.trimming_slack = 0.8  # type: ignore[misc]
 
 
 @pytest.mark.parametrize("region_type", [PlanarRegion, BoundingBoxRegion, ConvexHullRegion])
@@ -122,7 +140,8 @@ def test_planar_settings_survive_initialization_generation_update_and_growth(
         np.testing.assert_array_equal(removal, [[False], [False], [True]])
         assert len(payloads) == 1
         # The kept center is (0.2,0.5); slack 0.25 retains x<=0.35.
-        np.testing.assert_allclose(payloads[0].anchor, [0.35, 0.5], rtol=0, atol=1e-12)
+        assert isinstance(payloads[0], PlanarCut)
+        np.testing.assert_allclose(payloads[0].anchor, np.array([0.35, 0.5]), rtol=0, atol=1e-12)
     assert region.definition is None
     np.testing.assert_allclose(initialized.sampling_box.as_array(), [[0.1, 0.1], [0.9, 0.9]])
 
@@ -139,7 +158,8 @@ def test_corner_settings_survive_lifecycle_and_control_enumeration() -> None:
     samples = np.array([[0.1, 0.1], [0.9, 0.9]])
     removal, payloads = grown.propose_trimming(samples, 0, [False, True])
     np.testing.assert_array_equal(removal, [[True], [False]])
-    np.testing.assert_allclose(payloads[0].anchor, [0.7, 0.7], atol=1e-12)
+    assert isinstance(payloads[0], CornerCut)
+    np.testing.assert_allclose(payloads[0].anchor, np.array([0.7, 0.7]), atol=1e-12)
     assert grown.trimming_options.corners_to_test == "away"
     assert grown.trimming_options.trimming_slack == pytest.approx(0.25)
     assert region.definition is None
@@ -149,7 +169,7 @@ def test_all_references_can_define_a_plane_toward_nonkept_evidence() -> None:
     """All-reference proposals use geometry from nonkept reference rows."""
     points = np.array([[0.0, 0.0], [-0.8, -0.2], [0.0, -0.8]])
     region = PlanarRegion(
-        Box([-1.0, -1.0], [1.0, 1.0]),
+        Box(np.array([-1.0, -1.0]), np.array([1.0, 1.0])),
         trimming_options=PlanarTrimmingOptions(
             reference_designs="all", normalize_variables=False, tolerance=0.0
         ),
@@ -166,7 +186,7 @@ def test_all_references_can_define_a_plane_toward_nonkept_evidence() -> None:
 def test_corner_normalization_uses_nonkept_sample_spans() -> None:
     """Corner normalization uses the spans of nonkept samples."""
     points = np.array([[2.0, 4.0], [4.0, 2.0], [8.0, 8.0], [100.0, 10.0]])
-    domain = Box([0.0, 0.0], [100.0, 10.0])
+    domain = Box(np.array([0.0, 0.0]), np.array([100.0, 10.0]))
     # The region starts as its whole domain, so the envelope is the domain and an update keeps
     # it (candidate-regions:CR03). Membership then differs only by the cut.
     region = CornerRemovalRegion(
@@ -212,7 +232,7 @@ def test_tiny_nonzero_evidence_can_separate_a_rejected_row(
 def test_tiny_nonzero_span_preserves_the_normalized_plane_geometry() -> None:
     """Normalized planes use a tiny finite span instead of a unit scale."""
     points = np.array([[0.0, 0.0], [1e-18, 1.0], [2e-18, 1.5]])
-    domain = Box([-1e-17, -2.0], [1e-17, 2.0])
+    domain = Box(np.array([-1e-17, -2.0]), np.array([1e-17, 2.0]))
     # The region starts as its whole domain, so the envelope is the domain and an update keeps
     # it (candidate-regions:CR03). Membership then differs only by the cut.
     region = PlanarRegion(
@@ -240,7 +260,7 @@ def test_simple_trimming_helpers_reject_an_extrapolating_slack(
 
 def test_simple_trimming_helpers_place_separators_at_the_analytic_midpoint() -> None:
     """Simple trimming helpers place separators at the analytic midpoint."""
-    domain = Box([-1.0], [1.0])
+    domain = Box(np.array([-1.0]), np.array([1.0]))
     # The kept endpoint -1 and the rejected endpoint 1 have the midpoint zero.
     plane_cuts = planar_cut_candidates([1.0], [[-1.0]])
     corner_cuts = corner_cut_candidates([1.0], [[-1.0]])
@@ -384,7 +404,7 @@ def test_one_dimensional_planar_slack_changes_the_retained_interval() -> None:
             normalize_variables=False,
             tolerance=0.0,
         )
-        probe = PlanarRegion(Box([0], [1]), cuts=candidates)
+        probe = PlanarRegion(Box(np.array([0.0]), np.array([1.0])), cuts=candidates)
         np.testing.assert_array_equal(
             probe.classify([[0.0], [0.75]], include_bounding_box=False).is_inside, expected
         )
@@ -395,7 +415,7 @@ def test_empty_keep_set_returns_zero_proposals(
     propose: Callable[..., tuple[BoolArray, tuple[PlanarCut, ...] | tuple[CornerCut, ...]]],
 ) -> None:
     """An empty keep set returns zero proposals without an error."""
-    removal, cuts = propose([[0.1, 0.1], [0.9, 0.9]], 0, [False, False])  # type: ignore[misc]
+    removal, cuts = propose([[0.1, 0.1], [0.9, 0.9]], 0, [False, False])
     assert removal.shape == (2, 0)
     assert cuts == ()
 
@@ -407,7 +427,7 @@ def test_proposal_tolerance_and_stored_tolerance_keep_masks_equal_to_applied_mem
     """Proposal masks match the applied membership for proposal and stored tolerances."""
     samples = np.array([[0.0], [0.55], [1.0]])
     region = PlanarRegion(
-        Box([0.0], [1.0]),
+        Box(np.array([0.0]), np.array([1.0])),
         tolerance=stored_tolerance,
         trimming_options=PlanarTrimmingOptions(tolerance=0.2),
     ).generated(samples)
@@ -416,7 +436,8 @@ def test_proposal_tolerance_and_stored_tolerance_keep_masks_equal_to_applied_mem
     # The proposal tolerance 0.2 only makes rows eligible as references. It does not move the
     # anchor from the raw midpoint 0.5 to 0.6.
     assert len(cuts) == 1
-    np.testing.assert_allclose(cuts[0].anchor, [0.5], rtol=0, atol=1e-12)
+    assert isinstance(cuts[0], PlanarCut)
+    np.testing.assert_allclose(cuts[0].anchor, np.array([0.5]), rtol=0, atol=1e-12)
     # The mask replays the stored membership tolerance. With 0.8, the cut x >= 0.5 accepts the
     # target, so the mask removes no row, as the applied cut does.
     expected = [True, False, False] if stored_tolerance is None else [False, False, False]
@@ -428,7 +449,7 @@ def test_proposal_tolerance_and_stored_tolerance_keep_masks_equal_to_applied_mem
 # Four rows with three coordinates; row 3 is the target and the other rows are keep rows.
 _CAP_SAMPLES = [[0.1, 0.2, 0.3], [0.9, 0.1, 0.5], [0.4, 0.8, 0.2], [0.6, 0.5, 0.9]]
 _CAP_KEEP = [True, True, True, False]
-_UNIT_CUBE = Box([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
+_UNIT_CUBE = Box(np.array([0.0, 0.0, 0.0]), np.array([1.0, 1.0, 1.0]))
 
 
 # The complete corner search counts ``2**3 = 8`` orientations and the away search counts one.

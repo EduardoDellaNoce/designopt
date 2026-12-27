@@ -11,6 +11,8 @@ The controlled prediction model returns a known Gaussian predictive mean and sta
 
 from __future__ import annotations
 
+from typing import Literal
+
 import numpy as np
 from numpy.typing import ArrayLike
 
@@ -84,6 +86,7 @@ def population_stage_result(kind: str, dimension: int = 2) -> PopulationOptimiza
             population=population,
             population_objectives=np.sum(population**2, axis=1),
         )
+        record: PopulationIteration
         if kind == "differential_evolution":
             # Coordinate mask: every row takes its forced coordinate 0 from the donor.
             coordinate_mask = np.zeros((6, dimension), dtype=bool)
@@ -152,7 +155,7 @@ class ControlledSurrogate:
     """Return known prediction values for isolated drawing routine traces."""
 
     def predict(
-        self, points: ArrayLike, *, uncertainty_kind: str = "response"
+        self, points: ArrayLike, *, uncertainty_kind: Literal["response", "latent"] = "response"
     ) -> GaussianProcessPrediction:
         """Return zero means and unit deviation aligned with query rows.
 
@@ -161,8 +164,8 @@ class ControlledSurrogate:
         points : ArrayLike
             Real query rows, converted to a two-dimensional array. Each row receives one
             predictive mean and deviation.
-        uncertainty_kind : str
-            Prediction uncertainty label forwarded unchanged; response is the default.
+        uncertainty_kind : {"response", "latent"}, default="response"
+            Prediction uncertainty label forwarded unchanged.
 
         Returns
         -------

@@ -14,9 +14,11 @@ the progress-view tests use the same fixture, which is also the reference vector
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from typing import Literal
 
 import numpy as np
 from numpy.random import Generator
+from numpy.typing import ArrayLike
 
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point import GaussianProcessPrediction
@@ -51,16 +53,16 @@ class NearestNeighborModel:
         self.values = np.array(values, dtype=np.float64)
 
     def predict(
-        self, points: FloatArray, *, uncertainty_kind: str = "response"
+        self, points: ArrayLike, *, uncertainty_kind: Literal["response", "latent"] = "response"
     ) -> GaussianProcessPrediction:
         """Return the nearest training value and the distance to it for each row.
 
         Parameters
         ----------
-        points : FloatArray
+        points : ArrayLike
             One design vector or design rows.
-        uncertainty_kind : str, default="response"
-            Requested uncertainty kind; latent and response predictions are equal.
+        uncertainty_kind : {"response", "latent"}, default="response"
+            Latent and response predictions are equal.
 
         Returns
         -------
