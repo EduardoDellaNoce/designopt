@@ -46,11 +46,12 @@ class NativeEngineeringBehavior(unittest.TestCase):
         estimate = analyze_truss(model, condition_method="hager-higham-estimate")
         self.assertEqual(exact["condition_method"], "exact")
         self.assertEqual(estimate["condition_method"], "hager-higham-estimate")
+        assert estimate["condition_number"] is not None and exact["condition_number"] is not None
         self.assertLessEqual(1.0, estimate["condition_number"])
         self.assertLessEqual(estimate["condition_number"], exact["condition_number"] * (1.0 + 1e-12))
         np.testing.assert_array_equal(estimate["displacements"], exact["displacements"])
         with self.assertRaises(ValueError):
-            analyze_truss(model, condition_method="estimate")
+            analyze_truss(model, condition_method="estimate")  # type: ignore[arg-type]
 
     def test_surrogate_fit_lifecycle_keeps_unavailable_uncertainty_and_previous_fit(self) -> None:
         """Linear fitting filters paired rows and preserves its last successful native state."""

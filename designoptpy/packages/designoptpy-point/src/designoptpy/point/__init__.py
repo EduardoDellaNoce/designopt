@@ -316,7 +316,11 @@ from designoptpy.point.methods.linear_least_squares import (
     bounded_least_squares,
     nonnegative_least_squares,
 )
-from designoptpy.point.methods.linear_program import LPBackendOptions, solve_linear_program
+from designoptpy.point.methods.linear_program import (
+    LPBackendOptions,
+    solve_linear_highs,
+    solve_linear_interior_point,
+)
 from designoptpy.point.methods.method_of_moving_asymptotes import (
     MmaIteration,
     MmaOptions,
@@ -1027,7 +1031,8 @@ __all__ = [
     "simulated_annealing",
     "solve",
     "solve_conic_program",
-    "solve_linear_program",
+    "solve_linear_highs",
+    "solve_linear_interior_point",
     "solve_quadratic_program",
     "spatial_branch_and_bound",
     "spectral_projected_gradient",

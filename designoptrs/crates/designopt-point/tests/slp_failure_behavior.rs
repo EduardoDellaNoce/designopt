@@ -5,7 +5,7 @@
 
 use designopt_core::Result;
 use designopt_point::constrained::*;
-use designopt_point::programming::{LinearProgram, SimplexOptions, solve_linear_program};
+use designopt_point::programming::{LinearProgram, SimplexOptions, simplex};
 use designopt_point::{OptimizationStatus, PointBounds};
 use ndarray::{ArrayView1, array};
 
@@ -29,7 +29,7 @@ fn failed_elastic_models_report_numerical_error_with_original_evidence() -> Resu
         let mut solver_calls = 0;
         let mut fail = |program: &LinearProgram, options: &SimplexOptions| {
             solver_calls += 1;
-            let mut inner = solve_linear_program(program, options)?;
+            let mut inner = simplex(program, options)?;
             assert!(inner.success, "The elastic fixture must have an optimum.");
             if solver_calls == failure_at {
                 inner.status = inner_status;
@@ -93,7 +93,7 @@ fn failed_elastic_model_keeps_the_last_accepted_step_and_remaining_budget() -> R
     let mut solver_calls = 0;
     let mut fail_second = |program: &LinearProgram, options: &SimplexOptions| {
         solver_calls += 1;
-        let mut inner = solve_linear_program(program, options)?;
+        let mut inner = simplex(program, options)?;
         assert!(inner.success, "The elastic fixture must have an optimum.");
         if solver_calls == 2 {
             inner.status = OptimizationStatus::MaxIterations;

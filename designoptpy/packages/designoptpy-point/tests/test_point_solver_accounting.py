@@ -273,8 +273,8 @@ def test_counts_cover_actual_objective_and_constraint_rows(
         batches["constraints"] += 1
         return points[:, :1] - 0.8
 
-    problem = OptimizationProblem(
-        objective, [[0.2]], Bounds([0.0], [1.0]), NonlinearConstraints(inequality=inequality)
+    problem = OptimizationProblem.from_bounds(
+        objective, [[0.2]], [0.0], [1.0], constraints=NonlinearConstraints(inequality=inequality)
     )
     options = (
         SlpOptions(max_iterations=1)
@@ -324,15 +324,16 @@ def test_counts_match_rows_seen_by_separate_callbacks(
         observed["equality"] += len(x)
         return np.zeros(len(x))
 
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         objective,
         [[0.5]],
-        Bounds([0.0], [1.0]),
-        NonlinearConstraints(inequality=inequality, equality=equality),
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=inequality, equality=equality),
     )
     options = (
         controls(max_evaluations=3, batch_size=2)
-        if controls is SamplingOptions
+        if issubclass(controls, SamplingOptions)
         else controls(max_iterations=1)
     )
     result = solver(problem, options=options)
@@ -356,7 +357,7 @@ def test_counts_match_rows_seen_by_separate_callbacks(
 @pytest.mark.parametrize("callback_kind", ["inequality", "equality"])
 def test_final_feasibility_uses_both_configured_channels(
     solver: Callable[..., OptimizationResult],
-    controls: type[LocalOptions | PopulationOptions | SamplingOptions],
+    controls: type[LocalOptions | PopulationOptions],
     tolerance: float,
     residual: float,
     expected: bool,
@@ -368,8 +369,8 @@ def test_final_feasibility_uses_both_configured_channels(
         equality=lambda x: np.full(len(x), residual if callback_kind == "equality" else 0.0),
         tolerance=tolerance,
     )
-    problem = OptimizationProblem(
-        lambda x: np.zeros(len(x)), [[0.5]], Bounds([0.0], [1.0]), constraints
+    problem = OptimizationProblem.from_bounds(
+        lambda x: np.zeros(len(x)), [[0.5]], [0.0], [1.0], constraints=constraints
     )
     result = solver(problem, options=controls(max_iterations=1))
     assert result.feasible is expected
@@ -445,15 +446,15 @@ def test_budget_stop_is_never_success(method: str) -> None:
 
 def test_hard_budget_reports_nonconvergence_without_exceeding_callback_rows() -> None:
     """A denied next batch returns the incumbent with MAX_EVALUATIONS and no extra rows."""
-    observed = []
+    observed: list[float] = []
 
     def objective(points: FloatArray) -> FloatArray:
         """Record rows and return x**2."""
         observed.extend(points[:, 0])
         return points[:, 0] ** 2
 
-    problem = OptimizationProblem(
-        objective, [[0.5]], Bounds([-1.0], [1.0]), evaluation_budget=EvaluationBudget(total=1)
+    problem = OptimizationProblem.from_bounds(
+        objective, [[0.5]], [-1.0], [1.0], evaluation_budget=EvaluationBudget(total=1)
     )
     # The budget admits only the start x = 0.5, whose objective is 0.25.
     outcome = scipy_minimize(problem)
@@ -466,15 +467,15 @@ def test_hard_budget_reports_nonconvergence_without_exceeding_callback_rows() ->
 
 def test_native_budget_includes_derivative_and_line_search_rows() -> None:
     """Gradient probes and line-search trials share the hard budget of a native method."""
-    rows = []
+    rows: list[float] = []
 
     def objective(points: FloatArray) -> FloatArray:
         """Record rows and return x**2."""
         rows.extend(points[:, 0])
         return points[:, 0] ** 2
 
-    problem = OptimizationProblem(
-        objective, [[0.5]], Bounds([-1.0], [1.0]), evaluation_budget=EvaluationBudget(total=3)
+    problem = OptimizationProblem.from_bounds(
+        objective, [[0.5]], [-1.0], [1.0], evaluation_budget=EvaluationBudget(total=3)
     )
     # Three rows pay for the start and two central gradient probes. The first line-search
     # trial does not fit, so the run returns the start with MAX_EVALUATIONS.
@@ -585,10 +586,12 @@ def test_zero_budget_returns_the_initial_design_without_an_objective(
     solver: Callable[..., OptimizationResult],
 ) -> None:
     """A zero budget returns the start with a NaN objective, feasible None, and MAX_EVALUATIONS."""
-    problem = OptimizationProblem(
+    limit = np.inf if solver in (uobyqa, newuoa) else 1.0
+    problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
         [[0.5]],
-        Bounds([-np.inf], [np.inf]) if solver in (uobyqa, newuoa) else Bounds([-1.0], [1.0]),
+        [-limit],
+        [limit],
         evaluation_budget=EvaluationBudget(total=0),
     )
     # Population methods return their first planned row, which is the supplied start.
@@ -623,11 +626,12 @@ def test_finite_budget_qualifies_a_population_design_without_a_new_constraint_ro
     solver: Callable[..., OptimizationResult],
 ) -> None:
     """Under a finite budget, the final check reuses a population design's constraint rows."""
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda points: np.sum((points - np.array([0.2, 0.8])) ** 2, axis=1),
         [[0.95, 0.1]],
-        Bounds([0.0, 0.0], [1.0, 1.0]),
-        NonlinearConstraints(inequality=lambda points: 0.9 - points[:, 0]),
+        [0.0, 0.0],
+        [1.0, 1.0],
+        constraints=NonlinearConstraints(inequality=lambda points: 0.9 - points[:, 0]),
         evaluation_budget=EvaluationBudget(total=1000),
     )
     # Each objective row costs one constraint row. The merit ignores the constraint, so the
@@ -718,11 +722,12 @@ def test_finite_budget_qualifies_a_constrained_result_by_its_own_record() -> Non
             final_constraints=accepted,
         )
 
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
         [[0.5]],
-        Bounds([0.0], [1.0]),
-        NonlinearConstraints(inequality=inequality),
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=inequality),
         evaluation_budget=EvaluationBudget(total=10),
     )
     # The constraint is violated at its first call only. The solver accepts that first
@@ -759,14 +764,17 @@ def test_unlimited_budget_counts_the_same_rows_as_no_budget() -> None:
 
     def run(budget: EvaluationBudget | None) -> OptimizationResult:
         """Solve x**2 subject to x - 1 <= 0 on [0, 1] with the given budget, or None."""
-        problem = OptimizationProblem(
+        problem = OptimizationProblem.from_bounds(
             lambda points: points[:, 0] ** 2,
             [[0.5]],
-            Bounds([0.0], [1.0]),
-            NonlinearConstraints(inequality=lambda points: points[:, 0] - 1.0),
+            [0.0],
+            [1.0],
+            constraints=NonlinearConstraints(inequality=lambda points: points[:, 0] - 1.0),
             evaluation_budget=budget,
         )
-        return solve(problem, solver)
+        result = solve(problem, solver)
+        assert isinstance(result, OptimizationResult)
+        return result
 
     # Only a finite budget lets the final check reuse the record. Both runs make one
     # counted final query: one objective row and two constraint rows.
@@ -813,11 +821,12 @@ def test_non_finite_objective_batch_still_counts_as_feasibility_evidence() -> No
             initial_objective_value=value,
         )
 
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         objective,
         [[0.5]],
-        Bounds([0.0], [1.0]),
-        NonlinearConstraints(inequality=inequality),
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=inequality),
         evaluation_budget=EvaluationBudget(total=10),
     )
     # x = 0.5 is observed feasible, then violated next to the NaN row x = 0.9. The
@@ -892,6 +901,7 @@ def test_sampling_under_a_smaller_problem_budget_returns_max_evaluations() -> No
     assert result.objective_value == pytest.approx(0.25, abs=0.0)
     assert result.feasible is True
     assert result.n_iterations == 1
+    assert result.evaluated_points is not None
     assert result.evaluated_points.shape == (2, 1)
     assert "objective" in result.message
     assert result.counts.objective == 2
@@ -900,7 +910,7 @@ def test_sampling_under_a_smaller_problem_budget_returns_max_evaluations() -> No
 
 def test_denied_final_feasibility_check_leaves_feasibility_unavailable() -> None:
     """A denied final constraint check gives feasible None and MAX_EVALUATIONS."""
-    constraint_rows = []
+    constraint_rows: list[float] = []
 
     def inequality(points: FloatArray) -> FloatArray:
         """Record rows and return x - 1; the spent budget should deny every call."""
@@ -910,7 +920,9 @@ def test_denied_final_feasibility_check_leaves_feasibility_unavailable() -> None
     def solver(problem: OptimizationProblem) -> OptimizationResult:
         """Evaluate only the start objective and return the start as CONVERGED."""
         point = problem.initial_design[0]
-        value = float(problem.objective(point.reshape(1, -1))[0])
+        values = problem.objective(point.reshape(1, -1))
+        assert isinstance(values, np.ndarray)
+        value = float(values[0])
         return OptimizationResult(
             problem=problem,
             point=point,
@@ -924,11 +936,12 @@ def test_denied_final_feasibility_check_leaves_feasibility_unavailable() -> None
             initial_objective_value=value,
         )
 
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         lambda points: points[:, 0] ** 2,
         [[0.5]],
-        Bounds([0.0], [1.0]),
-        NonlinearConstraints(inequality=inequality),
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=inequality),
         evaluation_budget=EvaluationBudget(total=1),
     )
     # The solver spends the only row on the objective, so the final check is denied.
@@ -1136,8 +1149,11 @@ def test_hard_budget_reuses_captured_final_feasibility() -> None:
     def solver(problem: OptimizationProblem) -> OptimizationResult:
         """Evaluate the constraints and the objective at the start, and return it as CONVERGED."""
         point = problem.initial_design[0]
+        assert problem.constraints is not None
         assert problem.constraints.evaluate(point).feasible()[0]
-        value = float(problem.objective(point.reshape(1, -1))[0])
+        values = problem.objective(point.reshape(1, -1))
+        assert isinstance(values, np.ndarray)
+        value = float(values[0])
         return OptimizationResult(
             problem=problem,
             point=point,
@@ -1151,11 +1167,12 @@ def test_hard_budget_reuses_captured_final_feasibility() -> None:
             initial_objective_value=value,
         )
 
-    problem = OptimizationProblem(
+    problem = OptimizationProblem.from_bounds(
         objective,
         [[0.5]],
-        Bounds([0.0], [1.0]),
-        NonlinearConstraints(inequality=inequality),
+        [0.0],
+        [1.0],
+        constraints=NonlinearConstraints(inequality=inequality),
         evaluation_budget=EvaluationBudget(total=2),
     )
     # The two-row budget admits the start objective and one constraint row only.

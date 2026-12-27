@@ -439,7 +439,9 @@ class FamilyExecutionBehavior(unittest.TestCase):
         # The checked start (the box midpoint), not the unadmitted row 0.6 or the unchecked proposal 0.55.
         np.testing.assert_array_equal(best["design"], [0.5])
         self.assertEqual(best["evidence"]["source"], "incumbent")
+        assert best["evidence"]["candidate"] is not None
         self.assertFalse(best["evidence"]["candidate"]["accepted"])
+        assert best["continuous"] is not None
         self.assertEqual(best["continuous"]["evaluations"], 1)
         candidates = result["candidates"]
         assert candidates is not None

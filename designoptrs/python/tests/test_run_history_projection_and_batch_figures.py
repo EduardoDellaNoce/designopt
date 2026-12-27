@@ -16,7 +16,7 @@ from designoptrs import (
 )
 from designoptrs.contracts import (
     BatchFigureRun, EvolutionPanel, FloatArray, LegendOptions, ProjectionData, SensitivityPoint, SsoRunHistory,
-    TextOptions,
+    SensitivityView, SsoComparisonRun, SsoPhaseName, TextOptions,
 )
 
 SVG = "{http://www.w3.org/2000/svg}svg"
@@ -46,9 +46,11 @@ def box_history(measures: list[float], evaluations: list[int]) -> SsoRunHistory:
 def component_history(measures: list[float]) -> SsoRunHistory:
     """Return a component run history with one exploration and one consolidation iteration per pair of measures."""
     n = len(measures)
+    phases: list[SsoPhaseName] = ["exploration"] * (n - 1)
+    phases.append("consolidation")
     return {
         "kind": "component",
-        "phase": ["exploration"] * (n - 1) + ["consolidation"],
+        "phase": phases,
         "evaluations": [10] * n,
         "cumulative_evaluations": [10 * (k + 1) for k in range(n)],
         "purity": [0.8] * n,
@@ -90,23 +92,23 @@ class RunHistoryViewBehavior(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not adapt its growth rate"):
             sso_metric_views({**history, "growth_target": "not-adapted"}, options={"target_accepted_fraction": 0.5})
         with self.assertRaisesRegex(ValueError, "unknown SSO metric option: width"):
-            sso_metric_views(history, options={"width": 640})  # type: ignore[typeddict-unknown-key]
+            sso_metric_views(history, options={"width": 640})  # type: ignore[arg-type]
 
     def test_comparison_views_keep_one_style_per_run(self) -> None:
         """`sso_comparison_views` draws the shared views with one style per run."""
-        box_run = {"history": box_history([1.0, 2.0, 3.0], [10, 20, 30]), "label": "box", "marker": "triangle-up",
+        box_run: SsoComparisonRun = {"history": box_history([1.0, 2.0, 3.0], [10, 20, 30]), "label": "box", "marker": "triangle-up",
                    "line_dash": [2.0, 1.0]}
-        component_run = {"history": component_history([0.5, 1.5, 2.0]), "color": [0x22, 0x88, 0x33]}
-        views = sso_comparison_views([box_run], [component_run])  # type: ignore[list-item]
+        component_run: SsoComparisonRun = {"history": component_history([0.5, 1.5, 2.0]), "color": [0x22, 0x88, 0x33]}
+        views = sso_comparison_views([box_run], [component_run])
         names = [view["name"] for view in views]
         self.assertEqual(names[0], "Measure")
         self.assertEqual(names[-1], "ComparisonFinal")
-        default_style = sso_comparison_views([{"history": box_run["history"]}], [component_run])  # type: ignore[list-item]
+        default_style = sso_comparison_views([{"history": box_run["history"]}], [component_run])
         self.assertNotEqual(views[0]["plot"].svg, default_style[0]["plot"].svg)
         with self.assertRaisesRegex(ValueError, "box_runs must hold box histories"):
-            sso_comparison_views([component_run], [])  # type: ignore[list-item]
+            sso_comparison_views([component_run], [])
         with self.assertRaisesRegex(ValueError, "marker must be one of dot, circle"):
-            sso_comparison_views([{**box_run, "marker": "o"}], [])  # type: ignore[list-item]
+            sso_comparison_views([{**box_run, "marker": "o"}], [])  # type: ignore[typeddict-item]
         with self.assertRaisesRegex(ValueError, "at least one box or component result"):
             sso_comparison_views([], [])
 
@@ -173,7 +175,7 @@ class RegionAndBoxFigureBehavior(unittest.TestCase):
         corners = {tuple(point) for line in faces["lines"] for point in line["points"]}
         self.assertIn((6.0, 1.0, 2.0), corners)
         with self.assertRaisesRegex(ValueError, "unknown box scene option: width"):
-            box_scene([0.0] * 3, [1.0] * 3, style={"width": 2.0})  # type: ignore[typeddict-unknown-key]
+            box_scene([0.0] * 3, [1.0] * 3, style={"width": 2.0})  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "dimensions must contain unique"):
             box_scene([0.0] * 3, [1.0] * 3, dimensions=[0, 0, 1])
 
@@ -211,17 +213,17 @@ class ProjectionStyleBehavior(unittest.TestCase):
         self.assertRegex(styled.svg, r'font-size="25(\.0+)?"')
         self.assertNotIn("valid design (1)", styled.svg)
         with self.assertRaisesRegex(ValueError, "unknown projection style option: marker"):
-            projection_svg(projection_data(), style={"marker": "o"})  # type: ignore[typeddict-unknown-key]
+            projection_svg(projection_data(), style={"marker": "o"})  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "unknown line option: linewidth"):
-            projection_svg(projection_data(), style={"box_options": {"linewidth": 2.0}})  # type: ignore[typeddict-unknown-key]
+            projection_svg(projection_data(), style={"box_options": {"linewidth": 2.0}})  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "marker must be one of"):
-            projection_svg(projection_data(), style={"bad_options": {"shape": "x"}})  # type: ignore[typeddict-item]
+            projection_svg(projection_data(), style={"bad_options": {"shape": "x"}})  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "unknown plotting field: labels"):
             projection_svg({**projection_data(), "labels": []})  # type: ignore[typeddict-unknown-key]
 
     def test_session_projection_style_round_trips_into_the_styled_projection(self) -> None:
         """`XRaySession.projection_style` round-trips into `projection_svg_with_style` and draws the same figure."""
-        session = XRaySession(styled_domain({"plot_options_intervals": {"linewidth": 2.88}}))
+        session: XRaySession[None] = XRaySession(styled_domain({"plot_options_intervals": {"linewidth": 2.88}}))
         style = session.projection_style()
         self.assertEqual(set(style), set(ProjectionStyle.__annotations__))
         self.assertEqual(set(style["valid_options"]), set(MarkerOptions.__annotations__))
@@ -273,9 +275,9 @@ class BatchFigureBehavior(unittest.TestCase):
         names = [view["name"] for view in batch_comparison_svgs(runs)]
         self.assertEqual(names, ["PerformanceComparison-Evaluations", "PerformanceComparison-Cost",
                                  "PerformanceComparisonFinal"])
-        equal = [{**run, "history": box_history([1.0, 2.0], [10, 20])} for run in runs]
+        equal: list[BatchFigureRun] = [{**run, "history": box_history([1.0, 2.0], [10, 20])} for run in runs]
         self.assertNotIn("PerformanceComparison-Cost",
-                         [view["name"] for view in batch_comparison_svgs(equal)])  # type: ignore[arg-type]
+                         [view["name"] for view in batch_comparison_svgs(equal)])
         self.assertEqual(batch_comparison_svgs([]), [])
         scale = batch_measure_scale_relative(2.0, "given box measure")
         self.assertEqual(set(scale), set(BatchMeasureScale.__annotations__))
@@ -286,20 +288,20 @@ class BatchFigureBehavior(unittest.TestCase):
         self.assertRegex(relative[1]["plot"].svg, r'<tspan baseline-shift="[^"]+"[^>]*>box</tspan>')
         self.assertEqual(svg_width(relative[1]["plot"].svg), 340.0)
         with self.assertRaisesRegex(ValueError, "unknown batch measure scale option: label"):
-            batch_comparison_svgs(runs, scale={"label": "V"})  # type: ignore[typeddict-unknown-key]
+            batch_comparison_svgs(runs, scale={"label": "V"})  # type: ignore[arg-type]
 
         def point(value: float, measure: float) -> SensitivityPoint:
             """Return the last values of one run with the given option value and last measure."""
             return {"option_value": value, "measure": measure, "evaluations": 40.0, "purity": 1.0}
 
-        view = {"option_name": "growth_rate", "reference_id": "ref", "value_source": "declared",
+        view: SensitivityView = {"option_name": "growth_rate", "reference_id": "ref", "value_source": "declared",
                 "reference": point(0.1, 1.0), "individual": [point(0.1, 1.0), point(0.2, float("nan"))],
                 "others": [{**point(0.3, 2.0), "started_rate": None}]}
-        plot = batch_sensitivity_svg(view)  # type: ignore[arg-type]
+        plot = batch_sensitivity_svg(view)
         self.assertEqual(ElementTree.fromstring(plot.svg).tag, SVG)
         self.assertGreater(plot.skipped, 0)
         with self.assertRaisesRegex(ValueError, "value_source must be executed or declared"):
-            batch_sensitivity_svg({**view, "value_source": "run"})  # type: ignore[arg-type]
+            batch_sensitivity_svg({**view, "value_source": "run"})  # type: ignore[typeddict-item]
 
     def test_case_ids_become_portable_folder_names_and_typed_figure_text(self) -> None:
         """`export_component` gives portable folder names, and `identifier` gives safe figure text."""

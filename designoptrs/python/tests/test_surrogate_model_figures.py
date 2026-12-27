@@ -50,7 +50,7 @@ class SurrogateSectionBehavior(unittest.TestCase):
             options={"variable_indices": [1]})
         self.assertIn("band includes observation noise", prediction.svg)
         with self.assertRaisesRegex(TypeError, "predict must return a Prediction or a mapping"):
-            surrogate_sections_svg(DESIGNS, MEASURES, lambda query: plane(query))
+            surrogate_sections_svg(DESIGNS, MEASURES, lambda query: plane(query))  # type: ignore[arg-type, return-value]
         with self.assertRaisesRegex(RuntimeError, "section predictions must be finite"):
             surrogate_sections_svg(DESIGNS, MEASURES, lambda query: {"mean": plane(query).ravel()})
         failure = KeyError("model is not fitted")
@@ -65,7 +65,7 @@ class SurrogateSectionBehavior(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "predict must be callable"):
             surrogate_sections_svg(DESIGNS, MEASURES, None)  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "unknown section plot option: points"):
-            surrogate_sections_svg(DESIGNS, MEASURES, as_mapping, options={"points": 7})  # type: ignore[typeddict-unknown-key]
+            surrogate_sections_svg(DESIGNS, MEASURES, as_mapping, options={"points": 7})  # type: ignore[arg-type]
 
 
 class TopDownProgressBehavior(unittest.TestCase):
@@ -86,7 +86,7 @@ class TopDownProgressBehavior(unittest.TestCase):
                 "initial_designs": DESIGNS[:4],
                 "rounds": [{"iteration": 1, "selected_designs": DESIGNS[4:5],
                     "snapshot": {"training_designs": DESIGNS[:4], "training_measures": MEASURES[:4], "predict": predict}},
-                    {"iteration": 2, "selected_designs": DESIGNS[5:], "snapshot": None}]}  # type: ignore[typeddict-item]
+                    {"iteration": 2, "selected_designs": DESIGNS[5:], "snapshot": None}]}
 
         figures: list[ProgressFigure] = top_down_iteration_progress_svg(history(mean),
             options={"interpolation_points": 6, "prediction_batch_size": 20})
@@ -107,7 +107,7 @@ class TopDownProgressBehavior(unittest.TestCase):
             top_down_iteration_progress_svg(history(failing))
         self.assertIs(caught.exception, failure)
         with self.assertRaisesRegex(ValueError, "plot_domain must be training or design_space"):
-            top_down_iteration_progress_svg(history(mean), options={"plot_domain": "design space"})  # type: ignore[typeddict-item]
+            top_down_iteration_progress_svg(history(mean), options={"plot_domain": "design space"})  # type: ignore[arg-type]
 
 
 class SuppliedSurrogateResultBehavior(unittest.TestCase):
@@ -129,7 +129,7 @@ class SuppliedSurrogateResultBehavior(unittest.TestCase):
             {"r_squared": [0.5], "rmse": [0.1]}, [None, None, None])
         self.assertEqual((pooled.plotted, pooled.skipped), (8, 1))
         with self.assertRaisesRegex(ValueError, "panels must be pooled or per-fold"):
-            cross_validation_svg(*args, options={"panels": "perfold"})  # type: ignore[typeddict-item]
+            cross_validation_svg(*args, options={"panels": "perfold"})  # type: ignore[arg-type]
 
     def test_classifier_training_figures_split_labels_by_positive_class(self) -> None:
         """The classifier training figure and scene split the three label kinds by the positive class."""

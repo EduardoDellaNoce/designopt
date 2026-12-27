@@ -52,7 +52,7 @@ from designoptpy.point import (
     optimization_quadratic_programming,
     sampling_optimization,
     sequential_linear_programming,
-    solve_linear_program,
+    solve_linear_highs,
     solve_quadratic_program,
     steepest_descent,
 )
@@ -306,7 +306,7 @@ def test_generic_plot_consumes_every_major_native_result_family() -> None:
             rng=default_rng(102),
         ),
     )
-    linear = solve_linear_program(
+    linear = solve_linear_highs(
         LinearProgram(
             linear=np.array([-1.0]),
             constant=0.0,
@@ -1566,20 +1566,47 @@ def test_equal_value_ring_resolves_an_automatic_edge_color() -> None:
         plt.close(plot.figure)
 
 
+@pytest.mark.filterwarnings("error:overflow encountered")
 def test_equal_start_keeps_its_ring_on_a_span_near_the_float_limit() -> None:
-    """A panel span of -1e308 to 1e308 keeps the ring of an equal start and adds no other."""
+    """Both extremes remain visible and distinct with one ring at the shared start."""
     from designoptpy.point.plotting.base import NESTED_MARKER_LABEL, _plot_variable_histories
 
     figure, axis = plt.subplots()
     try:
-        _plot_variable_histories(
-            axis,
-            np.arange(3.0),
-            np.array([[0.0, 0.0], [-1e308, 1e308], [1e308, -1e308]]),
-            ("a", "b"),
-        )
+        values = np.array([[0.0, 0.0], [-1e308, 1e308], [1e308, -1e308]])
+        _plot_variable_histories(axis, np.arange(3.0), values, ("a", "b"))
+        figure.canvas.draw()
+        for line, history in zip(axis.lines, values.T, strict=True):
+            np.testing.assert_array_equal(line.get_ydata(), history)
+        start, low, high = axis.transData.transform(axis.lines[0].get_xydata())[:, 1]
+        assert axis.bbox.y0 < low < start < high < axis.bbox.y1
         (ring,) = [c for c in axis.collections if c.get_label() == NESTED_MARKER_LABEL]
         assert_allclose(np.asarray(ring.get_offsets()), [[0.0, 0.0]])
+    finally:
+        plt.close(figure)
+
+
+@pytest.mark.parametrize(
+    "history", [[1.6e308, 1.7e308, 1.79e308], [-1.79e308, -1.7e308, -1.6e308], [1e308] * 3]
+)
+@pytest.mark.filterwarnings("error:overflow encountered")
+def test_large_one_sided_histories_keep_visible_values_and_ticks(history: list[float]) -> None:
+    """Even a constant history near the float limit needs finite margins and distinct ticks."""
+    from designoptpy.point.plotting.base import _plot_variable_histories
+
+    figure, axis = plt.subplots()
+    try:
+        _plot_variable_histories(axis, np.arange(3.0), np.array(history)[:, None], ("a",))
+        figure.canvas.draw()
+        np.testing.assert_array_equal(axis.lines[0].get_ydata(), history)
+        low, high = axis.get_ylim()
+        assert low < min(history) <= max(history) < high
+        labels = {
+            label.get_text()
+            for value, label in zip(axis.get_yticks(), axis.get_yticklabels(), strict=True)
+            if low <= value <= high
+        }
+        assert len(labels) >= 2
     finally:
         plt.close(figure)
 

@@ -34,7 +34,7 @@ class ScientificIoAndPlottingBehavior(unittest.TestCase):
             self.assertGreater(path.stat().st_size, len(deflated))
             np.testing.assert_array_equal(RunArchive.read(path).arrays["labels"], labels)
         with self.assertRaises(ValueError):
-            archive.encode(compression="zstd")
+            archive.encode(compression="zstd")  # type: ignore[arg-type]
 
     def test_archive_preserves_array_bits_and_workbook_cells_keep_their_types(self) -> None:
         """Native archives preserve NaN payloads; workbooks preserve literal typed values."""
@@ -79,7 +79,7 @@ class ScientificIoAndPlottingBehavior(unittest.TestCase):
             with self.assertRaises(ValueError):
                 read_csv(path)
             with self.assertRaisesRegex(ValueError, "unknown CSV option: rectangular"):
-                read_numeric_csv(path, options={"rectangular": False})  # type: ignore[typeddict-unknown-key]
+                read_numeric_csv(path, options={"rectangular": False})  # type: ignore[arg-type]
 
     def test_native_numeric_tables_literals_and_staged_outputs_preserve_missing_evidence(self) -> None:
         """Absent cells differ from NaN and a failed output group restores prior files."""

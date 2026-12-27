@@ -1329,6 +1329,7 @@ fn local_scene(
             font_size: figure.text().axes,
             color,
             chip: false,
+            node_number: false,
         });
     }
     let last = k + 1 == data.steps.len();

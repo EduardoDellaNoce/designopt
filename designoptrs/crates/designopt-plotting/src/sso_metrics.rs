@@ -121,9 +121,11 @@ const FULL_AXES_RATIO: f64 = 1.5 / 6.4;
 /// `NormalizedMeasureSample` uses the logarithmic range rule of `TotalMeasure` (at most 8
 /// decades); a point below the axis is marked on the bottom edge, with a label of its iterations
 /// beside the mark, and named in a caption note. A callout of a point that several iterations
-/// share names them all ("last, k = 35 to 40").
+/// share names them all ("last, k = 35 to 40"). For crowded phase endings, detail panels
+/// show purity and measure before trimming against the same iteration numbers. Each panel
+/// uses its own vertical scale.
 ///
-/// Every view over the iterations shades the consolidation phase. Dashed lines with open markers
+/// Views over both phases by iteration shade the consolidation phase. Dashed lines with open markers
 /// mean "before trimming", and solid lines with filled markers mean "after trimming". Green and
 /// red mean good and bad samples; item colors tell variables, components, and stages apart.
 /// Unavailable values (NaN, or an infinite measure, purity, or normalized measure) break lines
@@ -3132,7 +3134,7 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         // The symbol of the axis label is defined in the caption, as in `TotalMeasure`.
         figure
             .notes
-            .push("$V_{ds}$: measure of the design space".into());
+            .push("$V_{ds}$ measures the design space.".into());
     }
     if !off.is_empty() {
         let below: Vec<(usize, f64)> = off.iter().map(|&k| (k + 1, values[k])).collect();
@@ -3155,9 +3157,14 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
     }
     if distinct.len() < settled.len() {
         figure.notes.push(format!(
-            "consolidation: {} iterations at {} distinct points",
-            settled.len(),
-            distinct.len()
+            "Consolidation visits {} distinct {} in {} iterations.",
+            distinct.len(),
+            if distinct.len() == 1 {
+                "point"
+            } else {
+                "points"
+            },
+            settled.len()
         ));
     }
     figure.notes.extend(missing_note(&[
@@ -3178,7 +3185,113 @@ fn measure_sample(run: &Run<'_>) -> FigureSpec {
         .collect();
     count_into(&mut figure, &pairs);
     figure.rows.push(PanelRow::single(run.axes_height(), panel));
+    path_details(&mut figure, run, &points);
+    if figure.rows.len() > 1 {
+        let candidate = match run.history.kind {
+            SsoRunKind::Box => "candidate box",
+            SsoRunKind::Component => "candidate space",
+        };
+        figure
+            .notes
+            .insert(0, format!("$V$ measures the {candidate} before trimming."));
+    }
     figure
+}
+
+/// Separate the coordinates of crowded steps so even repeated points have their own iteration.
+fn path_details(figure: &mut FigureSpec, run: &Run<'_>, points: &[[f64; 2]]) {
+    let visible = |i: usize| points[i].iter().all(|v| v.is_finite());
+    // A separation under 5% of both spans leaves little room for a step number.
+    let threshold = |axis: usize| {
+        let values = (0..run.n).filter(|&i| visible(i)).map(|i| points[i][axis]);
+        0.05 * (finite_max(values.clone()).unwrap_or_default()
+            - finite_min(values).unwrap_or_default())
+    };
+    let (dx, dy) = (threshold(0), threshold(1));
+    let single = run.width == f64::from(FigureColumn::Single.width());
+    // Reserve room for the widest iteration label and the gap to its neighbor.
+    let capacity = (if single { 26 } else { 54 }) / (run.n.to_string().len() + 1);
+    for phase in [SsoPhase::Exploration, SsoPhase::Consolidation] {
+        let available = |i: usize| run.history.phase[i] == phase && visible(i);
+        let Some(last) = (0..run.n).rfind(|&i| available(i)) else {
+            continue;
+        };
+        let end = last + 1;
+        let mut first = last;
+        while first > end.saturating_sub(capacity) && available(first - 1) {
+            first -= 1;
+        }
+        if points[first..end].iter().all(|p| *p == points[first]) {
+            continue;
+        }
+        let crowded = (first..last).any(|i| {
+            (i + 1..end).any(|j| {
+                (points[i][0] - points[j][0]).abs() <= dx
+                    && (points[i][1] - points[j][1]).abs() <= dy
+            })
+        });
+        if !crowded {
+            continue;
+        }
+        let (title, shape, color) = match phase {
+            SsoPhase::Exploration => ("Exploration detail", MarkerShape::Circle, BLUE),
+            SsoPhase::Consolidation => (
+                "Consolidation detail",
+                MarkerShape::Square,
+                darker_color(BLUE, 0.7),
+            ),
+        };
+        let measure = if run.normalized_before.is_some() {
+            "$V/V_{ds}$"
+        } else {
+            "$V$"
+        };
+        for (axis, label) in [(0, "purity"), (1, measure)] {
+            let values = points[first..end].iter().map(|p| p[axis]);
+            let low = values.clone().fold(f64::INFINITY, f64::min);
+            let high = values.fold(f64::NEG_INFINITY, f64::max);
+            let pad = if high > low {
+                0.15 * (high - low)
+            } else {
+                0.05 * low.abs()
+            };
+            let y = AxisSpec::linear(low - pad, high + pad, label);
+            let margin = 0.045 * (last - first) as f64;
+            let x = AxisSpec::linear(
+                run.steps[first] - margin,
+                run.steps[last] + margin,
+                "iteration $k$",
+            )
+            .with_ticks(TickSpec::Fixed(
+                (first..end)
+                    .map(|i| (run.steps[i], (i + 1).to_string()))
+                    .collect(),
+            ));
+            let mut strip = Panel::new(x, y);
+            if axis == 0 {
+                strip.title_left = title.into();
+                strip.x.label.clear();
+                strip.x.tick_labels = false;
+            }
+            let trace: Vec<_> = (first..end)
+                .map(|i| [run.steps[i], points[i][axis]])
+                .collect();
+            strip.marks.push(Mark::Line {
+                points: trace.clone(),
+                stroke: Stroke::solid(color, run.line_width(1.5)),
+            });
+            strip.marks.push(Mark::Glyphs {
+                points: trace,
+                shape,
+                radius: run.marker_radius(MARKER),
+                paint: filled(color),
+            });
+            strip.min_height = if single { 70.0 } else { 90.0 };
+            figure
+                .rows
+                .push(PanelRow::single(run.axes_height() / 3.0, strip));
+        }
+    }
 }
 
 /// Return the zero-based steps (from point `i` to point `i + 1`) of the size-purity path that get

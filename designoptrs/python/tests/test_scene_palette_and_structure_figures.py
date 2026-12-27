@@ -14,7 +14,7 @@ from designoptrs import (
     component_boxes_svg, component_regions_svg, convex_hull_scene, convex_hull_svg, movable_node_positions,
     truss_structure_svg, write_gif,
 )
-from designoptrs.contracts import FloatArray
+from designoptrs.contracts import AzimuthRotationOptions, FigureOptions, FloatArray
 
 SVG = "{http://www.w3.org/2000/svg}svg"
 
@@ -70,7 +70,7 @@ class SceneAndPaletteBehavior(unittest.TestCase):
     def test_azimuth_turn_frames_share_one_size_and_write_a_gif(self) -> None:
         """Azimuth rotation frames share one size, and the GIF options reach the written file."""
         scene = Scene3d(lines=[{"points": [[0.0, 0.0, 0.0], [1.0, 1.0, 0.5]]}])
-        rotation = {"duration": 1.0, "frames_per_second": 4.0, "initial_azimuth": 10.0, "elevation": 20.0}
+        rotation: AzimuthRotationOptions = {"duration": 1.0, "frames_per_second": 4.0, "initial_azimuth": 10.0, "elevation": 20.0}
         self.assertEqual(azimuth_rotation_frame_count(rotation), 4)
         self.assertEqual(azimuth_rotation_frame_count(), 150)
         frames = [azimuth_rotation_frame(scene, None, k, rotation=rotation) for k in range(4)]
@@ -81,7 +81,7 @@ class SceneAndPaletteBehavior(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "outside the 4 frames"):
             azimuth_rotation_frame(scene, None, 4, rotation=rotation)
         with self.assertRaisesRegex(ValueError, "unknown rotation option: frames"):
-            azimuth_rotation_frame_count({"frames": 4})  # type: ignore[typeddict-unknown-key]
+            azimuth_rotation_frame_count({"frames": 4})  # type: ignore[arg-type]
         with tempfile.TemporaryDirectory(prefix="designopt-azimuth-gif-") as directory:
             path = Path(directory) / "turn.gif"
             summary = azimuth_rotation_gif(scene, {"azimuth": 0.0}, path, rotation=rotation,
@@ -90,13 +90,13 @@ class SceneAndPaletteBehavior(unittest.TestCase):
             self.assertTrue(path.read_bytes().startswith(b"GIF89a"))
             self.assertEqual((summary["frame_count"], summary["delay_centiseconds"]), (4, 10))
             with self.assertRaisesRegex(ValueError, "unknown GIF option: fps"):
-                azimuth_rotation_gif(scene, None, Path(directory) / "other.gif", gif_options={"fps": 4})  # type: ignore[typeddict-unknown-key]
+                azimuth_rotation_gif(scene, None, Path(directory) / "other.gif", gif_options={"fps": 4})  # type: ignore[arg-type]
 
     def test_gif_thread_count_keeps_the_file_bytes(self) -> None:
         """The GIF `workers` count does not change the file bytes, and zero workers raise ValueError."""
         scene = Scene3d(lines=[{"points": [[0.0, 0.0, 0.0], [1.0, 1.0, 0.5]]}])
-        rotation = {"duration": 1.0, "frames_per_second": 6.0}
-        figure = {"width": 240, "height": 200}
+        rotation: AzimuthRotationOptions = {"duration": 1.0, "frames_per_second": 6.0}
+        figure: FigureOptions = {"width": 240, "height": 200}
         plots = [azimuth_rotation_frame(scene, None, k, rotation=rotation, figure=figure)["plot"] for k in range(6)]
         with tempfile.TemporaryDirectory(prefix="designopt-gif-workers-") as directory:
             folder = Path(directory)
@@ -139,7 +139,7 @@ class StructureAndComponentFigureBehavior(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "nothing to draw"):
             truss_structure_svg(nodes, members)
         with self.assertRaisesRegex(ValueError, "unknown truss deformation option: scale"):
-            truss_structure_svg(nodes, members, optimized_design=[0.5], style={"optimized_options": {"scale": 2.0}})  # type: ignore[typeddict-unknown-key]
+            truss_structure_svg(nodes, members, optimized_design=[0.5], style={"optimized_options": {"scale": 2.0}})  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "sample_displacements must have shape"):
             truss_structure_svg(nodes, members, sample_designs=[[0.3]], sample_displacements=np.zeros((1, 6)))
         definition = TrussApplicationDefinition(np.array(nodes), np.array(supports), np.array(forces), members)
@@ -161,7 +161,7 @@ class StructureAndComponentFigureBehavior(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "overlay needs components"):
             component_boxes_svg(lower, upper, [[0, 1], [2]], style={"overlay": True})
         with self.assertRaisesRegex(ValueError, "unknown component plot option: layout"):
-            component_boxes_svg(lower, upper, [[0, 1]], style={"layout": "grid"})  # type: ignore[typeddict-unknown-key]
+            component_boxes_svg(lower, upper, [[0, 1]], style={"layout": "grid"})  # type: ignore[arg-type]
 
         def inside_disk(samples: FloatArray) -> tuple[NDArray[np.bool_], FloatArray]:
             """Return membership and signed score of the disk of radius 0.4 around (0.5, 0.5)."""

@@ -150,6 +150,18 @@ wheel: it fails on processors without those instructions, and its seeded results
 Ruff checks annotations, public docstrings, and indentation with the rules in [pyproject.toml](pyproject.toml).
 [compare_trim.py](python/qualification/compare_trim.py) optionally compares box trimming with DesignOptPy.
 
+For release qualification, build the source distribution from a Git checkout.
+Maturin includes the tracked workspace members because `Cargo.lock` covers all of them.
+Stage new source files before this check. From `designoptrs`, cache the dependencies and run the offline check.
+
+```powershell
+cargo fetch --locked
+python python/qualification/check_sdist.py
+```
+
+The check extracts the archive, compares its lockfile with the workspace copy, and runs locked Cargo metadata.
+It then builds a locked wheel from the extracted sources without installing it.
+
 ### Test the C++ interface
 
 Build `designopt-capi` in release mode first. This loop builds and tests the [C++ interface](cpp/README.md) in C++17

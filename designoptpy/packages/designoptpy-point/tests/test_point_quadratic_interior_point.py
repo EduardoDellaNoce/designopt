@@ -16,7 +16,7 @@ from designoptpy.point import (
     QuadraticInteriorPointOptions,
     QuadraticProgram,
     benchmarks,
-    solve_linear_program,
+    solve_linear_interior_point,
     solve_quadratic_program,
 )
 
@@ -71,7 +71,7 @@ def test_linear_program_reports_caller_units_and_slacks() -> None:
         np.array([[1.0, 1.0], [0.0, 2.0]]),
         np.array([3.0, 4.0]),
     )
-    result = solve_linear_program(program, options=LPBackendOptions(method="interior-point"))
+    result = solve_linear_interior_point(program)
     assert result.status is OptimizationStatus.OPTIMAL
     assert result.dual_lower_bound == pytest.approx(0.0, abs=1e-8)
     assert result.duality_gap is not None and abs(result.duality_gap) < 1e-8
@@ -89,7 +89,7 @@ def test_small_equality_row_keeps_its_feasibility_scale() -> None:
         equality_matrix=np.array([[1e-14]]),
         equality_rhs=np.array([1e-14]),
     )
-    result = solve_linear_program(program, options=LPBackendOptions(method="interior-point"))
+    result = solve_linear_interior_point(program)
     assert result.success
     assert_allclose(result.point, [1.0], rtol=1e-8)
 
@@ -101,7 +101,7 @@ def test_verified_contradiction_precedes_tolerance_based_optimality() -> None:
     limits = np.array([0.0, -1e-10])
     linear = LinearProgram(np.zeros(1), 0.0, bounds, rows, limits)
     quadratic = QuadraticProgram(np.zeros((1, 1)), np.zeros(1), 0.0, bounds, rows, limits)
-    lp = solve_linear_program(linear, options=LPBackendOptions(method="interior-point"))
+    lp = solve_linear_interior_point(linear)
     qp = solve_quadratic_program(quadratic, [0.0], method="interior-point")
     for result in (lp, qp):
         assert result.status is OptimizationStatus.INFEASIBLE
@@ -121,7 +121,7 @@ def test_infeasible_free_variable_needs_exact_cancellation() -> None:
         np.array([[1.0], [-1.0]]),
         np.array([0.0, -1.0]),
     )
-    result = solve_linear_program(program, options=LPBackendOptions(method="interior-point"))
+    result = solve_linear_interior_point(program)
     assert result.status is OptimizationStatus.INFEASIBLE
     assert not result.success and not result.feasible
     proof = result.infeasibility_certificate
@@ -179,7 +179,11 @@ def test_method_settings_are_validated_before_the_solve() -> None:
             np.zeros(3),
             options=QuadraticInteriorPointOptions(),
         )
-    with pytest.raises(ValueError, match="presolve"):
-        LPBackendOptions(method="interior-point", backend_options={"presolve": False})
+    linear = LinearProgram(np.ones(1), 0.0, Bounds(np.zeros(1), np.ones(1)))
+    with pytest.raises(TypeError, match="QuadraticInteriorPointOptions"):
+        solve_linear_interior_point(
+            linear,
+            options=LPBackendOptions(backend_options={"presolve": False}),  # type: ignore[arg-type]
+        )
     with pytest.raises(ValueError, match="step_fraction"):
         QuadraticInteriorPointOptions(step_fraction=1.0)

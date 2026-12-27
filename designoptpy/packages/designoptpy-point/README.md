@@ -194,7 +194,7 @@ Each promotion charges the full resource requested for the new evaluation.
 
 | Task | Entry point | When and why |
 | --- | --- | --- |
-| Linear programs | `solve_linear_program`, `simplex` | HiGHS is the default. Choose [`interior-point`](src/designoptpy/point/methods/quadratic_interior_point.py) for native primal-dual steps or `simplex` for pivot tableaux. Pass the previous `basis` as `warm_start` after changing bounds. |
+| Linear programs | [`simplex`](src/designoptpy/point/methods/simplex.py), [`solve_linear_interior_point`](src/designoptpy/point/methods/linear_program.py), [`solve_linear_highs`](src/designoptpy/point/methods/linear_program.py) | The HiGHS adapter is Python only. Choose the native interior-point method for primal-dual steps or simplex for pivot tableaux. Pass the previous `basis` as `warm_start` after changing bounds. |
 | Mixed-integer linear programs | [`branch_and_bound`](src/designoptpy/point/methods/branch_and_bound.py) | Declare `integer_variables` on a `LinearProgram`. Choose best-bound or depth-first search. Enable `cuts="gomory"` to tighten relaxations. |
 | Conic constraints | [`solve_conic_program`](src/designoptpy/point/methods/conic_interior_point.py) | In a [`ConicProgram`](src/designoptpy/point/program_models.py), group slack rows into nonnegative, second-order or positive semidefinite cones. Supply equalities separately. |
 | Linear least squares | [`nonnegative_least_squares` and `bounded_least_squares`](src/designoptpy/point/methods/linear_least_squares.py) | Fit a linear model with sign or interval restrictions. The solver checks the gradient signs at the bounds. |

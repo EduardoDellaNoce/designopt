@@ -21,14 +21,16 @@ Phase I repair. :func:`repair_seed` solves the feasibility problem
     minimize s  subject to  g_i(x) <= s for every i,  lower <= x <= upper,
 
 from the start ``(x0, max g_i(x0))``, which satisfies every constraint. This is the standard
-phase I problem of constrained optimization: it finds a feasible point before any objective
-is optimized. A result with ``s < 0`` meets every requirement with the margin ``-s``. A design
-exactly on a boundary can fail the strict check by rounding, so the repair maximizes the
-margin instead of the closeness to the start. The repaired design therefore moves away from
-the start while its margin grows. The repair scales the coordinates to ``[0, 1]`` by the
+phase I problem of constrained optimization. A feasible pair with ``s < 0`` meets every
+requirement with a margin of at least ``-s``. Rounding at a boundary can cause the strict
+check to fail. The repair therefore maximizes the margin and can move away from the start.
+The repair scales the coordinates to ``[0, 1]`` by the
 bounds, because the unscaled coordinates span four orders of magnitude. It uses SciPy
 Sequential Least Squares Programming (SLSQP), a sequential quadratic programming (SQP)
 algorithm. SQP can start on the constraint boundary and follows the active constraints.
+An unfinished solve can violate ``g_i(x) <= s`` even when ``s`` is negative. The repair keeps
+the in-bounds design with the smallest observed maximum bridged deficit across all evaluations,
+including derivative probes. This preserves a qualified candidate if a later step loses it.
 
 Thrust bridge. The quadrotor model returns zero speed when the thrust ``T`` is below the
 weight ``W``, so the speed deficit has no gradient there. A flat region without a gradient is
@@ -103,11 +105,7 @@ type FloatArray = NDArray[np.float64]
 
 _LOGGER = logging.getLogger(__name__)
 
-#: Default solver controls of :func:`repair_seed`: SLSQP with at most 60 iterations. The
-#: iteration limit sets the work unless the call also sets ``maximum_evaluations``. On the
-#: five stored starts of :func:`uav_problem`, 60 SLSQP iterations used 755 to 1017 model
-#: evaluations; Racer, Surveyor, and Spot-sprayer reached the iteration limit with qualified
-#: designs.
+#: Default solver controls of :func:`repair_seed`: SLSQP with at most 60 iterations.
 DEFAULT_REPAIR_OPTIONS = ScipyMinimizeOptions(method="SLSQP", scipy_options={"maxiter": 60})
 
 
@@ -168,10 +166,10 @@ class SeedRepair(ImmutableArrayRecord):
     design : ndarray of shape (d,)
         Repaired design in physical coordinates. The seed search checks it independently.
     largest_deficit : float
-        Solver objective ``s`` at the returned design: the largest bridged deficit that the
-        solver accepted. A negative value is a margin; it does not qualify the design.
+        Largest bridged deficit measured at ``design``. A negative value is a margin.
     solver_result : OptimizationResult or None
         Complete solver result in scaled coordinates, with ``s`` as the last coordinate.
+        The final solver point can differ from the design selected for the independent check.
         ``None`` for a custom repair that runs no solver.
     """
 
@@ -488,13 +486,13 @@ def repair_seed(
         row can evaluate the model, so the model evaluations of the solve stay within the cap;
         the evaluation of the start before the solve is not counted. None sets no cap, so the
         iteration limit alone bounds the work. Before a batch that would exceed the cap, the
-        repair stops with the status ``MAX_EVALUATIONS`` and its last accepted iterate.
+        solver stops with the status ``MAX_EVALUATIONS`` and its last accepted iterate.
 
     Returns
     -------
     SeedRepair
-        Solver design in physical coordinates, the solver objective ``s``, and the solver
-        result.
+        Best evaluated design in physical coordinates, its largest bridged deficit,
+        and the solver result.
 
     Raises
     ------
@@ -533,16 +531,24 @@ def repair_seed(
     # forward-difference sweep evaluates the base row and d perturbed rows, then asks for the
     # base row again when it perturbs s; d + 2 rows cover that sweep.
     recent: dict[bytes, FloatArray] = {}
+    best_design: FloatArray | None = None
+    best_deficit = np.inf
 
     def deficits(scaled: FloatArray) -> FloatArray:
         """Return the bridged deficits of one scaled row; reuse a row with the same bits."""
+        nonlocal best_design, best_deficit
         key = np.ascontiguousarray(scaled, dtype=np.float64).tobytes()
         if key in recent:
             return recent[key]
         # coerce_evaluation converts every documented evaluator result form to DesignEvaluation.
-        raw = evaluator.evaluate((lower_bound + scaled * width)[None, :])
+        design = lower_bound + scaled * width
+        raw = evaluator.evaluate(design[None, :])
         evaluation = coerce_evaluation(raw, 1)
         deficit: FloatArray = bridged_deficits(evaluation)[0]
+        worst = float(np.max(deficit))
+        if worst < best_deficit and np.all((lower_bound <= design) & (design <= upper_bound)):
+            best_design = design
+            best_deficit = worst
         if len(recent) >= dimension + 2:
             del recent[next(iter(recent))]
         recent[key] = deficit
@@ -573,9 +579,10 @@ def repair_seed(
         name="quadrotor phase I repair",
     )
     result = scipy_minimize(problem, options=controls)
-    # Step 3: return the design in physical coordinates; the caller checks it.
-    design = lower_bound + result.point[:dimension] * width
-    return SeedRepair(design, float(result.objective_value), result)
+    # Step 3: propose the best observed row. The caller checks the original requirements.
+    if best_design is None:
+        return SeedRepair(lower_bound + start_scaled * width, float(start_point[-1]), result)
+    return SeedRepair(best_design, best_deficit, result)
 
 
 def uav_seed_search(

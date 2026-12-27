@@ -4,6 +4,26 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Differential evolution stage plots identify the donor and the source of each displayed trial coordinate.
+- Population stage plots explain highlighted links. Each panel now returns `stack_notes` for multiple groups instead of one `stack_note`.
+- The population search example separates the paths and marks their starts, directions and final designs.
+- Box metrics show crowded phase endings in iteration order.
+- Truss figures distinguish pinned and roller supports with hatched ground.
+- Added `show_node_numbers` to truss plots. The twelve-bar example uses it to trace joints across the three panels.
+- Spatial truss figures keep the projected axes and labels visible.
+- A failed stationarity linear program can retry with tighter tolerances using the same model evaluations.
+- Trust-region sequential quadratic programming fits three-point differences within finite bounds. A separate final check can cost extra evaluations.
+- `interior-point` and `trust-region-sqp` recheck bound multipliers when rounding obscures stationarity.
+- Filter sequential quadratic programming removes a redundant bound that could stop equality restoration.
+
+- Quadratic interior-point and splitting solvers retain the stationarity residual when large curvature terms cancel. An unresolved gap cannot certify an optimum.
+- Renamed the Nelder–Mead option `defer_constraints` to `defer_constraint_witness` and exposed it through the language interfaces.
+- The language interfaces now accept the Nelder–Mead option `rank_check_interval`.
+- The language interfaces now expose pattern search poll reuse and the number of reused values.
+- Replaced `solve_linear_program` with `simplex` and `solve_linear_interior_point`.
+- The Python source distribution now includes the full Cargo workspace for locked offline builds with cached dependencies.
+- Corrected the Python annotations for the `line-search` selector and the `run_builtin` request from a component trimmer.
+
 - The point dashboard now includes individual and normalized histories and pairwise projections by default.
 - Added `design_matrix_svg` with both orientations of each variable pair and iteration histories on the diagonal.
 - Optimization lessons now show the solver in `main` and explain individual steps separately.

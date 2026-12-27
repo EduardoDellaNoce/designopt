@@ -366,7 +366,6 @@
       }
      ]
     },
-    "stack_note": null,
     "legend": [
      {
       "text": "current swarm",
@@ -404,7 +403,8 @@
       "text": "links to its personal and global best positions",
       "present": true
      }
-    ]
+    ],
+    "stack_notes": []
    }
   ]
  }

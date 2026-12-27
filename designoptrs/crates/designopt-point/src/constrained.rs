@@ -129,7 +129,7 @@ use crate::population::{
 };
 use crate::programming::{
     ActiveSetOptions, LinearConstraints, LinearProgram, ProgramBounds, ProgramResult,
-    QuadraticProgram, SimplexOptions, solve_linear_program, solve_quadratic_program,
+    QuadraticProgram, SimplexOptions, simplex, solve_quadratic_program,
 };
 use crate::results::{ConvergenceState, ObservationWitness, QualificationEvidence, qualify_result};
 use crate::{
@@ -1384,7 +1384,10 @@ pub struct StationarityOptions {
     pub radius: f64,
     /// LP controls. An incomplete LP cannot certify stationarity. Default: the
     /// [`SimplexOptions`] defaults with `retain_history: false`, because the evidence keeps the LP
-    /// result. The record options never change the LP result, so they never change a verdict.
+    /// result. A cold start with both default simplex tolerances shares one pivot limit
+    /// across the guarded and plain tableaus. If both fail numerically, the check retries
+    /// the guarded tableau with ten times tighter tolerances and the same derivatives.
+    /// The LP reports combined work and the last attempt's history.
     pub simplex_options: SimplexOptions,
 }
 impl Default for StationarityOptions {
@@ -3902,7 +3905,7 @@ fn stationarity_evidence(
         equality,
         Array1::zeros(value.residuals.equality.len()),
     )?;
-    let result = solve_linear_program(&program, &policy.simplex_options)?;
+    let result = crate::programming::stationarity_simplex(&program, &policy.simplex_options)?;
     let slope = result.objective_value.filter(|v| v.is_finite());
     let measure = slope.map(|v| (-v).max(0.0) / policy.radius);
     let stationary = result.status == OptimizationStatus::Optimal
@@ -6466,7 +6469,7 @@ fn slp_move_bounds(
 /// leaves no finite dual bound: an objective slope just above the penalty weight gives such a cost on an elastic column,
 /// and the simplex then reports `NumericalError` for an optimal tableau. The simplex also scales a bounded column by its
 /// bound width, so the scaled cost of an elastic column is its cost times its bound. An overflowing scaled cost would make
-/// `solve_linear_program` return an error, so such a variable keeps no bound and is solved as an unbounded column.
+/// `simplex` return an error, so such a variable keeps no bound and is solved as an unbounded column.
 /// A supplied `linear_solver` receives the bounded program.
 fn elastic_step(
     value: &ModelPoint,
@@ -6573,10 +6576,10 @@ fn elastic_step(
     let result = if let Some(solver) = callbacks.linear_solver.as_deref_mut() {
         solver.solve(&program, &options.simplex_options)?
     } else if options.retain_derivatives {
-        solve_linear_program(&program, &options.simplex_options)?
+        simplex(&program, &options.simplex_options)?
     } else {
         // Without retained derivatives, the pivot records of the elastic LP keep no tableau.
-        solve_linear_program(
+        simplex(
             &program,
             &SimplexOptions {
                 retain_tableau: false,

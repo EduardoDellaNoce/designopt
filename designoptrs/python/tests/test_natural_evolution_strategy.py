@@ -66,5 +66,5 @@ class NaturalEvolutionStrategy(unittest.TestCase):
                 lambda x: float(x[0]),
                 DesignBox([-1], [1]),
                 initial=[[0]],
-                options={"covariance": "diagonal"},  # type: ignore[arg-type]
+                options={"covariance": "diagonal"},
             )

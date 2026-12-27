@@ -54,11 +54,21 @@ fn continuous_programs_require_explicit_relaxation_and_reuse_only_the_basis() {
     };
     let solve = |program, options| {
         registry.call(
-            "solve_linear_program",
+            "simplex",
             &arguments(vec![program], vec![("options", options)]),
         )
     };
     assert!(solve(model(2.0, true), record(vec![])).is_err());
+    let interior = |program| {
+        registry.call(
+            "solve_linear_interior_point",
+            &arguments(vec![program], vec![]),
+        )
+    };
+    assert!(interior(model(2.0, true)).is_err());
+    let relaxed = interior(model(2.0, false)).unwrap().value;
+    assert_eq!(required(&relaxed, "status").as_text().unwrap(), "optimal");
+    assert!((required(&relaxed, "objective_value").as_real().unwrap() + 10.0).abs() < 1e-7);
     let parent = solve(
         model(2.0, false),
         record(vec![("retain_tableau", Value::Bool(true))]),
@@ -2027,7 +2037,7 @@ struct ForwardingLinearSolver {
     infeasible: bool,
 }
 impl HostCallback for ForwardingLinearSolver {
-    /// Return the native `solve_linear_program` record unchanged.
+    /// Return the native `simplex` record unchanged.
     fn call(&self, args: Value, _: &mut CallScope<'_>) -> Result<Value, HostFailure> {
         let registry = Registry::standard();
         let args = args.as_list().unwrap();
@@ -2057,7 +2067,7 @@ impl HostCallback for ForwardingLinearSolver {
         };
         registry
             .call(
-                "solve_linear_program",
+                "simplex",
                 &arguments(vec![program], vec![("options", args[1].clone())]),
             )
             .map(|output| output.value)
@@ -2139,7 +2149,7 @@ impl HostCallback for RecordingLinearSolver {
         ));
         Registry::standard()
             .call(
-                "solve_linear_program",
+                "simplex",
                 &arguments(vec![args[0].clone()], vec![("options", args[1].clone())]),
             )
             .map(|output| output.value)

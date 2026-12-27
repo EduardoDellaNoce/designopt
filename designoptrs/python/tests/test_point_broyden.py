@@ -48,6 +48,7 @@ class BroydenTests(unittest.TestCase):
         self.assertEqual(second["update"], "bad")
         self.assertEqual(second["allowance"], 0.1)
         np.testing.assert_allclose(second["point"], [8 / 13, 1.0])
+        assert second["model"] is not None
         np.testing.assert_allclose(second["model"], [[10 / 13, -2 / 13], [0.0, 1.0]])
         self.assertIsNone(result["gradient_norm"])
 
@@ -68,6 +69,6 @@ class BroydenTests(unittest.TestCase):
     def test_invalid_controls(self) -> None:
         """Reject unknown updates and Boolean backtrack limits before model work."""
         with self.assertRaisesRegex(ValueError, "update"):
-            broyden(lambda x: x, [0.0], options={"update": "inverse"})
+            broyden(lambda x: x, [0.0], options={"update": "inverse"})  # type: ignore[arg-type]
         with self.assertRaises(TypeError):
             broyden(lambda x: x, [0.0], options={"max_backtracks": True})

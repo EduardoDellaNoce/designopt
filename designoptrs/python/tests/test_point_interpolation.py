@@ -61,6 +61,7 @@ class InterpolationTests(unittest.TestCase):
             options={"max_iterations": 1, "retain_simplex": True},
         )
         row = result["history"][0]
+        assert row["simplex"] is not None
         self.assertEqual(np.shape(row["simplex"]), (2, 1))
         for point, residual in (
             (row["point"], row["constraints"]),

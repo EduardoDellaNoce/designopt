@@ -3,6 +3,7 @@
 
 """Check integer restrictions through model conversion and continuous solver entry points."""
 
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Literal
 
@@ -12,7 +13,7 @@ import pytest
 from designoptpy.core.arrays import IntArray
 from designoptpy.point.coefficients import ProgramCoefficients
 from designoptpy.point.methods.active_set import solve_quadratic_program
-from designoptpy.point.methods.linear_program import LPBackendOptions, solve_linear_program
+from designoptpy.point.methods.linear_program import solve_linear_highs, solve_linear_interior_point
 from designoptpy.point.methods.simplex import simplex
 from designoptpy.point.problem import Bounds
 from designoptpy.point.program_models import (
@@ -20,6 +21,7 @@ from designoptpy.point.program_models import (
     QuadraticProgram,
     typed_program_to_problem,
 )
+from designoptpy.point.results import LinearProgrammingResult
 
 
 def test_program_conversion_keeps_integer_indices_and_fractional_bounds() -> None:
@@ -59,18 +61,17 @@ def test_integer_indices_require_distinct_columns_with_an_integer_in_bounds(
         LinearProgram(np.ones(2), 0.0, bounds, integer_variables=indices)
 
 
-@pytest.mark.parametrize("method", ["highs", "interior-point"])
+@pytest.mark.parametrize("solve", [solve_linear_highs, solve_linear_interior_point])
 def test_linear_program_requires_an_explicit_relaxation(
-    method: Literal["highs", "interior-point"],
+    solve: Callable[[LinearProgram], LinearProgrammingResult],
 ) -> None:
     """The fractional minimum of -x on [0, 1.5] is available only after removing integrality."""
     bounds = Bounds(np.zeros(1), np.array([1.5]))
     program = LinearProgram(np.array([-1.0]), 0.0, bounds, integer_variables=np.array([0]))
-    options = LPBackendOptions(method=method)
     with pytest.raises(ValueError, match="integer_variables"):
-        solve_linear_program(program, options=options)
+        solve(program)
     relaxation = replace(program, integer_variables=None)
-    result = solve_linear_program(relaxation, options=options)
+    result = solve(relaxation)
     assert result.success
     assert result.objective_value == pytest.approx(-1.5)
     assert not result.problem.has_integer_variables

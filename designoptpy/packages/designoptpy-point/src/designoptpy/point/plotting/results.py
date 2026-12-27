@@ -794,7 +794,8 @@ def plot_point_optimization_results(
                 axis.set_ylabel("design variable")
                 # A flat history panel gets about two automatic ticks; at least three let the
                 # reader read the start and final values.
-                axis.yaxis.set_major_locator(tick_locator(5, min_n_ticks=3))
+                if axis.get_yscale() == "linear":
+                    axis.yaxis.set_major_locator(tick_locator(5, min_n_ticks=3))
                 _legend_above(axis, max_columns=dimension if shared_variable_legend else 4)
             elif panel == "objective_history":
                 _plot_objective_history(

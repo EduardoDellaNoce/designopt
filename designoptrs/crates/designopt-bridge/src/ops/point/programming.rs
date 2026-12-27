@@ -371,10 +371,15 @@ object_getter!(quadratic_upper, QuadraticProgram, bounds.upper);
 object_getter!(quadratic_constant, QuadraticProgram, constant);
 object_getter!(quadratic_constraints, QuadraticProgram, constraints);
 
-/// Select simplex or solve the linear model with zero curvature.
-fn linear_solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+/// Solve a continuous model with the dense simplex method.
+fn simplex_solve(args: &Args, _: &mut CallContext) -> BridgeResult<Value> {
     let program = LinearProgram::read(args.required("program")?)?;
-    let method = optional::<String>(args, "method")?;
+    Ok(simplex(&program, &options::<SimplexOptions>(args)?)?.value())
+}
+
+/// Solve the linear model with zero curvature and observe every predictor-corrector step.
+fn linear_interior_solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
+    let program = LinearProgram::read(args.required("program")?)?;
     let progress = args
         .optional("progress")
         .map(Value::as_callback)
@@ -383,27 +388,11 @@ fn linear_solve(args: &Args, context: &mut CallContext) -> BridgeResult<Value> {
     let mut observer = |step: &ProgramIteration| {
         progress.is_some_and(|host| callbacks.observe(host, step.value()))
     };
-    let result = match designopt_core::choice!(
-        method.as_deref().unwrap_or("simplex"),
-        ["simplex", "interior-point"]
-    ) {
-        Some("simplex") if progress.is_some() => {
-            return Err(BridgeError::invalid(
-                "linear program progress requires method='interior-point'",
-            ));
-        }
-        Some("simplex") => solve_linear_program(&program, &options::<SimplexOptions>(args)?),
-        Some("interior-point") => solve_linear_interior_point_with_progress(
-            &program,
-            &options::<QuadraticInteriorPointOptions>(args)?,
-            &mut observer,
-        ),
-        _ => {
-            return Err(BridgeError::invalid(
-                "method must be simplex or interior-point",
-            ));
-        }
-    };
+    let result = solve_linear_interior_point_with_progress(
+        &program,
+        &options::<QuadraticInteriorPointOptions>(args)?,
+        &mut observer,
+    );
     Ok(callbacks.finish(result)?.value())
 }
 /// Select a convex program solver and return the evidence in original units.
@@ -562,17 +551,23 @@ pub(super) fn register(registry: &mut Registry) {
         ] }).expect("unique QuadraticProgram");
     add(
         registry,
-        "solve_linear_program",
+        "simplex",
+        const { &[p("program", K::Object), k("options", K::Any, "None")] },
+        "Solve a continuous linear program with dense simplex. Return pivot history, numerical evidence and a reusable basis when available.",
+        simplex_solve,
+    );
+    add(
+        registry,
+        "solve_linear_interior_point",
         const {
             &[
                 p("program", K::Object),
                 k("options", K::Any, "None"),
-                k("method", K::Text, "simplex"),
                 k("progress", K::Any, "None"),
             ]
         },
-        "Use method=simplex (default) or interior-point with a zero Hessian. For interior-point, progress(record) observes all steps and returns true to stop. Return numerical primal/dual evidence, preparation, infeasibility certificate or unbounded ray, time, and history.",
-        linear_solve,
+        "Solve a linear program by the homogeneous interior-point method with zero curvature. progress(record) observes all steps and returns true to stop. Return numerical primal and dual evidence, time and history.",
+        linear_interior_solve,
     );
     add(
         registry,

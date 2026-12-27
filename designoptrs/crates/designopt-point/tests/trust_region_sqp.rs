@@ -107,30 +107,21 @@ fn matches_designoptpy_steps_and_counted_rows() -> Result<()> {
 /// Every published minimum needs the active set and first-order evidence.
 #[test]
 fn published_minima_and_active_sets() -> Result<()> {
-    for number in [15, 71, 72, 76, 100, 106, 18] {
+    for number in [4, 15, 18, 29, 71, 72, 76, 100, 106] {
         let case = hock_schittkowski(number)?;
         let problem = &case.problem;
         let mut rows = |x: ArrayView1<'_, f64>| problem.evaluate_constraints(x);
-        let mut constraints =
-            NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?;
-        let mut options = TrustRegionSqpOptions::default();
-        // HS15 has a bound gap near 1e-12. Shift all three probes inward
-        // together so a clipped probe cannot amplify roundoff.
-        if number == 15 {
-            options.gradient_relative_points = Some(array![-1.0, 0.0, 1.0]);
-            options.jacobian_relative_points = Some(array![-1.0, 0.0, 1.0]);
-        }
-        // HS18 needs stricter pivot tests for an independently qualified direction program.
-        if number == 18 {
-            options.stationarity.simplex_options.feasibility_tolerance = 1e-11;
-            options.stationarity.simplex_options.optimality_tolerance = 1e-11;
-        }
+        let mut constraints = if number == 4 {
+            NonlinearConstraints::bound_only(&mut rows)
+        } else {
+            NonlinearConstraints::with_optional_tolerances(&mut rows, None, None)?
+        };
         let result = trust_region_sqp(
             &mut |x: ArrayView1<'_, f64>| problem.objective(x),
             problem.initial_design.view(),
             &problem.bounds,
             &mut constraints,
-            &options,
+            &TrustRegionSqpOptions::default(),
             None,
         )?;
         assert!(

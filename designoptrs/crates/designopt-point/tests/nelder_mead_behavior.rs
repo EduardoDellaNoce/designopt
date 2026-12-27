@@ -314,7 +314,7 @@ fn deferred_constraints_evaluate_only_the_returned_vertex() -> Result<()> {
             &bounds,
             Some(&mut constraints),
             &NelderMeadOptions {
-                defer_constraints: defer,
+                defer_constraint_witness: defer,
                 ..Default::default()
             },
             None,

@@ -82,7 +82,7 @@ def optimization_linear_programming(
     The module docstring describes the four steps and the final callback check. The simplex
     needs no start design: Phase I finds its own feasible vertex. Its dense tableau grows with
     rows times columns, so this route is slow for large programs. Solve a large coefficient model
-    with :func:`~designoptpy.point.solve_linear_program`, the HiGHS adapter.
+    with :func:`~designoptpy.point.solve_linear_highs`, the HiGHS adapter.
     :func:`~designoptpy.point.simplex` describes the simplex statuses, checks, and evidence.
 
     Parameters

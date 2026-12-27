@@ -271,23 +271,71 @@ def test_qp_certificate_rejects_a_multiplier_on_an_inactive_row() -> None:
 
 
 def test_rotated_equality_gradient_does_not_create_a_flat_descent_ray() -> None:
-    """Rounding left by a gradient normal to an equality does not create an unbounded ray."""
-    rng = np.random.default_rng(1)
-    for _ in range(5):
-        row = rng.normal(size=3)
-        # The objective 1e6 * a @ x is zero on the plane a @ x = 0, so every feasible design
-        # is optimal.
-        program = QuadraticProgram(
-            np.zeros((3, 3)),
-            1e6 * row,
-            0.0,
-            Bounds([-np.inf] * 3, [np.inf] * 3),
-            equality_matrix=row.reshape(1, -1),
-            equality_rhs=np.array([0.0]),
-        )
-        result = solve_quadratic_program(program, np.zeros(3))
-        assert result.status is OptimizationStatus.OPTIMAL
-        assert result.objective_value == pytest.approx(0.0, abs=1e-6)
+    """An unresolved slope proves neither a descent ray nor optimality on an unbounded plane."""
+    # One rounded coefficient prevents exact cancellation with the equality gradient.
+    row = np.array([1.0, 0.5, -0.5])
+    linear = 1e6 * row
+    linear[1] = np.nextafter(linear[1], np.inf)
+    program = QuadraticProgram(
+        np.zeros((3, 3)),
+        linear,
+        0.0,
+        Bounds(np.full(3, -np.inf), np.full(3, np.inf)),
+        equality_matrix=row.reshape(1, -1),
+        equality_rhs=np.array([0.0]),
+    )
+    result = solve_quadratic_program(program, np.zeros(3))
+    assert result.status is OptimizationStatus.NUMERICAL_ERROR
+    assert result.optimality_certificate is not None
+    assert result.optimality_certificate.dual_lower_bound is None
+
+
+@pytest.mark.parametrize("scale, upper", [(2.0**34, (2.0, 2.0)), (2.0**54, (3.5, 3.1))])
+def test_large_curvature_cannot_hide_descent_along_the_diagonal(
+    scale: float, upper: tuple[float, float]
+) -> None:
+    """A flat direction keeps its full linear improvement in the reported lower bound."""
+    program = QuadraticProgram(
+        scale * np.array([[1.0, -1.0], [-1.0, 1.0]]),
+        np.array([-1.0, -1.0]),
+        0.0,
+        Bounds(np.ones(2), np.array(upper)),
+        inequality_matrix=np.array([[-1.0, -1.0]]),
+        inequality_rhs=np.zeros(1),
+    )
+    result = solve_quadratic_program(program, np.ones(2))
+    # The quadratic vanishes at the last feasible point on the diagonal.
+    diagonal_value = -2.0 * min(upper)
+    proof = result.optimality_certificate
+    assert proof is not None and proof.primal_feasible
+    assert proof.dual_lower_bound is not None and proof.dual_lower_bound <= diagonal_value
+    assert (
+        proof.duality_gap is not None
+        and proof.duality_gap >= result.objective_value - diagonal_value
+    )
+    if result.objective_value > diagonal_value:
+        assert not proof.certified and not result.success
+        assert result.status is OptimizationStatus.NUMERICAL_ERROR
+
+
+@pytest.mark.parametrize("scale", [1e-160, 1.0, 1e7, 1e160])
+def test_equality_units_preserve_the_gap_on_an_unbounded_box(scale: float) -> None:
+    """A rescaled equality can supply missing curvature without squaring its units."""
+    # Substituting y = -x gives x**2 + 7*x. The second row is redundant.
+    program = QuadraticProgram(
+        np.diag([1.0, 0.0]),
+        np.array([0.0, -7.0]),
+        0.0,
+        Bounds(np.full(2, -np.inf), np.full(2, np.inf)),
+        equality_matrix=np.array([[scale, scale], [0.0, 0.0]]),
+        equality_rhs=np.zeros(2),
+    )
+    with np.errstate(over="raise", invalid="raise", divide="raise"):
+        result = solve_quadratic_program(program, [-3.5, 3.5])
+    assert result.status is OptimizationStatus.OPTIMAL
+    proof = result.optimality_certificate
+    assert proof is not None and proof.certified
+    assert proof.dual_lower_bound == pytest.approx(-12.25)
 
 
 def test_semidefinite_qp_follows_a_null_space_descent_direction() -> None:

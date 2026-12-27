@@ -60,6 +60,7 @@ class DecompositionEvolution(unittest.TestCase):
             self.assertEqual(replaced.dtype, np.int64)
             np.testing.assert_array_equal(np.sort(replaced[0]), [0, 2])
             np.testing.assert_array_equal(replaced[1:], [[-1, -1], [-1, -1]])
+            assert record["weights"] is not None
             np.testing.assert_allclose(
                 record["weights"], [[0.5, 0.5], [0.4, 0.6], [0.45, 0.55]]
             )
@@ -74,6 +75,6 @@ class DecompositionEvolution(unittest.TestCase):
 
         bounds = DesignBox([0.0], [1.0])
         with self.assertRaisesRegex(ValueError, "neighbor_count"):
-            decomposition_evolution(unexpected, bounds, options={"neighbor_count": 3})
+            decomposition_evolution(unexpected, bounds, options={"neighbor_count": 3})  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "differential_weight"):
             decomposition_evolution(unexpected, bounds, options={"differential_weight": 1.0})

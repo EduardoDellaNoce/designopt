@@ -43,7 +43,7 @@ use designopt_point::OptimizationStatus;
 use designopt_point::PointBounds;
 use designopt_point::constrained::ConstraintResiduals;
 use designopt_point::programming::{
-    LinearProgram, ProgramBounds, ProgramResult, SimplexOptions, solve_linear_program,
+    LinearProgram, ProgramBounds, ProgramResult, SimplexOptions, simplex,
 };
 use ndarray::ArrayView1;
 use ndarray::{Array1, array};
@@ -64,7 +64,7 @@ fn main() -> Result<()> {
     program.constant = 12.;
     program.constraints.inequality_matrix = array![[1., 1.]];
     program.constraints.inequality_rhs = array![6.];
-    let old = solve_linear_program(&program, &SimplexOptions::default())?;
+    let old = simplex(&program, &SimplexOptions::default())?;
     if old.status != OptimizationStatus::Optimal
         || old.point != array![6., 0.]
         || old.objective_value != Some(0.)
@@ -77,14 +77,14 @@ fn main() -> Result<()> {
     }
 
     program.bounds.upper[0] = 3.;
-    let warm = solve_linear_program(
+    let warm = simplex(
         &program,
         &SimplexOptions {
             warm_start: old.basis.clone(),
             ..Default::default()
         },
     )?;
-    let cold = solve_linear_program(&program, &SimplexOptions::default())?;
+    let cold = simplex(&program, &SimplexOptions::default())?;
 
     // Since x + y <= 6 and x <= 3, no plan costs less than 12 - 6 - 3.
     explain_steps(&out, &program, &old, &warm, &cold)?;

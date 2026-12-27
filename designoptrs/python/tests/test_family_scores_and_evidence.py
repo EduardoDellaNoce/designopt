@@ -15,7 +15,7 @@ from designoptrs import (
     AssignmentScheme, CandidateRegion, DesignBox, enumerate_assignment_schemes, find_common_design,
     optimize_product_family,
 )
-from designoptrs.contracts import CommonDesignOptions, FamilyMetaheuristicReport, PreparedFamilyAssignment
+from designoptrs.contracts import CommonDesignOptions, FamilyMetaheuristicReport, FamilyOptimizationOptions, PreparedFamilyAssignment
 
 FloatArray = NDArray[np.float64]
 
@@ -46,7 +46,7 @@ class FamilyScoresAndEvidence(unittest.TestCase):
         self.assertIn("core", evidence)
         self.assertIn("minimax_point", evidence)
         with self.assertRaisesRegex(ValueError, "unknown common_options option: physical_linear_rows"):
-            find_common_design([right, left], options={"physical_linear_rows": None})
+            find_common_design([right, left], options={"physical_linear_rows": None})  # type: ignore[arg-type]
 
     def test_variant_good_callback_ranks_the_retained_designs(self) -> None:
         """A variant_good callback replaces the built-in rule of the cumulative retained-row ranking."""
@@ -116,8 +116,9 @@ class FamilyScoresAndEvidence(unittest.TestCase):
         seen: list[tuple[list[int], list[int]]] = []
         costs: list[float] = []
 
-        def every_label(lower: list[int], upper: list[int], *, label: str) -> Generator[Sequence[int], float, FamilyMetaheuristicReport]:
+        def every_label(lower: list[int], upper: list[int], **options: str) -> Generator[Sequence[int], float, FamilyMetaheuristicReport]:
             """Yield every reduced label vector inside the bounds and select the cheapest one."""
+            label = options["label"]
             seen.append((lower, upper))
             best: tuple[float, list[int]] = (float("inf"), [0] * len(lower))
             for labels in product(*(range(low, high + 1) for low, high in zip(lower, upper))):
@@ -127,8 +128,8 @@ class FamilyScoresAndEvidence(unittest.TestCase):
                     best = (value, list(labels))
             return {"assignment_values": best[1], "output": f"{label}: {len(costs)} proposals"}
 
-        options = {"assignment_search": "custom", "continuous": {"method": "coordinate-poll", "maximum_iterations": 20}}
-        result = optimize_product_family(cost, boxes=boxes, options=options,  # type: ignore[arg-type]
+        options: FamilyOptimizationOptions[None, None] = {"assignment_search": "custom", "continuous": {"method": "coordinate-poll", "maximum_iterations": 20}}
+        result = optimize_product_family(cost, boxes=boxes, options=options,
             metaheuristic=every_label, metaheuristic_options={"label": "grid"})
         self.assertEqual(seen, [([0, 0], [1, 2])])
         self.assertEqual(len(costs), 6)
@@ -149,10 +150,10 @@ class FamilyScoresAndEvidence(unittest.TestCase):
             raise sentinel
 
         with self.assertRaises(LookupError) as context:
-            optimize_product_family(cost, boxes=boxes, options=options, metaheuristic=failing)  # type: ignore[arg-type]
+            optimize_product_family(cost, boxes=boxes, options=options, metaheuristic=failing)
         self.assertIs(context.exception, sentinel)
         with self.assertRaises(ValueError):
-            optimize_product_family(cost, boxes=boxes, options=options)  # type: ignore[arg-type]
+            optimize_product_family(cost, boxes=boxes, options=options)
 
     def test_supplied_metaheuristic_selects_the_custom_search(self) -> None:
         """A metaheuristic selects the custom assignment search, and an explicit built-in search beside it is an error."""
@@ -204,7 +205,7 @@ class FamilyScoresAndEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "^linear rows need one column per design coordinate$"):
             find_common_design(regions, options={"linear_equalities": {"matrix": [[1.0, 2.0]], "rhs": [1.0]}})
         with self.assertRaisesRegex(ValueError, "^linear_inequalities needs rhs$"):
-            find_common_design(regions, options={"linear_inequalities": {"matrix": [[1.0]]}})  # type: ignore[typeddict-item]
+            find_common_design(regions, options={"linear_inequalities": {"matrix": [[1.0]]}})  # type: ignore[arg-type]
 
     def test_prepared_linear_rows_constrain_their_assignment_only(self) -> None:
         """Prepared linear rows constrain only their own assignment, and common-design linear rows are rejected."""

@@ -95,7 +95,7 @@ For a symmetric model matrix, `bunch_kaufman` counts positive, negative and zero
 | Integer linear programs | `branch_and_bound` | Mark integer variables explicitly. Compare branching with optional Gomory cuts. |
 | Convex integer problems | `nonlinear_branch_and_bound`, `outer_approximation` | Supply exact derivatives and confirm convexity before using tangent bounds. |
 | Nonconvex boxes | `spatial_branch_and_bound`, `intervals` | Use interval Hessian bounds for certification. Sampled curvature gives only an estimate. |
-| Linear and quadratic programs | `programming` | Use simplex for linear programs or the active set for convex quadratic programs. Both also accept `QuadraticInteriorPointOptions`. Use `AdmmOptions` for quadratic splitting. |
+| Linear and quadratic programs | `programming` | Use `simplex` for pivot tableaux or `solve_linear_interior_point` for primal-dual steps. For convex quadratic programs, `solve_quadratic_program` accepts `ActiveSetOptions`, `QuadraticInteriorPointOptions` or `AdmmOptions`. |
 | Nonlinear least squares | `least_squares`, `trust_region_reflective`, `dogbox` | Fit residuals with a robust loss. Compare reflected steps with rectangular trust regions near bounds. |
 | Linear least squares | `linear_least_squares` | Fit a matrix model with nonnegative or bounded coefficients. |
 | Square equations | `powell_hybrid`, `broyden` | Find a root. A stationary residual above tolerance gives no success. |

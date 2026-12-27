@@ -265,12 +265,39 @@ pub(super) fn title(record: &PopulationStageRecord<'_>) -> Vec<String> {
     let t = traced_target(accepted);
     let outcome = if accepted[t] { "accepted" } else { "rejected" };
     let ids = donor_indices.row(t);
+    // Equal donor and target values do not tell us which one supplied a coordinate.
+    let sources = donor_coordinates
+        .map(|mask| {
+            let mask = mask.row(t);
+            if mask.len() == 2 {
+                let [first, second] = [0, 1].map(|j| if mask[j] { "donor" } else { "target" });
+                format!("Trial $x_1$ from {first}, $x_2$ from {second}")
+            } else if mask.iter().all(|&v| v) {
+                "Trial takes every coordinate from the donor.".into()
+            } else if mask.iter().all(|&v| !v) {
+                "Trial takes every coordinate from the target.".into()
+            } else {
+                let donor = mask
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, v)| **v)
+                    .map(|(i, _)| (i + 1).to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                format!(
+                    "Trial coordinates from the donor: {donor}. The others come from the target."
+                )
+            }
+        })
+        .unwrap_or_else(|| "Trial coordinate sources were not recorded.".into());
     if !adaptive(record) {
         let [r1, r2, r3] = [0, 1, 2].map(|j| ids[j] + 1);
-        return vec![format!(
+        let mut lines = vec![format!(
             "highlighted: target {}; donor members r1, r2, r3 = {r1}, {r2}, {r3}; trial {outcome}",
             t + 1
         )];
+        lines.push(sources);
+        return lines;
     }
     let method = if strategy_indices.is_some() {
         "SaDE"
@@ -283,13 +310,13 @@ pub(super) fn title(record: &PopulationStageRecord<'_>) -> Vec<String> {
         "{method}, target t={}, {name}, trial {outcome}",
         t + 1
     )];
-    let mut sources = (0..count)
+    let mut members = (0..count)
         .map(|j| format!("r{}={}", j + 1, ids[j] + 1))
         .collect::<Vec<_>>();
     if strategy == 1 {
-        sources.push(format!("best b={}", starting_best_index.unwrap() + 1));
+        members.push(format!("best b={}", starting_best_index.unwrap() + 1));
     }
-    lines.push(sources.join(", "));
+    lines.push(members.join(", "));
     if let Some(a) = adaptation {
         let mut controls = Vec::new();
         if let Some(p) = a.strategy_probabilities {
@@ -322,18 +349,8 @@ pub(super) fn title(record: &PopulationStageRecord<'_>) -> Vec<String> {
     lines.push(rule.into());
     if strategy == 3 {
         lines.push("Trial = donor (no crossover)".into());
-    } else if let Some(mask) = donor_coordinates {
-        let mask = mask.row(t);
-        if mask.len() == 2 {
-            let [first, second] = [0, 1].map(|j| if mask[j] { "donor" } else { "target" });
-            lines.push(format!("Trial $x_1$ from {first}, $x_2$ from {second}"));
-        } else {
-            let count = mask.iter().filter(|&&v| v).count();
-            lines.push(format!(
-                "The donor supplies {count} of {} coordinates.",
-                mask.len()
-            ));
-        }
+    } else {
+        lines.push(sources);
     }
     lines
 }
@@ -472,7 +489,7 @@ pub(super) fn panels<'a>(
             if adaptive {
                 "pairs for this target"
             } else {
-                "highlighted links"
+                "members for this target"
             },
             LegendSymbol::Links { dashed: false },
         ),
@@ -499,6 +516,7 @@ pub(super) fn panels<'a>(
         false,
         donor_lines,
     ));
+    donor_panel.stacks = vec![("members", all_rows(current)), ("donors", all_rows(donors))];
     donor_panel.step = Some((base(target), donor_row));
     donor_panel.links = differences;
     donor_panel.dashed_links = true;
@@ -551,14 +569,7 @@ pub(super) fn panels<'a>(
         panel.rings = vec![(target_row, "target".into()), (trial_row, "trial".into())];
         panel.extras = vec![
             ("highlighted target", LegendSymbol::Ring(RingRole::Target)),
-            (
-                if adaptive {
-                    "highlighted trial"
-                } else {
-                    "trial vector of the target"
-                },
-                LegendSymbol::Ring(RingRole::Trial),
-            ),
+            ("highlighted trial", LegendSymbol::Ring(RingRole::Trial)),
         ];
     };
     let mut recombination_panel = PanelContent::new();
@@ -575,15 +586,21 @@ pub(super) fn panels<'a>(
         recombination,
     ));
     trace(&mut recombination_panel);
-    if adaptive {
-        recombination_panel
-            .rings
-            .insert(1, (donor_row, "donor".into()));
-        recombination_panel.extras.insert(
-            1,
-            ("highlighted donor", LegendSymbol::Ring(RingRole::Donor)),
-        );
-    }
+    recombination_panel
+        .rings
+        .insert(1, (donor_row, "donor".into()));
+    recombination_panel.extras.insert(
+        1,
+        ("highlighted donor", LegendSymbol::Ring(RingRole::Donor)),
+    );
+    recombination_panel
+        .extras
+        .push(("target to trial", LegendSymbol::Links { dashed: false }));
+    recombination_panel.stacks = vec![
+        ("targets", all_rows(current)),
+        ("donors", all_rows(donors)),
+        ("trials", all_rows(trials)),
+    ];
     if rule == 3 {
         recombination_panel.links.clear();
     }
@@ -628,6 +645,10 @@ pub(super) fn panels<'a>(
         ),
     ];
     trace(&mut survivor_panel);
+    survivor_panel.extras.push((
+        "competing target and trial",
+        LegendSymbol::Links { dashed: false },
+    ));
     vec![
         selection_panel,
         donor_panel,

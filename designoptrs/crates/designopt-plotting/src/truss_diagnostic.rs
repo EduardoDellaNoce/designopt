@@ -178,8 +178,10 @@ pub struct TrussPlotOptions {
     /// Write one-based member numbers at the midpoints of the displayed members, also of a member
     /// without a finite response. Default: `false`.
     pub show_bar_numbers: bool,
+    /// Number each joint by its zero-based row in the node array. Use for small trusses. Default: `false`.
+    pub show_node_numbers: bool,
     /// Draw a marker at each displayed node: radius 2.8 pixels in 2D, and
-    /// `max(maximum_linewidth / 2 + 1, 2.5)` pixels in 3D, so a node stays visible at its member
+    /// `max(maximum_linewidth / 2 + 1, 3.2)` pixels in 3D, so a node stays visible at its member
     /// ends. Default: `true`.
     pub node_markers: bool,
     /// Label of the response color key: the response name and its units. Default:
@@ -274,6 +276,7 @@ impl Default for TrussPlotOptions {
             minimum_linewidth: None,
             maximum_linewidth: 6.0,
             show_bar_numbers: false,
+            show_node_numbers: false,
             node_markers: true,
             response_label: "member response".into(),
             area_label: "area".into(),
@@ -680,6 +683,12 @@ pub fn truss_diagnostic_svg(
             bands: None,
         });
     let plotted = data.connectivity.len() - omitted;
+    let mut numbered = Vec::new();
+    if style.show_node_numbers {
+        numbered.extend(data.connectivity.iter().flatten().copied());
+        numbered.sort_unstable();
+        numbered.dedup();
+    }
     // Two-column nodes without a camera are a plane truss: draw it on Cartesian axes, as
     // `truss_svg` does, so axes, ticks, and the color key match the other 2D figures.
     if plane {
@@ -795,6 +804,16 @@ pub fn truss_diagnostic_svg(
                 .unwrap();
             }
         }
+        for &node in &numbered {
+            let (x, y) = canvas.point(deformed[node][0], deformed[node][1]);
+            crate::scene::node_number(
+                &mut canvas.svg,
+                x,
+                y,
+                &node.to_string(),
+                figure.text_font_size,
+            );
+        }
         if style.show_bar_numbers {
             for (i, &[a, b]) in data.connectivity.iter().enumerate() {
                 let (x1, y1) = canvas.point(deformed[a][0], deformed[a][1]);
@@ -830,6 +849,14 @@ pub fn truss_diagnostic_svg(
     };
     // One entry per scene line: whether it is a hollow member (see `SceneRenderExtras`).
     let mut hollow_lines = Vec::new();
+    let mut label_styles = Vec::new();
+    for node in numbered {
+        scene.labels.push(Label3d {
+            position: deformed[node],
+            text: node.to_string(),
+        });
+        label_styles.push(crate::scene::SceneLabelStyle::node(figure.text_font_size));
+    }
     for (i, &[a, b]) in data.connectivity.iter().enumerate() {
         if data.node_displacements.is_some() {
             scene.lines.push(Line3d {
@@ -902,7 +929,7 @@ pub fn truss_diagnostic_svg(
     }
     if style.node_markers {
         // Nodes are at least as wide as the members, so they stay visible at member ends.
-        let radius = (style.maximum_linewidth / 2.0 + 1.0).max(2.5);
+        let radius = (style.maximum_linewidth / 2.0 + 1.0).max(3.2);
         scene
             .points
             .extend(deformed.iter().map(|&position| Point3d {
@@ -928,6 +955,7 @@ pub fn truss_diagnostic_svg(
             extra_note: escape(&note),
             count_note: Some(count),
             label_font_size: Some(number_size),
+            label_styles,
             label_color: number_color,
             label_chip: style.bar_number_options.bbox,
             // The scene box is much taller than a flat truss, so the key keeps to 0.6 of the
@@ -935,6 +963,7 @@ pub fn truss_diagnostic_svg(
             // (`shrink=0.6`) does.
             key_max_height: KEY_SHARE_3D * f64::from(figure.height),
             hollow_lines,
+            outline_joints: true,
             ..SceneRenderExtras::default()
         },
     )?;

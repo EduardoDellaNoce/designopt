@@ -43,8 +43,8 @@ Connectors and stacks. A connector line joins the designs of one decision. Hundr
 crossing connectors hide the markers and each other, so a large population draws the
 connectors of an evenly spaced sample of decisions only; the markers still show every design,
 and the title states the sample. A converged population sits on one point, so its markers
-draw as one dot. A stack note then counts the designs, and their decisions, at the most
-crowded point. A footnote of the figure defines the stack once.
+draw as one dot. Stack notes count the designs at each crowded position. The densest
+neighborhoods take priority. Each design contributes to at most one count per panel.
 """
 
 from __future__ import annotations
@@ -68,7 +68,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patheffects import withStroke
 from matplotlib.quiver import Quiver
 from matplotlib.text import Annotation, Text
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import Bbox, ScaledTranslation
 from matplotlib.typing import ColorType, LineStyleType
 
 from designoptpy.core.choices import parse_choice
@@ -302,7 +302,7 @@ height limit of :func:`_stage_height` applies."""
 
 
 def _title_height(lines: int, size: float) -> float:
-    """Return the height of a figure title in inches: 1.25 line heights per line, plus 0.15 inches.
+    """Return the height of a figure title in inches, including its bottom margin.
 
     Parameters
     ----------
@@ -316,7 +316,7 @@ def _title_height(lines: int, size: float) -> float:
     float
         Title height in inches.
     """
-    return lines * 1.25 * size / 72.0 + 0.15
+    return lines * 1.4 * size / 72.0 + 0.15
 
 
 def _stage_height(width: float, needed: float, limited: bool) -> float:
@@ -387,7 +387,7 @@ def _set_stage_title(
         The wrapped title, ready for measurement.
     """
     title_size = _style_size("figure.titlesize") if size is None else size
-    title = figure.suptitle(" ", fontsize=title_size)
+    title = figure.suptitle(" ", fontsize=title_size, linespacing=1.4)
     renderer = getattr(figure.canvas, "get_renderer", lambda: None)()
     if renderer is None:
         width = 72.0 * figure.get_figwidth() - 12.0
@@ -516,7 +516,7 @@ def _move_crowded_names(figure: Figure, column: FigureColumn) -> None:
     would cover a mark or a link, so it hides, and the stage legend of its panel carries it
     instead, such as ``"competing members 1, 2"``. A longer entry can move the panels, so every
     label is placed again in the new layout. Then a stack count without a free position hides,
-    and the footnote carries it, such as ``"stage 4: 1 kept, 2 discarded at the dark dot"``;
+    and the footnote identifies the stack by its stage and coordinates;
     the dot stays at the counted point. A panel without its own legend, such as a
     particle-swarm panel, keeps every name and count.
 
@@ -603,13 +603,31 @@ def _move_crowded_names(figure: Figure, column: FigureColumn) -> None:
         if note.get_gid() == STACK_NOTE_GID and legend is not None:
             stage = legend.get_title().get_text().split(".")[0]
             count = " ".join(note.get_text().split()).removesuffix(" here")
-            counts.append(f"stage {stage}: {count} at the dark dot")
+            x, y = note.xy
+            counts.append(f"stage {stage} at ({x:.4g}, {y:.4g}): {count}")
             note.set_visible(False)
     if counts:
         footnote, stack = _FOOTNOTE_LINES.get(figure, ("", ""))
         _set_footnote_text(figure, [*footnote.split("\n"), stack, "; ".join(counts)])
         figure.draw_without_rendering()
         _place_panel_labels(figure.axes, distances, narrow)
+    # The four stage headings are legend titles. Subscripts and descenders change their
+    # baselines even with equal row counts. Lift the shorter legends by the measured gap.
+    panels = figure.axes[:4]
+    if len(panels) == 4:
+        width = _row_panels(panels[0])
+        for start in range(0, len(panels), width):
+            headings = [
+                (legend, legend.get_title().get_transform().transform((0, 0))[1])
+                for axis in panels[start : start + width]
+                if (legend := axis.get_legend()) is not None and legend.get_title().get_text()
+            ]
+            if len(headings) < 2:
+                continue
+            top = max(y for _, y in headings)
+            for legend, y in headings:
+                shift = ScaledTranslation(0, (top - y) / figure.dpi, figure.dpi_scale_trans)
+                legend.set_bbox_to_anchor(legend.get_bbox_to_anchor(), transform=shift)
 
 
 def _named_entry(entry: str, name: str) -> str:
@@ -1094,6 +1112,7 @@ def _show_highlight(
     first: int,
     second: int,
     names: Sequence[str] = (),
+    trials: np.ndarray | None = None,
 ) -> None:
     """Fill the highlight artists of one panel with design rows.
 
@@ -1116,6 +1135,8 @@ def _show_highlight(
     names : Sequence[str]
         Names of the first rings, in ring order, such as ``"target 1"`` or ``"6"``; unnamed
         rings are targets.
+    trials : np.ndarray or None
+        Trial positions to check for other trials under the highlighted square.
     """
     lines, rings, squares, notes = artists
     lines.set_segments([segment[:, [first, second]] for segment in segments])
@@ -1139,7 +1160,7 @@ def _show_highlight(
         axis.transData.transform(shown[:, [first, second]]) if shown.size else np.empty((0, 2))
     )
 
-    if axis in _ADAPTIVE_MEMBERS and "trial" in names and segments:
+    if "trial" in names and segments:
         # Stop the target-to-trial link at the two outlines. A line through the
         # center of an open marker would obscure the survivor decision.
         target, trial = ring_centers[0], ring_centers[-1]
@@ -1193,6 +1214,13 @@ def _show_highlight(
             if overlap(donor, base):
                 step = shown[donor, [first, second]] - shown[base, [first, second]]
                 text = f"{text}: step ({_signed(step[0])}, {_signed(step[1])})"
+        if trials is not None and unique == ["trial"]:
+            # A second triangle inside the square can look like one accepted trial.
+            centers = axis.transData.transform(trials[:, [first, second]])
+            distance = np.linalg.norm(centers - ring_centers[members[0]], axis=1)
+            nearby = np.count_nonzero((distance > 0) & (distance < ring_radius))
+            if nearby:
+                text = f"trial + {nearby} nearby"
         labels.append((text, members[0]))
     for slot, note in enumerate(notes):
         if slot >= len(labels):
@@ -1340,7 +1368,9 @@ def _text_variants(text: str, narrow: bool) -> list[str]:
     never split. ``narrow`` adds a three-line form, for the small panels of a one-column figure.
     """
     texts = [text]
-    if re.search(r", (?=[A-Za-z])", text):
+    if text.startswith("trial + "):
+        texts.append(text.replace(" + ", "\n+ "))
+    elif re.search(r", (?=[A-Za-z])", text):
         texts.append(re.sub(r", (?=[A-Za-z])", ",\n", text))
     elif text.count(" ") >= 2 and "$" not in text:
         spaces = [index for index, character in enumerate(text) if character == " "]
@@ -1372,14 +1402,17 @@ def _label_candidates(
     rows: list[tuple[float, float, float, float, float, float]] = []
     px, py = float(point[0]), float(point[1])
     for form, (width, height) in enumerate(sizes):
+        # Slide labels above and below an edge point inward so they clear the bound.
+        inset = min(height, max(0.0, 0.5 * (area.width - width)))
+        centered = max(area.x0 + inset, min(px - 0.5 * width, area.x1 - inset - width))
         corners: list[tuple[float, float]] = []
         for distance in distances:
             diagonal = np.sqrt(0.5) * distance
             corners += [
                 (px + distance, py - 0.5 * height),
                 (px - distance - width, py - 0.5 * height),
-                (px - 0.5 * width, py + distance),
-                (px - 0.5 * width, py - distance - height),
+                (centered, py + distance),
+                (centered, py - distance - height),
                 (px + diagonal, py + diagonal),
                 (px - diagonal - width, py + diagonal),
                 (px + diagonal, py - diagonal - height),
@@ -1492,14 +1525,14 @@ def _label_costs(
         + np.maximum(y1 - area.y1, 0.0)
     )[:, 0]
 
-    def circles_under(circles: np.ndarray) -> np.ndarray:
+    def circles_under(circles: np.ndarray, margin: float = pad) -> np.ndarray:
         """Count the circles that the text box, widened by its halo, touches."""
         if circles.shape[0] == 0:
             return np.zeros(boxes.shape[0])
         cx, cy, radius = circles[:, 0], circles[:, 1], circles[:, 2]
         dx = np.maximum(np.maximum(x0 - cx, 0.0), cx - x1)
         dy = np.maximum(np.maximum(y0 - cy, 0.0), cy - y1)
-        return np.asarray(np.count_nonzero(dx**2 + dy**2 < (radius + pad) ** 2, axis=1))
+        return np.asarray(np.count_nonzero(dx**2 + dy**2 < (radius + margin) ** 2, axis=1))
 
     def points_under(points: np.ndarray) -> np.ndarray:
         """Count the line points under the text box widened by its halo."""
@@ -1542,6 +1575,9 @@ def _label_costs(
         + 20.0 * points_under(obstacles.lines)
     )
     score = lengths + 0.5 * pixels * (points_under(obstacles.soft) + boxes[:, 4])
+    # A note next to a different marker can look like its label, even without overlap.
+    other_marks = obstacles.marks[np.hypot(*(obstacles.marks[:, :2] - point).T) >= skip]
+    score += pixels * circles_under(other_marks, 0.6 * pixels)
     # The leaders are checked only where the text is free; without a free text, the 64 best
     # positions are checked, and the others count as blocked.
     checked = text == 0.0
@@ -1770,7 +1806,7 @@ def _flatten_artists(values: Iterable[object]) -> list[Artist]:
     """
     flat: list[Artist] = []
     for value in values:
-        if isinstance(value, tuple):
+        if isinstance(value, (tuple, list)):
             flat.extend(_flatten_artists(value))
         else:
             flat.append(cast(Artist, value))
@@ -1783,8 +1819,7 @@ STACK_TOLERANCE = 0.005
 """Distance, as a fraction of each plotted range, within which designs count as one stack."""
 
 STACK_FOOTNOTE = (
-    "stack counts: n ... here = n designs within 0.5 % of the axis range (or of the bound"
-    " range, if shorter) of the most crowded point, in both coordinates"
+    "Stacks group designs within 0.5 % of each axis range or bound range, whichever is shorter."
 )
 """Footnote of the stage figures that defines the stack counts once."""
 
@@ -1952,7 +1987,7 @@ def _stack_text(axis: Axes) -> Annotation:
             "color": LEADER_COLOR,
             "linewidth": LEADER_WIDTH,
             "shrinkA": 1.0,
-            "shrinkB": 0.0,
+            "shrinkB": 3.0,
         },
         zorder=5.0,
         annotation_clip=False,
@@ -1968,7 +2003,8 @@ def _stack_text(axis: Axes) -> Annotation:
         markerfacecolor=NEUTRAL_COLOR,
         markeredgecolor="white",
         markeredgewidth=0.5,
-        zorder=5.0,
+        # A stack at a selected parent keeps its plus visible above the leader dot.
+        zorder=2.5,
         clip_on=False,
         visible=False,
     )
@@ -1977,23 +2013,22 @@ def _stack_text(axis: Axes) -> Annotation:
 
 
 def _show_stack(
-    note: Annotation,
+    notes: list[Annotation],
     groups: Sequence[tuple[str, np.ndarray]],
     first: int,
     second: int,
     ranges: np.ndarray,
 ) -> None:
-    """Count the designs that stack on the most crowded point of a panel.
+    """Count disjoint stacks in order of decreasing neighborhood size.
 
     The note states how many designs of each named set lie there, for example ``"74 kept, 26
     discarded here"``. A thin leader with a dot at the point joins it to the stack;
-    :func:`_place_panel_labels` places it. It stays hidden when no point holds at least 3
-    designs and 5 percent of all designs.
+    :func:`_place_panel_labels` places it.
 
     Parameters
     ----------
-    note : Annotation
-        Note from :func:`_stack_text`.
+    notes : list[Annotation]
+        Reusable notes from :func:`_stack_text`, initially one per panel.
     groups : Sequence[tuple[str, np.ndarray]]
         Named design sets, each shape (n_designs, n_variables), such as ``("kept", ...)``.
     first, second : int
@@ -2003,25 +2038,22 @@ def _show_stack(
 
     Notes
     -----
-    "Here" means within :data:`STACK_TOLERANCE` of the bound range (of the axis range, where the
-    axis is zoomed to a shorter range), in both plotted coordinates, of the design with the most
-    such neighbors. The count describes this projection: designs that
+    The count describes this projection. Designs that
     coincide here can differ in the other coordinates. A count of neighbors within a distance,
     unlike a count of grid cells, does not split a stack that lies on a cell edge, and it does
     not depend on the panel layout.
     """
-    axis = note.axes
-    assert axis is not None
-    dot = _STACK_DOTS.get(note)
-    if dot is not None:
-        dot.set_visible(False)
+    axis = notes[0].axes
+    assert isinstance(axis, Axes)
+    for note in notes:
+        note.set_visible(False)
+        _STACK_DOTS[note].set_visible(False)
     projected = [
         np.asarray(points, dtype=np.float64).reshape(-1, points.shape[-1])[:, [first, second]]
         for _, points in groups
     ]
     stacked = np.vstack(projected) if projected else np.empty((0, 2))
     if stacked.shape[0] == 0:
-        note.set_visible(False)
         return
     # The tolerance is a fraction of the bound range of each plotted coordinate, so a count does
     # not depend on the axis limits; on a zoomed axis (shorter than the bound range) it is a
@@ -2046,20 +2078,33 @@ def _show_stack(
             for start in range(0, count, block)
         ]
     )
-    best = int(np.argmax(neighbors))
-    if neighbors[best] < max(3, 0.05 * stacked.shape[0]):
-        note.set_visible(False)
-        return
-    parts = []
-    for (name, _), points in zip(groups, projected, strict=True):
-        count = int(np.count_nonzero(np.all(np.abs(points - stacked[best]) <= tolerance, axis=1)))
-        if count:
-            parts.append(f"{count} {name}")
-    center = stacked[np.all(np.abs(stacked - stacked[best]) <= tolerance, axis=1)].mean(axis=0)
-    note.xy = (float(center[0]), float(center[1]))
-    note.set_text(", ".join(parts) + " here")
-    note.set_visible(True)
-    if dot is not None:
+    threshold = max(3, 0.05 * count)
+    available = np.ones(count, dtype=bool)
+    boundaries = np.cumsum([len(points) for points in projected])[:-1]
+    used = 0
+    for best in np.argsort(-neighbors, kind="stable"):
+        if neighbors[best] < threshold:
+            break
+        if not available[best]:
+            continue
+        members = available & np.all(np.abs(stacked - stacked[best]) <= tolerance, axis=1)
+        if np.count_nonzero(members) < threshold:
+            continue
+        available[members] = False
+        parts = []
+        for (name, _), mask in zip(groups, np.split(members, boundaries), strict=True):
+            number = np.count_nonzero(mask)
+            if number:
+                parts.append(f"{number} {_singular(name) if number == 1 else name}")
+        center = stacked[members].mean(axis=0)
+        if used == len(notes):
+            notes.append(_stack_text(axis))
+        note = notes[used]
+        used += 1
+        note.xy = (float(center[0]), float(center[1]))
+        note.set_text(", ".join(parts) + " here")
+        note.set_visible(True)
+        dot = _STACK_DOTS[note]
         dot.set_data([float(center[0])], [float(center[1])])
         dot.set_visible(True)
 
@@ -3068,6 +3113,20 @@ def _set_stage_offsets(
     return _set_marker_offsets(artist, selected.reshape(-1, selected.shape[-1])[:, [first, second]])
 
 
+def _trial_sources(record: DifferentialEvolutionIteration, target: int) -> str:
+    """Read the recorded crossover choices even where both sources have equal values."""
+    mask = record.recombination_mask[target]
+    if mask.size == 2:
+        first, second = ("donor" if value else "target" for value in mask)
+        return rf"Trial $x_1$ from {first}, $x_2$ from {second}"
+    if np.all(mask):
+        return "Trial takes every coordinate from the donor."
+    if not np.any(mask):
+        return "Trial takes every coordinate from the target."
+    donor = ", ".join(str(int(i) + 1) for i in np.flatnonzero(mask))
+    return f"Trial coordinates from the donor: {donor}. The others come from the target."
+
+
 def _adaptive_de_title(
     caption: str,
     record: DifferentialEvolutionIteration,
@@ -3111,14 +3170,10 @@ def _adaptive_de_title(
             )
         title.append("   ".join(parameters))
     title.append(rule)
-    mask = record.recombination_mask[target]
     if strategy == 3:
         title.append("Trial = donor (no crossover)")
-    elif mask.size == 2:
-        sources_by_axis = ["donor" if value else "target" for value in mask]
-        title.append(rf"Trial $x_1$ from {sources_by_axis[0]}, $x_2$ from {sources_by_axis[1]}")
     else:
-        title.append(f"The donor supplies {np.count_nonzero(mask)} of {mask.size} coordinates.")
+        title.append(_trial_sources(record, target))
     return "\n".join(title)
 
 
@@ -3275,6 +3330,8 @@ def _differential_evolution_stage_update(
     # Survivor entries whose legend text states a count, in the order of _count_survivors.
     counted = ("target replaced", "trial rejected", "target kept", "trial accepted")
     panels: list[dict[str, Any]] = []
+    guide_keys: list[Line2D] = []
+    guide_style = {"color": HIGHLIGHT_COLOR, "linewidth": 0.9 * lines_scale, "linestyle": _DASHED}
     for index in range(len(pairs)):
         selection_axis, donor_axis, recombination_axis, survivor_axis = axes[
             4 * index : 4 * index + 4
@@ -3347,8 +3404,13 @@ def _differential_evolution_stage_update(
         difference_lines = panel["highlight_1"][0]
         difference_lines.set_linestyle(_DASHED)
         difference_lines.set_linewidth(0.9 * lines_scale)
-        panel["selection_stack"] = _stack_text(selection_axis)
-        panel["survivor_stack"] = _stack_text(survivor_axis)
+        guide = LineCollection([], **guide_style, zorder=2.8, gid=HIGHLIGHT_GID)
+        recombination_axis.add_collection(guide)
+        panel["donor_guide"] = guide
+        panel["selection_stack"] = [_stack_text(selection_axis)]
+        panel["donor_stack"] = [_stack_text(donor_axis)]
+        panel["trial_stack"] = [_stack_text(recombination_axis)]
+        panel["survivor_stack"] = [_stack_text(survivor_axis)]
         # Survivor entries state counts, so they stay readable also for a count of zero.
         for key, artist in panel.items():
             if key.startswith("survivor_") and isinstance(artist, PathCollection):
@@ -3410,7 +3472,7 @@ def _differential_evolution_stage_update(
                     (
                         ("target", "highlighted target"),
                         ("member", "donor members of the target"),
-                        ("links", "highlighted links"),
+                        ("links", "members for this target"),
                     ),
                     (
                         ("donor", "donor vector of the target"),
@@ -3423,8 +3485,17 @@ def _differential_evolution_stage_update(
                             r"difference $x_{r3}$ to $x_{r2}$",
                         ),
                     ),
-                    (("target", "highlighted target"), ("trial", "trial vector of the target")),
-                    (("target", "highlighted target"), ("trial", "trial vector of the target")),
+                    (
+                        ("target", "highlighted target"),
+                        ("donor", "highlighted donor"),
+                        ("trial", "highlighted trial"),
+                        ("links", "target to trial"),
+                    ),
+                    (
+                        ("target", "highlighted target"),
+                        ("trial", "highlighted trial"),
+                        ("links", "competing target and trial"),
+                    ),
                 )
             for (handles, labels), roles in zip(entries, panel_roles, strict=True):
                 for role, text in roles:
@@ -3439,6 +3510,10 @@ def _differential_evolution_stage_update(
                             _role_symbol(selection_axis, role, 3.2 * ring_size, lines_scale)
                         )
                     labels.append(text)
+            guide_key = _connector_key(guide_style, guide)
+            guide_keys.append(guide_key)
+            entries[2][0].append(guide_key)
+            entries[2][1].append("donor to trial")
             # The first stage legend names unavailable objective values of the background.
             for symbol in _unavailable_symbols((selection_axis,)):
                 entries[0][0].append(symbol)
@@ -3544,14 +3619,12 @@ def _differential_evolution_stage_update(
                 donor_names = ["target", *member_names]
                 differences.insert(0, np.vstack((x, members[0])))
         comparison = np.vstack((x, trials[target]))
+        crossover_points = np.vstack((x, donors[target], trials[target]))
+        crossover_names = ["target", "donor", "trial"]
         if adaptive:
             selected_links = differences[1:] if strategy in (1, 3) else differences
-            crossover_points = np.vstack((x, donors[target], trials[target]))
-            crossover_names = ["target", "donor", "trial"]
         else:
             selected_links = [np.vstack((members, members[:1]))]
-            crossover_points = comparison
-            crossover_names = ["target", "trial"]
         highlight: tuple[tuple[list[np.ndarray], np.ndarray], ...] = (
             (selected_links, selection_points),
             (differences, np.vstack((donor_points, donors[target]))),
@@ -3581,6 +3654,10 @@ def _differential_evolution_stage_update(
                 3.2 * ring_size,
             )
             panel["recombination_lines"].set_segments(recombination_segments[:, :, columns])
+            sources = record.recombination_mask[target, columns]
+            panel["donor_guide"].set_segments(
+                [crossover_points[1:, columns]] if sources[0] != sources[1] else []
+            )
             _set_stage_offsets(panel["recombination_targets"], current, first, second)
             _set_stage_offsets(panel["recombination_donors"], donors, first, second)
             _set_stage_offsets(panel["recombination_trials"], trials, first, second)
@@ -3599,6 +3676,7 @@ def _differential_evolution_stage_update(
                     first,
                     second,
                     names[stage_index],
+                    trials if stage_index >= 2 else None,
                 )
                 if (
                     adaptive
@@ -3614,6 +3692,20 @@ def _differential_evolution_stage_update(
             _show_stack(
                 panel["selection_stack"],
                 [("members", current)],
+                first,
+                second,
+                ranges,
+            )
+            _show_stack(
+                panel["donor_stack"],
+                [("members", current), ("donors", donors)],
+                first,
+                second,
+                ranges,
+            )
+            _show_stack(
+                panel["trial_stack"],
+                [("targets", current), ("donors", donors), ("trials", trials)],
                 first,
                 second,
                 ranges,
@@ -3636,6 +3728,9 @@ def _differential_evolution_stage_update(
                 narrow_notes,
             )
             updated.extend(flat)
+        _show_connector_keys(guide_keys)
+        if len(pairs) > 1 and guide_keys:
+            guide_keys[0].set_visible(any(panel["donor_guide"].get_segments() for panel in panels))
         # Counts in the survivor legend tell the decision also where markers stack.
         _count_survivors(axes[3], counted, accepted)
         controls = record.adaptation
@@ -3659,6 +3754,8 @@ def _differential_evolution_stage_update(
             title += f"\nr1 to r{len(indices)} = {numbers}"
             title += f"   F = {controls.mutation_factors[target]:.3g}"
             title += f"   CR = {controls.crossover_probabilities[target]:.3g}"
+        if not adaptive:
+            title += "\n" + _trial_sources(record, target)
         _set_stage_title(figure, title, title_size)
         return tuple(updated)
 
@@ -3729,7 +3826,7 @@ def _genetic_algorithm_stage_update(
         styles,
         _filled(
             "*",
-            2.0 * size,
+            4.0 * size,
             item_color(2),
             edge=darker_color(item_color(2), 0.6),
             line_scale=lines_scale,
@@ -3777,6 +3874,13 @@ def _genetic_algorithm_stage_update(
         "zorder": 2.0,
     }
     titles = _STAGE_TITLES["genetic_algorithm"]
+    # A star extends beyond an ordinary highlight ring.
+    child_ring_size = 1.6 * size
+    candidate_key = (
+        "candidate (on star if unchanged)"
+        if isinstance(offspring_options.get("marker"), str) and offspring_options["marker"] == "*"
+        else "candidate after mutation"
+    )
     # Survivor entries whose legend text states a count, in the order of _count_survivors.
     counted = ("member discarded", "candidate discarded", "member kept", "candidate kept")
     panels: list[dict[str, Any]] = []
@@ -3809,7 +3913,7 @@ def _genetic_algorithm_stage_update(
                 mutation_axis, "member kept as candidate", current_options
             ),
             "mutation_offspring": _stage_scatter(mutation_axis, "child", offspring_options),
-            "mutation_mutated": _stage_scatter(mutation_axis, "mutated candidate", mutated_options),
+            "mutation_mutated": _stage_scatter(mutation_axis, candidate_key, mutated_options),
             # The legend pairs the outcomes: the member wins (kept, discarded candidate), then
             # the candidate wins (discarded member, kept candidate).
             "survivor_population_kept": _stage_scatter(
@@ -3828,9 +3932,14 @@ def _genetic_algorithm_stage_update(
         for stage_index, stage_axis in enumerate(
             (selection_axis, crossover_axis, mutation_axis, survivor_axis)
         ):
-            panel[f"highlight_{stage_index}"] = _highlight_artists(stage_axis, size, lines_scale)
-        panel["selection_stack"] = _stack_text(selection_axis)
-        panel["survivor_stack"] = _stack_text(survivor_axis)
+            ring_size = child_ring_size if stage_axis is crossover_axis else size
+            panel[f"highlight_{stage_index}"] = _highlight_artists(
+                stage_axis, ring_size, lines_scale
+            )
+        panel["selection_stack"] = [_stack_text(selection_axis)]
+        panel["crossover_stack"] = [_stack_text(crossover_axis)]
+        panel["mutation_stack"] = [_stack_text(mutation_axis)]
+        panel["survivor_stack"] = [_stack_text(survivor_axis)]
         # Survivor entries state counts, so they stay readable also for a count of zero.
         for key, artist in panel.items():
             if key.startswith("survivor_") and isinstance(artist, PathCollection):
@@ -3878,12 +3987,13 @@ def _genetic_algorithm_stage_update(
             for (handles, labels), roles in zip(
                 entries,
                 (
-                    (("member", "highlighted parents"), ("links", "highlighted links")),
-                    (("child", "children of the highlighted couple"),),
-                    (("candidate", "candidates of the highlighted couple"),),
+                    (("member", "highlighted parents"), ("links", "selected couple")),
+                    (("child", "highlighted children"), ("links", "parents to children")),
+                    (("candidate", "highlighted candidates"), ("links", "child to candidate")),
                     (
-                        ("candidate", "candidates of the highlighted couple"),
+                        ("candidate", "highlighted candidates"),
                         ("member", "competing members"),
+                        ("links", "candidate to competitor"),
                     ),
                 ),
                 strict=True,
@@ -3892,7 +4002,12 @@ def _genetic_algorithm_stage_update(
                     handles.append(
                         _highlight_symbol(linewidth=1.4 * lines_scale)
                         if role == "links"
-                        else _role_symbol(selection_axis, role, 3.2 * size, lines_scale)
+                        else _role_symbol(
+                            selection_axis,
+                            role,
+                            3.2 * (child_ring_size if role == "child" else size),
+                            lines_scale,
+                        )
                     )
                     labels.append(text)
             # The first stage legend names unavailable objective values of the background.
@@ -4004,7 +4119,11 @@ def _genetic_algorithm_stage_update(
         names = (
             [f"parent {int(row) + 1}" for row in couple_rows],
             [f"child {index + 1}" for index in range(children_rows.size)],
-            [f"candidate {index + 1}" for index in range(children_rows.size)],
+            [
+                f"candidate {index + 1}"
+                + (" (unchanged)" if np.array_equal(offspring[row], mutated[row]) else "")
+                for index, row in enumerate(children_rows)
+            ],
             [
                 *(f"candidate {index + 1}" for index in range(children_rows.size)),
                 *(f"member {int(row) + 1}" for row in children_rows),
@@ -4051,6 +4170,24 @@ def _genetic_algorithm_stage_update(
             _show_stack(
                 panel["selection_stack"],
                 [("members", current)],
+                first,
+                second,
+                ranges,
+            )
+            _show_stack(
+                panel["crossover_stack"],
+                [("members", current), ("children", offspring[is_offspring])],
+                first,
+                second,
+                ranges,
+            )
+            _show_stack(
+                panel["mutation_stack"],
+                [
+                    ("members", current),
+                    ("children", offspring[is_offspring]),
+                    ("candidates", mutated),
+                ],
                 first,
                 second,
                 ranges,
@@ -4220,7 +4357,7 @@ def _particle_swarm_stage_update(
             # The step of the highlighted particle, from now to next: a black arrow, the
             # defining move of the swarm update.
             "highlight_step": _highlight_step(axis),
-            "stack": _stack_text(axis),
+            "stack": [_stack_text(axis)],
         }
         # The pulls are thin and dashed, so the thick step arrow stands out from them.
         pull_lines = panel["highlight"][0]

@@ -645,8 +645,7 @@ pub fn surrogate_validation_svg(
 /// force (kN)", and empty text gives "member value". Optional `displacement` rows match the nodes;
 /// `deformation_scale` multiplies them before projection, and the undeformed members stay visible
 /// as dotted grey lines. Optional `prescribed_displacements` (one row per node, NaN for a free
-/// coordinate) draw a support triangle at the undeformed position of each supported node: filled
-/// when every coordinate of the node is prescribed (pinned), white otherwise (roller). Optional
+/// coordinate) draw the support symbols of [`crate::truss_structure_svg`] at the undeformed nodes. Optional
 /// `node_forces` draw the nonzero projected loads as dark grey arrows at the undeformed nodes,
 /// with the arrow rules of [`truss_structure_svg`](crate::truss_structure_svg): the largest load
 /// gets 0.08 times the largest coordinate span, and an arrow along a bar pulls instead of pushing.
@@ -834,11 +833,18 @@ pub fn truss_svg(
             },
         ];
     }
+    let wall = crate::frame::wall_pins(
+        original.iter().map(|p| p.0),
+        supports.iter().map(|&(i, pinned)| (original[i].0, pinned)),
+    );
     for (filled, text) in [(true, "pinned support"), (false, "roller support")] {
         if supports.iter().any(|&(_, pinned)| pinned == filled) {
             decor.legend.push(LegendEntry {
                 text: text.into(),
-                handle: Handle::Support { filled },
+                handle: Handle::Support {
+                    filled,
+                    sideways: filled && wall,
+                },
             });
         }
     }
@@ -899,7 +905,7 @@ pub fn truss_svg(
     // Supports and loads sit at the undeformed nodes, below the members.
     for &(node, filled) in &supports {
         let (px, py) = canvas.point(original[node].0, original[node].1);
-        crate::frame::support_svg(&mut canvas.svg, px, py, filled);
+        crate::frame::support_svg(&mut canvas.svg, px, py, filled, filled && wall, false);
     }
     if let Some(arrows) = &arrows {
         for (index, &pull) in arrows.pulls.iter().enumerate() {

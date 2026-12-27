@@ -489,28 +489,32 @@ def test_stored_failing_start_is_repaired_and_checked_independently(variant: int
     assert final_residual is not None
     assert np.all(final_residual <= 0.0)
     assert np.all((problem.design_lower <= seed) & (seed <= problem.design_upper))
+    assert result.repairs[0].largest_deficit == np.max(final_residual)
 
 
-def test_phase_one_repair_evaluates_each_design_once() -> None:
-    """Three repair iterations from the stored racer start evaluate no design twice."""
+def test_phase_one_repair_keeps_the_best_design_without_repeat_evaluations() -> None:
+    """A limited repair keeps the best measured margin even when the last step loses it."""
     # SLSQP differences the 13 design coordinates and the margin s. The step in s leaves the
     # design unchanged, so the repair must answer it from the base deficits. Three iterations
     # end at the iteration limit, so no stationarity check adds rows.
     problem = uav_problem()
     inner = uav_variant_evaluator(problem, 2)
     rows: list[bytes] = []
+    maxima: list[float] = []
 
     class RecordingEvaluator:
         """Record every evaluated design row and forward it to the racer evaluator."""
 
-        def evaluate(self, designs: ArrayLike) -> object:
+        def evaluate(self, designs: ArrayLike) -> DesignEvaluation:
             """Record the rows of one call, then evaluate them with the racer evaluator."""
             values = np.asarray(designs, dtype=np.float64)
             rows.extend(row.tobytes() for row in values)
-            return inner.evaluate(values)
+            evaluation = inner.evaluate(values)
+            maxima.extend(np.max(bridged_deficits(evaluation), axis=1).tolist())
+            return evaluation
 
-    repair_seed(
-        cast(DesignEvaluator, RecordingEvaluator()),
+    repair = repair_seed(
+        RecordingEvaluator(),
         problem.initial_designs[2],
         problem.design_lower,
         problem.design_upper,
@@ -518,6 +522,8 @@ def test_phase_one_repair_evaluates_each_design_once() -> None:
     )
     assert len(rows) > 3 * 13
     assert len(set(rows)) == len(rows)
+    assert repair.largest_deficit == min(maxima)
+    assert maxima[rows.index(repair.design.tobytes())] == repair.largest_deficit
 
 
 @pytest.mark.parametrize("attempts,seeds", [(-1, 1), (1, 0), (1.5, 1), (True, 1)])

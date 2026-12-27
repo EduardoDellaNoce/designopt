@@ -69,6 +69,7 @@ class SimulatedAnnealingTests(unittest.TestCase):
             self.assertEqual(result["status"], status)
             self.assertFalse(result["success"])
             self.assertEqual(result["details"]["kind"], "simulated-annealing")
+            assert result["details"]["result"] is not None
             self.assertEqual(result["details"]["result"]["status"], status)
 
     def test_outer_merit_decides_whether_to_keep_the_local_endpoint(self) -> None:

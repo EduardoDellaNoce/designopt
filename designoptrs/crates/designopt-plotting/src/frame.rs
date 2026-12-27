@@ -143,6 +143,8 @@ pub(crate) enum Handle {
     },
     /// A short arrow with a filled head, as [`arrow_svg`] draws it.
     Arrow { color: [u8; 3] },
+    /// An open arrowhead, as in a spatial truss.
+    OpenArrow { color: [u8; 3] },
     /// An open circle with a vertical error bar over it, for values with an uncertainty interval.
     ErrorBar { color: [u8; 3] },
     /// A line in three tones of a color map, for lines colored by value, such as truss members,
@@ -184,9 +186,8 @@ pub(crate) enum Handle {
         color: [u8; 3],
         dash: Option<&'static str>,
     },
-    /// A support triangle with its apex up, as [`support_svg`] draws it at a supported node:
-    /// light gray inside for a pinned support, white inside for a roller support.
-    Support { filled: bool },
+    /// A support in the same orientation as at the joint.
+    Support { filled: bool, sideways: bool },
     /// A filled patch with an optional outline of a given width and dash array, for overlay
     /// polygons ([`crate::overlay_svg`]): `fill_opacity` zero draws no fill, `outline` `None` no outline.
     Area {
@@ -2932,6 +2933,14 @@ fn draw_handle(
                 1.0,
             );
         }
+        Handle::OpenArrow { color } => {
+            write!(
+                svg,
+                "<path d=\"M{x:.2},{middle:.2}h{length:.2}m-8,-3.5l8,3.5l-8,3.5\" stroke=\"{}\" stroke-width=\"1.8\" stroke-linejoin=\"round\" fill=\"none\"/>",
+                hex(*color)
+            )
+            .unwrap();
+        }
         Handle::Arrow { color } => {
             arrow_svg(
                 svg,
@@ -3015,9 +3024,13 @@ fn draw_handle(
             )
             .unwrap();
         }
-        Handle::Support { filled } => {
-            // The apex sits half the triangle height above the row middle, so the key is centered.
-            support_svg(svg, center, middle - SUPPORT_HEIGHT / 2.0, *filled);
+        Handle::Support { filled, sideways } => {
+            let (x, y) = if *sideways {
+                (center + SUPPORT_HEIGHT / 2.0, middle)
+            } else {
+                (center, middle - SUPPORT_HEIGHT / 2.0)
+            };
+            support_svg(svg, x, y, *filled, *sideways, false);
         }
         Handle::Area {
             color,
@@ -3096,38 +3109,55 @@ pub(crate) const HOLLOW_WIDTH_FACTOR: f64 = 2.5;
 /// member color, and the core wide enough to read as white.
 pub(crate) const HOLLOW_CORE_FACTOR: f64 = 1.05;
 
-/// Height, in pixels, of a support triangle: from its apex at the node down to its base.
-pub(crate) const SUPPORT_HEIGHT: f64 = 7.7;
-/// Base width, in pixels, of a support triangle.
-pub(crate) const SUPPORT_WIDTH: f64 = 9.2;
+/// Height from the joint to the end of the ground hatching, in pixels.
+pub(crate) const SUPPORT_HEIGHT: f64 = 12.5;
+/// Width of the hatched ground, in pixels.
+pub(crate) const SUPPORT_WIDTH: f64 = 15.0;
 
-/// Draw one support triangle with its apex at the screen point `(x, y)` and its base
-/// [`SUPPORT_HEIGHT`] pixels below, [`SUPPORT_WIDTH`] pixels wide, with a 1.4-pixel
-/// `NEUTRAL_COLOR` outline.
-///
-/// A pinned support (every coordinate of the node prescribed) is `filled` with the light gray
-/// `PHASE_COLOR`; a roller support (only some coordinates prescribed) is white inside. The fill
-/// tells the two kinds apart also in grayscale. A light fill keeps a pinned support apart from a
-/// dark gray deformed truss. The triangle hangs below the node, so the node and its bars
-/// stay visible. The marker is 5.5 points high and 6.6 points wide (an 11-point marker whose path
-/// is normalized to half its size), times 1.4 pixels per point.
-pub(crate) fn support_svg(svg: &mut String, x: f64, y: f64, filled: bool) {
+/// Pins on a supported left edge face outward so that the bars stay visible.
+pub(crate) fn wall_pins(
+    node_x: impl Iterator<Item = f64>,
+    supports: impl Iterator<Item = (f64, bool)>,
+) -> bool {
+    let left = node_x.fold(f64::INFINITY, f64::min);
+    let mut on_edge = 0;
+    for (x, pinned) in supports {
+        if x == left {
+            on_edge += 1;
+        } else if pinned {
+            return false;
+        }
+    }
+    on_edge >= 2
+}
+
+/// Draw the support in screen space with its apex at the joint. A roller sits on two wheels.
+pub(crate) fn support_svg(
+    svg: &mut String,
+    x: f64,
+    y: f64,
+    filled: bool,
+    sideways: bool,
+    numbered: bool,
+) {
     let edge = hex(crate::style::NEUTRAL_COLOR);
     let fill = if filled {
         hex(crate::style::PHASE_COLOR)
     } else {
         BACKGROUND.into()
     };
-    let half = SUPPORT_WIDTH / 2.0;
+    let angle = if sideways { 90 } else { 0 };
+    let scale = if numbered { 1.5 } else { 1.0 };
+    let base = if filled { 9.5 } else { 6.0 };
     write!(
         svg,
-        "<path d=\"M{x:.2},{y:.2}L{:.2},{:.2}L{:.2},{:.2}Z\" fill=\"{fill}\" stroke=\"{edge}\" stroke-width=\"1.4\" stroke-linejoin=\"round\"/>",
-        x - half,
-        y + SUPPORT_HEIGHT,
-        x + half,
-        y + SUPPORT_HEIGHT
+        r#"<g transform="translate({x:.2} {y:.2}) rotate({angle}) scale({scale})"><path d="M0,0L-5.6,{base}H5.6Z" fill="{fill}" stroke="{edge}" stroke-width="1.4" stroke-linejoin="round"/><g stroke="{edge}" stroke-width="1.1" fill="{BACKGROUND}"><path d="M-7.5,9.5H7.5M-3.75,9.5l-2.5,3M0,9.5l-2.5,3M3.75,9.5l-2.5,3M7.5,9.5l-2.5,3"/>"#
     )
     .unwrap();
+    if !filled {
+        svg.push_str(r#"<circle cx="-3" cy="7.75" r="1.75"/><circle cx="3" cy="7.75" r="1.75"/>"#);
+    }
+    svg.push_str("</g></g>");
 }
 
 /// Draw a vertical color key with ticks and a rotated label, with the tick-label and label sizes

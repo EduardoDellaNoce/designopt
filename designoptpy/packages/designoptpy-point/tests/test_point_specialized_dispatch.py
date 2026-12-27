@@ -79,7 +79,7 @@ def test_named_integer_solver_preserves_the_original_model() -> None:
     program = LinearProgram(
         np.array([-1.0]),
         0.0,
-        Bounds([0], [3]),
+        Bounds(np.array([0.0]), np.array([3.0])),
         np.array([[2.0]]),
         np.array([3.0]),
         integer_variables=np.array([0]),

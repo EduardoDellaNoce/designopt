@@ -8,8 +8,8 @@ use designopt_point::OptimizationStatus;
 use designopt_point::benchmarks::maros_meszaros;
 use designopt_point::programming::{
     ActiveSetOptions, AdmmOptions, LinearConstraints, LinearProgram, ProgramBounds,
-    QuadraticInteriorPointOptions, QuadraticProgram, solve_linear_program, solve_quadratic_program,
-    solve_quadratic_program_with_progress,
+    QuadraticInteriorPointOptions, QuadraticProgram, solve_linear_interior_point,
+    solve_quadratic_program, solve_quadratic_program_with_progress,
 };
 use ndarray::{Array1, Array2, array};
 use rand::{Rng, SeedableRng};
@@ -141,7 +141,7 @@ fn linear_program_uses_normalized_rows() -> Result<()> {
     let mut program = LinearProgram::new(array![0.], ProgramBounds::unbounded(1)?)?;
     program.constraints.equality_matrix = array![[1e-14]];
     program.constraints.equality_rhs = array![1e-14];
-    let result = solve_linear_program(&program, &QuadraticInteriorPointOptions::default())?;
+    let result = solve_linear_interior_point(&program, &QuadraticInteriorPointOptions::default())?;
     assert!(result.success && (result.point[0] - 1.).abs() < 1e-8);
     Ok(())
 }
@@ -181,7 +181,7 @@ fn contradiction_precedes_apparent_optimum() -> Result<()> {
     let mut program = LinearProgram::new(array![0.], ProgramBounds::unbounded(1)?)?;
     program.constraints.inequality_matrix = array![[1.], [-1.]];
     program.constraints.inequality_rhs = array![0., -1e-10];
-    let linear = solve_linear_program(&program, &controls)?;
+    let linear = solve_linear_interior_point(&program, &controls)?;
     let mut model = QuadraticProgram::new(array![[0.]], program.linear, program.bounds)?;
     model.constraints = program.constraints;
     let quadratic = solve_quadratic_program(&model, array![0.].view(), &controls)?;

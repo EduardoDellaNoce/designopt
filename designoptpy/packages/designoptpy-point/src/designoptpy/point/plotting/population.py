@@ -505,12 +505,12 @@ def plot_population_progress(
     result : PopulationOptimizationResult
         Population result.
     stage : PopulationStage
-        Panels of each generation:
+        Stage panels count stacks with at least three designs and at least 5% of the counted rows.
 
         - ``"none"``: the generic view.
         - ``"differential_evolution"``: donor selection, donor vectors, recombination, and
           survivor selection for each pair. It requires ``DifferentialEvolutionIteration``
-          records.
+          records. The title gives the source of each highlighted trial coordinate.
         - ``"genetic_algorithm"``: parent selection, crossover, mutation, and survivor selection
           for each pair. It requires ``GeneticIteration`` records.
         - ``"particle_swarm"``: the current and next swarm, the personal and global best

@@ -1484,7 +1484,7 @@ class LinearProgrammingResult(OptimizationResult):
     infeasibility_certificate : InfeasibilityCertificate | None
         Separating multipliers verified by simplex or the interior-point method.
         Only available for INFEASIBLE. Two routes report INFEASIBLE without a certificate:
-        :func:`~designoptpy.point.solve_linear_program` maps the HiGHS status, and
+        :func:`~designoptpy.point.solve_linear_highs` maps the HiGHS status, and
         :func:`~designoptpy.point.optimization_linear_programming` rejects the returned design
         by its callback check.
     dual_infeasibility_ray : FloatArray | None

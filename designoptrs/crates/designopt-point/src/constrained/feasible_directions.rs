@@ -51,7 +51,7 @@ use crate::accounting::{EvaluationBudget, EvaluationLedger};
 use crate::differentiation::{CoordinateControl, validate_evaluation_batch_size};
 use crate::merit::merit_record;
 use crate::programming::{
-    LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, solve_linear_program,
+    LinearConstraints, LinearProgram, ProgramBounds, SimplexOptions, simplex,
 };
 use crate::{EvaluationOptions, Objective, ObjectiveEvaluation, OptimizationStatus, PointBounds};
 
@@ -563,7 +563,7 @@ pub fn feasible_directions_with_callbacks(
         let (program, lp, margin) = loop {
             let program = direction_program(&slopes, &slack, &theta, epsilon)?;
             calls.counts.subproblems += 1;
-            let lp = match solve_linear_program(&program, &options.simplex_options) {
+            let lp = match simplex(&program, &options.simplex_options) {
                 Ok(lp) => lp,
                 Err(DesignOptError::Numerical(_)) => {
                     status = OptimizationStatus::NumericalError;

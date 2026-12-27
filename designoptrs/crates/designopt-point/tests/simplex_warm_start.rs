@@ -5,7 +5,7 @@
 
 use designopt_point::OptimizationStatus;
 use designopt_point::programming::{
-    LinearProgram, ProgramBounds, SimplexBasis, SimplexOptions, solve_linear_program,
+    LinearProgram, ProgramBounds, SimplexBasis, SimplexOptions, simplex,
 };
 use ndarray::{Array2, array};
 
@@ -23,7 +23,7 @@ fn allocation() -> LinearProgram {
 #[test]
 fn upper_nonbasic_moves_down_without_phase_one() {
     let mut program = allocation();
-    let parent = solve_linear_program(
+    let parent = simplex(
         &program,
         &SimplexOptions {
             retain_history: false,
@@ -35,8 +35,8 @@ fn upper_nonbasic_moves_down_without_phase_one() {
     assert!(parent.success && parent.history.is_empty() && parent.tableau.is_none());
     assert_eq!(parent.basis.as_ref().unwrap().at_upper, [true, false]);
     program.bounds.lower[1] = 2.;
-    let cold = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
-    let warm = solve_linear_program(
+    let cold = simplex(&program, &SimplexOptions::default()).unwrap();
+    let warm = simplex(
         &program,
         &SimplexOptions {
             warm_start: parent.basis,
@@ -59,7 +59,7 @@ fn dual_pivots_obey_budget_and_absolute_history_numbering() {
     let mut program = LinearProgram::new(array![1., 2., 0.], bounds).unwrap();
     program.constraints.equality_matrix = array![[1., 1., 1.]];
     program.constraints.equality_rhs = array![6.];
-    let parent = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let parent = simplex(&program, &SimplexOptions::default()).unwrap();
     program.bounds.upper[2] = 2.;
     let mut options = SimplexOptions {
         warm_start: parent.basis,
@@ -67,13 +67,13 @@ fn dual_pivots_obey_budget_and_absolute_history_numbering() {
         history_limit: Some(1),
         ..Default::default()
     };
-    let limited = solve_linear_program(&program, &options).unwrap();
+    let limited = simplex(&program, &options).unwrap();
     assert_eq!(limited.status, OptimizationStatus::MaxIterations);
     assert_eq!(limited.feasible, Some(false));
     assert_eq!(limited.n_iterations, 1);
     assert!(limited.evidence.dual_lower_bound.is_none());
     options.max_iterations = 2;
-    let warm = solve_linear_program(&program, &options).unwrap();
+    let warm = simplex(&program, &options).unwrap();
     assert!(warm.success, "{warm:#?}");
     assert_eq!(warm.point, array![2., 2., 2.]);
     assert_eq!(warm.history.len(), 1);
@@ -93,9 +93,9 @@ fn final_tableau_uses_original_coordinates() {
     program.constraints.inequality_rhs = array![7.];
     program.constraints.equality_matrix = array![[3., 2.]];
     program.constraints.equality_rhs = array![1.];
-    let parent = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let parent = simplex(&program, &SimplexOptions::default()).unwrap();
     program.bounds.upper[1] = 3.;
-    let child = solve_linear_program(
+    let child = simplex(
         &program,
         &SimplexOptions {
             warm_start: parent.basis.clone(),
@@ -120,10 +120,10 @@ fn appended_cut_keeps_redundant_equality() {
     let mut program = allocation();
     program.constraints.equality_matrix = array![[1., 1.], [2., 2.]];
     program.constraints.equality_rhs = array![4., 8.];
-    let parent = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let parent = simplex(&program, &SimplexOptions::default()).unwrap();
     program.constraints.inequality_matrix = array![[1., 0.]];
     program.constraints.inequality_rhs = array![1.];
-    let child = solve_linear_program(
+    let child = simplex(
         &program,
         &SimplexOptions {
             warm_start: parent.basis,
@@ -143,9 +143,9 @@ fn appended_cut_keeps_redundant_equality() {
 #[test]
 fn blocked_row_proves_infeasibility() {
     let mut program = allocation();
-    let parent = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let parent = simplex(&program, &SimplexOptions::default()).unwrap();
     program.bounds = ProgramBounds::new(array![3., 3.], array![3., 3.]).unwrap();
-    let child = solve_linear_program(
+    let child = simplex(
         &program,
         &SimplexOptions {
             warm_start: parent.basis,
@@ -164,16 +164,16 @@ fn blocked_row_proves_infeasibility() {
 fn bound_changes_recheck_small_directional_costs() {
     let bounds = ProgramBounds::new(array![0., 0.], array![1., 0.]).unwrap();
     let mut program = LinearProgram::new(array![1., -1e-14], bounds).unwrap();
-    let parent = solve_linear_program(&program, &SimplexOptions::default()).unwrap();
+    let parent = simplex(&program, &SimplexOptions::default()).unwrap();
     let options = SimplexOptions {
         warm_start: parent.basis,
         ..Default::default()
     };
     program.bounds.upper[1] = 1e14;
-    let finite = solve_linear_program(&program, &options).unwrap();
+    let finite = simplex(&program, &options).unwrap();
     assert!(finite.success && (finite.objective_value.unwrap() + 1.).abs() < 1e-10);
     program.bounds.upper[1] = f64::INFINITY;
-    let unbounded = solve_linear_program(&program, &options).unwrap();
+    let unbounded = simplex(&program, &options).unwrap();
     assert_eq!(unbounded.status, OptimizationStatus::Unbounded);
     assert!(unbounded.unbounded_ray.is_some());
 }
@@ -196,10 +196,10 @@ fn tightening_a_free_coordinate_ignores_cancellation_noise() {
     model.constraints.inequality_rhs = array![-16., -1., -8., 7.];
     model.constraints.equality_matrix = array![[2., 1., 2., 1.]];
     model.constraints.equality_rhs = array![-5.];
-    let parent = solve_linear_program(&model, &SimplexOptions::default()).unwrap();
+    let parent = simplex(&model, &SimplexOptions::default()).unwrap();
     assert!(parent.basis.is_some());
     model.bounds.upper[3] = -2.;
-    let child = solve_linear_program(
+    let child = simplex(
         &model,
         &SimplexOptions {
             warm_start: parent.basis,
@@ -223,10 +223,10 @@ fn a_zero_cost_basis_clears_stale_prices() {
     .unwrap();
     model.constraints.inequality_matrix = array![[7., 11.]];
     model.constraints.inequality_rhs = array![7.];
-    let parent = solve_linear_program(&model, &SimplexOptions::default()).unwrap();
+    let parent = simplex(&model, &SimplexOptions::default()).unwrap();
     assert!(parent.basis.is_some());
     model.bounds.upper[0] = 0.;
-    let child = solve_linear_program(
+    let child = simplex(
         &model,
         &SimplexOptions {
             warm_start: parent.basis,
@@ -249,10 +249,10 @@ fn a_reversed_cost_releases_the_old_upper_bound() {
         ProgramBounds::new(array![0.], array![1.]).unwrap(),
     )
     .unwrap();
-    let parent = solve_linear_program(&model, &SimplexOptions::default()).unwrap();
+    let parent = simplex(&model, &SimplexOptions::default()).unwrap();
     assert!(parent.basis.is_some());
     model.linear[0] = 1e-14;
-    let child = solve_linear_program(
+    let child = simplex(
         &model,
         &SimplexOptions {
             warm_start: parent.basis,
@@ -276,7 +276,7 @@ fn invalid_basis_is_rejected() {
             }),
             ..Default::default()
         };
-        let error = solve_linear_program(&program, &options).unwrap_err();
+        let error = simplex(&program, &options).unwrap_err();
         assert!(error.to_string().contains("warm_start"));
     }
 }

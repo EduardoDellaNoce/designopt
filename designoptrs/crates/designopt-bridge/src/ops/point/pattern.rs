@@ -35,7 +35,7 @@ impl FromValue for PatternSearchConstraintHandling {
 
 option_record!(PatternSearchOptions, "pattern-search" { poll, constraint_handling, max_iterations, max_evaluations,
     initial_mesh_size, mesh_expansion, mesh_contraction, mesh_tolerance, objective_tolerance,
-    complete_poll, randomize_poll, random_seed, retain_history, history_stride, history_limit });
+    complete_poll, randomize_poll, random_seed, reuse_poll_values, retain_history, history_stride, history_limit });
 value_record!(PatternSearchOptions {
     poll,
     constraint_handling,
@@ -49,6 +49,7 @@ value_record!(PatternSearchOptions {
     complete_poll,
     randomize_poll,
     random_seed,
+    reuse_poll_values,
     retain_history,
     history_stride,
     history_limit
@@ -66,6 +67,7 @@ value_record!(PatternSearchIteration {
     next_mesh_size,
     poll_complete,
     n_poll_evaluations,
+    n_reused_values,
     poll_evaluations,
     accepted,
     counts,
@@ -130,7 +132,7 @@ pub(super) fn register(registry: &mut Registry) {
                 k("vectorized", K::Bool, "False"),
             ]
         },
-        "Poll a finite box without derivatives. Choose coordinate (default), ltmads or orthomads in options.poll. Adaptive bases require the default mesh factors. Complete polling can cost more and change the solution path. With vectorized=True the objective receives a matrix of design rows and returns one value per row. A complete poll then forms one call.",
+        "Poll a finite box without derivatives. Choose coordinate (default), ltmads or orthomads in options.poll. Adaptive bases require the default mesh factors. Complete polling can cost more and change the solution path. Set options.reuse_poll_values to true for deterministic objectives to skip callbacks at exact repeats. With vectorized=True the objective receives a matrix of new design rows and returns one value per row.",
         solve,
     );
 }

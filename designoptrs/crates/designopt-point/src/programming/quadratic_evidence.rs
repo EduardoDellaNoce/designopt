@@ -4,9 +4,14 @@
 //! the Lagrangian bounds the objective from below at every feasible point.
 //! Write a displacement from the candidate as d. The Lagrangian changes by
 //! `rᵀd + dᵀQd`, where r is its gradient. Dropping the nonnegative quadratic
-//! gives a lower bound from the box alone. Alternatively minimize each positive
-//! curvature component without bounds, then bound the remaining linear term on
-//! the box. The larger lower bound yields the tighter duality gap.
+//! gives a lower bound from the box alone. A positive definite Hessian also
+//! gives an unrestricted minimum. The larger bound yields the tighter gap.
+//! The gap uses the full gradient. Large curvature terms can cancel along a flat descent direction.
+//! Scaling each coordinate to unit diagonal curvature keeps the eigenvalue check independent of its units.
+//! If the box bound is infinite, equality rows can supply missing curvature.
+//! Every feasible displacement has `E d = e - E x`, so adding `EᵀE` to the Hessian costs
+//! half the squared norm of the equality residual. Normalizing each equality and its
+//! residual before this addition removes the effect of row units.
 //!
 //! A Farkas certificate combines the original rows to contradict the bounds.
 //! An improving ray also needs zero curvature, checked with exact dot signs.
@@ -115,10 +120,9 @@ pub(super) fn certificate(
         return proof;
     }
     let c = &program.constraints;
-    let hessian = q * 2.0;
+    let mut hessian = q * 2.0;
     let point = vector(x);
     let mut residual = &hessian * &point + vector(&program.linear);
-    let mut scale = hessian.abs() * point.abs() + vector(&program.linear).abs();
     let mut gap = 0.0;
     // The dual function requires nonnegative weights on all inequality rows.
     for (matrix, rhs, weights, positive) in [
@@ -143,7 +147,6 @@ pub(super) fn certificate(
             gap -= weight * (row.dot(x) - b);
             for (j, &a) in row.iter().enumerate() {
                 residual[j] += weight * a;
-                scale[j] += (weight * a).abs();
             }
         }
     }
@@ -166,37 +169,58 @@ pub(super) fn certificate(
             if bound.is_finite() {
                 let weight = weight.max(0.0);
                 residual[j] += sign * weight;
-                scale[j] += weight;
                 gap -= weight * sign * (x[j] - bound);
             }
         }
-        if !residual[j].is_finite() || !scale[j].is_finite() {
+        if !residual[j].is_finite() {
             return proof;
-        }
-        if residual[j].abs() <= tolerance * scale[j] {
-            residual[j] = 0.0;
         }
     }
     let mut bound = box_support(&residual, x, &program.bounds);
-    if residual.iter().any(|&v| v != 0.0) && q.iter().any(|&v| v != 0.0) {
+    if bound.is_nan() {
+        return proof;
+    }
+    // A point just outside the box can pass the primal tolerance.
+    bound = bound.min(0.0);
+    if bound < 0.0 && q.iter().any(|&v| v != 0.0) {
+        let mut penalty = 0.0;
+        if bound == f64::NEG_INFINITY {
+            for (row, &b) in c.equality_matrix.rows().into_iter().zip(&c.equality_rhs) {
+                let scale = max_abs(row.iter().copied()).max(b.abs());
+                if scale == 0.0 {
+                    continue;
+                }
+                let normal = DVector::from_iterator(x.len(), row.iter().map(|a| a / scale));
+                hessian += &normal * normal.transpose();
+                penalty += 0.5 * (normal.dot(&point) - b / scale).powi(2);
+            }
+        }
+        if !hessian.iter().all(|v| v.is_finite()) {
+            return proof;
+        }
+        let scale = hessian
+            .diagonal()
+            .map(|d| if d > 0.0 { d.sqrt() } else { 1.0 });
+        for j in 0..x.len() {
+            for i in 0..x.len() {
+                hessian[(i, j)] = hessian[(i, j)] / scale[i] / scale[j];
+            }
+        }
         let Some(decomposition) = SymmetricEigen::try_new(hessian, f64::EPSILON, 100 * x.len())
         else {
             return proof;
         };
-        let basis = decomposition.eigenvectors;
-        let mut components = basis.transpose() * residual;
-        let mut range_bound = 0.0;
-        for (r, &curvature) in components.iter_mut().zip(decomposition.eigenvalues.iter()) {
-            if !curvature.is_finite() || !r.is_finite() {
-                return proof;
+        let eigenvalues = decomposition.eigenvalues;
+        // A rounded positive eigenvalue in the null space cannot bound a linear descent.
+        if eigenvalues.min() > 128.0 * x.len() as f64 * f64::EPSILON {
+            let components =
+                decomposition.eigenvectors.transpose() * residual.component_div(&scale);
+            let mut unrestricted = -penalty;
+            for (&r, &curvature) in components.iter().zip(eigenvalues.iter()) {
+                unrestricted -= 0.5 * (r / curvature.sqrt()).powi(2);
             }
-            if curvature > 0.0 {
-                range_bound -= 0.5 * (*r / curvature.sqrt()).powi(2);
-                *r = 0.0;
-            }
+            bound = bound.max(unrestricted);
         }
-        let null_residual = basis * components;
-        bound = bound.max(range_bound + box_support(&null_residual, x, &program.bounds));
     }
     gap -= bound;
     proof.minimum_change_bound = Some(bound);
@@ -381,3 +405,7 @@ pub(super) fn record(
             .expect("a positive limit retains the newest iteration"),
     )
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/quadratic_evidence.rs"]
+mod tests;

@@ -967,6 +967,8 @@ pub(crate) struct SceneRenderExtras {
     /// compression members of a truss diagram use it. A hollow line replaces the pattern and
     /// the dash of `line_dashes`. Default: empty.
     pub(crate) hollow_lines: Vec<bool>,
+    /// Outline the discs of a truss response so joints stand out against hollow bars.
+    pub(crate) outline_joints: bool,
     /// Upper bound of the color-key height in pixels, finite and positive; a key never exceeds
     /// the data area. Default: 320.
     pub(crate) key_max_height: f64,
@@ -981,6 +983,27 @@ pub(crate) struct SceneLabelStyle {
     pub(crate) color: [u8; 3],
     /// Draw a white chip (rounded box, opacity 0.92) behind the label.
     pub(crate) chip: bool,
+    /// Center the label on its joint in a dark circle.
+    pub(crate) node_number: bool,
+}
+
+impl SceneLabelStyle {
+    /// The number replaces the joint marker so that its position stays unambiguous.
+    pub(crate) fn node(font_size: f64) -> Self {
+        Self {
+            font_size,
+            color: crate::style::NEUTRAL_COLOR,
+            chip: false,
+            node_number: true,
+        }
+    }
+}
+
+/// Draw a joint number with a high-contrast background over its incident bars.
+pub(crate) fn node_number(svg: &mut String, x: f64, y: f64, text: &str, size: f64) {
+    let radius = (size * 0.62).max(text_width(text, size) * 0.5 + 2.0);
+    let color = hex(crate::style::NEUTRAL_COLOR);
+    write!(svg, r##"<circle cx="{x:.2}" cy="{y:.2}" r="{radius:.2}" fill="{color}"/><text x="{x:.2}" y="{:.2}" font-size="{size}" text-anchor="middle" fill="#ffffff">{text}</text>"##, y + size * 0.33).unwrap();
 }
 
 /// One support triangle of a scene, for [`SceneRenderExtras::supports`].
@@ -990,6 +1013,10 @@ pub(crate) struct SceneSupport {
     pub(crate) position: [f64; 3],
     /// True for a pinned support (filled triangle), false for a roller support (open triangle).
     pub(crate) filled: bool,
+    /// Place the base to the left of the node.
+    pub(crate) sideways: bool,
+    /// Keep a larger base visible behind the node number.
+    pub(crate) numbered: bool,
 }
 
 impl Default for SceneRenderExtras {
@@ -1013,6 +1040,7 @@ impl Default for SceneRenderExtras {
             label_styles: Vec::new(),
             line_dashes: Vec::new(),
             hollow_lines: Vec::new(),
+            outline_joints: false,
             key_max_height: 320.0,
         }
     }
@@ -1048,6 +1076,7 @@ pub(crate) fn render_scene(
         label_styles,
         line_dashes,
         hollow_lines,
+        outline_joints,
         key_max_height,
     } = extras;
     // The scene title is the plot title. A figure has one title line, so only one of the two
@@ -1438,6 +1467,7 @@ pub(crate) fn render_scene(
         font_size: label_font_size,
         color: label_color,
         chip: label_chip,
+        node_number: false,
     };
     let label_style = |index: usize| label_styles.get(index).copied().unwrap_or(shared_label);
     // Room for the tick labels and axis names of the box, in pixels. Labels sit below the box and
@@ -1740,7 +1770,7 @@ pub(crate) fn render_scene(
         if finite(&support.position) {
             let q = project(support.position);
             let depth = q[2].max(joined_depth(&support.position) + 1e-9);
-            draw.push((depth, Primitive::Support(q, support.filled)));
+            draw.push((depth, Primitive::Support(q, support)));
         }
     }
     for p in &scene.points {
@@ -1848,9 +1878,16 @@ pub(crate) fn render_scene(
     share_seams(&mut draw);
     for (depth, primitive) in &draw {
         match primitive {
-            Primitive::Support(p, filled) => {
+            Primitive::Support(p, support) => {
                 let (px, py) = canvas.point(p[0], p[1]);
-                crate::frame::support_svg(&mut canvas.svg, px, py, *filled);
+                crate::frame::support_svg(
+                    &mut canvas.svg,
+                    px,
+                    py,
+                    support.filled,
+                    support.sideways,
+                    support.numbered,
+                );
             }
             Primitive::Point(p, style) => {
                 let (px, py) = canvas.point(p[0], p[1]);
@@ -1865,6 +1902,16 @@ pub(crate) fn render_scene(
                         RING_WIDTH,
                         None,
                         style.opacity,
+                    ),
+                    SceneMarker::Disc if outline_joints => crate::frame::marker_with_edge(
+                        &mut canvas.svg,
+                        Shape::Circle,
+                        px,
+                        py,
+                        style.radius,
+                        style.color,
+                        style.opacity,
+                        Some([255; 3]),
                     ),
                     SceneMarker::Disc | SceneMarker::Cross => marker_svg(
                         &mut canvas.svg,
@@ -1991,10 +2038,11 @@ pub(crate) fn render_scene(
                 // A label at a point marker moves beside it, so it does not cover it: to the
                 // diagonal place (upper right, upper left, lower right, lower left) that the
                 // fewest segment samples cross, one label size above or below the marker.
-                if scene
-                    .points
-                    .iter()
-                    .any(|point| point.position == label.position)
+                if !style.node_number
+                    && scene
+                        .points
+                        .iter()
+                        .any(|point| point.position == label.position)
                 {
                     let crossings = |cx: f64, cy: f64| {
                         line_samples
@@ -2021,7 +2069,9 @@ pub(crate) fn render_scene(
                     continue;
                 }
                 placed.push((px, py, half, size));
-                if style.chip {
+                if style.node_number {
+                    node_number(&mut canvas.svg, px, py, &label.text, size);
+                } else if style.chip {
                     crate::diagnostic::label_chip(
                         &mut canvas.svg,
                         px,
@@ -3882,8 +3932,9 @@ fn reach(primitive: &Primitive) -> f64 {
         Primitive::Triangle(..) => SEAM_WIDTH / 2.0 + 1.0,
         Primitive::Surface(..) => CULLED_SEAM_WIDTH / 2.0 + 1.0,
         // The support triangle hangs below its apex at the node.
-        Primitive::Support(..) => {
-            crate::frame::SUPPORT_WIDTH.max(crate::frame::SUPPORT_HEIGHT) + 2.0
+        Primitive::Support(_, support) => {
+            let scale = if support.numbered { 1.5 } else { 1.0 };
+            scale * crate::frame::SUPPORT_WIDTH.max(crate::frame::SUPPORT_HEIGHT) + 2.0
         }
         Primitive::Label(..) => f64::INFINITY,
     }
@@ -4090,8 +4141,8 @@ enum Primitive<'a> {
     Surface(Vec<SurfaceFace>, [u8; 3], f64),
     /// A label at its projected position, with its resolved text style.
     Label([f64; 3], &'a Label3d, SceneLabelStyle),
-    /// A support triangle in screen space: the projected node and whether it is filled (pinned).
-    Support([f64; 3], bool),
+    /// A support and its projected node.
+    Support([f64; 3], &'a SceneSupport),
 }
 
 /// Return the note that counts the `hidden` labels a scene leaves out for overlap.

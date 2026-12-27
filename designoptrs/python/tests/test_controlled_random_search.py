@@ -55,5 +55,5 @@ class ControlledRandomSearch(unittest.TestCase):
                 "controlled-random-search",
                 lambda point: self.fail("unexpected evaluation"),
                 DesignBox([0.0], [1.0]),
-                options={"max_evaluationz": 4},
+                options={"max_evaluationz": 4},  # type: ignore[arg-type]
             )

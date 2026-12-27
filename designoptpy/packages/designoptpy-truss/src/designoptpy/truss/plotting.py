@@ -63,7 +63,8 @@ Without zero, it runs from the observed minimum to the observed maximum, and pal
 smallest value. A scale of zero width is widened by a few rounding units around its value.
 
 Frame and aspect. On two-dimensional axes, the data limits include a frame margin of
-:data:`FRAME_MARGIN_FRACTION` times the largest coordinate span on every side. The margin has
+:data:`FRAME_MARGIN_FRACTION` times the largest coordinate span on every side.
+Support symbols need a larger margin of 12 % of that span. The margin has
 the same length in x and y, because both coordinates have one unit; Matplotlib's relative
 margins alone leave almost no room in the short direction of a flat truss. The frame margin
 replaces them: the functions set the relative margins of two-dimensional axes to zero. The
@@ -109,7 +110,7 @@ from matplotlib.markers import MarkerStyle
 from matplotlib.patches import FancyArrowPatch, Patch
 from matplotlib.path import Path
 from matplotlib.ticker import Formatter, Locator
-from matplotlib.transforms import Bbox, ScaledTranslation, Transform
+from matplotlib.transforms import Affine2D, Bbox, ScaledTranslation, Transform
 from matplotlib.typing import ColorType
 from mpl_toolkits.mplot3d.art3d import Line3DCollection, Poly3DCollection
 from mpl_toolkits.mplot3d.axes3d import Axes3D
@@ -194,7 +195,7 @@ the axes frame, also in the short direction of a flat truss.
 """
 
 SUPPORT_MARKER_SIZE = 11.0
-"""Support-triangle size in points: the triangle is 0.6 times as wide and half as high."""
+"""Width of the hatched support base in points."""
 
 SUPPORT_ZORDER = 1.6
 """Drawing order of supports and load arrows: above the undeformed reference (order 1.5) and
@@ -376,6 +377,8 @@ class TrussDeformationOptions(TypedDict, total=False):
         Finite nonnegative width, in points, of the largest area.
     truss_options, undeformed_options, deformed_options : mapping or None
         Shared and layer-specific Matplotlib collection and marker options.
+    show_node_numbers : bool
+        Label joints with zero-based row numbers.
     show_bar_numbers : bool
         Write the one-based element numbers at the midpoints of the drawn result.
     bar_number_options : mapping or None
@@ -395,6 +398,7 @@ class TrussDeformationOptions(TypedDict, total=False):
     truss_options: ArtistOptions | None
     undeformed_options: ArtistOptions | None
     deformed_options: ArtistOptions | None
+    show_node_numbers: bool
     show_bar_numbers: bool
     bar_number_options: ArtistOptions | None
 
@@ -432,6 +436,7 @@ def plot_truss_deformation(
     truss_options: ArtistOptions | None = None,
     undeformed_options: ArtistOptions | None = None,
     deformed_options: ArtistOptions | None = None,
+    show_node_numbers: bool = False,
     show_bar_numbers: bool = False,
     bar_number_options: ArtistOptions | None = None,
 ) -> tuple[TrussLineCollection, TrussLineCollection | None]:
@@ -473,6 +478,9 @@ def plot_truss_deformation(
         Collection and marker options of both geometries (see the module docstring).
     undeformed_options, deformed_options : mapping or None, default=None
         Options of one geometry. They override ``truss_options``.
+    show_node_numbers : bool, default=False
+        Label joints on the displayed geometry with their zero-based rows in ``node_positions``.
+        Use this for small trusses. The labels can overlap in a dense view.
     show_bar_numbers : bool, default=False
         Write the one-based element numbers at the midpoints of the drawn result: the deformed
         geometry when displacements are given, else the undeformed geometry. The numbers are
@@ -553,6 +561,8 @@ def plot_truss_deformation(
             number_options = {**_NUMBER_BOX, **(bar_number_options or {})}
             # The numbers sit on the result (the last layer), so no result line crosses them.
             _add_midpoint_labels(axes, layers[-1][0], numbers, number_options)
+        if show_node_numbers:
+            _number_nodes(axes, shapes[-1][0], indices)
         _autoscale(
             axes, np.vstack([coordinates for coordinates, _, _ in shapes]), had_data=had_data
         )
@@ -577,6 +587,7 @@ def plot_truss_element_response(
     show_values: bool = False,
     value_options: ArtistOptions | None = None,
     value_orientation: Literal["horizontal", "along"] = "horizontal",
+    show_node_numbers: bool = False,
     mark_zero: bool = False,
     sign_key: bool | None = None,
     **collection_options: object,
@@ -639,6 +650,8 @@ def plot_truss_element_response(
         read. ``"along"`` turns each label to the direction of its bar, kept upright, so labels of
         neighboring inclined bars do not collide in a narrow figure, such as one column of a
         paper. A ``rotation`` entry in ``value_options`` replaces this choice.
+    show_node_numbers : bool, default=False
+        Label joints as in :func:`plot_truss_deformation` to trace them across panels.
     mark_zero : bool, default=False
         Draw a small open circle at the midpoint of each element whose response counts as zero
         (within :data:`ZERO_RESPONSE_TOLERANCE` times the largest magnitude), such as a
@@ -741,6 +754,9 @@ def plot_truss_element_response(
     collection, markers = _build_layer(segments, options, scalar_values=response)
     if cue and compression_style == "hollow":
         _make_hollow(collection, segments, response, compressed, colors=options.get("colors"))
+    if markers is not None and isinstance(axes, Axes3D):
+        # Depth shading would fade distant joints into the bars underneath.
+        markers[1]["depthshade"] = False
     if markers is not None and "zorder" not in options:
         # The joints lie above the lines: a hollow line is wider than a joint marker, so a
         # marker below it would leave the open line ends visible at the joint.
@@ -760,6 +776,8 @@ def plot_truss_element_response(
             show_colorbar,
             colorbar_options,
         )
+        if show_node_numbers:
+            _number_nodes(axes, positions, indices)
         zeros = np.abs(response) <= zero_limit
         if mark_zero and np.any(zeros):
             # White face and dark edge: a ring that differs from the grey bar and the dark joints.
@@ -1131,13 +1149,11 @@ def plot_truss_supports_and_loads(
 ) -> tuple[list[PathCollection], list[Artist]]:
     """Mark the supported nodes and draw the applied nodal loads as arrows.
 
-    A node with every coordinate prescribed (a pinned support) gets a light grey
-    (``PHASE_COLOR``) triangle with a dark grey (``NEUTRAL_COLOR``) outline. A node with only some
-    coordinates prescribed (a roller support) gets a white triangle with the same outline. The fill
-    tells the two kinds apart, also in grayscale. A light fill keeps a pinned support apart from a
-    dark grey deformed truss. The apex of each triangle touches its node and the triangle hangs
-    below it, so the node and its bars stay visible. The labels ``"pinned support"`` and
-    ``"roller support"`` let ``axes.legend()`` list them.
+    A pinned support fixes every coordinate. Its grey triangle rests on hatched ground.
+    A roller support fixes some coordinates. Two wheels separate its white triangle from the ground.
+    The symbols show the support type. Prescribed coordinates determine the constrained directions.
+    Symbols sit below their nodes. When all pins lie on a supported left edge, they face left
+    to keep the bars clear. The edge must have at least two supported nodes at the smallest x.
 
     Each arrow ends at its node and points in the load direction: the arrow pushes on the node.
     With ``connectivity``, an arrow whose shaft would lie within :data:`LOAD_BAR_ANGLE` of a bar
@@ -1172,7 +1188,7 @@ def plot_truss_supports_and_loads(
         Keyword arguments of ``axes.scatter`` that override the support-marker defaults of both
         support kinds. The size ``s`` is one positive area or one area per node, shape
         ``(n_nodes,)``. A caller ``marker``, or one area per node, is centered on its node,
-        because one offset hangs only triangles of one size.
+        because one offset can align the tips of only one marker size.
     load_options : mapping or None, default=None
         Keyword arguments that override the arrow defaults: of
         :class:`matplotlib.patches.FancyArrowPatch` on two-dimensional axes and of
@@ -1225,32 +1241,30 @@ def plot_truss_supports_and_loads(
     loaded, starts, ends, pulls = _load_arrows(positions, forces, indices, load_length, three_d)
     vectors = ends - starts
 
-    # The triangle path is centered on its marker origin, so a legend key sits on its text line.
-    # An offset transform moves each drawn triangle down by half its height, so its apex touches
-    # the node. Matplotlib scales a path marker to the side of its largest coordinate (0.6 here),
-    # so 0.6 times the size gives the triangle the width SUPPORT_MARKER_SIZE * 0.6.
-    marker = MarkerStyle(Path([(0.0, 0.5), (-0.6, -0.5), (0.6, -0.5), (0.0, 0.5)], closed=True))
     support_defaults: dict[str, object] = {
-        "marker": marker,
-        "s": (0.6 * SUPPORT_MARKER_SIZE) ** 2,
+        "s": SUPPORT_MARKER_SIZE**2,
         "edgecolors": NEUTRAL_COLOR,
-        "linewidths": 1.0,
+        "linewidths": 0.8,
         "zorder": SUPPORT_ZORDER,
     }
     sizes = np.asarray((support_options or {}).get("s", support_defaults["s"]), dtype=float)
     if sizes.ndim > 1 or (sizes.ndim == 1 and len(sizes) != len(positions)):
         raise ValueError("support_options['s'] must be one area or one area per node")
     full = np.all(supported, axis=1)
+    left = positions[:, 0] == np.min(positions[:, 0])
+    wall = bool(np.all(left[full]) and np.count_nonzero(left & supported.any(axis=1)) >= 2)
+    rollers = np.any(supported, axis=1) & ~full
     kinds = [
-        (full, {"facecolors": PHASE_COLOR, "label": "pinned support"}),
-        (np.any(supported, axis=1) & ~full, {"facecolors": "white", "label": "roller support"}),
+        (full, _support_marker(True, wall), wall, PHASE_COLOR, "pinned support"),
+        (rollers, _support_marker(False, False), False, "white", "roller support"),
     ]
     supports: list[PathCollection] = []
     loads: list[Artist] = []
     had_data = axes.has_data()
     with _undo_on_failure(axes):
-        for mask, kind in kinds:
+        for mask, marker, sideways, fill, label in kinds:
             if np.any(mask):
+                kind = {"marker": marker, "facecolors": fill, "label": label}
                 options = normalize_kwargs({**support_defaults, **kind}, PathCollection)
                 caller = normalize_kwargs(dict(support_options or {}), PathCollection)
                 if "color" in caller:
@@ -1262,7 +1276,7 @@ def plot_truss_supports_and_loads(
                 if sizes.ndim:
                     options["s"] = sizes[mask]
                 elif options["marker"] is marker:
-                    options["transform"] = _hang_below(axes, float(sizes))
+                    options["transform"] = _support_offset(axes, float(sizes), sideways)
                 supports.append(cast(Any, axes).scatter(*positions[mask].T, **options))
         if loaded.size and three_d:
             arrows = {
@@ -1295,7 +1309,9 @@ def plot_truss_supports_and_loads(
                 arrow = _LoadArrow(tuple(start), tuple(end), **options)
                 axes.add_patch(arrow)
                 loads.append(arrow)
-        _autoscale(axes, np.vstack([positions, starts, ends]), had_data=had_data)
+        _autoscale(
+            axes, np.vstack([positions, starts, ends]), had_data=had_data, supports=bool(supports)
+        )
     return supports, loads
 
 
@@ -1342,7 +1358,7 @@ class _LoadArrowHandler(HandlerBase):
         key = _LoadArrow(
             (-xdescent, middle),
             (width - xdescent, middle),
-            arrowstyle="-|>",
+            arrowstyle=arrow.get_arrowstyle(),
             mutation_scale=fontsize,
             color=arrow.get_edgecolor(),
             linewidth=arrow.get_linewidth(),
@@ -1377,29 +1393,47 @@ def load_legend_key(color: ColorType = NEUTRAL_COLOR, linewidth: float = 1.2) ->
         Unplaced arrow handle. The legend draws it across the handle width, with the head at the
         right end and a head size of the legend font size.
     """
-    return _LoadArrow((0.0, 0.0), (1.0, 0.0), color=color, linewidth=linewidth)
+    return _LoadArrow((0.0, 0.0), (1.0, 0.0), arrowstyle="-|>", color=color, linewidth=linewidth)
 
 
-def _hang_below(axes: Axes, marker_area: float) -> Transform:
-    """Return the data transform of ``axes`` shifted down by half a support-triangle height.
+def _support_marker(pinned: bool, sideways: bool) -> MarkerStyle:
+    """Keep the symbol centered so the legend and the drawing use the same path."""
+    base = -2.6 if pinned else 0.2
+    paths = [
+        Path([(0, 5), (-4.5, base), (4.5, base), (0, 5)], closed=True),
+        Path([(-6, -2.6), (6, -2.6)]),
+        *(Path([(x, -2.6), (x - 2, -5)]) for x in (-3, 0, 3, 6)),
+    ]
+    if not pinned:
+        paths.extend(Path.circle((x, -1.2), 1.4) for x in (-2.4, 2.4))
+    path = Path.make_compound_path(*paths)
+    if sideways:
+        path = path.transformed(Affine2D().rotate_deg(-90))
+    return MarkerStyle(path)
+
+
+def _support_offset(axes: Axes, marker_area: float, sideways: bool) -> Transform:
+    """Move the symbol so its tip touches the node at every zoom level.
 
     Parameters
     ----------
     axes : matplotlib.axes.Axes
         Axes that draw the support markers.
     marker_area : float
-        Scatter marker area ``s``, in points squared, of the centered triangle path.
+        Scatter marker area ``s``, in points squared.
+    sideways : bool
+        Place the support on the left of the node.
 
     Returns
     -------
     matplotlib.transforms.Transform
         Offset transform that puts the apex of each triangle on its node.
     """
-    # The centered path spans 1.0 in height and 0.6 at most from the origin, so the drawn
-    # height is sqrt(s) / 1.2 points.
-    shift = np.sqrt(marker_area) / 1.2 / 2.0 / 72.0
+    # Matplotlib scales the 12-unit base to sqrt(s) points. The tip is 5 units from center.
+    shift = np.sqrt(marker_area) * (5.0 / 12.0) / 72.0
     figure = cast(Any, axes.get_figure())
-    return axes.transData + ScaledTranslation(0.0, -shift, figure.dpi_scale_trans)
+    dx, dy = (-shift, 0.0) if sideways else (0.0, -shift)
+    return axes.transData + ScaledTranslation(dx, dy, figure.dpi_scale_trans)
 
 
 def plot_truss_wall(
@@ -2218,7 +2252,10 @@ def _structure_legend_entries(
             if isinstance(first, FancyArrowPatch)
             else cast(LineCollection, first).get_edgecolor()[0]
         )
-        handles.append(load_legend_key(to_rgba(cast(ColorType, edge))))
+        key = load_legend_key(to_rgba(cast(ColorType, edge)))
+        if not isinstance(first, FancyArrowPatch):
+            key.set_arrowstyle("->")
+        handles.append(key)
         labels.append("applied load")
     return handles, labels
 
@@ -3255,6 +3292,21 @@ def _draw_layer(
         cast(Any, axes).scatter(*endpoints.T, **scatter_options)
 
 
+def _number_nodes(axes: Axes, positions: FloatArray, indices: IntArray) -> None:
+    """Keep each number on its joint when the view rotates or the axes change size."""
+    for node in np.unique(indices):
+        cast(Any, axes).text(
+            *positions[node],
+            str(node),
+            ha="center",
+            va="center",
+            color="white",
+            fontsize=text_size("text"),
+            bbox={"boxstyle": "circle,pad=0.1", "facecolor": NEUTRAL_COLOR, "edgecolor": "none"},
+            zorder=4,
+        )
+
+
 def _add_midpoint_labels(
     axes: Axes,
     segments: FloatArray,
@@ -3305,7 +3357,9 @@ def _add_midpoint_labels(
         cast(Any, axes).text(*np.mean(segment, axis=0), label, **options_here)
 
 
-def _autoscale(axes: Axes, positions: FloatArray, *, had_data: bool) -> None:
+def _autoscale(
+    axes: Axes, positions: FloatArray, *, had_data: bool, supports: bool = False
+) -> None:
     """Extend the axes limits to include every position, with the 2-D frame margin.
 
     ``had_data`` tells whether ``axes`` held data before the caller drew its artists. On 3-D
@@ -3315,7 +3369,8 @@ def _autoscale(axes: Axes, positions: FloatArray, *, had_data: bool) -> None:
     """
     if positions.shape[1] == 2:
         lower, upper = np.min(positions, axis=0), np.max(positions, axis=0)
-        margin = FRAME_MARGIN_FRACTION * float(np.max(upper - lower))
+        # A support extends a full symbol height beyond its node.
+        margin = (0.12 if supports else FRAME_MARGIN_FRACTION) * float(np.max(upper - lower))
         axes.update_datalim(np.vstack([positions, lower - margin, upper + margin]))
         # The frame margin replaces the relative margins, which would add a second, unequal one.
         axes.margins(0.0)

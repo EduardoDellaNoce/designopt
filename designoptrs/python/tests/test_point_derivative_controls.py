@@ -9,7 +9,7 @@ from numpy.typing import NDArray
 
 from designoptrs import (
     ConstraintResiduals, DesignBox, LinearProgram, brute_force_sampling, find_feasible_start, nelder_mead,
-    optimize_constrained, optimize_gradient, optimize_least_squares, optimize_population, solve_linear_program,
+    optimize_constrained, optimize_gradient, optimize_least_squares, optimize_population, simplex,
     hessian_vector_product, trust_region,
 )
 from designoptrs.contracts import (
@@ -78,7 +78,9 @@ class PointDerivativeControls(unittest.TestCase):
         np.testing.assert_allclose(
             hessian_vector_product([1.0], [3.0], gradient=gradient, bounds=bounds), [6.0]
         )
-        for callback, options in ((product, {}), (None, {"hessian_vector_difference": "central"})):
+        central: TrustRegionOptions = {"hessian_vector_difference": "central"}
+        direct: TrustRegionOptions = {}
+        for callback, options in ((product, direct), (None, central)):
             result = trust_region(
                 lambda x: float(x @ x), [1.0], bounds, gradient=gradient,
                 hessian_vector_function=callback, options=options,
@@ -107,7 +109,7 @@ class PointDerivativeControls(unittest.TestCase):
         trust_reduced = trust_region(coupled, start, bounds, options=region)
         self.assertLess(trust_reduced["counts"]["objective"], trust_default["counts"]["objective"])
         with self.assertRaisesRegex(ValueError, "objective-four-probe.*objective-two-probe.*gradient-differences"):
-            trust_region(coupled, start, bounds, options={"hessian_differences": "three-probe"})  # type: ignore[typeddict-item]
+            trust_region(coupled, start, bounds, options={"hessian_differences": "three-probe"})  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "hessian_differences requires method=modified-newton"):
             optimize_gradient("quasi-newton", coupled, start, bounds, options=two_probe)
 
@@ -138,13 +140,14 @@ class PointDerivativeControls(unittest.TestCase):
         """Least squares, Nelder-Mead, and the simplex method report their evidence keys."""
         least = optimize_least_squares("levenberg-marquardt", lambda x: np.array([x[0] - 1.0, x[1] + 2.0]), [0.0, 0.0])
         self.assertIn("final_damping", least)
-        simplex = nelder_mead(bowl, [0.0, 0.0], DesignBox([-3.0, -3.0], [3.0, 3.0]),
+        nelder = nelder_mead(bowl, [0.0, 0.0], DesignBox([-3.0, -3.0], [3.0, 3.0]),
                               options={"max_iterations": 5, "retain_evaluations": True})
-        self.assertEqual(simplex["initial_simplex"].shape, (3, 2))
-        self.assertEqual(simplex["constraint_violation"], 0.0)
+        assert nelder["initial_simplex"] is not None
+        self.assertEqual(nelder["initial_simplex"].shape, (3, 2))
+        self.assertEqual(nelder["constraint_violation"], 0.0)
         program = LinearProgram([1.0, 1.0], [0.0, 0.0], [5.0, 5.0], constraints={
             "inequality_matrix": [[-1.0, -1.0]], "inequality_rhs": [-1.0]})
-        solved = solve_linear_program(program, options={"retain_history": True, "retain_tableau": True})
+        solved = simplex(program, options={"retain_history": True, "retain_tableau": True})
         self.assertEqual(solved["status"], "optimal")
         self.assertTrue(any(record["tableau"] is not None for record in solved["history"]))
         self.assertEqual(solved["infeasibility_candidates"], [])
@@ -157,6 +160,7 @@ class PointDerivativeControls(unittest.TestCase):
         stopped = optimize_population("differential-evolution", bowl, bounds, seed=3,
                                       options={"population": {"max_iterations": 30, "objective_threshold": 1.0}})
         self.assertLess(stopped["n_iterations"], full["n_iterations"])
+        assert stopped["objective_value"] is not None
         self.assertLessEqual(stopped["objective_value"], 1.0)
         lazy = brute_force_sampling(bowl, bounds, seed=3, options={"max_evaluations": 20, "lazy_sampling": True})
         eager = brute_force_sampling(bowl, bounds, seed=3, options={"max_evaluations": 20})

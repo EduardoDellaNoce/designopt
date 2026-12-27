@@ -679,7 +679,7 @@ fn py_recover_linear<'py>(
 /// Parameters:
 /// - `objective`, `lower`, `upper`, `constraints`, `options`: as for `recover_linear_program`. The
 ///   simplex method needs no start design.
-/// - `solver_options` (dict or None): the options of `solve_linear_program`.
+/// - `solver_options` (dict or None): the options of `simplex`.
 ///
 /// Returns: a dictionary with the recovery records, the optional `solver_result` (None after a
 /// failed validation), and the total time.

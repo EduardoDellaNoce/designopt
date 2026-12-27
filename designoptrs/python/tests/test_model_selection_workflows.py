@@ -112,6 +112,7 @@ class CallbackOwnershipWorkflows(unittest.TestCase):
                     result = _ownership_validation(template, route, retain_folds=not reuse)
                     self.assertEqual(result["model_fits"], 3)
                     np.testing.assert_allclose(result["predictions"][:, 0], [20.0, 10.0, 20.0, 10.0])
+                    assert result["model"] is not None
                     np.testing.assert_allclose(result["model"].predict([[1.0]]).mean, [[15.0]])
                     if reuse:
                         self.assertIsNone(result["folds"])
@@ -161,6 +162,7 @@ class CallbackOwnershipWorkflows(unittest.TestCase):
                 result = _ownership_validation(template, route)
                 self.assertEqual(retry.fit_calls, 2)
                 self.assertEqual(result["model_fits"], 3)
+                assert result["model"] is not None
                 np.testing.assert_allclose(result["model"].predict([[1.0]]).mean, [[15.0]])
                 np.testing.assert_array_equal(template.predict([[1.0]]).mean, before)
 
@@ -320,6 +322,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
             assert data is not None
             np.testing.assert_array_equal(data["sample_weights"], received)
         np.testing.assert_array_equal(weights_seen[-1], sample_weights)
+        assert validation["model"] is not None
         final_data = validation["model"].training_data
         assert final_data is not None
         np.testing.assert_array_equal(final_data["sample_weights"], sample_weights)
@@ -437,6 +440,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
                                         options={"folds": 2, "shuffle": False, "diagnostic_weights": [1.0, 1.0, 1.0, 3.0],
                                                  "training_weights": [1.0, 1.0, 1.0, 3.0] if fitting_enabled else None})
                 np.testing.assert_allclose(result["predictions"][:, 0], held_out)
+                assert result["model"] is not None
                 np.testing.assert_allclose(result["model"].predict([[0.0]]).mean, [[final_mean]])
                 self.assertEqual(result["model_fits"], 3)
                 self.assertEqual(len(received), 3)
@@ -580,6 +584,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
         self.assertIsNone(model.training_data)
         self.assertEqual(len(result["folds"] or []), 3)
         result["predictions"][:] = 99.0
+        assert result["model"] is not None
         np.testing.assert_allclose(result["model"].predict([[7.0]]).mean, [[15.0]], atol=1e-10)
 
     def test_native_selection_chooses_quadratic_by_held_out_loss(self) -> None:
@@ -638,7 +643,7 @@ class ModelSelectionWorkflows(unittest.TestCase):
         for screened_output, fitted_output in zip(projection_evidence["outputs"], refit_evidence["outputs"], strict=True):
             self.assertEqual(screened_output["history"], fitted_output["history"])
         with self.assertRaisesRegex(ValueError, "screening must be refit or projection"):
-            Surrogate("stepwise-linear", options={"screening": "qr"})  # type: ignore[typeddict-item]
+            Surrogate("stepwise-linear", options={"screening": "qr"})  # type: ignore[arg-type]
 
     def test_metrics_keep_undefined_mathematics_and_invalid_logarithms_visible(self) -> None:
         """A constant response has undefined R-squared; negative positive-weight values make logarithmic metrics unavailable."""
@@ -696,6 +701,7 @@ class IndependentValidationWeights(unittest.TestCase):
         self.assertEqual(result["model_fits"], 3)
         self.assertIsNone(template.training_data)
         np.testing.assert_allclose(result["predictions"][:, 0], [22.0, 20.0 / 3.0, 22.0, 20.0 / 3.0])
+        assert result["model"] is not None
         np.testing.assert_allclose(result["model"].predict([[1.0]]).mean, [[14.0]])
         folds = result["folds"]
         assert folds is not None
@@ -722,6 +728,7 @@ class IndependentValidationWeights(unittest.TestCase):
                                 [[0.0], [999.0], [10.0], [20.0], [30.0]],
                                 options={"folds": 2, "shuffle": False, "training_weights": [1.0, 999.0, 1.0, 1.0, 3.0],
                                          "diagnostic_weights": [4.0, 999.0, 1.0, 2.0, 3.0]})
+        assert result["model"] is not None
         np.testing.assert_allclose(result["model"].predict([[1.0]]).mean, [[20.0]])
         data = result["model"].training_data
         assert data is not None

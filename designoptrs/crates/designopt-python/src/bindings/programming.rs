@@ -5,7 +5,7 @@ use super::{RealArray1, RealArray2, native_error};
 use designopt_point::programming::{
     ActiveSetOptions, AdmmOptions, LinearConstraints, LinearProgram, PivotRule, ProgramBounds,
     ProgramIteration, ProgramResult, QuadraticInteriorPointOptions, QuadraticProgram, SimplexBasis,
-    SimplexOptions, TangentBasis, solve_linear_interior_point_with_progress, solve_linear_program,
+    SimplexOptions, TangentBasis, simplex, solve_linear_interior_point_with_progress,
     solve_quadratic_program_with_progress,
 };
 use numpy::{IntoPyArray, PyArray1, PyArray2};
@@ -461,16 +461,13 @@ program_options!(
     print_progress
 );
 
-/// Solve a linear program with simplex or the interior-point method.
+/// Solve a continuous linear program with the dense simplex method.
 ///
 /// Success needs numerical primal and dual qualification. A limit, infeasibility, unboundedness,
 /// and uncertain arithmetic each give their own status.
 ///
 /// Parameters:
 /// - `program` (`LinearProgram`): the model.
-/// - `method` (str): `simplex` (default) or `interior-point`. The latter solves the
-///   quadratic program with zero curvature and accepts `QuadraticInteriorPointOptions`.
-/// - `progress(record)` for `interior-point` receives every step. True requests a stop.
 /// - `options` (dict or None): the fields of the native `SimplexOptions` (designopt-point), which
 ///   documents their meanings and defaults: `pivot_rule` ("dantzig" or "bland"), `max_iterations`,
 ///   `feasibility_tolerance`, `optimality_tolerance`, `retain_history`, `retain_tableau` (copy the
@@ -487,37 +484,43 @@ program_options!(
 ///
 /// Raises:
 /// - `ValueError`: an unknown option key or an invalid pivot rule.
-#[pyfunction(name = "solve_linear_program", signature = (program, *, options=None, method="simplex", progress=None))]
-fn py_linear<'py>(
+#[pyfunction(name = "simplex", signature = (program, *, options=None))]
+fn py_simplex<'py>(
     py: Python<'py>,
     program: &PyLinearProgram,
     options: Option<&Bound<'py, PyDict>>,
-    method: &str,
+) -> PyResult<Bound<'py, PyDict>> {
+    let settings = simplex_options(options, SimplexOptions::default())?;
+    result_to_python(
+        py,
+        simplex(&program.inner, &settings).map_err(native_error)?,
+    )
+}
+
+/// Solve a continuous linear program with the homogeneous interior-point method.
+///
+/// The solver starts at zero clipped to the bounds and uses a quadratic model with zero curvature.
+///
+/// Parameters:
+/// - `program` (`LinearProgram`): the model.
+/// - `options` (`QuadraticInteriorPointOptions` or None): predictor-corrector controls.
+/// - `progress(record)` receives every step. True requests a stop.
+///
+/// Returns: a dictionary as for `simplex`, with predictor-corrector steps in the history.
+///
+/// Raises:
+/// - `ValueError`: invalid input or an unknown option key.
+#[pyfunction(name = "solve_linear_interior_point", signature = (program, *, options=None, progress=None))]
+fn py_linear_interior_point<'py>(
+    py: Python<'py>,
+    program: &PyLinearProgram,
+    options: Option<&Bound<'py, PyDict>>,
     progress: Option<&Bound<'py, PyAny>>,
 ) -> PyResult<Bound<'py, PyDict>> {
-    match designopt_core::choice!(method, ["simplex", "interior-point"]) {
-        Some("simplex") => {
-            if progress.is_some() {
-                return Err(PyValueError::new_err(
-                    "linear program progress requires method='interior-point'",
-                ));
-            }
-            let settings = simplex_options(options, SimplexOptions::default())?;
-            result_to_python(
-                py,
-                solve_linear_program(&program.inner, &settings).map_err(native_error)?,
-            )
-        }
-        Some("interior-point") => {
-            let settings = interior_options(options)?;
-            observe_program(py, progress, |observer| {
-                solve_linear_interior_point_with_progress(&program.inner, &settings, observer)
-            })
-        }
-        _ => Err(PyValueError::new_err(
-            "method must be simplex or interior-point",
-        )),
-    }
+    let settings = interior_options(options)?;
+    observe_program(py, progress, |observer| {
+        solve_linear_interior_point_with_progress(&program.inner, &settings, observer)
+    })
 }
 
 /// Solve a convex quadratic program with the selected method.
@@ -537,7 +540,7 @@ fn py_linear<'py>(
 ///   `feasibility_tolerance`, `optimality_tolerance`, `rank_tolerance`, `lagrange_tolerance`,
 ///   `tangent_basis` ("gram-schmidt" or "householder"), and `retain_history`.
 ///
-/// Returns: a dictionary as for `solve_linear_program`, with the Karush-Kuhn-Tucker (KKT) residuals
+/// Returns: a dictionary as for `simplex`, with the Karush-Kuhn-Tucker (KKT) residuals
 /// of the original model and the optional dual lower bound.
 ///
 /// Raises:
@@ -577,7 +580,7 @@ fn py_quadratic<'py>(
     }
 }
 
-/// Read a simplex options mapping over `base`; `solve_linear_program` documents the keys.
+/// Read a simplex options mapping over `base`; `simplex` documents the keys.
 ///
 /// `base` is the default of the record that holds the simplex options: `SimplexOptions::default()`
 /// for a standalone solve, or the simplex field of a method default, such as the 1e-6 tolerances of
@@ -750,7 +753,8 @@ fn py_branin<'py>(
 pub(super) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyLinearProgram>()?;
     module.add_class::<PyQuadraticProgram>()?;
-    module.add_function(wrap_pyfunction!(py_linear, module)?)?;
+    module.add_function(wrap_pyfunction!(py_simplex, module)?)?;
+    module.add_function(wrap_pyfunction!(py_linear_interior_point, module)?)?;
     module.add_function(wrap_pyfunction!(py_quadratic, module)?)?;
     module.add_function(wrap_pyfunction!(py_ackley, module)?)?;
     module.add_function(wrap_pyfunction!(py_branin, module)?)?;

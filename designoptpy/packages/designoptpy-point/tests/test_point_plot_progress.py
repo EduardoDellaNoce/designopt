@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from itertools import combinations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import NoReturn
@@ -364,14 +365,24 @@ def test_objective_progress_builds_pairwise_axes_without_contours() -> None:
     )
 
 
+@pytest.mark.filterwarnings("error:constrained_layout not applied")
 def test_objective_progress_accepts_11_variables() -> None:
-    """Objective progress accepts more than ten design variables."""
+    """All 55 projections and the objective history fit without overlapping labels."""
     plotted = plot_objective_value_progress_nd(
         gradient_trace_result(11), contour_resolution=5, animate=False
     )
     assert not isinstance(plotted, AnimationController)
-    assert isinstance(plotted.figure, Figure)
-    plt.close(plotted.figure)
+    try:
+        plotted.figure.canvas.draw()
+        assert len(plotted.axes) == 56
+        boxes = []
+        for axis in plotted.axes:
+            box = axis.get_tightbbox()
+            assert box is not None
+            boxes.append(box)
+        assert not any(first.overlaps(second) for first, second in combinations(boxes, 2))
+    finally:
+        plt.close(plotted.figure)
 
 
 def test_single_column_objective_progress_stacks_its_panels() -> None:

@@ -7,7 +7,7 @@ from typing import TypedDict, cast
 import numpy as np
 
 from designoptrs import DesignBox, DesignEvaluation, XRayDomain, XRayEvaluation, compute_xray_projections
-from designoptrs.contracts import FloatArray, XRayChunkedMetadata
+from designoptrs.contracts import FloatArray, XRayChunkedMetadata, XRayProjectionResult
 
 
 class RetainedBatchMetadata(TypedDict):
@@ -29,7 +29,7 @@ class NativeXRayBehavior(unittest.TestCase):
     def test_batch_across_pairs_reaches_the_native_run(self) -> None:
         """Batches across pairs cut the evaluator calls and keep the samples and labels."""
         box = DesignBox([0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
-        results = {}
+        results: dict[bool, XRayProjectionResult[None]] = {}
         calls = {}
         for batch in (False, True):
             domain = XRayDomain(box, box, ["p"], samples_per_pair=4, batch_size=12, batch_across_pairs=batch)

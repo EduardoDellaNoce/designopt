@@ -7,6 +7,7 @@ import unittest
 import numpy as np
 
 import designoptrs as rs
+from designoptrs.contracts import SolverName
 
 
 class ReferenceBenchmarkTests(unittest.TestCase):
@@ -37,6 +38,21 @@ class ReferenceBenchmarkTests(unittest.TestCase):
         quadratic = rs.maros_meszaros("HS21")["problem"]
         self.assertIsInstance(quadratic, rs.QuadraticProgram)
         self.assertEqual(quadratic.constant, -100.0)
+
+    def test_convergence_near_active_bounds(self) -> None:
+        """Optimized builds can lose stationarity near a bound even at the reference minimum."""
+        cases: tuple[tuple[SolverName, int], ...] = (("interior-point", 4), ("trust-region-sqp", 15))
+        for solver, number in cases:
+            with self.subTest(solver=solver, number=number):
+                case = rs.hock_schittkowski(number)
+                problem = case["problem"]
+                # Problem 4 has only variable bounds.
+                result = rs.solve(problem.objective, problem.initial_design, problem.bounds,
+                                  solver=solver, constraints=None if number == 4 else problem.evaluate_constraints)
+                self.assertEqual(result["status"], "converged", result["message"])
+                self.assertTrue(result["feasible"])
+                self.assertTrue(problem.bounds.contains(result["point"]))
+                self.assertAlmostEqual(problem.objective(result["point"]), case["value"], delta=1e-6)
 
     def test_front_shapes_and_options(self) -> None:
         """Keyword options select problem variants and matrix outputs retain both axes."""

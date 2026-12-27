@@ -1,5 +1,5 @@
 {
- "description": "Differential-evolution stage view, frame 0 of the animation (all legend slots), first pair row. Generated with Python 3.13.5 from plot_population_progress(stage='differential_evolution', show_contour=False, animate=True, variable_names=('x1', 'x2')) of DesignOptPy; the layers, connectors, highlight rings (stages._show_highlight inputs and the placed names), stack notes (stages._show_stack), legend texts, and title lines are read from the figure. Coordinates compare with absolute tolerance 1e-12; texts exactly.",
+ "description": "Differential-evolution stage view, frame 0 of the animation (all legend slots), first pair row. Generated with Python 3.13.5 from plot_population_progress(stage='differential_evolution', show_contour=False, animate=True, variable_names=('x1', 'x2')) of DesignOptPy; the layers, connectors, highlight rings (stages._show_highlight inputs and the placed names), stack notes (stages._show_stack), legend texts, and title lines are read from the figure. This record omits the coordinate mask, so its title marks the sources as unavailable. Coordinates compare with absolute tolerance 1e-12; texts exactly.",
  "lower": [
   -1.0,
   -1.0
@@ -158,7 +158,8 @@
  "expected": {
   "title": [
    "Differential evolution, iteration 1, population size 6",
-   "highlighted: target 2; donor members r1, r2, r3 = 3, 4, 5; trial accepted"
+   "highlighted: target 2; donor members r1, r2, r3 = 3, 4, 5; trial accepted",
+   "Trial coordinate sources were not recorded."
   ],
   "panels": [
    {
@@ -397,13 +398,6 @@
       }
      ]
     },
-    "stack_note": {
-     "text": "3 members here",
-     "at": [
-      0.5,
-      0.5
-     ]
-    },
     "legend": [
      {
       "text": "population member",
@@ -426,8 +420,17 @@
       "present": true
      },
      {
-      "text": "highlighted links",
+      "text": "members for this target",
       "present": true
+     }
+    ],
+    "stack_notes": [
+     {
+      "text": "3 members here",
+      "at": [
+       0.5,
+       0.5
+      ]
      }
     ]
    },
@@ -649,7 +652,6 @@
       }
      ]
     },
-    "stack_note": null,
     "legend": [
      {
       "text": "population member",
@@ -678,6 +680,15 @@
      {
       "present": true,
       "text": "difference $x_{r3}$ to $x_{r2}$"
+     }
+    ],
+    "stack_notes": [
+     {
+      "text": "3 members, 1 donor here",
+      "at": [
+       0.5,
+       0.5
+      ]
      }
     ]
    },
@@ -869,12 +880,19 @@
         0.15000000000000002,
         0.95
        ],
+       "role": "donor",
+       "name": "donor, trial"
+      },
+      {
+       "point": [
+        0.15000000000000002,
+        0.95
+       ],
        "role": "trial",
-       "name": "trial"
+       "name": null
       }
      ]
     },
-    "stack_note": null,
     "legend": [
      {
       "text": "target vector",
@@ -897,8 +915,36 @@
       "present": true
      },
      {
-      "text": "trial vector of the target",
+      "text": "highlighted donor",
       "present": true
+     },
+     {
+      "text": "highlighted trial",
+      "present": true
+     },
+     {
+      "text": "target to trial",
+      "present": true
+     },
+     {
+      "text": "donor to trial",
+      "present": false
+     }
+    ],
+    "stack_notes": [
+     {
+      "text": "3 targets, 1 donor here",
+      "at": [
+       0.5,
+       0.5
+      ]
+     },
+     {
+      "text": "1 target, 1 donor, 1 trial here",
+      "at": [
+       -0.3,
+       -0.4
+      ]
      }
     ]
    },
@@ -1009,13 +1055,6 @@
       }
      ]
     },
-    "stack_note": {
-     "text": "2 kept, 1 discarded here",
-     "at": [
-      0.5,
-      0.5
-     ]
-    },
     "legend": [
      {
       "text": "target kept: 4",
@@ -1038,8 +1077,21 @@
       "present": true
      },
      {
-      "text": "trial vector of the target",
+      "text": "highlighted trial",
       "present": true
+     },
+     {
+      "text": "competing target and trial",
+      "present": true
+     }
+    ],
+    "stack_notes": [
+     {
+      "text": "2 kept, 1 discarded here",
+      "at": [
+       0.5,
+       0.5
+      ]
      }
     ]
    }

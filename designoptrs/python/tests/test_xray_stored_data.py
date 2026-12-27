@@ -63,7 +63,7 @@ class NativeStoredXRayBehavior(unittest.TestCase):
         self.assertEqual(direct["sampling"]["calls"], 0)
         self.assertEqual(direct["projections"][0]["source_indices"], [0, 1])
         self.assertEqual(direct["projections"][2]["samples"].shape, (0, 3))
-        session = XRaySession(domain)
+        session: XRaySession[None] = XRaySession(domain)
         result = session.compute_projections(seed=7)
         session.commit(result)
         self.assertTrue(session.projections_current)
@@ -87,7 +87,7 @@ class NativeStoredXRayBehavior(unittest.TestCase):
             physical_measures=[[-1.0], [-1.0], [-1.0], [1.0]],
         )
         domain = XRayDomain.from_samples(data, template.configuration_json)
-        session = XRaySession(domain)
+        session: XRaySession[None] = XRaySession(domain)
         before = session.domain.configuration_json
         result = session.trim_stored_box(seed=3)
         self.assertEqual(result["number_stored_rows"], 4)
@@ -127,7 +127,7 @@ class NativeStoredXRayBehavior(unittest.TestCase):
                     "search_complete": True, "residual_exclusions": 0, "residual_exclusion_indices": [],
                     "all_requested_exclusions_removed": True}
 
-        session = XRaySession(domain)
+        session: XRaySession[None] = XRaySession(domain)
         custom = session.trim_stored_box(seed=3, ordering=ordering, trimmer=trimmer)
         self.assertEqual(scores_seen, [2])
         self.assertEqual(len(orders_seen), 1)
@@ -149,7 +149,7 @@ class NativeStoredXRayBehavior(unittest.TestCase):
 
     def test_results_workbook_holds_the_current_projections(self) -> None:
         """`results_workbook` and `export_results_workbook` hold the current projections and need a commit."""
-        session = XRaySession(stored_trim_domain())
+        session: XRaySession[None] = XRaySession(stored_trim_domain())
         with self.assertRaises(RuntimeError):
             session.results_workbook()
         session.commit(session.compute_projections(seed=7))

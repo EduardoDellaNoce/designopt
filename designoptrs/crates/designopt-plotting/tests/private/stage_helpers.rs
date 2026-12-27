@@ -3,7 +3,7 @@
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-use super::{connector_sample, stack_note};
+use super::{connector_sample, stack_notes};
 use serde_json::Value;
 use std::path::Path;
 
@@ -71,7 +71,8 @@ fn connector_sample_and_stack_counts_match_the_reference_vectors() {
             .iter()
             .map(|(name, points)| (name.as_str(), points.clone()))
             .collect();
-        let note = stack_note(&borrowed, [ranges[pair[0]], ranges[pair[1]]]);
+        let notes = stack_notes(&borrowed, [ranges[pair[0]], ranges[pair[1]]]);
+        let note = notes.first();
         let name = case["name"].as_str().expect("name");
         match &case["note"] {
             Value::Null => assert!(note.is_none(), "{name}: unexpected note {note:?}"),

@@ -376,6 +376,11 @@ fn restore(
     let mut lower = Array1::zeros(size);
     let mut upper = Array1::from_elem(size, f64::INFINITY);
     let mut linear = Array1::ones(size);
+    // Both signs of each equality already force its allowance above the absolute
+    // residual. A separate lower bound becomes a dependent blocker at zero.
+    for i in 0..p {
+        lower[n + m + i] = f64::NEG_INFINITY;
+    }
     for j in 0..n {
         lower[j] = program.bounds.lower[j];
         upper[j] = program.bounds.upper[j];

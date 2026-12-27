@@ -178,6 +178,7 @@ class NativeWorkflowBehavior(unittest.TestCase):
         self.assertEqual(len(one), len(three))
         for first, second in zip(one, three, strict=True):
             np.testing.assert_array_equal(first["removal"], second["removal"])
+            assert "corner" not in first["cut"] and "corner" not in second["cut"]
             for field in ("anchor", "inward_normal", "normalization"):
                 np.testing.assert_array_equal(first["cut"]["planar"][field], second["cut"]["planar"][field])
         with self.assertRaises(ValueError):

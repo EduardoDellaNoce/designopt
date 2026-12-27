@@ -8,8 +8,7 @@ Cover raw rejection, inactive evidence, response reuse and retention, and final 
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-from typing import NoReturn
+from typing import Literal, NoReturn
 
 import numpy as np
 import pytest
@@ -18,12 +17,14 @@ from numpy.testing import assert_allclose
 from designoptpy.core import CallableMapping, DesignEvaluation, MappingResult
 from designoptpy.core.arrays import FloatArray
 from designoptpy.point import (
+    BayesianOptimizationResult,
     BayesianOptions,
     EvaluationBudget,
     GeneticAlgorithmOptions,
     MappedParetoResult,
     ParetoSearchOptions,
     SamplingOptions,
+    SamplingResult,
     optimize_performance_score,
     optimize_quantities_of_interest,
     optimize_quantities_of_interest_pareto,
@@ -128,7 +129,7 @@ def test_quantity_workflow_rejects_a_deficit_response() -> None:
 
     with pytest.raises(TypeError, match="MappingResult"):
         optimize_quantities_of_interest(
-            DeficitMapping(),
+            DeficitMapping(),  # type: ignore[arg-type]
             [0.5],
             [0],
             [1],
@@ -146,7 +147,7 @@ def test_quantities_of_interest_restores_fixed_variables_in_batch_mapping() -> N
 
         def __init__(self) -> None:
             """Create an empty log of full design batches."""
-            self.samples = []
+            self.samples: list[FloatArray] = []
 
         def response(self, samples: FloatArray) -> tuple[FloatArray, FloatArray, None]:
             """Log the full designs and return their second coordinate."""
@@ -188,7 +189,9 @@ def test_quantity_mapper_retains_multiple_columns_for_solver_scalarization() -> 
 
 
 @pytest.mark.parametrize("policy", ["none", "metrics", "all"])
-def test_mapped_response_retention_preserves_result_and_full_work_count(policy: str) -> None:
+def test_mapped_response_retention_preserves_result_and_full_work_count(
+    policy: Literal["none", "metrics", "all"],
+) -> None:
     """Response retention limits keep the selected outputs and the actual model-row count."""
     observed: list[FloatArray] = []
 
@@ -265,6 +268,7 @@ def test_exact_last_response_cache_remains_independent_of_no_retention() -> None
         del options
         point = np.array([[0.2]])
         problem.objective(point)
+        assert problem.constraints is not None
         problem.constraints.evaluate(point)
         return _sequence_solver(problem)
 
@@ -341,6 +345,7 @@ def test_larger_response_cache_reuses_an_older_identical_request(
         del options
         problem.objective(np.array([[0.2]]))
         problem.objective(np.array([[0.4]]))
+        assert problem.constraints is not None
         problem.constraints.evaluate(np.array([[0.2]]))
         return _stopped_result(problem, np.array([0.2]), 0.04)
 
@@ -380,7 +385,7 @@ def test_mapped_record_cap_and_cache_size_reject_invalid_values_before_model_wor
             [0],
             [1],
             lambda p, f: p[:, 0],
-            **{option: limit},
+            **{option: limit},  # type: ignore[arg-type]
         )
 
 
@@ -524,6 +529,7 @@ def test_discovered_constraint_width_skips_rejected_row_mappers() -> None:
         """Observe usable x = 1, then claim a converged feasible result at rejected x = 0."""
         del options
         problem.objective(np.array([[1.0]]))
+        assert problem.constraints is not None
         problem.constraints.evaluate(np.array([[1.0]]))
         rejected = np.array([[0.0]])
         objective_value = float(np.asarray(problem.objective(rejected)).reshape(-1)[0])
@@ -593,6 +599,7 @@ def test_bayesian_global_tolerance_cannot_certify_raw_rejection(noisy: bool) -> 
     )
     assert not result.optimization.feasible
     assert not result.optimization.success
+    assert isinstance(result.optimization, BayesianOptimizationResult)
     assert not result.optimization.useful_completion
     assert result.optimization.status is OptimizationStatus.REJECTED_DESIGN
     assert result.optimization.solver_status is OptimizationStatus.OBJECTIVE_THRESHOLD
@@ -639,6 +646,8 @@ def test_performance_score_uses_physical_deficits_as_constraints() -> None:
     assert result.objective == pytest.approx(-1.5, abs=5e-8)
     # A completed explicit sweep is a budget stop: a usable feasible design, not a success.
     assert result.optimization.feasible and not result.optimization.success
+    assert isinstance(result.optimization, SamplingResult)
+    assert result.optimization.evaluated_constraints is not None
     assert_allclose(
         result.optimization.evaluated_constraints.inequality[:, 0],
         [-0.75, -0.25, 0.25],
@@ -685,6 +694,8 @@ def test_default_performance_score_weights_deficits_and_ignores_infinite_margins
     )
     # Unit weights: |(3, 4)| = 5, -(4 * 9)**(1/2) = -6, and the inactive row leaves -9.
     # Weights (2, 1): |(6, 8)| = 10 and -(1**2 * 8)**(1/3) = -2.
+    assert isinstance(result.optimization, SamplingResult)
+    assert result.optimization.evaluated_objectives is not None
     np.testing.assert_allclose(result.optimization.evaluated_objectives, expected, atol=1e-12)
 
 
@@ -723,10 +734,12 @@ def test_performance_score_forwards_score_options_to_deficit_to_label_score() ->
 
     calls: list[FloatArray] = []
 
-    def score_bad(violated: FloatArray, _weights: FloatArray) -> FloatArray:
+    def score_bad(
+        deficits: FloatArray, weights: FloatArray, *args: object, **kwargs: object
+    ) -> FloatArray:
         """Log violated rows and score each as 100 times its sum, unlike the default norm."""
-        calls.append(violated.copy())
-        return np.sum(violated, axis=1) * 100.0
+        calls.append(deficits.copy())
+        return np.sum(deficits, axis=1) * 100.0
 
     result = optimize_performance_score(
         Evaluator(),
@@ -758,17 +771,17 @@ def test_initial_all_rejected_score_batch_needs_no_score_reduction(
     class Evaluator:
         """Expose the controlled raw responses as signed requirement deficits."""
 
-        def evaluate(self, points: FloatArray) -> SimpleNamespace:
+        def evaluate(self, points: FloatArray) -> DesignEvaluation:
             """Return both deficit groups with positive infinity kept as rejection."""
             performance, physical = model(points)
-            return SimpleNamespace(
+            return DesignEvaluation(
                 performance_deficit=performance,
                 physical_feasibility_deficit=physical,
                 metadata=None,
             )
 
     def forbidden_score(
-        values: FloatArray, *args: FloatArray | float, **kwargs: FloatArray | float
+        deficits: FloatArray, weights: FloatArray, *args: object, **kwargs: object
     ) -> NoReturn:
         """Fail if the workflow scores a rejected row."""
         raise AssertionError("Rejected model rows do not have a usable objective.")
@@ -802,7 +815,7 @@ def test_performance_score_rejects_an_evaluator_that_returns_measures() -> None:
 
     with pytest.raises(TypeError, match="evaluator"):
         optimize_performance_score(
-            MeasureEvaluator(),
+            MeasureEvaluator(),  # type: ignore[arg-type]
             [0.5],
             [0.0],
             [1.0],
@@ -817,9 +830,9 @@ def test_inactive_physical_deficit_keeps_raw_evidence_and_weighted_finite_residu
     class Evaluator:
         """Supply a satisfied performance deficit and an inactive physical requirement."""
 
-        def evaluate(self, points: FloatArray) -> SimpleNamespace:
+        def evaluate(self, points: FloatArray) -> DesignEvaluation:
             """Return performance deficit -2 and the inactive physical deficit -inf."""
-            return SimpleNamespace(
+            return DesignEvaluation(
                 performance_deficit=np.full((len(points), 1), -2.0),
                 physical_feasibility_deficit=np.full((len(points), 1), -np.inf),
                 metadata=None,
@@ -830,6 +843,7 @@ def test_inactive_physical_deficit_keeps_raw_evidence_and_weighted_finite_residu
         del options
         points = np.array([[0.5]])
         value = float(np.asarray(problem.objective(points)).reshape(-1)[0])
+        assert problem.constraints is not None
         constraints = problem.constraints.evaluate(points)
         # Weight 2 turns the inactive placeholder -1 into -2; the rejection residual stays -1.
         np.testing.assert_allclose(constraints.inequality, [[-2.0, -1.0]], atol=1e-12)
@@ -914,6 +928,8 @@ def test_small_positive_physical_deficit_fails_final_qualification() -> None:
         solver="sampling",
         options=SamplingOptions(points=np.array([[0.5]])),
     )
+    assert isinstance(result.optimization, SamplingResult)
+    assert result.optimization.evaluated_constraints is not None
     assert result.optimization.evaluated_constraints.feasible()[0]
     # Final qualification uses the requirement label deficit <= 0, not the solver tolerance.
     assert result.optimization.feasible is False

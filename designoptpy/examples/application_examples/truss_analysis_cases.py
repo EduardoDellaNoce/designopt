@@ -24,7 +24,8 @@ hand-statics check beside the computed values. It records this console output in
 ``RESULTS/truss_analysis_cases/<timestamp>`` folder below the current folder and saves one
 figure per case, named after the case, for example ``two-bar-planar.png``. Each figure has
 three panels: the undeformed and the magnified deformed truss with its supports and loads,
-the bars colored by geometric strain, and the bars colored by stress. Then it shows the five
+the bars colored by geometric strain, and the bars colored by stress. The twelve-bar panels
+use zero-based node numbers to trace each joint across the views. Then the script shows the five
 figures and waits until their windows close. ``results_folder=None``, or the script option
 ``--no-save``, writes no file. ``show_figures=False``, or ``--no-show``, shows no window.
 ``keep_figures=True`` keeps the figures open after the call for interactive inspection.
@@ -310,7 +311,7 @@ def run(
             from matplotlib.transforms import blended_transform_factory
 
             from designoptpy.core.plotting.figures import save_figure, use_exact_decimal_ticks
-            from designoptpy.core.plotting.style import COLUMN_LAYOUTS, figure_style
+            from designoptpy.core.plotting.style import figure_style
 
             # plt.ioff() keeps an interactive session from showing a figure before the show
             # step. figure_style() gives the figures the font and sizes of the library views.
@@ -318,12 +319,9 @@ def run(
                 try:
                     for case in cases:
                         spatial = case.model.node_positions.shape[1] == 3
-                        # A 2 x 2 grid: the three panels and, in the fourth cell, the legend of
-                        # the deformation panel. The figure is a square of the full print
-                        # width: the tall planar trusses need the height, and a lower figure
-                        # leaves the 3-D axis labels no room between the rows.
-                        width = COLUMN_LAYOUTS["full"].width
-                        size = (width, width)
+                        # The wide six-bar truss needs less height at equal axis scale.
+                        planar_height = 5.8 if case.name == "six-bar-planar" else 7.4
+                        size = (10.4, 8.9) if spatial else (8.4, planar_height)
                         figure = plt.figure(figsize=size)
                         figures.append(figure)
                         if spatial:
@@ -331,7 +329,7 @@ def run(
                             # labels of the left column inside the figure.
                             engine = figure.get_layout_engine()
                             if isinstance(engine, ConstrainedLayoutEngine):
-                                engine.set(rect=(0.05, 0.0, 0.95, 1.0))
+                                engine.set(rect=(0.05, 0.04, 0.95, 0.96), hspace=0.11)
                         grid = figure.add_gridspec(2, 2)
                         # Without depth sorting, 3-D panels draw in the order of zorder, as
                         # 2-D panels do. Depth sorting compares whole layers: it put all bars
@@ -358,6 +356,7 @@ def run(
                             handles,
                             labels,
                             loc="center",
+                            labelspacing=0.8,
                             bbox_to_anchor=(0.75, 0.5),
                             bbox_transform=blended_transform_factory(
                                 figure.transFigure, key.transAxes
@@ -486,6 +485,11 @@ def _draw_case(
     model = case.model
     positions, connectivity = model.node_positions, model.connectivity
     deformation, strain, stress = panels
+    show_node_numbers = case.name == "twelve-bar-spatial"
+    spatial = positions.shape[1] == 3
+    span = np.max(np.ptp(positions, axis=0))
+    # A longer shaft keeps the arrow visible even after foreshortening.
+    length = (0.34 if spatial else 0.20) * span
     undeformed, deformed = plot_truss_deformation(
         deformation,
         positions,
@@ -493,34 +497,40 @@ def _draw_case(
         node_displacements=case.result.displacements,
         deformation_scale=deformation_scale,
         maximum_linewidth=2.0,
+        show_node_numbers=show_node_numbers,
     )
-    # In 3-D, bars cross the support triangles in the projection, so the supports lie above the
-    # bars, as in DesignOptRs. In 2-D, the triangles hang below their nodes, clear of the bars.
+    # In 3-D, a projected bar can cross a support, so the supports lie above the bars.
     supports, _ = plot_truss_supports_and_loads(
         deformation,
         positions,
         model.prescribed_displacements,
         model.node_forces,
         connectivity=connectivity,
-        support_options={"zorder": 2.1} if positions.shape[1] == 3 else None,
+        load_length=length,
+        load_options={"arrow_length_ratio": 0.32} if spatial else None,
+        support_options={"s": 17**2, "zorder": 2.1} if show_node_numbers else {"zorder": 2.1},
     )
     deformation.set_title("Deformation")
     # The colorbar is at the right of every panel, as in DesignOptRs. A 3-D colorbar is shorter
-    # than the panel, so it stays about as long as the drawn truss. It starts at the panel top, so
+    # than the panel, so it stays about as long as the drawn truss. It sits above center so
     # the y-axis name at the lower right, which the layout does not count, stays clear of it.
     gap = (
-        {"location": "right", "shrink": 0.6, "aspect": 25, "pad": 0.25, "anchor": (0.0, 1.0)}
+        {"location": "right", "shrink": 0.68, "aspect": 25, "pad": 0.14, "anchor": (0.0, 0.7)}
         if positions.shape[1] == 3
         else {}
     )
+    # A thin white rim separates the joints from the hollow bars.
+    joints = {"markersize": 5.0, "markeredgewidth": 0.6, "markeredgecolor": "white"}
     # The shared key names the line styles, so the panels draw no sign key of their own.
     plot_truss_element_response(
         strain,
         positions,
         connectivity,
         1e6 * case.geometric_strain,
+        plot_options=joints,
         colorbar_options={"label": "geometric strain ($10^{-6}$)", **gap},
         sign_key=False,
+        show_node_numbers=show_node_numbers,
     )
     strain.set_title("Geometric strain")
     # Open circles mark the zero-force bars: a small stress is also grey on the signed scale.
@@ -529,21 +539,34 @@ def _draw_case(
         positions,
         connectivity,
         case.result.stress,
+        plot_options=joints,
         colorbar_options={"label": "stress (MPa)", **gap},
         mark_zero=True,
         sign_key=False,
+        show_node_numbers=show_node_numbers,
     )
     stress.set_title("Stress")
 
-    # One scale for the three drawings: the union of the limits of every panel. The deformation
-    # panel holds the deformed nodes and the load arrows, so the union holds them too.
-    def limits_of(axes: Axes) -> list[tuple[float, float]]:
-        if isinstance(axes, Axes3D):
-            return [axes.get_xlim(), axes.get_ylim(), axes.get_zlim()]
-        return [axes.get_xlim(), axes.get_ylim()]
-
-    every = np.array([limits_of(axes) for axes in panels])
-    shared = np.column_stack([every[:, :, 0].min(axis=0), every[:, :, 1].max(axis=0)])
+    # All panels use the same physical extent. Include both possible ends of the load
+    # arrows so that a push and a pull get the same scale.
+    forces = model.node_forces
+    largest_force = np.max(np.linalg.norm(forces, axis=1))
+    arrows = forces * (length / largest_force if largest_force > 0 else 0.0)
+    points = np.vstack(
+        [
+            positions,
+            positions + deformation_scale * case.result.displacements,
+            positions - arrows,
+            positions + arrows,
+        ]
+    )
+    lower, upper = points.min(axis=0), points.max(axis=0)
+    if spatial:
+        # The pins and rollers need more room at the near edges of the scene box.
+        shared = np.column_stack([lower - 0.12 * span, upper + 0.03 * span])
+    else:
+        margin = 0.12 * np.max(upper - lower)
+        shared = np.column_stack([lower - margin, upper + margin])
     for axes in panels:
         axes.set_aspect("equal")
         axes.set_xlabel("x (mm)")
@@ -554,26 +577,29 @@ def _draw_case(
             axes.zaxis.set_ticks_position("lower")
             axes.zaxis.set_label_position("lower")
             axes.set_proj_type("ortho")
-            # Azimuth -75 degrees, as in DesignOptRs: at the default -60, two compressed bars
-            # of the twelve-bar truss share one projected path.
-            axes.view_init(elev=30.0, azim=-75.0)
+            # At the default azimuth two compressed bars share one projected path. These
+            # angles keep nodes clear of unrelated bars in both twelve-bar geometries.
+            if show_node_numbers:
+                axes.view_init(elev=32.0, azim=-74.0)
+            elif case.name == "six-bar-spatial":
+                axes.view_init(elev=25.0, azim=-53.0)
+            else:
+                axes.view_init(elev=30.0, azim=-75.0)
             # The rotated x and y labels move outward, clear of the tick labels. The steep y
             # axis needs more room for its labels.
-            axes.xaxis.labelpad = 10
+            axes.xaxis.labelpad = 7
             axes.yaxis.labelpad = 13
+            if case.name == "six-bar-spatial":
+                axes.zaxis.labelpad = 10
             axes.set_xlim(*shared[0])
             axes.set_ylim(*shared[1])
             axes.set_zlim(*shared[2])
-            # A zoom below one keeps the tick and axis labels inside the axes area, where the
-            # layout leaves room for them; the layout does not count 3-D axis labels.
-            axes.set_box_aspect(shared[:, 1] - shared[:, 0], zoom=0.9)
-            # Few ticks: the orthographic view foreshortens the depth axis, and dense tick
-            # labels there would overlap. The box is drawn to scale, so the three axes share
-            # one step: the round step of at most three intervals along the longest side. A
-            # finer step of a short side would crowd the labels of the longest side.
-            longest = shared[np.argmax(shared[:, 1] - shared[:, 0])]
-            step = float(np.diff(tick_locator(3).tick_values(*longest)[:2])[0])
-            for axis in (axes.xaxis, axes.yaxis, axes.zaxis):
+            axes.set_box_aspect(shared[:, 1] - shared[:, 0], zoom=1.08)
+            # A short side still needs two tick labels. The physical aspect ratio
+            # comes from the limits, independently of the tick interval.
+            for axis, limits in zip((axes.xaxis, axes.yaxis, axes.zaxis), shared, strict=True):
+                count = 2 if axis is axes.yaxis else 3
+                step = float(np.diff(tick_locator(count).tick_values(*limits)[:2])[0])
                 axis.set_major_locator(MultipleLocator(step))
         else:
             axes.set_xlim(*shared[0])
@@ -595,7 +621,10 @@ def _draw_case(
     handles.extend(supports)
     labels.extend(str(support.get_label()) for support in supports)
     if np.any(model.node_forces):
-        handles.append(load_legend_key())
+        load = load_legend_key()
+        if spatial:
+            load.set_arrowstyle("->")
+        handles.append(load)
         labels.append("applied load")
     handles.append(member_line_key(SIGNED_COLORMAP(1.0)))
     labels.append("tension")
@@ -605,6 +634,8 @@ def _draw_case(
     # stress panel (ZERO_RESPONSE_TOLERANCE decides, as in that panel).
     stresses = np.abs(case.result.stress)
     if np.any(stresses <= ZERO_RESPONSE_TOLERANCE * np.max(stresses)):
+        handles.append(member_line_key(SIGNED_COLORMAP(0.5)))
+        labels.append("near-zero strain or stress")
         handles.append(
             Line2D(
                 [],
@@ -616,7 +647,7 @@ def _draw_case(
                 markeredgecolor=NEUTRAL_COLOR,
             )
         )
-        labels.append("zero force")
+        labels.append("zero force (bar midpoint)")
     return handles, labels
 
 

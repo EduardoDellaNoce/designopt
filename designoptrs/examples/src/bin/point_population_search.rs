@@ -1,9 +1,12 @@
 //! Compare three population searches on the Himmelblau function with its four minima.
 //! From `designoptrs`: `cargo run -p designopt-examples --bin point_population_search`.
-//! A plain run saves its console lines, `search_paths.svg` (the best design of each generation on the
-//! objective contours), `objective_error.svg`, and `Results.json` (the settings and one checked-run
-//! record per method) in a new run folder below `RESULTS`, then opens the figure index. Add `--no-show`
+//! A plain run saves its console lines, `search_paths.svg`, `objective_error.svg`, and `Results.json`
+//! (the settings and one checked run per method) below `RESULTS`, then opens the figure index. Add `--no-show`
 //! to keep the viewer closed, or `--no-save` to write no file.
+//! The path figure compares the best designs on the objective contours.
+//! Each detail panel scales the axes independently. Use the overview to compare distances and angles.
+//! The start is the best initial member.
+//! Arrows show the direction of long steps. The final marker shows the returned design.
 //!
 //! Problem: minimize the Himmelblau function `f(x) = (x1^2 + x2 - 11)^2 + (x1 + x2^2 - 7)^2` on the box
 //! `[-4, 4]^2`. The initial design `[-3, 0]` is placed in the first population of each search. The
@@ -85,11 +88,18 @@ use std::time::Instant;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
 use designopt_examples::point_lessons::{
-    PointLesson, PointLessonResult, PointRun, lesson_figures, lesson_table_lines, point_run_record,
-    summarize_point_result, swarm_order_two_terms,
+    PointLesson, PointLessonResult, PointRun, lesson_table_lines, point_run_record,
+    population_lesson_figures, summarize_point_result, swarm_order_two_terms,
 };
 use designopt_examples::run_results::{self, matrix, numbers};
 use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_plotting::style::{
+    FigureColumn, FigureShape, MarkerShape, NEUTRAL_COLOR, darker_color, is_light_color, item_color,
+};
+use designopt_plotting::{
+    AxesOptions, FigureOptions, LinePattern, OverlayGeometry, OverlayLayer, OverlayOptions,
+    SvgPlot, overlay_svg, svg_grid_with_title,
+};
 use designopt_point::population::{
     DifferentialEvolutionOptions, GeneticAlgorithmOptions, ParticleSwarmOptions, PopulationOptions,
     VelocityBounds, differential_evolution, genetic_algorithm, particle_swarm,
@@ -266,6 +276,124 @@ fn parse_arguments(
     Ok(Some((run, settings)))
 }
 
+/// Draw one path at its own scale so a second method cannot cover it.
+fn path_detail(run: &PointRun, index: usize) -> Result<SvgPlot> {
+    let color = item_color(index);
+    let stroke = if is_light_color(color) {
+        darker_color(color, 0.65)
+    } else {
+        color
+    };
+    let path: Vec<_> = run
+        .trajectory
+        .points
+        .rows()
+        .into_iter()
+        .map(|row| [row[0], row[1]])
+        .collect();
+    let returned = [run.point[0], run.point[1]];
+    // A long step in one coordinate can hide nearly all motion in the other.
+    let mut lower = returned;
+    let mut upper = returned;
+    for point in &path {
+        for i in 0..2 {
+            lower[i] = lower[i].min(point[i]);
+            upper[i] = upper[i].max(point[i]);
+        }
+    }
+    let span = [0, 1].map(|i| (upper[i] - lower[i]).max(0.01));
+    let limits = |i: usize| {
+        let center = 0.5 * (lower[i] + upper[i]);
+        Some((center - 0.6 * span[i], center + 0.6 * span[i]))
+    };
+    let mut layers = vec![OverlayLayer {
+        color: stroke,
+        label: String::new(),
+        geometry: OverlayGeometry::Polyline {
+            points: path.clone(),
+            pattern: LinePattern::Solid,
+            line_width: 2.0,
+        },
+    }];
+    // Try alternate positions when two steps retrace the same route.
+    let start = path[0];
+    let mut occupied = vec![start, returned];
+    for step in path.windows(2) {
+        let [x, y] = step[0];
+        let (dx, dy) = (step[1][0] - x, step[1][1] - y);
+        let length = (dx / span[0]).hypot(dy / span[1]);
+        if length < 0.15 {
+            continue;
+        }
+        for fraction in [0.6, 0.35, 0.75] {
+            let (cx, cy) = (x + fraction * dx, y + fraction * dy);
+            if occupied
+                .iter()
+                .any(|[a, b]| ((cx - a) / span[0]).hypot((cy - b) / span[1]) < 0.065)
+            {
+                continue;
+            }
+            occupied.push([cx, cy]);
+            let (ux, uy) = (0.035 * dx / span[0] / length, 0.035 * dy / span[1] / length);
+            let tip = |along: f64, across: f64| {
+                [
+                    cx + span[0] * (along * ux - across * uy),
+                    cy + span[1] * (along * uy + across * ux),
+                ]
+            };
+            layers.push(OverlayLayer {
+                color: stroke,
+                label: String::new(),
+                geometry: OverlayGeometry::Polygon {
+                    vertices: vec![tip(0.5, 0.0), tip(-0.5, 0.4), tip(-0.5, -0.4)],
+                    fill_opacity: 1.0,
+                    outline: None,
+                    line_width: 1.0,
+                },
+            });
+            break;
+        }
+    }
+    for (points, label, shape, size, color) in [
+        (path, "", MarkerShape::Dot, 10.0, stroke),
+        (vec![start], "start", MarkerShape::Square, 13.0, color),
+        (vec![returned], "", MarkerShape::Diamond, 11.0, [255; 3]),
+        (
+            vec![returned],
+            "final design",
+            MarkerShape::Diamond,
+            8.0,
+            NEUTRAL_COLOR,
+        ),
+    ] {
+        layers.push(OverlayLayer {
+            color,
+            label: label.into(),
+            geometry: OverlayGeometry::Markers {
+                points,
+                shape,
+                size,
+            },
+        });
+    }
+    overlay_svg(
+        &layers,
+        &OverlayOptions::default(),
+        &FigureOptions {
+            title: run.method.clone(),
+            ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
+        },
+        &AxesOptions {
+            x_label: "$x_{1}$".into(),
+            y_label: "$x_{2}$".into(),
+            x_limits: limits(0),
+            y_limits: limits(1),
+            equal_aspect: Some(false),
+            ..AxesOptions::default()
+        },
+    )
+}
+
 /// Run three population searches on the Himmelblau function and compare their checked results.
 ///
 /// The wells that the searches reach are random outcomes. The lesson returns a numerical error only
@@ -414,7 +542,41 @@ fn main() -> Result<()> {
     }
     if out.folder().is_some() {
         let (paths, errors) =
-            lesson_figures(&result.lesson, &result.summaries, &mut objective, None)?;
+            population_lesson_figures(&result.lesson, &result.summaries, &mut objective)?;
+        let mut panels = vec![paths];
+        for (index, summary) in result.summaries.iter().enumerate() {
+            panels.push(path_detail(&summary.run, index)?);
+        }
+        // The seed determines which methods share the same initial best member.
+        let mut note =
+            "Detail axes scale independently to show short and overlapping paths.".to_owned();
+        let shared: Vec<_> = result
+            .summaries
+            .iter()
+            .filter(|s| {
+                let start = s.run.trajectory.points.row(0);
+                result
+                    .summaries
+                    .iter()
+                    .filter(|other| other.run.trajectory.points.row(0) == start)
+                    .count()
+                    > 1
+            })
+            .map(|s| s.run.method.as_str())
+            .collect();
+        match shared.as_slice() {
+            [first, second] => note.push_str(&format!(" {first} and {second} share a start.")),
+            [_, _, _] => note.push_str(" All three methods share a start."),
+            _ => {}
+        }
+        let grid =
+            svg_grid_with_title(&panels, 2, &note, FigureOptions::default().legend_font_size)?;
+        let paths = svg_grid_with_title(
+            &[grid],
+            1,
+            "Best design at each iteration",
+            FigureOptions::default().title_font_size,
+        )?;
         out.write_svg("search_paths.svg", &paths)?;
         out.write_svg("objective_error.svg", &errors)?;
     }

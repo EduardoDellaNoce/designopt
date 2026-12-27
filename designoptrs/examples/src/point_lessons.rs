@@ -65,7 +65,7 @@
 use designopt_core::{DesignOptError, Result, format_general};
 use designopt_plotting::style::{
     FIELD_LINE_COLOR, FigureColumn, FigureShape, ITEMS_PER_LINE_STYLE, MarkerShape, NEUTRAL_COLOR,
-    item_color,
+    PHASE_COLOR, item_color,
 };
 use designopt_plotting::{
     AxesOptions, AxisScale, ContourLayer, CoordinateOrder, FieldLimits, FigureOptions, LinePattern,
@@ -667,6 +667,28 @@ pub fn lesson_figures(
     objective: &mut LessonObjective<'_>,
     constraints: Option<&mut LessonConstraints<'_>>,
 ) -> Result<(SvgPlot, SvgPlot)> {
+    draw_lesson(lesson, summaries, objective, constraints, false)
+}
+
+/// Draw the overview and error figure for a population comparison with per-method detail panels.
+///
+/// Inputs and errors follow [`lesson_figures`] for a bound-only problem. The overview draws
+/// the paths first, then marks each initial best member and each returned design.
+pub fn population_lesson_figures(
+    lesson: &PointLesson,
+    summaries: &[PointRunSummary],
+    objective: &mut LessonObjective<'_>,
+) -> Result<(SvgPlot, SvgPlot)> {
+    draw_lesson(lesson, summaries, objective, None, true)
+}
+
+fn draw_lesson(
+    lesson: &PointLesson,
+    summaries: &[PointRunSummary],
+    objective: &mut LessonObjective<'_>,
+    constraints: Option<&mut LessonConstraints<'_>>,
+    overview: bool,
+) -> Result<(SvgPlot, SvgPlot)> {
     lesson.validate()?;
     if lesson.lower.len() != 2 {
         return Err(DesignOptError::InvalidInput(
@@ -785,10 +807,38 @@ pub fn lesson_figures(
                 .map(|row| [row[0], row[1]])
                 .collect(),
             color: item_color(index),
-            style: SeriesStyle::LineAndMarkers(CoordinateOrder::AsProvided),
+            style: if overview {
+                SeriesStyle::Line(CoordinateOrder::AsProvided)
+            } else {
+                SeriesStyle::LineAndMarkers(CoordinateOrder::AsProvided)
+            },
             dashed: index >= ITEMS_PER_LINE_STYLE,
         })
         .collect();
+    if overview {
+        // Intermediate steps use the detail panels. Nested markers here would cover both endpoints.
+        let starts: Vec<_> = paths
+            .iter()
+            .filter_map(|path| path.points.first().copied())
+            .collect();
+        let ends = summaries
+            .iter()
+            .map(|s| [s.run.point[0], s.run.point[1]])
+            .collect();
+        for (points, label, shape) in [
+            (starts, "start", MarkerShape::Square),
+            (ends, "final design", MarkerShape::Diamond),
+        ] {
+            paths.push(Series2d {
+                label: label.into(),
+                points,
+                // The darker plus must stay visible inside a final design at a minimum.
+                color: PHASE_COLOR,
+                style: SeriesStyle::ScatterShape(shape),
+                dashed: false,
+            });
+        }
+    }
     // Above the paths, which often end on a minimum. The open plus sign leaves a method marker
     // under it visible, and an explicit shape keeps the shapes of the method markers.
     paths.push(Series2d {
@@ -807,7 +857,12 @@ pub fn lesson_figures(
         &layers,
         &paths,
         &FigureOptions {
-            title: "Best-design paths on objective contours".into(),
+            title: if overview {
+                "Overview on objective contours"
+            } else {
+                "Best-design paths on objective contours"
+            }
+            .into(),
             max_points: FIGURE_MAX_POINTS,
             ..FigureOptions::with_shape(FigureShape::Square, FigureColumn::Full)
         },
@@ -819,7 +874,11 @@ pub fn lesson_figures(
             equal_aspect: Some(true),
             ..AxesOptions::default()
         },
-        "marker: best design of an iteration",
+        if overview {
+            ""
+        } else {
+            "marker: best design of an iteration"
+        },
     )?;
     let errors: Vec<Series2d> = summaries
         .iter()

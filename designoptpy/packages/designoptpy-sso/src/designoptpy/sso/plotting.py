@@ -4219,9 +4219,9 @@ def _add_direction_arrows(
     the first consolidation iteration, the step into the largest value (where the path turns
     back), and the longest step of the later half of the exploration after that peak, where
     the path often loops over itself; each of the last three only at 5 % of the extent or
-    more. A head sits at the middle of its step as drawn, or at 40, 60, 30, or 70 % of it, at
-    the first place that keeps ``clear`` points from the step ends and from every point; a
-    step without such a place gets no head. Each head takes the grey of its step, so the
+    more. A head starts at the middle of its step as drawn and moves toward either end
+    to avoid markers and other segments. A step without room gets no head.
+    Each head takes the grey of its step, so the
     arrows keep the light-to-dark order of the path. DesignOptRs uses the same rule.
     """
     finite = np.isfinite(x) & np.isfinite(y)
@@ -4269,14 +4269,16 @@ def _add_direction_arrows(
         delta_x, delta_y = points_x[index + 1] - start_x, points_y[index + 1] - start_y
         segment_length = float(np.hypot(delta_x, delta_y))
         place: float | None = None
-        for fraction in (0.5, 0.4, 0.6, 0.3, 0.7):
+        for fraction in (0.5, 0.4, 0.6, 0.3, 0.7, 0.2, 0.8, 0.15, 0.85):
             if min(fraction, 1.0 - fraction) * segment_length < clear:
                 continue
-            distances = np.hypot(
-                points_x[finite] - (start_x + fraction * delta_x),
-                points_y[finite] - (start_y + fraction * delta_y),
-            )
-            if float(distances.min()) >= clear:
+            cx, cy = start_x + fraction * delta_x, start_y + fraction * delta_y
+            distances = np.hypot(points_x[finite] - cx, points_y[finite] - cy)
+            # Keep both arms off nearby segments, especially at a shallow crossing.
+            if (
+                float(distances.min()) >= clear
+                and _clearance(cx, cy, points_x, points_y, skip=[index]) >= 3.6
+            ):
                 place = fraction
                 break
         if place is None:
@@ -4454,6 +4456,43 @@ def _marker_inradius(marker: MarkerType) -> float:
 
 # Text measurement without a drawn canvas, in points, with the current font settings.
 _TEXT_TO_PATH = TextToPath()
+
+
+def _path_details(
+    purity: FloatArray, measure: FloatArray, exploring: BoolArray, *, single: bool
+) -> list[slice]:
+    """Find crowded phase endings that fit one labeled column per iteration.
+
+    The two coordinates can coincide, even for different iterations. Separate
+    traces against iteration keep their order and show repeated values.
+    """
+    count = len(measure)
+    finite = np.isfinite(purity) & np.isfinite(measure)
+    if not finite.any():
+        return []
+    # A separation under 5% of both spans leaves little room for a step number.
+    dx = 0.05 * float(np.ptp(purity[finite]))
+    dy = 0.05 * float(np.ptp(measure[finite]))
+    # Reserve room for the widest iteration label, including the gap to its neighbor.
+    capacity = (26 if single else 54) // (len(str(count)) + 1)
+    details: list[slice] = []
+    for phase in (exploring, ~exploring):
+        indices = np.flatnonzero(phase & finite)
+        if not indices.size:
+            continue
+        end = int(indices[-1]) + 1
+        start = end - 1
+        while start > max(0, end - capacity) and phase[start - 1] and finite[start - 1]:
+            start -= 1
+        if np.ptp(purity[start:end]) == np.ptp(measure[start:end]) == 0:
+            continue
+        if any(
+            abs(purity[i] - purity[j]) <= dx and abs(measure[i] - measure[j]) <= dy
+            for i in range(start, end - 1)
+            for j in range(i + 1, end)
+        ):
+            details.append(slice(start, end))
+    return details
 
 
 def _label_iterations(
@@ -5492,6 +5531,7 @@ def _metric_views(
         *,
         phase_label: str | None = "consolidation phase",
         fixed_height: bool = True,
+        single_height: float = _PLOT_HEIGHT,
     ) -> None:
         """Give the scalar axes exact tick decimals, add the figure legend, then retain the figure.
 
@@ -5508,12 +5548,14 @@ def _metric_views(
             Legend text of the phase shading, the last entry. None when the view has no
             shading.
         fixed_height : bool, default=True
-            At one column, set the figure height so that the first axes is ``_PLOT_HEIGHT`` inches
+            At one column, set the figure height so that the first axes is ``single_height`` inches
             high, whatever the legend and caption need, then grow it to the lowest figure shape
             that holds it. At the full width, keep the figure size, unless the first axes would be
             lower than ``_FULL_PLOT_HEIGHT``: then the figure grows until the axes has that height,
             and then to the lowest figure shape that holds it. Views with several stacked axes or
             with rows of bars pass False: their own height snaps to the nearest figure shape.
+        single_height : float
+            Target height of the first axes in inches for a fixed-height single column.
         """
 
         # Notes (entries without a line or a marker) are definitions, not keys: they go to a
@@ -5601,7 +5643,7 @@ def _metric_views(
                 engine.execute(figure)
                 drawn_height = main_axis.get_position().height * figure.get_figheight()
                 if column == "single":
-                    figure.set_figheight(figure.get_figheight() + _PLOT_HEIGHT - drawn_height)
+                    figure.set_figheight(figure.get_figheight() + single_height - drawn_height)
                     continue
                 boxes = [axis.yaxis.get_tightbbox(get_renderer()) for axis in figure.axes]
                 label_overflow = max(
@@ -7033,7 +7075,43 @@ def _metric_views(
             )
             # The path as drawn: without the measures below the axis.
             drawn_path = np.where(below_path, np.nan, path)
-            figure, (axis,) = new_figure()
+            details = _path_details(purity, drawn_path, exploring, single=column == "single")
+            figure, axes = new_figure(
+                1 + 2 * len(details), [3.0] + [1.0] * (2 * len(details)), share_x=False
+            )
+            axis = axes[0]
+            if details:
+                figure.set_figheight((3.9 + 2.85 * len(details)) * print_scale)
+            for row, window in enumerate(details):
+                purity_strip, measure_strip = axes[1 + 2 * row : 3 + 2 * row]
+                explore = exploring[window.start]
+                purity_strip.set_title(
+                    "Exploration detail" if explore else "Consolidation detail",
+                    loc="left",
+                    fontsize=text_size("text"),
+                )
+                for strip, values, label in (
+                    (purity_strip, purity, "purity"),
+                    (
+                        measure_strip,
+                        drawn_path,
+                        r"$V/V_{\mathrm{ds}}$" if normalized_before is not None else "$V$",
+                    ),
+                ):
+                    strip.plot(
+                        steps[window],
+                        values[window],
+                        color=blue if explore else _CONSOLIDATION_POINT_COLOR,
+                        marker="o" if explore else "s",
+                        markersize=5 * print_scale,
+                        linewidth=1.1 * print_scale,
+                    )
+                    strip.set_ylabel(label)
+                    strip.margins(x=0.045, y=0.15)
+                    strip.set_xticks(steps[window])
+                    strip.yaxis.set_major_locator(MaxNLocator(nbins=4 if column == "full" else 3))
+                purity_strip.tick_params(labelbottom=False)
+                measure_strip.set_xlabel("iteration $k$")
             # The path segments darken from the first to the last iteration, and a few
             # arrowheads (see _add_direction_arrows) give the direction. Over many iterations
             # the path is a web: it becomes a thin grey line at half opacity, visible under the
@@ -7321,14 +7399,27 @@ def _metric_views(
                     linewidths=0.8,
                     zorder=4,
                 )
-            if normalized_before is not None:
-                # The symbol of the axis label is defined in the caption, as in TotalMeasure.
+            if details:
                 entries.append(
                     Line2D(
                         [],
                         [],
                         linestyle="none",
-                        label="$V_{\\mathrm{ds}}$: measure of the design space",
+                        label=(
+                            "$V$ measures the candidate space before trimming."
+                            if component
+                            else "$V$ measures the candidate box before trimming."
+                        ),
+                    )
+                )
+            if normalized_before is not None:
+                # The denominator is the same in the overview and the detail panels.
+                entries.append(
+                    Line2D(
+                        [],
+                        [],
+                        linestyle="none",
+                        label="$V_{\\mathrm{ds}}$ measures the design space.",
                     )
                 )
             if below_path.any():
@@ -7354,14 +7445,22 @@ def _metric_views(
                         [],
                         [],
                         linestyle="none",
-                        label=f"consolidation: {int(np.count_nonzero(settled))} iterations at "
-                        f"{distinct} distinct points",
+                        label=f"Consolidation visits {distinct} distinct "
+                        f"{'point' if distinct == 1 else 'points'} in "
+                        f"{int(np.count_nonzero(settled))} iterations.",
                     )
                 )
             missing = _missing_note([(path_label, path), ("sample purity", purity)])
             if missing is not None:
                 entries.append(Line2D([], [], linestyle="none", label=missing))
-            finish("NormalizedMeasureSample", figure, [order_keys, entries], phase_label=None)
+            # Keep room for the milestone leaders above the stacked detail panels.
+            finish(
+                "NormalizedMeasureSample",
+                figure,
+                [order_keys, entries],
+                phase_label=None,
+                single_height=2.85 if details else _PLOT_HEIGHT,
+            )
             if count:
                 # The callouts are placed in points, so they need the final axes size: the
                 # layout runs now, after the legend and the caption took their room.
@@ -8237,7 +8336,9 @@ def plot_box_metrics(
     - ``NormalizedMeasureSample``: the size-purity path of the run, in iteration order, with
       callouts at the first and the last iteration, the largest measure, and the end of
       exploration. A callout of a point that several iterations share names them all
-      ("last, k = 35 to 40"). The measure axis is logarithmic when the measure spans more
+      ("last, k = 35 to 40"). For crowded phase endings, detail panels show purity
+      and measure before trimming against the same iteration numbers. Each panel
+      uses its own vertical scale. The main measure axis is logarithmic when the measure spans more
       than a factor of 100, with the range rule of ``TotalMeasure``: a point below the axis
       is marked on the
       bottom edge at its purity, with a label of its iterations beside the mark, and named in
@@ -8251,7 +8352,7 @@ def plot_box_metrics(
       With two or more minor stages (below 2 %), the top panel shows the major stages and the sum
       of the minor ones, and a lower panel splits that sum on its own scale.
 
-    Conventions: every view over the iterations shades the consolidation phase. Dashed lines
+    Conventions: views over both phases by iteration shade the consolidation phase. Dashed lines
     with open markers mean "before trimming". Green and red mean good and bad samples only;
     other colors identify the quantity, design variable, component, or stage. A caption block
     below the axes holds definitions, such as of a symbol or a rule, so the key above stays

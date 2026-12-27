@@ -9,7 +9,10 @@ from designoptrs import (
     ConstraintResiduals, nondominated_mask, optimize_population,
     optimize_population_domain, pareto_search, pareto_search_domain,
 )
-from designoptrs.contracts import FloatArray, PopulationConvergenceState, PopulationIteration, PopulationMethod
+from designoptrs.contracts import (
+    DifferentialEvolutionOptions, FloatArray, GeneticAlgorithmOptions, HypervolumeTarget, ParetoSearchOptions,
+    ParticleSwarmOptions, PopulationConvergenceState, PopulationIteration, PopulationMethod,
+)
 
 
 class NativePopulationBehavior(unittest.TestCase):
@@ -186,6 +189,7 @@ class NativePopulationBehavior(unittest.TestCase):
                     assert details is not None
                     self.assertEqual(details["kind"], method)
                     assert details["kind"] != "covariance-matrix-adaptation"
+                    assert details["kind"] != "natural-evolution-strategy"
                     self.assertLessEqual(float(np.max(details["starting_population"][:, 0])), 1.0)
                 replay = optimize_population(method, lambda point: float((point[0] - 0.25) ** 2), bounds,
                     initial=initial, seed=91,
@@ -309,7 +313,7 @@ class NativePopulationBehavior(unittest.TestCase):
             return (points[:, 0] - 0.3) ** 2 + (points[:, 1] + 0.2) ** 2
 
         bounds = DesignBox([-1.0, -1.0], [1.0, 1.0])
-        options = {"population": {"population_size": 6, "max_iterations": 4}}
+        options: ParticleSwarmOptions = {"population": {"population_size": 6, "max_iterations": 4}}
         expected = optimize_population("particle-swarm", scalar, bounds, seed=3, options=options)
         result = optimize_population("particle-swarm", rows, bounds, seed=3, options=options,
             vectorized=True)
@@ -328,7 +332,7 @@ class NativePopulationBehavior(unittest.TestCase):
             """Return the inequality x - 0.5 <= 0."""
             return ConstraintResiduals([point[0] - 0.5])
 
-        options = {"population": {"population_size": 6, "max_iterations": 3, "population_tolerance": None}}
+        options: DifferentialEvolutionOptions = {"population": {"population_size": 6, "max_iterations": 3, "population_tolerance": None}}
         result = optimize_population_domain("differential-evolution", lambda point: float((point[0] - 1.0) ** 2),
             bounds, constraints=residuals, inequality_tolerances=[1e-3], seed=5, options=options,
             feasibility={"constraint_selection": "scalar-merit", "evaluation": {"penalty_constant": 0.1},
@@ -368,12 +372,12 @@ class NativePopulationBehavior(unittest.TestCase):
                 constraints=residuals, options=options, feasibility={"evaluation": {"penalty_constant": 0.1}})
         with self.assertRaisesRegex(ValueError, "constraint_selection must be feasible-first or scalar-merit"):
             optimize_population_domain("differential-evolution", lambda point: float(point[0]), bounds,
-                options=options, feasibility={"constraint_selection": "merit"})
+                options=options, feasibility={"constraint_selection": "merit"})  # type: ignore[arg-type]
 
     def test_population_records_keep_variation_draws_offspring_and_generator_state(self) -> None:
         """Genetic draws, Pareto offspring, and the generator state reach the plain population records."""
         bounds = DesignBox([0.0], [1.0])
-        options = {"population": {"population_size": 4, "max_iterations": 2, "population_tolerance": None}}
+        options: GeneticAlgorithmOptions = {"population": {"population_size": 4, "max_iterations": 2, "population_tolerance": None}}
         result = optimize_population("genetic-algorithm", lambda point: float((point[0] - 0.25) ** 2), bounds,
             seed=11, options=options)
         details = result["history"][0]["details"]
@@ -418,9 +422,9 @@ class NativePopulationBehavior(unittest.TestCase):
             """Return three conflicting objectives of one coordinate."""
             return np.array([point[0], 1.0 - point[0], (point[0] - 0.5) ** 2])
 
-        reference = {"reference_point": [1.5, 1.5, 1.5], "target": 100.0}
+        reference: HypervolumeTarget = {"reference_point": [1.5, 1.5, 1.5], "target": 100.0}
         line = DesignBox([0.0], [1.0])
-        options = {"population_size": 8, "max_iterations": 3, "hypervolume_target": reference}
+        options: ParetoSearchOptions = {"population_size": 8, "max_iterations": 3, "hypervolume_target": reference}
         exact = pareto_search(tradeoff, line, seed=2, options=options)
         swept = pareto_search(tradeoff, line, seed=2, options={**options,
             "hypervolume_options": {"dimension_sweep": True, "workers": 2}})

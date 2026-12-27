@@ -65,5 +65,5 @@ class StochasticRankingParents(unittest.TestCase):
             with self.assertRaises(error):
                 optimize_population_domain(
                     "stochastic-ranking-evolution-strategy", unexpected,
-                    DesignBox([0.0], [5.0]), options=options,
+                    DesignBox([0.0], [5.0]), options=options,  # type: ignore[arg-type]
                 )

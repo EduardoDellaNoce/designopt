@@ -74,12 +74,11 @@ pub struct NelderMeadOptions {
     pub rank_check_interval: usize,
     /// Evaluate nonlinear constraints only for the returned vertex. Default: `false`.
     ///
-    /// The search compares raw objective values, so it never reads trial residuals. With this
-    /// switch, each design costs one objective row, and one constraint row stays reserved for a
-    /// final callback at the returned vertex. The default instead evaluates the constraints with
-    /// every objective row and needs no final callback. With the switch, the constraint counts
-    /// and the budget stops change, and a constraint callback error at a trial is not seen.
-    pub defer_constraints: bool,
+    /// Deferral requires zero weight for every constraint term. This method always compares
+    /// raw objectives, so it meets that condition. Each design then costs one objective row.
+    /// The budget reserves one constraint row for the final observation at the returned vertex.
+    /// This can change budget stops and the verdict of a noisy or stateful callback.
+    pub defer_constraint_witness: bool,
     /// Retain optional iteration records independently of progress callbacks. Default: `true`.
     pub retain_history: bool,
     /// Retain physical simplex matrices in records and the final result. Default: `true`.
@@ -93,7 +92,7 @@ pub struct NelderMeadOptions {
     /// (`EvaluationOptions::default()`), because Nelder-Mead minimizes the raw objective: the
     /// design, the objective as `base_objectives`, `unconstrained_objective`, and `objective`,
     /// the residuals of the same observation (`None` without constraints, and under
-    /// `defer_constraints`, where no vertex has residuals), and the default penalty sums
+    /// `defer_constraint_witness`, where no vertex has residuals), and the default penalty sums
     /// `sum(max(c, 0)^2)` and `sum(h^2)` (barrier 0), which are nonzero at a violated constraint.
     /// The records fill [`NelderMeadTrial::evaluation`], [`NelderMeadIteration::evaluation`] (the
     /// best vertex), and the three initial-simplex fields of [`NelderMeadResult`]. It changes no
@@ -120,7 +119,7 @@ impl Default for NelderMeadOptions {
             contraction: 0.5,
             shrink: 0.5,
             rank_check_interval: 1,
-            defer_constraints: false,
+            defer_constraint_witness: false,
             retain_history: true,
             retain_simplex: true,
             retain_trials: true,
@@ -279,7 +278,7 @@ pub struct NelderMeadResult {
     /// Scalar evaluated at the original start, unavailable when no call was possible.
     pub initial_objective_value: Option<f64>,
     /// Residuals of the retained vertex. By default they come from the observation of its scalar,
-    /// with no final callback. With `defer_constraints` they come from one final callback there.
+    /// with no final callback. With `defer_constraint_witness` they come from one final callback there.
     pub final_constraints: Option<ConstraintResiduals>,
     /// Geometric, budget, numerical, or requested termination reason. `NumericalError` means a
     /// nonfinite simplex diameter or spread; `NoRepresentableProgress` means a rank-deficient simplex
@@ -334,7 +333,7 @@ pub struct NelderMeadResult {
     pub initial_simplex_objectives: Option<Array1<f64>>,
     /// Decomposition records of `initial_simplex`, aligned with its rows: the records of
     /// `NelderMeadTrial::evaluation`, with the residuals of the same observation (`None` under
-    /// `defer_constraints`) and the default penalty sums. `record.objective` equals the aligned
+    /// `defer_constraint_witness`) and the default penalty sums. `record.objective` equals the aligned
     /// value, except for a vertex that a rejecting residual rejects (merit `+inf`, zero sums).
     /// `Some` and empty as `initial_simplex`.
     pub initial_simplex_evaluations: Option<Vec<ObjectiveEvaluation>>,
@@ -546,7 +545,7 @@ pub fn nelder_mead(
     let normalized = domain.initial_normalized();
     let mut calls = CountedObjective::new(objective, options.max_evaluations);
     // Deferred constraints keep one constraint row back for the returned vertex.
-    let defer = options.defer_constraints && constraints.is_some();
+    let defer = options.defer_constraint_witness && constraints.is_some();
     let plan = RowPlan {
         per_design: 1 + usize::from(constraints.is_some() && !defer),
         reserved: usize::from(defer),

@@ -372,13 +372,16 @@ def _restore(
     # A fixed penalty can swamp small residuals with small derivatives.
     total = float(np.sum(allowances))
     penalty = min(1.0, 0.1 * total / n / radius) / radius
+    # The zero step costs total. Every cost term is nonnegative, so no optimal allowance
+    # exceeds total. Leave room above the start and keep the gap check finite.
+    allowance_limit = min(max(1.0, 2.0 * total), np.finfo(float).max)
     program = QuadraticProgram(
         quadratic=np.diag(np.concatenate((np.full(n, 0.5 * penalty), np.zeros_like(allowances)))),
         linear=np.concatenate((np.zeros(n), np.ones_like(allowances))),
         constant=0.0,
         bounds=Bounds(
             np.concatenate((bounds.lower, np.zeros_like(allowances))),
-            np.concatenate((bounds.upper, np.full_like(allowances, np.inf))),
+            np.concatenate((bounds.upper, np.full_like(allowances, allowance_limit))),
         ),
         inequality_matrix=np.hstack((rows, -relaxation)),
         inequality_rhs=np.concatenate((-c, -h, h)),

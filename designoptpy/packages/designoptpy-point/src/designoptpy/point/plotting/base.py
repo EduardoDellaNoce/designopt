@@ -90,6 +90,7 @@ from designoptpy.core.arrays import FloatArray, ImmutableArrayRecord, as_float_a
 from designoptpy.core.choices import parse_choice
 from designoptpy.core.plotting.figures import (
     DecadeLocator,
+    ExactDecimalFormatter,
     save_figure,
     tick_locator,
     use_exact_decimal_ticks,
@@ -3277,6 +3278,52 @@ def _whole_number_tick(value: float, _position: int | None) -> str:
     return f"{value:.0f}"
 
 
+def _scale_large_values(values: FloatArray) -> FloatArray:
+    """Scale before Matplotlib subtracts the endpoints of a near-limit range."""
+    return values / 1e308
+
+
+def _restore_large_values(values: FloatArray) -> FloatArray:
+    """Map display positions back to data units, up to the largest finite coordinate."""
+    limit = np.finfo(np.float64).max / 1e308
+    return np.asarray(np.clip(values, -limit, limit) * 1e308, dtype=np.float64)
+
+
+def _scale_history_axis(axis: Axes, values: np.ndarray, *, stem: bool) -> None:
+    """Compute margins and ticks in scaled units when a linear history nears the float limit.
+
+    Both subtracting opposite endpoints and expanding a single large value can overflow.
+    Only the display transform rescales the histories. Artists keep their data coordinates.
+    """
+    if axis.get_autoscaley_on():
+        finite = values[np.isfinite(values)]
+        if not finite.size:
+            return
+        low, high = float(np.min(finite)), float(np.max(finite))
+        if stem:
+            low, high = min(low, 0.0), max(high, 0.0)
+    else:
+        low, high = sorted(axis.get_ylim())
+    # Leave a decade of headroom for the tick locator's intermediate calculations.
+    if max(abs(low), abs(high)) < 1e307:
+        return
+    axis.set_yscale("function", functions=(_scale_large_values, _restore_large_values))
+    locator = tick_locator(5, min_n_ticks=3)
+    low, high = locator.nonsingular(low / 1e308, high / 1e308)
+    if axis.get_autoscaley_on():
+        pad = axis.get_ymargin() * (high - low)
+        limits = _restore_large_values(np.array([low - pad, high + pad]))
+        axis.set_ylim(*limits)
+        low, high = _scale_large_values(limits)
+    ticks = [tick for tick in locator.tick_values(low, high) if low <= tick <= high]
+    if len(ticks) < 2:
+        ticks = [low, high]
+    labels = ExactDecimalFormatter(useOffset=False, useMathText=True)
+    labels.set_powerlimits((308, 308))
+    axis.yaxis.set_major_locator(FixedLocator([tick * 1e308 for tick in ticks]))
+    axis.yaxis.set_major_formatter(labels)
+
+
 def _plot_variable_histories(
     axis: Axes,
     iterations: np.ndarray,
@@ -3320,6 +3367,8 @@ def _plot_variable_histories(
     are dropped, the lines are thinner, and neighboring variables take different line styles,
     so the curves stay readable without color.
     """
+    if line_type not in {"semilogy", "loglog"} and axis.get_yscale() == "linear":
+        _scale_history_axis(axis, values, stem=line_type == "stem")
     dense = values.shape[0] > DENSE_POINTS
     identities = list(range(values.shape[1])) if variables is None else list(variables)
     marker_lines: list[Line2D | None] = []
@@ -3473,11 +3522,13 @@ def _nest_coincident_markers(
             if line is None or not np.any(rows):
                 continue
             size = float(line.get_markersize())
+            # A small ring needs clearance around the corners of a square marker.
+            diameter = size + max(4.5, 0.5 * size) + 0.5 * size * (later - earlier - 1)
             # A marker collection, not a line, so line k of the axes stays history k.
             axis.scatter(
                 iterations[rows],
                 first[rows],
-                s=(size * (1.0 + 0.5 * (later - earlier))) ** 2,
+                s=diameter**2,
                 marker=line.get_marker(),
                 facecolors="none",
                 edgecolors=[to_rgba(cast(Any, line.get_markeredgecolor()))],

@@ -12,8 +12,7 @@ use crate::{
 use designopt_core::DesignBox;
 use designopt_point::OptimizationStatus;
 use designopt_point::programming::{
-    LinearConstraints, LinearProgram, PivotRule, ProgramBounds, SimplexOptions,
-    solve_linear_program,
+    LinearConstraints, LinearProgram, PivotRule, ProgramBounds, SimplexOptions, simplex,
 };
 use nalgebra::DMatrix;
 use ndarray::{Array1, Array2, ArrayView1};
@@ -238,7 +237,7 @@ fn directed_vertex_distance(
             program.constraints.inequality_rhs[2 * j + 1] = -point[j];
         }
         work.solves += 1;
-        let result = solve_linear_program(&program, &options)?;
+        let result = simplex(&program, &options)?;
         work.pivots = work.pivots.saturating_add(result.n_iterations);
         if result.status == OptimizationStatus::MaxIterations {
             return Err(unavailable(

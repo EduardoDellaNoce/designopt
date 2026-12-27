@@ -69,7 +69,7 @@ class RegionOptionKeyBehavior(unittest.TestCase):
         estimate_region_measure(tight, options=one, geometry_work={"linear_program_tolerance": 1e-8})
         with self.assertRaisesRegex(ValueError, "witness_source"):
             CandidateRegion.planar(DesignBox([0.0, 0.0], [1.0, 1.0]), [([0.5, 0.5], [1.0, 0.0], [1.0, 1.0])],
-                                   options={"witness_source": "rows"})  # type: ignore[typeddict-item]
+                                   options={"witness_source": "rows"})  # type: ignore[arg-type]
 
     def test_contains_gives_labels_where_scores_overflow(self) -> None:
         """contains returns the classify labels of a far row whose box score overflows, while classify fails."""

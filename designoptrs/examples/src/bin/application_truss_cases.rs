@@ -25,6 +25,7 @@
 //! geometric strain, and the bars colored by stress (`truss_diagnostic_svg`). The key cell names the layers
 //! "undeformed" and "deformed, displacement × s", the supports, the load, the line styles of tension and
 //! compression, and, when a bar carries no force, the open circle of a zero-force bar.
+//! The twelve-bar panels use zero-based node numbers to trace each joint across the views.
 //!
 //! Theory: the direct stiffness method assembles one axial stiffness `E A / L` per bar into the equilibrium
 //! equations `K u = f` of the free node coordinates. The solved displacements `u` give the bar extensions, the
@@ -470,13 +471,12 @@ fn main() -> Result<()> {
     out.finish()
 }
 
-/// Panel size of the planar case grids, in pixels: two columns fill the 640-pixel column width. The height makes
-/// the grid about square, as in DesignOptPy, so a tall truss gets a larger scale.
-const CASE_PANEL_SIZE: [u32; 2] = [320, 310];
+/// The response panels need room for color keys beside the truss.
+const CASE_PANEL_SIZE: [u32; 2] = [475, 290];
 
-/// Panel size of the spatial case grids, in pixels: two columns fill the 640-pixel column width. A 3D scene needs
-/// more height than its width gives a landscape cell, for its tick axes and its three axis names.
-const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [320, 280];
+/// Spatial panels need room for the color key and three labeled axes. A narrower panel
+/// foreshortens the depth axis of the twelve-bar case below the tick threshold.
+const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [550, 427];
 
 /// Draw the deformation, geometric-strain, and stress panels of one case below the case title, with a key cell.
 ///
@@ -490,8 +490,8 @@ const SPATIAL_CASE_PANEL_SIZE: [u32; 2] = [320, 280];
 /// shown in units of 10^-6 (microstrain), so its key needs no separate power of ten. The three panels share explicit
 /// limits (planar axes limits, or spatial scene limits), so the three drawings have one scale. The fourth cell is
 /// the shared key (`legend_only`), in rows of two. Every bar has the same area, so no area widths are given. Spatial
-/// cases use an orthographic camera at azimuth -75 degrees and elevation 30 degrees, as the DesignOptPy example (at
-/// the default azimuth -60, two compressed bars of the twelve-bar truss share one projected path), with the axis
+/// cases use the orthographic views of the DesignOptPy example (at the default azimuth, two
+/// compressed bars of the twelve-bar truss share one projected path), with the axis
 /// names `x (mm)`, `y (mm)`, and `z (mm)`, and the z axis at the left. The three spatial panels draw thinner bars (2.8 pixels), so the small scenes keep the dotted reference apart from the deformed truss and the zero-force
 /// circles clear of the bars.
 /// Errors: the input errors of the three figure functions and of `svg_grid_with_title`.
@@ -504,9 +504,17 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         .map(|row| [row[0], row[1]])
         .collect();
     let spatial = data.node_positions.ncols() == 3;
+    let show_node_numbers = data.name == "twelve-bar-spatial";
+    let (azimuth, elevation) = if show_node_numbers {
+        (-74.0, 32.0)
+    } else if data.name == "six-bar-spatial" {
+        (-53.0, 25.0)
+    } else {
+        (-75.0, 30.0)
+    };
     let camera = spatial.then(|| Camera3d {
-        azimuth: -75.0,
-        elevation: 30.0,
+        azimuth,
+        elevation,
         axis_labels: ["x (mm)".into(), "y (mm)".into(), "z (mm)".into()],
         // The z axis at the left, as in the DesignOptPy example, keeps the right side free for
         // the color key.
@@ -535,10 +543,10 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         ..Default::default()
     };
     // One scale for the three drawings: the panels share the extent of the deformation panel, which holds the
-    // undeformed and deformed nodes and the load arrows. The largest load gets the default arrow length of the
-    // structure figure (8 % of the largest span in 2D, 16 % in 3D), passed explicitly so the limits hold the
-    // arrows. Both possible arrow ends count, so an arrow fits whether it pushes or pulls. Planar panels add a
-    // margin of 3 % of the largest span, which keeps the thick bars inside the frame; a 3D scene box needs none.
+    // undeformed and deformed nodes and the load arrows. A longer load arrow leaves a visible shaft
+    // after projection. The limits hold the
+    // arrows. Both possible arrow ends count, so an arrow fits whether it pushes or pulls.
+    // Margins keep the ground hatching clear of the axes.
     let positions = &data.node_positions;
     let dimension = positions.ncols();
     let deformed = positions + &(deformation_scale * &case.result.displacements);
@@ -548,7 +556,7 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
             - column.fold(f64::INFINITY, |m, &v| m.min(v))
     };
     let largest_span = (0..dimension).map(span).fold(0.0_f64, f64::max);
-    let load_length = if spatial { 0.16 } else { 0.08 } * largest_span;
+    let load_length = if spatial { 0.34 } else { 0.20 } * largest_span;
     let force_norm = |node: usize| {
         (0..dimension)
             .map(|j| data.node_forces[[node, j]].powi(2))
@@ -590,12 +598,12 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
             None,
             Some(std::array::from_fn(|j| {
                 let (low, high) = bounds(j);
-                [low, high]
+                [low - 0.12 * largest_span, high + 0.03 * largest_span]
             })),
         )
     } else {
         let ((x0, x1), (y0, y1)) = (bounds(0), bounds(1));
-        let margin = 0.03 * (x1 - x0).max(y1 - y0);
+        let margin = 0.12 * (x1 - x0).max(y1 - y0);
         (
             Some((x0 - margin, x1 + margin)),
             Some((y0 - margin, y1 + margin)),
@@ -619,8 +627,9 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
     // The deformed truss is the dark grey result at the width of the response bars; the reference is dotted.
     let structure_style = TrussStructureOptions {
         initial_options: TrussDeformationOptions {
+            show_node_numbers,
             deformation_scale,
-            maximum_linewidth: if spatial { 2.8 } else { 4.2 },
+            maximum_linewidth: 2.8,
             ..Default::default()
         },
         show_wall: false,
@@ -632,7 +641,7 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
         scene_limits,
         ..Default::default()
     };
-    // Each 3D panel keeps the room of the widest response key, so the three scenes take one
+    // Each panel keeps the room of the widest response key, so the three drawings take one
     // offset in their cells and the scenes of a grid column line up.
     let microstrain = &case.geometric_strain * 1e6;
     let extremes = |values: &Array1<f64>| {
@@ -647,11 +656,7 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
     );
     let stress_key = (extremes(&case.stress), "stress (MPa)".to_owned());
     let room = |keys: &[&((f64, f64), String)]| -> Vec<((f64, f64), String)> {
-        if spatial {
-            keys.iter().map(|&key| key.clone()).collect()
-        } else {
-            Vec::new()
-        }
+        keys.iter().map(|&key| key.clone()).collect()
     };
     let deformation = truss_structure_svg(
         &structure,
@@ -681,7 +686,12 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
     let largest_stress = case.stress.fold(0.0_f64, |m, s| m.max(s.abs()));
     if case.stress.iter().any(|s| s.abs() <= 1e-6 * largest_stress) {
         extra_legend.push((
-            "zero force".to_string(),
+            "near-zero strain or stress".to_string(),
+            diverging_color(0.5),
+            TrussKeySymbol::Line(LinePattern::Solid),
+        ));
+        extra_legend.push((
+            "zero force (bar midpoint)".to_string(),
             NEUTRAL_COLOR,
             TrussKeySymbol::Ring,
         ));
@@ -715,9 +725,10 @@ fn case_svg(case: &SolvedCase, deformation_scale: f64) -> Result<SvgPlot> {
                 node_displacements: None,
             },
             &TrussPlotOptions {
+                show_node_numbers,
                 response_label: label.into(),
                 // The width of the deformed truss, so the three drawings match.
-                maximum_linewidth: if spatial { 2.8 } else { 4.2 },
+                maximum_linewidth: 2.8,
                 camera: camera.clone(),
                 scene_limits,
                 mark_zero,

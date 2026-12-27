@@ -111,7 +111,7 @@ fn restored_steps_match_designoptpy() -> Result<()> {
 #[test]
 fn reference_minima_have_feasible_histories() -> Result<()> {
     let options = GeneralizedReducedGradientOptions::default();
-    for number in [6, 12, 14, 15, 28, 106] {
+    for number in [6, 12, 14, 15, 28, 71, 106] {
         let case = hock_schittkowski(number)?;
         let problem = &case.problem;
         let mut rows = |x: ArrayView1<'_, f64>| problem.evaluate_constraints(x);
