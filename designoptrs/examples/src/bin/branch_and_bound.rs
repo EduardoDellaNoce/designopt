@@ -1,9 +1,13 @@
 //! See how one Gomory cut can prove an integer optimum at the root.
 //!
 //! From `designoptrs`, run `cargo run -p designopt-examples --bin branch_and_bound`.
-//! A plain run saves `Console Output.txt` and `branch_and_bound.svg` below
-//! `RESULTS` and opens the figure index. Use `--no-show` to keep it closed.
-//! Use `--no-save` to check the calculation without writing files.
+//! Add `-- --no-show` to save the figures without opening them.
+//! Add `-- --diagnostics` to stop a second plain search after the first child.
+//! Can it rule out a better design? Compare the gap with `decision.svg`.
+//! In `constraints.svg`, the start is (0, 0). The root has no incumbent,
+//! so the next marker is the first checked integer design at node 2.
+//! The shading shows the original linear inequality. Only lattice points
+//! in the unshaded region can be incumbents.
 //!
 //! Minimize `-x - y` over integer pairs in `[-3, 4] × [-2, 6]` with `3x + 3y <= 17`.
 //! The points with integer coordinates form a lattice. This example checks
@@ -30,21 +34,28 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::{recorded_path, show_constraint_replay};
+use designopt_examples::progress_views::ConstraintReplay;
 use designopt_examples::{Capabilities, RunOptions, say};
-use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BLUE, FONT_FAMILY, GOOD_COLOR, darker_color};
-use designopt_point::OptimizationStatus;
+use designopt_plotting::{ConstraintRecord, SvgPlot};
 use designopt_point::branch_and_bound::{
     BranchAndBoundIteration, BranchAndBoundOptions, Cuts, branch_and_bound,
 };
+use designopt_point::constrained::ConstraintResiduals;
 use designopt_point::programming::{LinearProgram, ProgramBounds};
-use ndarray::array;
+use designopt_point::{OptimizationStatus, PointBounds};
+use ndarray::{ArrayView1, array};
+
+fn residuals(p: ArrayView1<'_, f64>) -> Result<ConstraintResiduals> {
+    ConstraintResiduals::new(array![3. * p[0] + 3. * p[1] - 17.], array![])
+}
 
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Compare ordinary branching with a Gomory cut.",
@@ -58,6 +69,14 @@ fn main() -> Result<()> {
     model.constraints.inequality_matrix = array![[3., 3.]];
     model.constraints.inequality_rhs = array![17.];
     model.integer_variables = vec![0, 1];
+    // At the upper endpoint of the minimizing segment y = 6.
+    let x = 17.0_f64 / 3. - 6.;
+    say!(
+        out,
+        "The root gives x = {x:.4} at y = 6. Split at x <= {} and x >= {}.",
+        x.floor(),
+        x.floor() + 1.
+    );
     let plain = branch_and_bound(&model, &BranchAndBoundOptions::default())?;
     let cut = branch_and_bound(
         &model,
@@ -91,6 +110,7 @@ fn main() -> Result<()> {
     );
     for result in [&plain, &cut] {
         if result.status != OptimizationStatus::Optimal
+            || result.feasible != Some(true)
             || result.objective_value != Some(optimum)
             || result.lower_bound != Some(optimum)
             || result.absolute_gap != Some(0.)
@@ -118,8 +138,11 @@ fn main() -> Result<()> {
         || cut.history[0].lower_bound != Some(optimum)
         || splits == 0
         || nodes.len() != 2 * splits + 1
-        || nodes[0].branch_variable.is_none()
+        || nodes[0].branch_variable != Some(0)
+        || nodes[1].point != array![-1., 6.]
         || nodes[0].incumbent.is_some()
+        || nodes[0].point != plain.initial_point
+        || nodes.iter().any(|s| s.objective_value != s.incumbent)
         || nodes[1..]
             .iter()
             .any(|step| step.incumbent != Some(optimum))
@@ -132,11 +155,6 @@ fn main() -> Result<()> {
             "The node histories must show when each gap closes.".into(),
         ));
     }
-    let variable = if nodes[0].branch_variable == Some(0) {
-        "x"
-    } else {
-        "y"
-    };
     say!(
         out,
         "The cut x + y <= 5 keeps all {} feasible integer pairs.",
@@ -144,7 +162,7 @@ fn main() -> Result<()> {
     );
     say!(
         out,
-        "After branching on {variable}, node {} finds {} at cost {optimum}.",
+        "After branching on x, node {} finds {} at cost {optimum}.",
         nodes[1].iteration,
         nodes[1].point
     );
@@ -158,17 +176,97 @@ fn main() -> Result<()> {
         let unit = if count == 1 { "node" } else { "nodes" };
         say!(
             out,
-            "{name} visited {count} {unit} and solved {} linear programs. The final gap is {}.",
+            "{name} visited {count} {unit} and solved {} linear programs. Status {}. The final gap is {}.",
             result.counts.subproblems,
+            result.status.as_str(),
             result.absolute_gap.expect("checked final gap")
         );
     }
+    say!(
+        out,
+        "The cut gives cost >= {}. No branch can improve on that cost once we reach it.",
+        -(17 / 3)
+    );
+    if out.diagnostics() {
+        let short = branch_and_bound(
+            &model,
+            &BranchAndBoundOptions {
+                max_nodes: 2,
+                ..Default::default()
+            },
+        )?;
+        say!(
+            out,
+            "{} after {} nodes. Incumbent {}   cost {:?}   lower bound {:?}   gap {:?}.",
+            short.status.as_str(),
+            short.n_iterations,
+            short.point,
+            short.objective_value,
+            short.lower_bound,
+            short.absolute_gap
+        );
+        if short.status != OptimizationStatus::MaxIterations
+            || short.feasible != Some(true)
+            || short.objective_value != Some(optimum)
+            || !short
+                .absolute_gap
+                .is_some_and(|gap| (gap - 2. / 3.).abs() < 1e-12)
+        {
+            return Err(DesignOptError::Numerical(
+                "The first child must leave a gap of 2/3.".into(),
+            ));
+        }
+    }
     if out.folder().is_some() {
         out.write_svg(
-            "branch_and_bound.svg",
+            "decision.svg",
             &search_svg(&pairs, nodes, &cut.history[0], splits),
         )?;
     }
+    let bounds = PointBounds::new(model.bounds.lower.clone(), model.bounds.upper.clone())?;
+    let path = recorded_path(
+        plain.initial_point.view(),
+        plain.initial_objective_value,
+        // A node without an incumbent repeats the start as a placeholder.
+        nodes.iter().filter_map(|s| {
+            s.incumbent
+                .map(|value| (s.iteration, s.point.view(), value))
+        }),
+    );
+    let mut records = Vec::new();
+    for (path_row, p) in path.points.rows().into_iter().enumerate() {
+        let violation = residuals(p)?.violation();
+        let feasible = violation == 0.
+            && pairs
+                .iter()
+                .any(|&(x, y)| p[0] == f64::from(x) && p[1] == f64::from(y));
+        if !feasible || path.objective_values[path_row] != Some(-p.sum()) {
+            return Err(DesignOptError::Numerical(
+                "Each plotted design must be a feasible integer pair with its recorded cost."
+                    .into(),
+            ));
+        }
+        records.push(ConstraintRecord {
+            path_row,
+            violation,
+            feasible,
+        });
+    }
+    let replay = ConstraintReplay {
+        iterations: path.iterations.iter().map(|&k| k as usize).collect(),
+        objective: path.points.rows().into_iter().map(|p| -p.sum()).collect(),
+        path: path.points,
+        records,
+        tolerance: Some(0.),
+    };
+    show_constraint_replay(
+        &out,
+        "Branch-and-bound without cuts",
+        &replay,
+        &bounds,
+        |p| -p.sum(),
+        residuals,
+    )?;
     out.finish()
 }
 

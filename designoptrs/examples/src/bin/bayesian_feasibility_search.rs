@@ -1,5 +1,5 @@
 //! Find a feasible minimum by Bayesian optimization with a modeled probability of feasibility.
-//! From `designoptrs`: `cargo run --release -p designopt-examples --bin bayesian_point_optimization -- --diagnostics`.
+//! From `designoptrs`: `cargo run --release -p designopt-examples --bin bayesian_feasibility_search -- --diagnostics`.
 //!
 //! Problem: minimize `f(x) = (x - 0.5)^2` on `[0, 1]` subject to `c(x) = 0.04 - (x - 0.5)^2 <= 0`. The constraint
 //! forbids the open interval `(0.3, 0.7)`, so the feasible set is `[0, 0.3]` and `[0.7, 1]`. The exact feasible
@@ -17,23 +17,10 @@
 //! - With a feasible observation, the score is the expected improvement over the best feasible objective times `PF(x)`
 //!   (`feasibility_weighted`), the expected feasible improvement.
 //!
-//! A plain run prints the status, the evaluation counts, the model fits, the acquisition rows, and the iteration count.
-//! Then it prints the analytic optimum and the best feasible observation with its residual. It saves its console
-//! lines, `bayesian_observations.svg` (the observations, colored by feasibility, and the analytic optima), and
-//! `Results.json` in a new run folder below `RESULTS`, then opens the figure index.
-//!
-//! Options: `--diagnostics` keeps the optimizer outputs of every iteration and prints one line per iteration: the
-//! score kind, the largest probability of feasibility among the candidates, and how many acquisition searches
-//! converged. `--no-show` keeps the viewer closed. `--no-save` writes no file. `--output DIRECTORY` creates the run
-//! folder below DIRECTORY instead of `RESULTS`. `--trial-batch-size N` sets the positive number of acquisition starts
-//! per iteration (default 100, the library default); a smaller number runs faster and searches the score less
-//! thoroughly. `--help` lists the options.
-//!
-//! Cost of the acquisition starts: each start runs one native sequential quadratic programming search of the score
-//! with central-difference derivatives, so the acquisition rows (`acquisition_rows`) grow in proportion to the start
-//! count. The run prints the actual count. Tradeoff: fewer starts can miss the best score peak, so the selected
-//! designs, the incumbent, and the work counts can change. The starts come from the random stream of the run, so a
-//! different count also changes that stream.
+//! Compare the measurements with the predicted feasibility scores in the progress frames.
+//! The acquisition panels show the model before measurement. The upper panels show the refit.
+//! Try `--trial-batch-size 10`. Fewer starts cost less work and can miss the highest score.
+//! Use `--diagnostics` for the individual search counts. Use `--no-show` to skip the viewer.
 //!
 //! Theory. `PF(x) = Phi((t - mu(x)) / sigma(x))` for the tolerance `t`, the latent mean `mu` and deviation `sigma` of
 //! the constraint model, and the standard normal distribution function `Phi`. The score rewards designs that are
@@ -163,9 +150,8 @@ fn main() -> Result<()> {
         initial_evaluations: 2,
         trial_batch_size,
         max_iterations: MAX_ITERATIONS,
-        // Every record stays, so `acquisition_kinds` lists every iteration; the optimizer outputs that
-        // the per-iteration lines read stay only with `--diagnostics`.
-        retain_trial_points: out.diagnostics(),
+        retain_trial_points: true,
+        retain_surrogates: true,
         ..BayesianOptions::default()
     };
     say!(
@@ -185,6 +171,49 @@ fn main() -> Result<()> {
         &mut ChaCha8Rng::seed_from_u64(SEED),
         &options,
     )?;
+
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("Missing first acquisition.".into()))?;
+    let model = first
+        .previous_feasibility_model
+        .as_ref()
+        .ok_or_else(|| DesignOptError::Numerical("Missing constraint model.".into()))?;
+    let prediction = model.inequality_models[0].predict(
+        first.candidate_points.view(),
+        designopt_point::bayesian::UncertaintyKind::Latent,
+    )?;
+    let mut best = 0;
+    for (i, &score) in first.predicted_improvement.iter().enumerate() {
+        let mean = prediction.mean()[i];
+        let deviation = prediction.standard_deviation()[i];
+        let probability = if deviation > 0. {
+            designopt_surrogate::normal_cdf(-mean / deviation)
+        } else {
+            f64::from(mean <= 0.)
+        };
+        if (probability - score).abs() > 1e-10 {
+            return Err(DesignOptError::Numerical(
+                "Expected feasibility alone to set the first scores.".into(),
+            ));
+        }
+        if score > first.predicted_improvement[best] {
+            best = i;
+        }
+    }
+    if first.candidate_points.row(best) != first.evaluated_points.row(0) {
+        return Err(DesignOptError::Numerical(
+            "The first trial must have the largest feasibility score.".into(),
+        ));
+    }
+    say!(
+        out,
+        "First predicted probability {}   tested x = {:.6}   measured residual {:.6}",
+        first.predicted_improvement[best],
+        first.evaluated_points[[0, 0]],
+        constraint(first.evaluated_points.row(0))
+    );
     let residual: Vec<f64> = result
         .evaluated_constraints
         .iter()
@@ -271,7 +300,102 @@ fn main() -> Result<()> {
         out,
         "Acquisition maxima are proposals. Only evaluated feasible rows can become the incumbent."
     );
+    if let Some(row) = best
+        && (result.feasible != Some(true)
+            || result.objective_value != Some(result.evaluated_objectives[row])
+            || result.evaluated_objectives[row] < 0.04 - 1e-12
+            || constraint(result.point.view()) > 0.
+            || objective(result.point.view()) != result.evaluated_objectives[row])
+    {
+        return Err(DesignOptError::Numerical(
+            "Expected the best measured feasible cost.".into(),
+        ));
+    }
+
     if out.folder().is_some() {
+        use designopt_examples::bayesian_progress::{
+            BayesianProgressOptions, ObjectiveCurve, bayesian_history, bayesian_progress_1d,
+        };
+        let path = designopt_examples::gradient_views::recorded_path(
+            result.initial_point.view(),
+            result.initial_objective_value,
+            result
+                .history
+                .iter()
+                .map(|r| (r.iteration, r.point.view(), r.objective_value)),
+        );
+        // A low objective in the forbidden interval cannot be the feasible minimum.
+        let records = path
+            .points
+            .rows()
+            .into_iter()
+            .enumerate()
+            .map(|(path_row, x)| {
+                let row = result
+                    .evaluated_points
+                    .rows()
+                    .into_iter()
+                    .position(|measured| measured == x)
+                    .ok_or_else(|| {
+                        DesignOptError::Numerical("The incumbent needs a measured residual.".into())
+                    })?;
+                Ok(designopt_plotting::ConstraintRecord {
+                    path_row,
+                    violation: residual[row].max(0.),
+                    feasible: feasible[row],
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let replay = designopt_examples::progress_views::ConstraintReplay {
+            path: path.points,
+            iterations: std::iter::once(0)
+                .chain(result.history.iter().map(|r| r.iteration))
+                .collect(),
+            objective: path
+                .objective_values
+                .iter()
+                .map(|v| v.unwrap_or(f64::NAN))
+                .collect(),
+            records,
+            tolerance: options.constraint_tolerance,
+        };
+        let limits = designopt_point::PointBounds::new(array![0.], array![1.])?;
+        designopt_examples::gradient_views::show_constraint_replay(
+            &out,
+            "Bayesian feasibility search",
+            &replay,
+            &limits,
+            objective,
+            residuals,
+        )?;
+        let figure = designopt_plotting::FigureOptions {
+            width: 640,
+            height: 389,
+            ..Default::default()
+        };
+        let history = designopt_plotting::bayesian_history_svg(
+            &bayesian_history(&result),
+            &Default::default(),
+            &figure,
+        )?;
+        out.write_svg("history.svg", &history)?;
+        // Read the saved models. Drawing these curves requires no new objective measurement.
+        let frames = bayesian_progress_1d(
+            &result,
+            &bounds,
+            None,
+            &mut designopt_point::bayesian::AcquisitionFunction::ExpectedImprovement,
+            &BayesianProgressOptions {
+                objective_curve: ObjectiveCurve::Omit,
+                frame_stride: 10,
+                ..Default::default()
+            },
+            &figure,
+        )?;
+        for frame in frames {
+            out.write_svg(&format!("{}.svg", frame.name), &frame.plot)?;
+        }
+
         let points = |keep: bool| -> Vec<[f64; 2]> {
             (0..feasible.len())
                 .filter(|&row| feasible[row] == keep)

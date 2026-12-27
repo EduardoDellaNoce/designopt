@@ -23,6 +23,11 @@
 //! gain is about 0.167. The measured gain is 0.5.
 //! See [`designopt_point::random_forest_optimization`] for the method.
 
+//!
+//! The full search minimizes (2x - 1.25)² on [0, 1]. Its minimum is zero at 0.625.
+//! Only selected trials add observations. The dashboard follows the best measured cost.
+//! Try four trees again. How much does their uncertainty change?
+
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -152,6 +157,53 @@ fn main() -> Result<()> {
         let figure = improvement_svg(&density, best, chance, expected, observed);
         out.write_svg("random_forest_optimization.svg", &figure)?;
     }
+
+    use designopt_point::trajectory::RetainedTrajectory;
+    let domain = PointBounds::new(array![0.], array![1.])?;
+    let bowl = |x: ArrayView1<'_, f64>| (2. * x[0] - 1.25).powi(2);
+    let mut measure = |x: ArrayView1<'_, f64>| Ok(bowl(x));
+    let mut search = PointProblem::new(&mut measure, domain.clone(), array![0.].view());
+    search.initial_design = array![[0.], [0.5], [1.]];
+    let controls = RandomForestOptions {
+        initial_evaluations: 3,
+        seed: 18,
+        max_evaluations: 18,
+        ..Default::default()
+    };
+    let full = random_forest_optimization(&mut search, &controls, None)?;
+    let measured = bowl(full.point.view());
+    let best = full
+        .observed_values
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    if full.objective_value != Some(best) || measured != best || best >= 0.0625 {
+        return Err(DesignOptError::Numerical(
+            "The best observation must improve the starting cost.".into(),
+        ));
+    }
+    say!(
+        out,
+        "Full search {}   {} evaluations   {} model fits   {} scored candidates",
+        full.status.as_str(),
+        full.counts.objective,
+        full.model_fits,
+        full.acquisition_rows
+    );
+    say!(
+        out,
+        "Best observed x = {:.6} with cost {best:.6}. Distance to 0.625 = {:.5}.",
+        full.point[0],
+        (full.point[0] - 0.625).abs()
+    );
+    designopt_examples::gradient_views::show_path(
+        &out,
+        "Random forest search",
+        &full.trajectory(),
+        &domain,
+        bowl,
+        &[],
+    )?;
     out.finish()
 }
 

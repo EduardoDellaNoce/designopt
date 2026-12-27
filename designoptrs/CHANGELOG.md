@@ -4,6 +4,12 @@ This file covers every DesignOptRs product: the Rust crates, the `designoptrs` P
 
 ## Unreleased
 
+- Added integer and conic programming lessons that check bounds and certificates.
+
+- Added Pareto and expensive optimization lessons that compare predictions with measured outcomes.
+
+- Added global search and population lessons with recorded selection and sampling decisions.
+
 - Added derivative-free, stochastic and proximal lessons with recorded step checks.
 
 - Added worked lessons for mathematical programs and nonlinear constraints.

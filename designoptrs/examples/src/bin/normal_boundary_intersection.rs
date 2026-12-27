@@ -17,6 +17,10 @@
 //! Both endpoints improve both objectives at the intersection. The driver keeps the
 //! local result but excludes it from the archive. See [`designopt_point::normal_boundary_intersection`].
 
+//!
+//! The local solve minimizes -t. The objectives view follows both raw costs at each step.
+//! Try four partitions. Which intersections survive the dominance check?
+
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -127,6 +131,83 @@ fn main() -> Result<()> {
             &intersection_svg([a, b, hit.view()], midpoint.view(), t),
         )?;
     }
+
+    if out.folder().is_some() {
+        let side = designopt_examples::PANEL_SIZE[0] / 2;
+        let front = designopt_plotting::pareto_archive_svg(
+            &designopt_plotting::ParetoArchiveData {
+                pareto_designs: front.pareto_designs.view(),
+                pareto_objectives: front.pareto_objectives.view(),
+                final_population_objectives: None,
+                lower_bounds: &[0.],
+                upper_bounds: &[1.],
+            },
+            &Default::default(),
+            &designopt_plotting::FigureOptions {
+                width: side,
+                height: side,
+                ..Default::default()
+            },
+        )?;
+        out.write_svg("front.svg", &front)?;
+    }
+
+    let scalar = &middle.result;
+    let designopt_point::workflow::SolverDetails::Constrained(local) = &scalar.details else {
+        return Err(DesignOptError::Numerical(
+            "Expected a constrained local search.".into(),
+        ));
+    };
+    let path = designopt_examples::gradient_views::recorded_path(
+        scalar.initial_point.view(),
+        scalar.initial_objective_value,
+        local
+            .history
+            .iter()
+            .map(|r| (r.iteration, r.point.view(), r.objective_value)),
+    );
+
+    let limits = PointBounds::new(array![0., f64::NEG_INFINITY], array![1., f64::INFINITY])?;
+    use designopt_point::constrained::{
+        ConstraintResiduals, ConstraintTolerances, DEFAULT_CONSTRAINT_TOLERANCE,
+    };
+    // At the midpoint, each objective must equal 0.5 - t.
+    designopt_examples::gradient_views::show_constrained(
+        &out,
+        "Normal boundary intersection",
+        local,
+        scalar.initial_point.view(),
+        &limits,
+        |x| -x[1],
+        |x| ConstraintResiduals::new(array![], objectives(x[0]) - (&midpoint + &direction * x[1])),
+        &ConstraintTolerances::uniform(0, 2, DEFAULT_CONSTRAINT_TOLERANCE)?,
+    )?;
+
+    if out.folder().is_some() {
+        let raw = ndarray::Array2::from_shape_fn((path.points.nrows(), 2), |(i, j)| {
+            objectives(path.points[[i, 0]])[j]
+        });
+        let scalar: Vec<_> = path
+            .objective_values
+            .iter()
+            .map(|x| x.unwrap_or(f64::NAN))
+            .collect();
+        let view = designopt_plotting::scalarized_objectives_svg(
+            &designopt_plotting::ScalarizedObjectiveData {
+                iterations: &path.iterations,
+                base_objectives: raw.view(),
+                scalar_objectives: &scalar,
+            },
+            &Default::default(),
+            &designopt_plotting::FigureOptions {
+                width: 640,
+                height: 440,
+                ..Default::default()
+            },
+        )?;
+        out.write_svg("objectives.svg", &view)?;
+    }
+
     out.finish()
 }
 

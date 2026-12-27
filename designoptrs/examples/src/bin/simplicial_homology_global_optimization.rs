@@ -1,11 +1,5 @@
 //! See how refining a triangulation changes the starts for local search.
 //!
-//! From `designoptrs`, run
-//! `cargo run -p designopt-examples --bin simplicial_homology_global_optimization`.
-//! A plain run saves the console output and a figure under `RESULTS` and
-//! opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files.
-//!
 //! Simplicial homology global optimization (SHGO) compares each grid vertex
 //! with its neighbors along triangle edges. The diagonal of each square runs
 //! from lower left to upper right. This gives an interior vertex six neighbors.
@@ -20,6 +14,10 @@
 //! Two further refinements leave the pool size unchanged. This stop is
 //! heuristic. The sum of squares proves the minimum cost is zero here.
 //! See [`designopt_point::simplicial_homology_global_optimization`] for the method.
+//!
+//! Compare the last two grids. Does the vertex count grow while the pool stays fixed?
+//! Run `cargo run -p designopt-examples --bin simplicial_homology_global_optimization` from DesignOptRs.
+//! Add `-- --no-show` to save the figures without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -27,7 +25,12 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{
+    Capabilities, RunOptions,
+    gradient_views::{recorded_path, show_path},
+    population_views::check_best,
+    say,
+};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::FONT_FAMILY;
 use designopt_point::simplicial_homology_global_optimization::{
@@ -114,6 +117,39 @@ fn main() -> Result<()> {
             &comparison(search, &grids),
         )?;
     }
+
+    let evaluate =
+        |x: ArrayView1<'_, f64>| 2. * (x[0].powi(2) - 1.).powi(2) + (3. * x[1] - x[0]).powi(2);
+    check_best(
+        &out,
+        search.point.view(),
+        search.objective_value,
+        evaluate,
+        0.,
+    )?;
+    say!(
+        out,
+        "Stop {} after {} iterations and {} objective evaluations.",
+        search.status.as_str(),
+        search.n_iterations,
+        search.counts.objective
+    );
+    let history = recorded_path(
+        search.initial_point.view(),
+        search.initial_objective_value,
+        search
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(
+        &out,
+        "Simplicial homology",
+        &history,
+        &problem.bounds,
+        evaluate,
+        &[],
+    )?;
     out.finish()
 }
 

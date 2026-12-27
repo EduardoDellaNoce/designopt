@@ -1,5 +1,5 @@
 //! Search a constrained two-objective problem whose Pareto front and hypervolume are known.
-//! From `designoptrs`: `cargo run -p designopt-examples --bin pareto_search_demo`.
+//! From `designoptrs`: `cargo run -p designopt-examples --bin pareto_search`.
 //! A plain run saves its console lines, the archive view `pareto_archive.svg` and the comparison with
 //! the analytical front `front_check.svg` of the default search, and `Results.json` (the settings and the
 //! front checks of the three searches) in a new run folder below `RESULTS`, then opens the figure index.
@@ -10,7 +10,13 @@
 //! and its hypervolume up to `[1, 1]` is `1251/1536 = 0.814453`. The module
 //! `designopt_examples::pareto_search_demo` derives both and checks each archive against them.
 //!
-//! The lesson runs three searches with the same seed: the default search, a search with the
+//! In the nondominated sorting genetic algorithm II (NSGA-II), a design dominates
+//! another when it is no worse on either objective and improves one. The first
+//! rank contains the nondominated designs. When they cannot all survive, the
+//! extremes stay. The sum of the normalized gaps between neighbors measures
+//! crowding. Larger gaps win. Compare four survivors with the entire archive.
+//!
+//! The lesson then runs three searches with the same seed: the default search, a search with the
 //! hypervolume target 0.8 (reachable), and one with the target 0.82 (above the exact hypervolume, so
 //! unreachable). It prints one archive line per search, the target lines, one sentence on the targets,
 //! and the elapsed time. The archives are random evidence, not analytic checks, so the lesson returns
@@ -149,6 +155,63 @@ fn main() -> Result<()> {
         return Ok(());
     };
     let out = run.start()?;
+    use designopt_point::population::{ParetoSearchOptions, pareto_search};
+    use ndarray::{ArrayView1, array};
+    use rand::SeedableRng;
+    let parents = array![[0.25, 0.], [0.5, 0.], [0.75, 0.], [1., 0.]];
+    let mut distances = |x: ArrayView1<'_, f64>| {
+        Ok(designopt_examples::pareto_search_demo::distance_objectives(
+            x,
+        ))
+    };
+    let first = pareto_search(
+        &mut distances,
+        &designopt_core::DesignBox::new(array![0.25, -2.], array![1., 2.])?,
+        Some(parents.view()),
+        &mut rand_chacha::ChaCha8Rng::seed_from_u64(1),
+        &ParetoSearchOptions {
+            population_size: 4,
+            offspring_size: Some(1),
+            max_iterations: 1,
+            crossover_rate: 1.,
+            mutation_rate: 0.,
+            ..Default::default()
+        },
+        None,
+    )?;
+    let mut x = first.pareto_designs.column(0).to_vec();
+    x.sort_by(f64::total_cmp);
+    let spans: Vec<_> = x
+        .windows(3)
+        .map(|w| {
+            (w[2].powi(2) - w[0].powi(2)) / (1. - 0.25_f64.powi(2))
+                + ((1. - w[0]).powi(2) - (1. - w[2]).powi(2)) / 0.75_f64.powi(2)
+        })
+        .collect();
+    let mut kept = first
+        .final_population
+        .as_ref()
+        .expect("retained survivors")
+        .points
+        .column(0)
+        .to_vec();
+    kept.sort_by(f64::total_cmp);
+    say!(
+        out,
+        "Locations {x:.4?}   Interior crowding distances {spans:.4?}   Survivors {kept:.4?}"
+    );
+    let removed = 1 + spans
+        .iter()
+        .enumerate()
+        .min_by(|a, b| a.1.total_cmp(b.1))
+        .expect("interior members")
+        .0;
+    x.remove(removed);
+    if x != kept {
+        return Err(DesignOptError::Numerical(
+            "Expected the most crowded interior member to leave.".into(),
+        ));
+    }
     let started = Instant::now();
     let mut searches = Vec::new();
     let [reachable, unreachable] = HYPERVOLUME_TARGETS;
@@ -168,7 +231,7 @@ fn main() -> Result<()> {
     }
     say!(
         out,
-        "A target at most 1251/1536 can be reached; a larger target cannot, so that run ends by its generation limit or its stall test."
+        "A finite archive can reach 0.8. The whole front falls short of 0.82."
     );
     say!(
         out,

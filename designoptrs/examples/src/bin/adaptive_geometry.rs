@@ -23,6 +23,13 @@
 //! The right panel shows B as the second neighbor after D enters.
 //! See [`designopt_point::population`] for the general rule.
 
+//!
+//! Next, minimize the squared distances to (0, 0) and (1, 0). At each x, y = 0
+//! minimizes both costs. Along the segment, reducing one cost increases the other.
+//! The exact front satisfies sqrt(f1) + sqrt(f2) = 1. Its dominated area up to (1, 1)
+//! is the integral of 2 sqrt(u) - u from zero to one, or 5/6. The area detects gaps.
+//! Compare the first and last fitted exponents. Do they approach 0.5?
+
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -146,6 +153,30 @@ fn main() -> Result<()> {
         let figure = neighbors_svg([a, d, c, f, b], before, after);
         out.write_svg("adaptive_geometry.svg", &figure)?;
     }
+
+    // Let the solver sample its own initial population for the full search.
+    let domain = DesignBox::new(array![0., -0.5], array![1., 0.5])?;
+    let mut distances = |x: ArrayView1<'_, f64>| {
+        Ok(designopt_examples::pareto_search_demo::distance_objectives(
+            x,
+        ))
+    };
+    let mut search = designopt_point::population::ParetoProblem::new(&mut distances, &domain);
+    let controls = ParetoSearchOptions {
+        population_size: 20,
+        survival: ParetoSurvival::AdaptiveGeometry,
+        max_iterations: 20,
+        ..Default::default()
+    };
+    let full = designopt_point::population::pareto_search_with_domain(
+        &mut search,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(7),
+        &controls,
+        &designopt_point::population::PopulationFeasibilityOptions::default(),
+        None,
+    )?;
+    designopt_examples::pareto_search_demo::show_distance_archive(&out, &full)?;
     out.finish()
 }
 

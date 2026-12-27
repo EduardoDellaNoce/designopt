@@ -20,6 +20,11 @@
 //! This lesson integrates each kernel over the candidate bins and checks the
 //! ratios against the scores from [`designopt_point::tree_parzen_estimator`].
 
+//!
+//! The full search minimizes (2x - 1.25)² on [0, 1]. Its minimum is zero at 0.625.
+//! Only selected trials add observations. The dashboard follows the best measured cost.
+//! Try gamma = 0.4. How many observations enter the lower group?
+
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -162,6 +167,53 @@ fn main() -> Result<()> {
             &comparison_svg(&draws, step.trial_index, step.trial_value),
         )?;
     }
+
+    use designopt_point::trajectory::RetainedTrajectory;
+    let domain = PointBounds::new(array![0.], array![1.])?;
+    let bowl = |x: ArrayView1<'_, f64>| (2. * x[0] - 1.25).powi(2);
+    let mut measure = |x: ArrayView1<'_, f64>| Ok(bowl(x));
+    let mut search = PointProblem::new(&mut measure, domain.clone(), array![0.].view());
+    search.initial_design = array![[0.], [0.5], [1.]];
+    let controls = TreeParzenEstimatorOptions {
+        n_startup: 3,
+        seed: 19,
+        max_evaluations: 18,
+        ..Default::default()
+    };
+    let full = tree_parzen_estimator(&mut search, &controls, None)?;
+    let measured = bowl(full.point.view());
+    let best = full
+        .observed_values
+        .iter()
+        .copied()
+        .fold(f64::INFINITY, f64::min);
+    if full.objective_value != Some(best) || measured != best || best >= 0.0625 {
+        return Err(DesignOptError::Numerical(
+            "The best observation must improve the starting cost.".into(),
+        ));
+    }
+    say!(
+        out,
+        "Full search {}   {} evaluations   {} model fits   {} scored candidates",
+        full.status.as_str(),
+        full.counts.objective,
+        full.model_fits,
+        full.acquisition_rows
+    );
+    say!(
+        out,
+        "Best observed x = {:.6} with cost {best:.6}. Distance to 0.625 = {:.5}.",
+        full.point[0],
+        (full.point[0] - 0.625).abs()
+    );
+    designopt_examples::gradient_views::show_path(
+        &out,
+        "Tree-structured Parzen estimator",
+        &full.trajectory(),
+        &domain,
+        bowl,
+        &[],
+    )?;
     out.finish()
 }
 

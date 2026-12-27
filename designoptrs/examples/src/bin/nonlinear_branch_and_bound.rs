@@ -1,9 +1,9 @@
 //! See why finding the best integer design still leaves a branch to check.
 //!
 //! From `designoptrs`, run `cargo run -p designopt-examples --bin nonlinear_branch_and_bound`.
-//! A plain run saves `Console Output.txt` and `nonlinear_branch_and_bound.svg` below
-//! `RESULTS` and opens the figure index. Use `--no-show` to keep it closed.
-//! Use `--no-save` to check the calculation without writing files.
+//! Add `-- --no-show` to save the figures without opening them.
+//! Add `-- --diagnostics` to repeat the search without the convexity assumption.
+//! Which bound in `decision.svg` can the solver still certify?
 //!
 //! Choose x from 1 or 2 and y from the interval [0, 3]. Minimize
 //! `(x - 1.4)^2 + (y - x)^2`. The root relaxation allows fractional x.
@@ -29,6 +29,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
+use designopt_examples::gradient_views::show_path;
 use designopt_examples::{Capabilities, RunOptions, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{BLUE, FONT_FAMILY, GOOD_COLOR, darker_color};
@@ -37,6 +38,7 @@ use designopt_point::nonlinear_branch_and_bound::{
     NonlinearBranchAndBoundOptions, NonlinearBranchAndBoundResult,
     nonlinear_branch_and_bound_with_callbacks,
 };
+use designopt_point::trajectory::RetainedTrajectory;
 use designopt_point::workflow::PointProblem;
 use designopt_point::{OptimizationStatus, PointBounds};
 use ndarray::{ArrayView1, array};
@@ -53,7 +55,7 @@ fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
         Capabilities {
-            diagnostics: false,
+            diagnostics: true,
             figures: true,
         },
         "Check the global gap after one integer split.",
@@ -83,6 +85,13 @@ fn main() -> Result<()> {
     let result =
         nonlinear_branch_and_bound_with_callbacks(&mut problem, &options, &mut callbacks, None)?;
     let nodes = check(&result)?;
+    for x in [1.0_f64, 2.] {
+        say!(
+            out,
+            "At x = {x} the least possible cost is {:.2} at y = {x}.",
+            (x - 1.4).powi(2)
+        );
+    }
     for node in &nodes {
         say!(
             out,
@@ -99,12 +108,56 @@ fn main() -> Result<()> {
     }
     say!(
         out,
-        "The final absolute gap is {:.3e}.",
+        "{} after {} nodes and {} objective evaluations. The final absolute gap is {:.3e}.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective,
         result.absolute_gap.expect("checked gap")
     );
-    if out.folder().is_some() {
-        out.write_svg("nonlinear_branch_and_bound.svg", &decision_svg(&nodes))?;
+    say!(
+        out,
+        "Prune x = 2 because its lower bound {:.3} exceeds the incumbent cost {:.3}.",
+        nodes[2].bound,
+        nodes[1].upper
+    );
+    if out.diagnostics() {
+        let local = nonlinear_branch_and_bound_with_callbacks(
+            &mut problem,
+            &NonlinearBranchAndBoundOptions {
+                assume_convex: false,
+                ..options
+            },
+            &mut callbacks,
+            None,
+        )?;
+        say!(
+            out,
+            "Without convexity the solver reports {} at {}. Lower bound {:?}   gap {:?}.",
+            local.status.as_str(),
+            local.point,
+            local.lower_bound,
+            local.absolute_gap
+        );
+        if local.status == OptimizationStatus::Optimal
+            || local.lower_bound.is_some()
+            || local.absolute_gap.is_some()
+        {
+            return Err(DesignOptError::Numerical(
+                "A local stop alone cannot certify this gap.".into(),
+            ));
+        }
     }
+    if out.folder().is_some() {
+        out.write_svg("decision.svg", &decision_svg(&nodes))?;
+    }
+    show_path(
+        &out,
+        "Nonlinear branch-and-bound",
+        &result.trajectory(),
+        &problem.bounds,
+        |p| cost(p[0], p[1]),
+        &[],
+    )?;
     out.finish()
 }
 
@@ -197,7 +250,11 @@ fn check(result: &NonlinearBranchAndBoundResult) -> Result<[Node; 3]> {
             )));
         }
     }
-    if !result.objective_value.is_some_and(|v| close(v, optimum))
+    if result.feasible != Some(true)
+        || second.bound <= first.upper
+        || !close(result.point[0], 1.)
+        || !close(result.point[1], 1.)
+        || !result.objective_value.is_some_and(|v| close(v, optimum))
         || !result
             .absolute_gap
             .is_some_and(|gap| (0.0..=1e-7).contains(&gap))

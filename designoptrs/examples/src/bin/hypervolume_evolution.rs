@@ -17,6 +17,13 @@
 //! and removing the child C would cost two.
 //! See [`designopt_point::population::hypervolume_evolution()`] for the selection rule.
 
+//!
+//! Next, minimize the squared distances to (0, 0) and (1, 0). At each x, y = 0
+//! minimizes both costs. Along the segment, reducing one cost increases the other.
+//! The exact front satisfies sqrt(f1) + sqrt(f2) = 1. Its dominated area up to (1, 1)
+//! is the integral of 2 sqrt(u) - u from zero to one, or 5/6. The area detects gaps.
+//! Try a more distant reference. How do the extreme designs change?
+
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -151,6 +158,29 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg("hypervolume_evolution.svg", &selection_svg(&rectangles))?;
     }
+
+    // Let the solver sample its own initial population for the full search.
+    let domain = DesignBox::new(array![0., -0.5], array![1., 0.5])?;
+    let mut distances = |x: ArrayView1<'_, f64>| {
+        Ok(designopt_examples::pareto_search_demo::distance_objectives(
+            x,
+        ))
+    };
+    let mut search = designopt_point::population::ParetoProblem::new(&mut distances, &domain);
+    let controls = HypervolumeEvolutionOptions {
+        population_size: 16,
+        hypervolume_reference_point: Some(array![1.3, 1.3]),
+        max_iterations: 150,
+        ..Default::default()
+    };
+    let full = designopt_point::population::hypervolume_evolution(
+        &mut search,
+        None,
+        &mut ChaCha8Rng::seed_from_u64(7),
+        &controls,
+        None,
+    )?;
+    designopt_examples::pareto_search_demo::show_distance_archive(&out, &full)?;
     out.finish()
 }
 

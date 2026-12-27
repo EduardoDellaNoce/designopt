@@ -1,10 +1,5 @@
 //! See which samples launch a local search in the first multistart batch.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin multistart`.
-//! A plain run saves `Console Output.txt` and `multistart.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! The Branin function has three equal minima in this box. Each policy sees the
 //! same nine samples. Each path joins its start and the best vertex after each
 //! Nelder-Mead iteration. Several paths can end at the same minimum. Open
@@ -18,7 +13,11 @@
 //! Scatter search starts at the best sample in this batch. Later batches
 //! combine reference points and apply merit and distance filters. The comparison
 //! stops before the policies generate different samples. No policy certifies
-//! global optimality. See [`designopt_point::multistart`] for the selection rules.
+//! global optimality. A four-batch linkage run follows. See [`designopt_point::multistart`] for the selection rules.
+//!
+//! Compare the starts in the later batches. Which skipped samples return?
+//! Run `cargo run -p designopt-examples --bin multistart` from DesignOptRs.
+//! Add `-- --no-show` to save the figures without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -27,7 +26,12 @@ use std::f64::consts::PI;
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{
+    Capabilities, RunOptions,
+    gradient_views::{recorded_path, show_path},
+    population_views::check_best,
+    say,
+};
 use designopt_plotting::style::FONT_FAMILY;
 use designopt_plotting::{FieldLimits, SvgPlot, contours_2d};
 use designopt_point::benchmarks::branin;
@@ -36,7 +40,7 @@ use designopt_point::multistart::{
 };
 use designopt_point::workflow::{PointProblem, SolverDetails};
 use designopt_point::{PointBounds, RowBatchObjective};
-use ndarray::{Array1, Array2, array};
+use ndarray::{Array1, Array2, ArrayView1, array};
 
 const MINIMA: [[f64; 2]; 3] = [[-PI, 12.275], [PI, 2.275], [3.0 * PI, 2.475]];
 
@@ -74,11 +78,11 @@ fn main() -> Result<()> {
     let bounds = PointBounds::new(array![-5.0, 0.0], array![10.0, 15.0])?;
     let mut problem = PointProblem::new(&mut objective, bounds, samples.row(0));
     problem.initial_design = samples.clone();
-    let mut solve = |start_selection| {
+    let mut solve = |start_selection, max_iterations| {
         let options = MultistartOptions {
             start_selection,
             batch_size: samples.nrows(),
-            max_iterations: 1,
+            max_iterations,
             sigma: 0.8,
             candidate_tolerance: 1e-4,
             seed: 3,
@@ -87,9 +91,9 @@ fn main() -> Result<()> {
         multistart(&mut problem, &options, None)
     };
     let results = [
-        solve(StartSelection::All)?,
-        solve(StartSelection::Mlsl)?,
-        solve(StartSelection::ScatterSearch)?,
+        solve(StartSelection::All, 1)?,
+        solve(StartSelection::Mlsl, 1)?,
+        solve(StartSelection::ScatterSearch, 1)?,
     ];
     let best = check(&samples, &results)?;
     for (name, result) in POLICIES.iter().zip(&results) {
@@ -111,6 +115,46 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg("multistart.svg", &comparison(&results, best)?)?;
     }
+    let result = solve(StartSelection::Mlsl, 4)?;
+    if result.status != designopt_point::OptimizationStatus::MaxIterations || result.success {
+        return Err(DesignOptError::Numerical(result.message));
+    }
+    for batch in &result.history {
+        say!(
+            out,
+            "Linkage batch {} starts {} local searches.",
+            batch.iteration,
+            batch.starts.nrows()
+        );
+    }
+    let evaluate = |x: ArrayView1<'_, f64>| {
+        (x[1] - 5.1 * x[0].powi(2) / (4. * PI.powi(2)) + 5. * x[0] / PI - 6.).powi(2)
+            + 10. * (1. - 1. / (8. * PI)) * x[0].cos()
+            + 10.
+    };
+    check_best(
+        &out,
+        result.point.view(),
+        result.objective_value,
+        evaluate,
+        10. / (8. * PI),
+    )?;
+    say!(
+        out,
+        "Stop {} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let history = recorded_path(
+        result.initial_point.view(),
+        result.initial_objective_value,
+        result
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(&out, "Multistart", &history, &problem.bounds, evaluate, &[])?;
     out.finish()
 }
 

@@ -1,14 +1,9 @@
 //! See how one Cauchy mutation lets a child beat both parents.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin esch`.
-//! A plain run saves `Console Output.txt` and `esch.svg` below `RESULTS` and opens
-//! the figure index. Use `--no-show` to keep it closed. Use `--no-save` to check
-//! the calculation without writing files.
-//!
 //! The evolutionary strategy with Cauchy distribution (ESCH) minimizes
 //! `f(x, y, z) = x² + y² + z²` over integers from −5 to 5.
-//! One generation makes one child from two parents. The two designs with the
-//! lowest costs survive. This short run gives no optimality certificate.
+//! Each generation makes one child from two parents. The two designs with the
+//! lowest costs survive. The figure follows the first generation.
 //!
 //! Single-point recombination cuts after y. The child copies x and y from
 //! parent A (1, −4, 2) and z from parent B (2, 2, 3). The formula gives
@@ -26,6 +21,10 @@
 //! It is about 0.62, so the new y is 1. This changes the contribution of
 //! y from 16 to 1. The child wins with cost 11. Parent B survives at 17
 //! and parent A leaves at 21. See [`designopt_point::population::esch()`].
+//!
+//! Does the winning child stay in the population in the next generation?
+//! Run `cargo run -p designopt-examples --bin esch` from DesignOptRs.
+//! Add `-- --no-show` to save the figures without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -33,7 +32,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, RunOptions, population_views::show_domain, say};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
 use designopt_point::OptimizationStatus;
 use designopt_point::population::{
@@ -66,7 +65,7 @@ fn main() -> Result<()> {
         population_size: 2,
         offspring_count: 1,
         mutation_count: Some(1),
-        max_iterations: 1,
+        max_iterations: 40,
         ..Default::default()
     };
     let result = esch(
@@ -80,11 +79,12 @@ fn main() -> Result<()> {
     )?;
     if result.public_status() != OptimizationStatus::MaxIterations
         || result.success
-        || result.counts.objective != 3
-        || result.history.len() != 1
+        || result.counts.objective
+            != options.population_size + options.max_iterations * options.offspring_count
+        || result.history.len() != options.max_iterations
     {
         return Err(DesignOptError::Numerical(
-            "The run must evaluate two parents and one child.".into(),
+            "The run must evaluate two parents and one child per generation.".into(),
         ));
     }
     let (Some(PopulationDetails::Esch(step)), Some(mut replay)) =
@@ -123,7 +123,7 @@ fn main() -> Result<()> {
 
     let (Some([a, b]), Some([winner, runner_up]), &[child_cost]) = (
         result.initial_population.as_deref(),
-        result.final_population.as_deref(),
+        result.history[0].population.as_deref(),
         step.offspring_objectives.as_slice(),
     ) else {
         return Err(DesignOptError::Numerical(
@@ -142,8 +142,9 @@ fn main() -> Result<()> {
         && step.survivor_indices == order[..2]
         && winner.point == step.mutated.row(0)
         && runner_up.point == b.point
-        && result.point.as_ref() == Some(&winner.point)
-        && result.objective_value == Some(child_cost))
+        && result.history[0].best_feasible.as_ref().is_some_and(|row| {
+            row.point == winner.point && row.objective_value == Some(child_cost)
+        }))
     {
         return Err(DesignOptError::Numerical(
             "The child and parent B must survive in that order.".into(),
@@ -164,16 +165,15 @@ fn main() -> Result<()> {
         out,
         "Replacing -4 with 1 gives (1, 1, 3) with cost {child_cost}."
     );
-    say!(
-        out,
-        "The child and parent B survive. The run stops after one generation."
-    );
+    say!(out, "The child and parent B survive the first generation.");
     if out.folder().is_some() {
         out.write_svg(
             "esch.svg",
             &selection_svg(step, costs, before, draw, probability),
         )?;
     }
+
+    show_domain(&out, "ESCH", &result, |x| x.dot(&x), 0., None)?;
     out.finish()
 }
 

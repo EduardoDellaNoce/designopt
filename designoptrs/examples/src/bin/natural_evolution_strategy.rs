@@ -1,10 +1,5 @@
 //! See how one set of rank weights changes two Gaussian sampling distributions.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin natural_evolution_strategy`.
-//! A plain run saves the console output and `natural_evolution_strategy.svg` below
-//! `RESULTS` and opens the figure index. Use `--no-show` to keep it closed.
-//! Use `--no-save` to check the calculation without writing files.
-//!
 //! The cost `(x + 0.75*y)^2 + 25*(y - 0.75*x)^2` rises slowly along y = 0.75x
 //! and steeply across it. Both natural evolution strategies start at (0, 1)
 //! with a standard deviation of one along each axis.
@@ -22,6 +17,10 @@
 //! Its ellipse stays aligned with the axes. Each ellipse shows one standard
 //! deviation along the principal axes before reflection at the bounds.
 //! See [`mod@designopt_point::population::natural_evolution_strategy`] for the update.
+//!
+//! Which distribution brings the best observation closer to the origin?
+//! Run `cargo run -p designopt-examples --bin natural_evolution_strategy` from DesignOptRs.
+//! Add `-- --no-show` to save the figures without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -29,34 +28,34 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, RunOptions, population_views::show_domain, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::population::{
-    FeasiblePopulationIteration, NaturalEvolutionCovariance, NaturalEvolutionStrategyIteration,
-    NaturalEvolutionStrategyOptions, PopulationDetails, PopulationProblem,
-    natural_evolution_strategy,
+    FeasiblePopulationIteration, FeasiblePopulationResult, NaturalEvolutionCovariance,
+    NaturalEvolutionStrategyIteration, NaturalEvolutionStrategyOptions, PopulationDetails,
+    PopulationProblem, natural_evolution_strategy,
 };
 use ndarray::{Array1, Array2, ArrayView1, Ix1, Ix2, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Return the two generations of a run with the specified covariance.
+/// Run the search with the specified covariance.
 fn generations(
     bounds: &DesignBox,
     covariance: NaturalEvolutionCovariance,
-) -> Result<[FeasiblePopulationIteration; 2]> {
+) -> Result<FeasiblePopulationResult> {
     let mut objective = |x: ArrayView1<'_, f64>| {
         Ok((x[0] + 0.75 * x[1]).powi(2) + 25.0 * (x[1] - 0.75 * x[0]).powi(2))
     };
     let options = NaturalEvolutionStrategyOptions {
         covariance,
         population_size: Some(8),
-        max_iterations: 2,
+        max_iterations: 50,
         initial_step_size: 0.1,
         ..Default::default()
     };
-    let result = natural_evolution_strategy(
+    natural_evolution_strategy(
         &mut PopulationProblem::new(&mut objective, bounds),
         Some(array![[0., 1.]].view()),
         &mut ChaCha8Rng::seed_from_u64(692),
@@ -64,11 +63,7 @@ fn generations(
         &Default::default(),
         &mut Default::default(),
         None,
-    )?;
-    result
-        .history
-        .try_into()
-        .map_err(|_| DesignOptError::Numerical("Both generations must complete.".into()))
+    )
 }
 
 /// Read the free-coordinate evidence of a complete generation.
@@ -139,15 +134,25 @@ fn main() -> Result<()> {
     };
     let out = run.start()?;
     let bounds = DesignBox::new(array![-5., -5.], array![5., 5.])?;
-    let [first, full_next] = generations(&bounds, NaturalEvolutionCovariance::Full)?;
-    let [comparison, separate_next] = generations(&bounds, NaturalEvolutionCovariance::Separable)?;
-    let start = distribution(&bounds, &first)?;
-    let full = distribution(&bounds, &full_next)?;
-    let separate = distribution(&bounds, &separate_next)?;
-    let weights = &update(&first).utilities;
+    let result = generations(&bounds, NaturalEvolutionCovariance::Full)?;
+    let separable = generations(&bounds, NaturalEvolutionCovariance::Separable)?;
+    let [first, full_next, ..] = result.history.as_slice() else {
+        return Err(DesignOptError::Numerical(
+            "Missing full covariance generations.".into(),
+        ));
+    };
+    let [comparison, separate_next, ..] = separable.history.as_slice() else {
+        return Err(DesignOptError::Numerical(
+            "Missing separable generations.".into(),
+        ));
+    };
+    let start = distribution(&bounds, first)?;
+    let full = distribution(&bounds, full_next)?;
+    let separate = distribution(&bounds, separate_next)?;
+    let weights = &update(first).utilities;
     let rows = first.population.as_ref().expect("retained samples");
     let other = comparison.population.as_ref().expect("retained samples");
-    if *weights != update(&comparison).utilities
+    if *weights != update(comparison).utilities
         || rows.iter().zip(other).any(|(a, b)| a.point != b.point)
     {
         return Err(DesignOptError::Numerical(
@@ -176,9 +181,23 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg(
             "natural_evolution_strategy.svg",
-            &draw(&first, &start, &full, &separate),
+            &draw(first, &start, &full, &separate),
         )?;
     }
+    say!(
+        out,
+        "Final best costs for full and separable covariance are {:.4e} and {:.4e}.",
+        result.objective_value.expect("finite objective"),
+        separable.objective_value.expect("finite objective")
+    );
+    show_domain(
+        &out,
+        "Natural evolution strategy",
+        &result,
+        |x| (x[0] + 0.75 * x[1]).powi(2) + 25. * (x[1] - 0.75 * x[0]).powi(2),
+        0.,
+        None,
+    )?;
     out.finish()
 }
 

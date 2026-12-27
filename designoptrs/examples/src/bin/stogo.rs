@@ -1,10 +1,5 @@
 //! See a random local start change which box StoGO splits next.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin stogo`.
-//! A plain run saves `Console Output.txt` and `stogo.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed.
-//! Use `--no-save` to check the calculation without writing files.
-//!
 //! Stochastic global optimization (StoGO) first samples the supplied point at zero.
 //! It divides the interval [-1, 1] there. Each half gets a midpoint sample and
 //! a local search from one uniform random start.
@@ -16,10 +11,17 @@
 //! Here the right start changes the order. Both searches miss a steep drop
 //! near the left endpoint. This example checks the estimates against the
 //! recorded steps and evaluates the missed endpoint separately.
+//! For x <= -0.75 the drop adds at least 3 to the slope. The other terms
+//! add at least -2.2. For larger x the drop costs at most 0.25, and
+//! x²(1 - 0.2x) + 0.4x >= -0.3. Thus the left endpoint minimizes the merit.
 //! See [`designopt_point::stogo`] for the method.
 //!
 //! To inspect the split, compare `gradient_limits` in `result.history[1..3]`
 //! with the slopes at the two midpoints. Then check `result.history[3].parent_iteration`.
+//!
+//! Which later box visit first finds the lower endpoint?
+//! Run `cargo run -p designopt-examples --bin stogo` from DesignOptRs.
+//! Add `-- --no-show` to save the figures without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -27,7 +29,12 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{
+    Capabilities, RunOptions,
+    gradient_views::{recorded_path, show_path},
+    population_views::check_best,
+    say,
+};
 use designopt_plotting::{SvgPlot, style::FONT_FAMILY};
 use designopt_point::stogo::{StogoIteration, StogoOptions, StogoResult, stogo};
 use designopt_point::workflow::{PointProblem, SolverDetails};
@@ -116,20 +123,19 @@ fn main() -> Result<()> {
     let bounds = PointBounds::new(array![-1.], array![1.])?;
     let mut problem = PointProblem::new(&mut objective, bounds, array![0.].view());
     let options = StogoOptions {
-        max_iterations: 5,
+        max_iterations: 25,
         starts_per_box: 1,
         // The right start reverses the order while the left start misses the steep drop.
         seed: 6428,
         ..Default::default()
     };
     let result = stogo(&mut problem, &options, Some(&mut gradient), None)?;
-    let ([_, left, right, child_a, child_b], Some(best)) =
-        (result.history.as_slice(), result.objective_value)
-    else {
+    let [_, left, right, child_a, child_b, ..] = result.history.as_slice() else {
         return Err(DesignOptError::Numerical(
             "Expected five box visits.".into(),
         ));
     };
+    let best = child_b.objective_value;
     let left = check_box(&result, left)?;
     let right = check_box(&result, right)?;
     let endpoint = merit(-1.);
@@ -167,7 +173,7 @@ fn main() -> Result<()> {
     say!(
         out,
         "Best merit after five visits is {best:.4} at x = {:.4}.",
-        result.point[0]
+        child_b.point[0]
     );
     say!(
         out,
@@ -176,6 +182,31 @@ fn main() -> Result<()> {
     if out.folder().is_some() {
         out.write_svg("stogo.svg", &decision_svg(&left, &right, endpoint))?;
     }
+
+    let evaluate = |x: ArrayView1<'_, f64>| merit(x[0]);
+    check_best(
+        &out,
+        result.point.view(),
+        result.objective_value,
+        evaluate,
+        endpoint,
+    )?;
+    say!(
+        out,
+        "Stop {} after {} iterations and {} objective evaluations.",
+        result.status.as_str(),
+        result.n_iterations,
+        result.counts.objective
+    );
+    let history = recorded_path(
+        result.initial_point.view(),
+        result.initial_objective_value,
+        result
+            .history
+            .iter()
+            .map(|row| (row.iteration, row.point.view(), row.objective_value)),
+    );
+    show_path(&out, "StoGO", &history, &problem.bounds, evaluate, &[])?;
     out.finish()
 }
 

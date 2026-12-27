@@ -25,6 +25,11 @@
 //! To inspect the prediction, call `model.predict(step.offspring.view(), UncertaintyKind::Latent)`
 //! on each model in `step.surrogates`. Compare the means with `step.offspring_objectives`.
 
+//!
+//! The full run explores all ten integer designs. At the reference (11, 11)
+//! each design x covers a unit strip of height 1 + x²/9. Check their sum.
+//! Try four new observations instead of seven. Which strips remain incomplete?
+
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
@@ -150,6 +155,63 @@ fn main() -> Result<()> {
             &gain_svg(step, reference, initial_area, area),
         )?;
     }
+
+    // The old designs 3 and 9 bound the additional rectangle above and to the right.
+    let gain = (10. - pair[0]) * (9. - pair[1]);
+    if (initial_area + gain - area).abs() > 1e-10 {
+        return Err(DesignOptError::Numerical(
+            "Check the measured area gain.".into(),
+        ));
+    }
+    let full = multiobjective_bayesian_optimization(
+        &mut problem,
+        Some(array![[0.], [3.], [9.]].view()),
+        &mut ChaCha8Rng::seed_from_u64(4),
+        &MultiobjectiveBayesianOptions {
+            max_iterations: 7,
+            ..options
+        },
+        None,
+    )?;
+    let exact: f64 = (0..=9).map(|x| 1. + f64::from(x * x) / 9.).sum();
+    let area = full
+        .final_hypervolume
+        .ok_or_else(|| DesignOptError::Numerical("Expected a checked hypervolume.".into()))?;
+    say!(
+        out,
+        "Full search {}   {} objective rows   {} model fits   {} scored candidates",
+        full.status.as_str(),
+        full.counts.objective,
+        full.model_fits,
+        full.acquisition_rows
+    );
+    say!(out, "Observed area {area:.6}   complete area {exact:.6}");
+    if area > exact + 1e-10 || full.pareto_designs.nrows() != full.counts.objective {
+        return Err(DesignOptError::Numerical(
+            "Expected one tradeoff per measured design.".into(),
+        ));
+    }
+
+    if out.folder().is_some() {
+        let side = designopt_examples::PANEL_SIZE[0] / 2;
+        let front = designopt_plotting::pareto_archive_svg(
+            &designopt_plotting::ParetoArchiveData {
+                pareto_designs: full.pareto_designs.view(),
+                pareto_objectives: full.pareto_objectives.view(),
+                final_population_objectives: Some(full.final_population_objectives.view()),
+                lower_bounds: &[0.],
+                upper_bounds: &[9.],
+            },
+            &Default::default(),
+            &designopt_plotting::FigureOptions {
+                width: side,
+                height: side,
+                ..Default::default()
+            },
+        )?;
+        out.write_svg("front.svg", &front)?;
+    }
+
     out.finish()
 }
 

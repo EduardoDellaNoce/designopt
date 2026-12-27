@@ -1,10 +1,5 @@
 //! See how a scout replaces a stalled food source in an artificial bee colony.
 //!
-//! From `designoptrs`, run `cargo run -p designopt-examples --bin artificial_bee_colony`.
-//! A plain run saves `Console Output.txt` and `artificial_bee_colony.svg` below `RESULTS`
-//! and opens the figure index. Use `--no-show` to keep it closed. Use `--no-save`
-//! to check the calculation without writing files. Use `--help` for all options.
-//!
 //! Five food sources hold designs for minimizing `f(x, y) = x² + y²`.
 //! An employed bee tries to improve each source by changing one coordinate.
 //! Five onlookers then choose sources independently. The probability of choosing
@@ -14,6 +9,10 @@
 //! four rejected neighbors of A. One came from its employed bee and three from
 //! onlookers. A scout draws a new design uniformly in the box. The run keeps
 //! the best observation separately. See [`designopt_point::population::artificial_bee_colony()`].
+//!
+//! Does a later scout replace the best source again? Inspect the recorded cycles.
+//! Run `cargo run -p designopt-examples --bin artificial_bee_colony` from DesignOptRs.
+//! Add `-- --no-show` to save the figures without opening them.
 
 // Copyright 2026 Eduardo Rodrigues Della Noce
 // SPDX-License-Identifier: MIT OR Apache-2.0
@@ -21,7 +20,7 @@
 use std::fmt::Write;
 
 use designopt_core::{DesignBox, DesignOptError, Result};
-use designopt_examples::{Capabilities, RunOptions, say};
+use designopt_examples::{Capabilities, RunOptions, population_views::show_domain, say};
 use designopt_plotting::SvgPlot;
 use designopt_plotting::style::{FONT_FAMILY, darker_color, item_color};
 use designopt_point::population::{
@@ -32,7 +31,7 @@ use ndarray::{Array2, ArrayView1, array};
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
-/// Run one cycle and check how the best observation survives a scout replacement.
+/// Inspect the first cycle and check how the best observation survives a scout replacement.
 fn main() -> Result<()> {
     let Some(run) = RunOptions::from_env(
         env!("CARGO_BIN_NAME"),
@@ -59,7 +58,7 @@ fn main() -> Result<()> {
         ..Default::default()
     };
     options.population.population_size = starts.nrows();
-    options.population.max_iterations = 1;
+    options.population.max_iterations = 24;
     let mut objective = |x: ArrayView1<'_, f64>| Ok(x.dot(&x));
     let result = artificial_bee_colony(
         &mut PopulationProblem::new(&mut objective, &bounds),
@@ -70,16 +69,23 @@ fn main() -> Result<()> {
         &mut Default::default(),
         None,
     )?;
+    let first = result
+        .history
+        .first()
+        .ok_or_else(|| DesignOptError::Numerical("Missing first cycle.".into()))?;
     let (
         Some(PopulationDetails::ArtificialBeeColony(cycle)),
         Some(population),
         Some(best),
         Some(value),
     ) = (
-        result.history.first().and_then(|row| row.details.as_ref()),
-        &result.final_population,
-        &result.point,
-        result.objective_value,
+        first.details.as_ref(),
+        &first.population,
+        first.best_feasible.as_ref().map(|row| &row.point),
+        first
+            .best_feasible
+            .as_ref()
+            .and_then(|row| row.objective_value),
     )
     else {
         return Err(DesignOptError::Numerical(
@@ -137,7 +143,7 @@ fn main() -> Result<()> {
     );
     say!(
         out,
-        "The run keeps the original A at {best} with objective {value}."
+        "The first cycle keeps the original A at {best} with objective {value}."
     );
     if out.folder().is_some() {
         out.write_svg(
@@ -145,6 +151,15 @@ fn main() -> Result<()> {
             &cycle_svg(cycle, &sources, &visits, &rejected, new),
         )?;
     }
+
+    show_domain(
+        &out,
+        "Artificial bee colony",
+        &result,
+        |x| x.dot(&x),
+        0.,
+        None,
+    )?;
     out.finish()
 }
 
